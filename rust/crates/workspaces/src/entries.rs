@@ -22,14 +22,21 @@ use tokio::sync::mpsc;
 
 use crate::fileops::{self, create_parent, fs_lock};
 use crate::files::{self, Entry};
-use crate::ws_for;
+use crate::resolve_file_target;
 
 pub const FILE_TOPIC: &str = "fs.file";
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CreateParams {
-    pub workspace_id: String,
+    /// If set, path names the parent directory.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Relative to the workspace root; missing parent directories are created.
     pub path: String,
     /// `file` (empty) or `dir`.
@@ -38,15 +45,25 @@ pub struct CreateParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RenameParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     pub path: String,
     /// New path relative to the workspace root (may move it); must not exist.
-    pub to: String,
+    pub to: Option<String>,
+    /// Rename within the same directory.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DuplicateParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     pub path: String,
     /// Default: `<name> copy[ N].<ext>` next to the original.
     #[serde(default)]
@@ -55,7 +72,11 @@ pub struct DuplicateParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PathParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     pub path: String,
 }
 
@@ -328,13 +349,39 @@ async fn watch_file(
 
 // ---------------------------------------------------------------- registration
 
+fn child_path(parent: &Path, name: &str) -> ApiResult<String> {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', '\0'])
+        || !matches!(
+            Path::new(name).components().next(),
+            Some(std::path::Component::Normal(_))
+        )
+    {
+        return Err(ApiError::bad_request("expected one entry name"));
+    }
+    Ok(parent.join(name).to_string_lossy().into_owned())
+}
+
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
         "fs.entry.create",
         MethodOpts::agent("Create an empty file or a directory; existing paths are `conflict`"),
         |req, p: CreateParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
-            tokio::task::spawn_blocking(move || create(Path::new(&w.path), &p.path, &p.kind))
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
+            let path = if let Some(name) = p.name {
+                child_path(Path::new(&path), &name)?
+            } else {
+                path
+            };
+            tokio::task::spawn_blocking(move || create(Path::new(&w.path), &path, &p.kind))
                 .await
                 .map_err(internal)?
         },
@@ -343,8 +390,35 @@ pub(crate) fn register(reg: &mut Registry) {
         "fs.entry.rename",
         MethodOpts::agent("Rename or move a file or directory; an existing `to` is `conflict`"),
         |req, p: RenameParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
-            tokio::task::spawn_blocking(move || rename(Path::new(&w.path), &p.path, &p.to))
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
+            let to = match (p.name, p.to) {
+                (Some(name), None) => {
+                    child_path(Path::new(&path).parent().unwrap_or(Path::new("")), &name)?
+                }
+                (None, Some(to)) => {
+                    let (dest, rel) = resolve_file_target(
+                        &req.ctx,
+                        &req.caller,
+                        p.workspace_id.as_deref(),
+                        p.cwd.as_deref(),
+                        &to,
+                    )
+                    .await?;
+                    if dest.id != w.id {
+                        return Err(ApiError::forbidden("cross-workspace rename"));
+                    }
+                    rel
+                }
+                _ => return Err(ApiError::bad_request("specify exactly one of name or to")),
+            };
+            tokio::task::spawn_blocking(move || rename(Path::new(&w.path), &path, &to))
                 .await
                 .map_err(internal)?
         },
@@ -353,20 +427,48 @@ pub(crate) fn register(reg: &mut Registry) {
         "fs.entry.duplicate",
         MethodOpts::agent("Copy a file or directory (symlinks stay links)"),
         |req, p: DuplicateParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
-            tokio::task::spawn_blocking(move || {
-                duplicate(Path::new(&w.path), &p.path, p.to.as_deref())
-            })
-            .await
-            .map_err(internal)?
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
+            let to = if let Some(to) = p.to {
+                let (dest, rel) = resolve_file_target(
+                    &req.ctx,
+                    &req.caller,
+                    p.workspace_id.as_deref(),
+                    p.cwd.as_deref(),
+                    &to,
+                )
+                .await?;
+                if dest.id != w.id {
+                    return Err(ApiError::forbidden("cross-workspace copy"));
+                }
+                Some(rel)
+            } else {
+                None
+            };
+            tokio::task::spawn_blocking(move || duplicate(Path::new(&w.path), &path, to.as_deref()))
+                .await
+                .map_err(internal)?
         },
     );
     reg.method(
         "fs.entry.delete",
         MethodOpts::agent("Delete a file, symlink or directory (recursively)"),
         |req, p: PathParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
-            tokio::task::spawn_blocking(move || delete(Path::new(&w.path), &p.path))
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
+            tokio::task::spawn_blocking(move || delete(Path::new(&w.path), &path))
                 .await
                 .map_err(internal)??;
             Ok(Done::ok())
@@ -378,10 +480,18 @@ pub(crate) fn register(reg: &mut Registry) {
         |req| async move {
             let p: PathParams = serde_json::from_value(req.params)
                 .map_err(|e| ApiError::bad_request(e.to_string()))?;
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
             let root = PathBuf::from(&w.path);
+            let rel = path;
             let (path, armed, snap) = {
-                let (root, rel) = (root.clone(), p.path.clone());
+                let (root, rel) = (root.clone(), rel.clone());
                 tokio::task::spawn_blocking(move || {
                     let path = files::resolve(&root, Some(&rel))?;
                     // Armed before the snapshot is read and before the
@@ -394,7 +504,7 @@ pub(crate) fn register(reg: &mut Registry) {
                 .map_err(internal)??
             };
             let (tx, rx) = mpsc::channel(16);
-            tokio::spawn(watch_file(path, root, p.path, armed, tx));
+            tokio::spawn(watch_file(path, root, rel, armed, tx));
             let cancel = req.ctx.cancel.clone();
             let events = channel_events(rx).take_until(async move { cancel.cancelled().await });
             Ok(Subscription {

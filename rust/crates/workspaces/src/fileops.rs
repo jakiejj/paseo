@@ -29,7 +29,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::download::open_download;
-use crate::{files, ws_for};
+use crate::{files, resolve_file_target};
 
 /// `file.write` takes the whole file in one JSON message.
 pub const WRITE_CAP: u64 = files::READ_CAP;
@@ -50,7 +50,11 @@ const MAX_FILE_NAME_BYTES: usize = 200;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WriteParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Relative to the workspace root.
     pub path: String,
     /// UTF-8 content; exactly one of `text` and `base64`.
@@ -70,6 +74,9 @@ pub struct WriteParams {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct Written {
+    /// Modification time in milliseconds, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
     /// Relative to the workspace root; absolute for a staged upload.
     pub path: String,
     pub size: u64,
@@ -77,11 +84,13 @@ pub struct Written {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct UploadParams {
-    /// Omit to stage the file outside any workspace (attachments): it lands
+    /// Omit both workspace_id and cwd to stage the file outside any workspace (attachments): it lands
     /// in `$PASEO_RS_HOME/uploads/<upload>/<name>` and is removed after 24 h.
     #[serde(default)]
     pub workspace_id: Option<String>,
-    /// Relative to the workspace root; without `workspace_id`, the file name
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Relative to the workspace root; without either selector, the file name
     /// (its last component, sanitized).
     pub path: String,
     /// Exact byte count the client will send; a short or long upload fails.
@@ -108,7 +117,11 @@ pub struct FinishParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DownloadParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     pub path: String,
     #[serde(default)]
     pub offset: Option<u64>,
@@ -119,6 +132,9 @@ pub struct DownloadParams {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Chunk {
+    /// Modification time in milliseconds, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtime: Option<i64>,
     pub base64: String,
     pub offset: u64,
     /// Total file size.
@@ -228,7 +244,7 @@ fn commit_checked(
     target: &Path,
     overwrite: bool,
     if_mtime: Option<i64>,
-) -> ApiResult<()> {
+) -> ApiResult<i64> {
     if let Some(want) = if_mtime {
         let current = std::fs::metadata(target)
             .ok()
@@ -243,12 +259,15 @@ fn commit_checked(
             );
         }
     }
-    commit(tmp, target, overwrite)
+    // A later writer may replace the path as soon as commit returns.
+    let mtime = files::mtime_ms(&std::fs::metadata(tmp).map_err(|e| ApiError::from_io(&e))?);
+    commit(tmp, target, overwrite)?;
+    Ok(mtime)
 }
 
 /// Move a finished temp file into place. Without `overwrite` an existing
 /// target is a `conflict` and stays untouched.
-fn commit(tmp: &Path, target: &Path, overwrite: bool) -> ApiResult<()> {
+pub(crate) fn commit(tmp: &Path, target: &Path, overwrite: bool) -> ApiResult<()> {
     if overwrite {
         if let Ok(meta) = std::fs::metadata(target) {
             let _ = std::fs::set_permissions(tmp, meta.permissions());
@@ -273,7 +292,7 @@ fn already_exists() -> ApiError {
 /// so a failed write can remove them again ([`remove_created`]). `target`
 /// is canonical up to its missing components, so these paths are real paths.
 /// Hold [`FS_LOCK`].
-fn make_parent(target: &Path) -> ApiResult<Vec<PathBuf>> {
+pub(crate) fn make_parent(target: &Path) -> ApiResult<Vec<PathBuf>> {
     let mut missing = vec![];
     let mut dir = target.parent();
     while let Some(d) = dir {
@@ -293,7 +312,7 @@ fn make_parent(target: &Path) -> ApiResult<Vec<PathBuf>> {
 /// itself (a directory on the way was moved or swapped for a symlink) stays
 /// too: removing it would follow the swap, possibly out of the workspace.
 /// Hold [`FS_LOCK`].
-fn remove_created(created: &[PathBuf]) {
+pub(crate) fn remove_created(created: &[PathBuf]) {
     for d in created.iter().rev() {
         if std::fs::canonicalize(d).ok().as_deref() == Some(d.as_path()) {
             let _ = std::fs::remove_dir(d);
@@ -339,8 +358,8 @@ pub fn write(
         let _ = std::fs::remove_file(&tmp);
         remove_created(&created);
     }
-    res?;
     Ok(Written {
+        mtime: Some(res?),
         path: files::rel_of(&root, &target),
         size: bytes.len() as u64,
     })
@@ -429,8 +448,8 @@ async fn receive<B: AsRef<[u8]>>(
             slot.temp.remove();
             remove_created(&slot.created);
         }
-        res?;
         Ok(Written {
+            mtime: Some(res?),
             path: files::rel_of(&slot.root, &slot.target),
             size,
         })
@@ -655,6 +674,7 @@ async fn receive_staged<B: AsRef<[u8]>>(
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
     res.map(|w| Written {
+        mtime: None,
         path: target.to_string_lossy().into_owned(),
         size: w.size,
     })
@@ -674,8 +694,10 @@ pub fn read_chunk(root: &Path, rel: &str, offset: u64, length: u64) -> ApiResult
     let want = length.clamp(1, CHUNK_CAP).min(size - offset);
     f.seek(SeekFrom::Start(offset)).map_err(internal)?;
     let mut buf = Vec::with_capacity(want as usize);
+    let mtime = files::mtime_ms(&f.metadata().map_err(internal)?);
     f.take(want).read_to_end(&mut buf).map_err(internal)?;
     Ok(Chunk {
+        mtime: Some(mtime),
         eof: offset + buf.len() as u64 >= size,
         base64: B64.encode(&buf),
         offset,
@@ -692,11 +714,18 @@ pub(crate) fn register(reg: &mut Registry) {
             "Write a file in a workspace atomically (max 5 MiB; creates parent dirs; if_mtime makes it conditional)",
         ),
         |req, p: WriteParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
             let bytes = decode_content(&p)?;
             let overwrite = p.overwrite.unwrap_or(true);
             tokio::task::spawn_blocking(move || {
-                write(Path::new(&w.path), &p.path, &bytes, overwrite, p.if_mtime)
+                write(Path::new(&w.path), &path, &bytes, overwrite, p.if_mtime)
             })
             .await
             .map_err(internal)?
@@ -723,43 +752,47 @@ pub(crate) fn register(reg: &mut Registry) {
                     )));
                 }
                 let id = paseo_core::ids::new_id("upl");
-                let task = match p.workspace_id {
-                    Some(wid) => {
-                        let w = ws_for(&req.ctx, &req.caller, &wid).await?;
-                        // `if_mtime` names an existing file, so it implies replacing it.
-                        let overwrite = p.overwrite.unwrap_or(false) || p.if_mtime.is_some();
-                        let rel = p.path;
-                        let (slot, file) = tokio::task::spawn_blocking(move || {
-                            let (root, target) = resolve_target(Path::new(&w.path), &rel)?;
-                            if !overwrite && std::fs::symlink_metadata(&target).is_ok() {
-                                return Err(already_exists());
-                            }
-                            prepare_upload(root, target)
+                let task = if p.workspace_id.is_some() || p.cwd.is_some() {
+                    let (w, rel) = resolve_file_target(
+                        &req.ctx,
+                        &req.caller,
+                        p.workspace_id.as_deref(),
+                        p.cwd.as_deref(),
+                        &p.path,
+                    )
+                    .await?;
+                    // `if_mtime` names an existing file, so it implies replacing it.
+                    let overwrite = p.overwrite.unwrap_or(false) || p.if_mtime.is_some();
+
+                    let (slot, file) = tokio::task::spawn_blocking(move || {
+                        let (root, target) = resolve_target(Path::new(&w.path), &rel)?;
+                        if !overwrite && std::fs::symlink_metadata(&target).is_ok() {
+                            return Err(already_exists());
+                        }
+                        prepare_upload(root, target)
+                    })
+                    .await
+                    .map_err(internal)??;
+                    let (channel, rx) = conn.open_upload();
+                    let task = tokio::spawn(receive(
+                        rx, slot, file, p.size, overwrite, p.if_mtime,
+                    ));
+                    (channel, task)
+                } else {
+                    let staging = staging_root(&req.ctx.config.home);
+                    let dir = staging.join(&id);
+                    let target = dir.join(sanitize_file_name(&p.path));
+                    let (slot, file) = tokio::task::spawn_blocking(move || {
+                        sweep_staged(&staging, STAGED_KEEP);
+                        std::fs::create_dir_all(&dir).map_err(internal)?;
+                        prepare_upload(dir.clone(), target).inspect_err(|_| {
+                            let _ = std::fs::remove_dir_all(&dir);
                         })
-                        .await
-                        .map_err(internal)??;
-                        let (channel, rx) = conn.open_upload();
-                        let task = tokio::spawn(receive(
-                            rx, slot, file, p.size, overwrite, p.if_mtime,
-                        ));
-                        (channel, task)
-                    }
-                    None => {
-                        let staging = staging_root(&req.ctx.config.home);
-                        let dir = staging.join(&id);
-                        let target = dir.join(sanitize_file_name(&p.path));
-                        let (slot, file) = tokio::task::spawn_blocking(move || {
-                            sweep_staged(&staging, STAGED_KEEP);
-                            std::fs::create_dir_all(&dir).map_err(internal)?;
-                            prepare_upload(dir.clone(), target).inspect_err(|_| {
-                                let _ = std::fs::remove_dir_all(&dir);
-                            })
-                        })
-                        .await
-                        .map_err(internal)??;
-                        let (channel, rx) = conn.open_upload();
-                        (channel, tokio::spawn(receive_staged(rx, slot, file, p.size)))
-                    }
+                    })
+                    .await
+                    .map_err(internal)??;
+                    let (channel, rx) = conn.open_upload();
+                    (channel, tokio::spawn(receive_staged(rx, slot, file, p.size)))
                 };
                 let (channel, task) = task;
                 let mut all = lock(&up.0);
@@ -798,11 +831,18 @@ pub(crate) fn register(reg: &mut Registry) {
         "file.download",
         MethodOpts::client("Read a chunk of a file as base64 (max 4 MiB per call)"),
         |req, p: DownloadParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
             tokio::task::spawn_blocking(move || {
                 read_chunk(
                     Path::new(&w.path),
-                    &p.path,
+                    &path,
                     p.offset.unwrap_or(0),
                     p.length.unwrap_or(CHUNK_CAP),
                 )

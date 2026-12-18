@@ -10,6 +10,8 @@ mod git;
 mod local;
 mod nested;
 pub mod populate;
+#[path = "project_config.rs"]
+mod project_settings;
 mod reconcile;
 mod remote;
 mod repo;
@@ -186,7 +188,11 @@ pub struct WsParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FileListParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Directory relative to the workspace; default its root.
     #[serde(default)]
     pub path: Option<String>,
@@ -194,14 +200,24 @@ pub struct FileListParams {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct FileReadParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     pub path: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     pub query: String,
+    #[serde(default)]
+    pub suffix: Option<bool>,
     /// Default 50.
     #[serde(default)]
     pub limit: Option<usize>,
@@ -213,6 +229,40 @@ pub struct SearchParams {
 pub(crate) async fn ws_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
     ctx.check_workspace(caller, id).await?;
     store::workspace(ctx, id).await
+}
+
+/// Resolve before checking scope so an inaccessible nested workspace never falls
+/// back to its parent. Keep the final entry lexical: deleting a link acts on the
+/// link, while reads and writes enforce containment when following it.
+pub async fn resolve_file_target(
+    ctx: &Ctx,
+    caller: &Caller,
+    workspace_id: Option<&str>,
+    cwd: Option<&str>,
+    path: &str,
+) -> ApiResult<(Workspace, String)> {
+    let cwd = match (workspace_id, cwd) {
+        (Some(id), None) => return Ok((ws_for(ctx, caller, id).await?, path.to_owned())),
+        (None, Some(cwd)) => cwd,
+        _ => {
+            return Err(ApiError::bad_request(
+                "specify exactly one of workspace_id or cwd",
+            ));
+        }
+    };
+    let base = expand_home(Path::new(cwd.trim()));
+    let input = expand_home(Path::new(path.trim()));
+    let joined = base.join(input);
+    if !joined.is_absolute() {
+        return Err(ApiError::bad_request("expected an absolute path or cwd"));
+    }
+    let absolute = files::normalize(&joined);
+    let workspace = store::active_workspace_containing(ctx, &absolute)
+        .await?
+        .ok_or_else(|| ApiError::forbidden("path is outside active workspaces"))?;
+    ctx.check_workspace(caller, &workspace.id).await?;
+    let rel = files::rel_of(Path::new(&workspace.path), &absolute);
+    Ok((workspace, rel))
 }
 
 /// Answers agent scope for workspaces an agent created (`created_by`).
@@ -1909,6 +1959,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         |req, p: IdParams| async move { archive_workspace(&req.ctx, &p.id).await },
     );
     reg.capability("workspace_multiplicity");
+    reg.capability("native_file_targets");
+    reg.capability("project_config_edit");
     reg.method(
         "workspace.create_local",
         MethodOpts::client("Create a separate workspace at a project checkout"),
@@ -2015,6 +2067,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     vcs::register(ctx, reg, Arc::new(vcs::Vcs::detect().await));
     register_files(reg);
     fileops::register(reg);
+    project_settings::register(reg);
     fileops::spawn_staged_sweeper(ctx);
     download::register(reg);
     entries::register(reg);
@@ -2026,8 +2079,15 @@ fn register_files(reg: &mut Registry) {
         "file.list",
         MethodOpts::agent("List a directory in a workspace"),
         |req, p: FileListParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
-            tokio::task::spawn_blocking(move || files::list(Path::new(&w.path), p.path.as_deref()))
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                p.path.as_deref().unwrap_or_default(),
+            )
+            .await?;
+            tokio::task::spawn_blocking(move || files::list(Path::new(&w.path), Some(&path)))
                 .await
                 .map_err(internal)?
         },
@@ -2036,8 +2096,15 @@ fn register_files(reg: &mut Registry) {
         "file.read",
         MethodOpts::agent("Read a file (max 5 MiB; binary files come back as base64)"),
         |req, p: FileReadParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
-            tokio::task::spawn_blocking(move || files::read(Path::new(&w.path), &p.path))
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                &p.path,
+            )
+            .await?;
+            tokio::task::spawn_blocking(move || files::read(Path::new(&w.path), &path))
                 .await
                 .map_err(internal)?
         },
@@ -2046,11 +2113,21 @@ fn register_files(reg: &mut Registry) {
         "file.search",
         MethodOpts::agent("Fuzzy-find file paths in a workspace (respects .gitignore)"),
         |req, p: SearchParams| async move {
-            let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
+            let (w, path) = resolve_file_target(
+                &req.ctx,
+                &req.caller,
+                p.workspace_id.as_deref(),
+                p.cwd.as_deref(),
+                "",
+            )
+            .await?;
             let limit = p.limit.unwrap_or(50).clamp(1, 1000);
-            tokio::task::spawn_blocking(move || files::search(Path::new(&w.path), &p.query, limit))
-                .await
-                .map_err(internal)?
+            tokio::task::spawn_blocking(move || {
+                let root = files::resolve(Path::new(&w.path), Some(&path))?;
+                files::search(&root, &p.query, limit, p.suffix.unwrap_or(false))
+            })
+            .await
+            .map_err(internal)?
         },
     );
 }

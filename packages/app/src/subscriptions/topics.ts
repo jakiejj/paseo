@@ -27,7 +27,7 @@ export const workspaceSetupsTopic = collectionTopic("workspace.setups", wireSetu
 export const workspaceSetupTopic = valueTopic("workspace.setup", wireWorkspaceSetup.nullable());
 /** One `project.clone`'s progress, `{clone_id}`; subscribe before the call. Ends after done/failed. */
 export const cloneTopic = valueTopic("clone", wireCloneProgress);
-/** One file's content, `{workspace_id, path}`; closes `not_found` when the file is deleted. */
+/** One file's content, `{cwd, path}`; closes `not_found` when the file is deleted. */
 export const fileTopic = valueTopic("fs.file", wireFileContent);
 /** One agent's timeline, `{id}`; resumes with `since_rev` (see ./timeline.ts). */
 export { agentTimelineTopic } from "./timeline";

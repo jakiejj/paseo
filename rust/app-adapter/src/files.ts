@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { OldDaemonClient, FileReadResult } from "./old-client";
-import { resolveRustFileTarget, type RustFileTarget, type FileSource } from "./file-target";
+import type { Methods } from "../../client-ts/src/generated/api";
 import { base64Decode } from "./base64";
 import {
   wireDownloadToken,
@@ -38,9 +38,16 @@ interface FileLocation {
   cwd: string;
   path: string;
 }
+type FileMethod = Extract<keyof Methods, `file.${string}` | `fs.${string}`>;
+interface FileSource {
+  call<M extends FileMethod>(method: M, params: Methods[M]["params"]): Promise<unknown>;
+}
 interface FileClient {
   rustTopicSource(): FileSource;
-  rustFileUpload(params: Record<string, unknown>, bytes: Uint8Array): Promise<unknown>;
+  rustFileUpload(
+    params: Omit<Methods["file.upload"]["params"], "size">,
+    bytes: Uint8Array,
+  ): Promise<unknown>;
 }
 function toDirectoryListing(path: string, entries: readonly WireFileEntry[]): DirectoryListing {
   return {
@@ -97,52 +104,30 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function located(target: RustFileTarget, path: string) {
-  return { workspace_id: target.workspaceId, ...(path ? { path } : {}) };
-}
-
-async function listEntries(
-  source: FileSource,
-  target: RustFileTarget,
-  rel: string,
-): Promise<WireFileEntry[]> {
-  return entryList.parse(await source.call("file.list", located(target, rel)));
-}
-
-/** One entry from its parent's `file.list`; undefined when it does not exist. */
-async function statEntry(
-  source: FileSource,
-  target: RustFileTarget,
-): Promise<WireFileEntry | undefined> {
-  const slash = target.rel.lastIndexOf("/");
-  const parent = slash < 0 ? "" : target.rel.slice(0, slash);
-  try {
-    const entries = await listEntries(source, target, parent);
-    const name = target.rel.slice(slash + 1);
-    return entries.find((entry) => entry.path === target.rel || entry.name === name);
-  } catch (error) {
-    if (errorCode(error) === "not_found") return undefined;
-    throw error;
-  }
-}
+const requiresDownload = z.object({
+  code: z.literal("bad_request"),
+  data: z.object({ download: z.literal(true) }),
+});
+const writtenFile = z.object({ size: z.number(), mtime: z.number() });
 
 /** The whole file (up to `maxBytes`) in `file.download` chunks, for files over `file.read`'s cap. */
 async function downloadFile(input: {
   source: FileSource;
-  target: RustFileTarget;
+  cwd: string;
   path: string;
   maxBytes: number | undefined;
 }): Promise<FileReadResult> {
-  const { source, target, path } = input;
+  const { source, cwd, path } = input;
   const limit = input.maxBytes ?? Number.POSITIVE_INFINITY;
   const chunks: Uint8Array[] = [];
   let offset = 0;
   let size = 0;
+  let mtime: number;
   for (;;) {
     const chunk = wireFileChunk.parse(
       await source.call("file.download", {
-        workspace_id: target.workspaceId,
-        path: target.rel,
+        cwd,
+        path,
         offset,
       }),
     );
@@ -150,6 +135,7 @@ async function downloadFile(input: {
     chunks.push(bytes);
     offset += bytes.length;
     size = chunk.size;
+    mtime = chunk.mtime;
     if (chunk.eof || bytes.length === 0 || offset >= limit) break;
   }
   const all = new Uint8Array(offset);
@@ -158,40 +144,37 @@ async function downloadFile(input: {
     all.set(chunk, at);
     at += chunk.length;
   }
-  const stat = await statEntry(source, target).catch(() => undefined);
-  const mime = binaryMime(target.rel);
+  const mime = binaryMime(path);
   return {
     bytes: all.length > limit ? all.subarray(0, limit) : all,
     mime,
     size,
     path,
     kind: binaryKind(mime),
-    modifiedAt: isoTime(stat?.mtime ?? 0),
+    modifiedAt: isoTime(mtime),
   };
 }
 
 /** Runs an `fs.entry.*` call at the target; failures come back in the payload, as on the old daemon. */
 async function entryOp<T extends object>(input: {
-  client: FileClient;
-  location: FileLocation;
-  run: (source: FileSource, target: RustFileTarget) => Promise<T>;
+  run: () => Promise<T>;
   failed: T;
 }): Promise<T & { success: boolean; error: string | null; requestId: string }> {
   try {
-    const source = input.client.rustTopicSource();
-    const target = await resolveRustFileTarget(source, input.location);
-    return { ...(await input.run(source, target)), success: true, error: null, requestId: "" };
+    return { ...(await input.run()), success: true, error: null, requestId: "" };
   } catch (error) {
     return { ...input.failed, success: false, error: errorMessage(error), requestId: "" };
   }
 }
 
-async function entryCall(source: FileSource, method: string, params: unknown): Promise<string> {
+async function entryCall<M extends Extract<FileMethod, `fs.entry.${string}`>>(
+  source: FileSource,
+  method: M,
+  params: Methods[M]["params"],
+): Promise<string> {
   return entryPath.parse(await source.call(method, params)).path;
 }
 
-/** `file.search` returns at most this many paths. */
-const SEARCH_MAX = 1000;
 /** `fs.suggest` returns at most this many directories. */
 const SUGGEST_MAX = 100;
 
@@ -200,39 +183,30 @@ const suggestedDirectories = z.array(z.object({ path: z.string() }));
 
 let nextRequestId = 0;
 
-/** `file.search` paths are workspace-relative; the app wants them relative to `cwd` (`rel`). */
-function underCwd(paths: string[], rel: string): string[] {
-  if (!rel) return paths;
-  const prefix = `${rel}/`;
-  return paths.flatMap((path) => (path.startsWith(prefix) ? [path.slice(prefix.length)] : []));
-}
+export function createFileMethods(
+  client: FileClient,
+  supportsFileTargets: () => boolean,
+): FileMethods {
+  // A legacy host interprets workspace-less uploads as staged attachments.
+  function fileSource() {
+    if (!supportsFileTargets()) throw new Error("Update the host to use workspace files.");
+    return client.rustTopicSource();
+  }
 
-/** `suffix` asks for paths that end with the query (a link's path), not fuzzy matches. */
-function matching(
-  paths: string[],
-  query: Parameters<FileMethods["getDirectorySuggestions"]>[0],
-): string[] {
-  if (query.matchMode !== "suffix") return paths;
-  const wanted = query.query.replace(/^\.?\//, "");
-  return paths.filter((path) => path === wanted || path.endsWith(`/${wanted}`));
-}
-
-export function createFileMethods(client: FileClient): FileMethods {
   async function readFileOverSource(
     input: FileLocation & { maxBytes?: number },
   ): Promise<FileReadResult> {
-    const source = client.rustTopicSource();
-    const target = await resolveRustFileTarget(source, input);
+    const source = fileSource();
     let content: unknown;
     try {
       content = await source.call("file.read", {
-        workspace_id: target.workspaceId,
-        path: target.rel,
+        cwd: input.cwd,
+        path: input.path,
       });
     } catch (error) {
       // `file.read` stops at 5 MiB; larger files come in `file.download` chunks.
-      if (errorCode(error) !== "bad_request") throw error;
-      return downloadFile({ source, target, path: input.path, maxBytes: input.maxBytes });
+      if (!requiresDownload.safeParse(error).success) throw error;
+      return downloadFile({ source, cwd: input.cwd, path: input.path, maxBytes: input.maxBytes });
     }
     return toFileReadResult({
       path: input.path,
@@ -243,9 +217,8 @@ export function createFileMethods(client: FileClient): FileMethods {
 
   return {
     async listDirectory(cwd, path) {
-      const source = client.rustTopicSource();
-      const target = await resolveRustFileTarget(source, { cwd, path });
-      return toDirectoryListing(path, await listEntries(source, target, target.rel));
+      const entries = entryList.parse(await fileSource().call("file.list", { cwd, path }));
+      return toDirectoryListing(path, entries);
     },
     // RS tracks modification times, not revisions. Return fresh content even with ifRevision.
     async readFileConditional(cwd, path, options) {
@@ -260,32 +233,24 @@ export function createFileMethods(client: FileClient): FileMethods {
     async writeFile(input) {
       const { cwd, path } = input;
       try {
-        const source = client.rustTopicSource();
-        const target = await resolveRustFileTarget(source, input);
+        const source = fileSource();
         const base64 = input.contentEncoding === "base64";
         const bytes = base64
           ? base64Decode(input.content)
           : new TextEncoder().encode(input.content);
         const ifMtime = Date.parse(input.expectedModifiedAt);
+        if (!Number.isFinite(ifMtime)) throw new Error("Invalid expected modification time");
+        const location = { cwd, path, if_mtime: ifMtime };
         try {
-          if (bytes.length > FILE_WRITE_MAX) {
-            await client.rustFileUpload(
-              {
-                workspace_id: target.workspaceId,
-                path: target.rel,
-                overwrite: true,
-                if_mtime: ifMtime,
-              },
-              bytes,
-            );
-          } else {
-            await source.call("file.write", {
-              workspace_id: target.workspaceId,
-              path: target.rel,
-              if_mtime: ifMtime,
-              ...(base64 ? { base64: input.content } : { text: input.content }),
-            });
-          }
+          const written = writtenFile.parse(
+            bytes.length > FILE_WRITE_MAX
+              ? await client.rustFileUpload({ ...location, overwrite: true }, bytes)
+              : await source.call("file.write", {
+                  ...location,
+                  ...(base64 ? { base64: input.content } : { text: input.content }),
+                }),
+          );
+          return { status: "written", modifiedAt: isoTime(written.mtime), size: written.size };
         } catch (error) {
           if (errorCode(error) !== "conflict") throw error;
           const data = conflictData.parse(
@@ -299,12 +264,6 @@ export function createFileMethods(client: FileClient): FileMethods {
                 : { status: "ready", cwd, path, size: data.size, modifiedAt: isoTime(data.mtime) },
           };
         }
-        const after = await statEntry(source, target);
-        return {
-          status: "written",
-          modifiedAt: isoTime(after?.mtime ?? 0),
-          size: after?.size ?? 0,
-        };
       } catch (error) {
         return { status: "error", error: errorMessage(error) };
       }
@@ -312,13 +271,12 @@ export function createFileMethods(client: FileClient): FileMethods {
     createFileEntry(input) {
       const base = { cwd: input.cwd, parentPath: input.parentPath };
       return entryOp<EntryPayload<"createFileEntry">>({
-        client,
-        location: { cwd: input.cwd, path: input.parentPath },
-        run: async (source, parent) => ({
+        run: async () => ({
           ...base,
-          path: await entryCall(source, "fs.entry.create", {
-            workspace_id: parent.workspaceId,
-            path: parent.rel ? `${parent.rel}/${input.name}` : input.name,
+          path: await entryCall(fileSource(), "fs.entry.create", {
+            cwd: input.cwd,
+            path: input.parentPath,
+            name: input.name,
             kind: input.kind === "directory" ? "dir" : "file",
           }),
         }),
@@ -328,33 +286,22 @@ export function createFileMethods(client: FileClient): FileMethods {
     renameFileEntry(input) {
       const base = { cwd: input.cwd, path: input.path };
       return entryOp<EntryPayload<"renameFileEntry">>({
-        client,
-        location: input,
-        run: async (source, target) => {
-          const slash = target.rel.lastIndexOf("/");
-          return {
+        run: async () => ({
+          ...base,
+          renamedPath: await entryCall(fileSource(), "fs.entry.rename", {
             ...base,
-            renamedPath: await entryCall(source, "fs.entry.rename", {
-              workspace_id: target.workspaceId,
-              path: target.rel,
-              to: slash < 0 ? input.name : `${target.rel.slice(0, slash)}/${input.name}`,
-            }),
-          };
-        },
+            name: input.name,
+          }),
+        }),
         failed: { ...base, renamedPath: null },
       });
     },
     duplicateFileEntry(input) {
       const base = { cwd: input.cwd, path: input.path };
       return entryOp<EntryPayload<"duplicateFileEntry">>({
-        client,
-        location: input,
-        run: async (source, target) => ({
+        run: async () => ({
           ...base,
-          duplicatedPath: await entryCall(source, "fs.entry.duplicate", {
-            workspace_id: target.workspaceId,
-            path: target.rel,
-          }),
+          duplicatedPath: await entryCall(fileSource(), "fs.entry.duplicate", base),
         }),
         failed: { ...base, duplicatedPath: null },
       });
@@ -362,13 +309,8 @@ export function createFileMethods(client: FileClient): FileMethods {
     deleteFileEntry(input) {
       const base = { cwd: input.cwd, path: input.path };
       return entryOp<EntryPayload<"deleteFileEntry">>({
-        client,
-        location: input,
-        run: async (source, target) => {
-          await source.call("fs.entry.delete", {
-            workspace_id: target.workspaceId,
-            path: target.rel,
-          });
+        run: async () => {
+          await fileSource().call("fs.entry.delete", base);
           return base;
         },
         failed: base,
@@ -376,13 +318,8 @@ export function createFileMethods(client: FileClient): FileMethods {
     },
     async requestDownloadToken(cwd, path, requestId = "") {
       try {
-        const source = client.rustTopicSource();
-        const target = await resolveRustFileTarget(source, { cwd, path });
         const token = wireDownloadToken.parse(
-          await source.call("file.download_token", {
-            workspace_id: target.workspaceId,
-            path: target.rel,
-          }),
+          await fileSource().call("file.download_token", { cwd, path }),
         );
         return {
           cwd,
@@ -412,28 +349,22 @@ export function createFileMethods(client: FileClient): FileMethods {
       const requestId = providedId ?? `directory-suggestions-${nextRequestId}`;
       const none = { directories: [], entries: [], error: null, requestId };
       try {
-        const source = client.rustTopicSource();
-
         if (query.cwd) {
           if (query.includeFiles === false) return none;
-          const target = await resolveRustFileTarget(source, { cwd: query.cwd, path: "" });
-          // Narrowing after the search needs the whole list, not the first `limit` matches.
-          const narrowed = target.rel !== "" || query.matchMode === "suffix";
-          const searchLimit = narrowed ? SEARCH_MAX : query.limit;
-          const found = searchPaths.parse(
-            await source.call("file.search", {
-              workspace_id: target.workspaceId,
+          const paths = searchPaths.parse(
+            await fileSource().call("file.search", {
+              cwd: query.cwd,
               query: query.query,
-              ...(searchLimit ? { limit: searchLimit } : {}),
+              ...(query.matchMode === "suffix" ? { suffix: true } : {}),
+              ...(query.limit ? { limit: query.limit } : {}),
             }),
           );
-          const paths = matching(underCwd(found, target.rel), query).slice(0, query.limit);
           return { ...none, entries: paths.map((path) => ({ path, kind: "file" as const })) };
         }
         if (query.includeDirectories === false) return none;
         const directories = suggestedDirectories
           .parse(
-            await source.call("fs.suggest", {
+            await client.rustTopicSource().call("fs.suggest", {
               query: query.query,
               ...(query.limit ? { limit: Math.min(query.limit, SUGGEST_MAX) } : {}),
             }),

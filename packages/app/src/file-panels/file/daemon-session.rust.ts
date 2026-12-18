@@ -3,10 +3,8 @@
 // (a deleted file shows as missing and comes back when it is recreated).
 
 import { readHostFile, writeHostFile } from "@/host-files/operations";
-import { resolveRustFileTarget } from "@/host-files/rust-target";
 import { base64Encode } from "@/rust-host/et/bytes";
 import { subscriptionHostKey } from "@/subscriptions/host-key";
-import { getTopicSource } from "@/subscriptions/source";
 import { subscriptions, type TopicState } from "@/subscriptions/store";
 import { fileTopic } from "@/subscriptions/topics";
 import type { WireFileContent } from "@/subscriptions/wire";
@@ -50,21 +48,19 @@ function sameObservation(a: FileObservation, b: FileObservation): boolean {
   return true;
 }
 
-/** `features` are the TypeScript daemon's; the Rust daemon edits text and bytes. */
 export function createDaemonFileSession(
   client: DaemonFileClient,
-  _features: DaemonFileFeatures,
+  features: DaemonFileFeatures,
   options?: Pick<DaemonFileSessionOptions, "serverId">,
 ): FileSession {
   const serverId = options?.serverId;
   if (!serverId) throw new Error("The Rust file session needs the host's server ID.");
   return {
     async observe(target, onObservation) {
-      const source = getTopicSource(client);
-      if (!source) throw new Error("The host connection has no Rust source.");
-      const located = await resolveRustFileTarget(source, target);
+      if (!features.workspaceFileEditing)
+        throw new Error("Update the host to observe workspace files.");
       const host = subscriptionHostKey(serverId);
-      const params = { workspace_id: located.workspaceId, path: located.rel };
+      const params = { cwd: target.cwd, path: target.path };
       const release = subscriptions.acquire(host, fileTopic, params);
       const current = () => fileObservation(target, subscriptions.read(host, fileTopic, params));
       let last: FileObservation | null = null;

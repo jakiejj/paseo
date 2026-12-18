@@ -240,6 +240,11 @@ export interface Methods {
     params: T.Empty;
     result: T.Attention[];
   };
+  /** Mark agents or workspaces as read, preserving permissions and trust prompts */
+  "attention.mark_read": {
+    params: T.MarkReadParams;
+    result: T.ClearResult;
+  };
   /** Create a cluster; this host becomes its first member */
   "cluster.create": {
     params: T.ClusterCreateParams;
@@ -649,6 +654,16 @@ export interface Methods {
   "project.config": {
     params: T.JjBookmarksParams;
     result: T.ProjectConfig;
+  };
+  /** Read editable project settings and their file revision */
+  "project.config.read": {
+    params: T.ReadProjectConfigParams;
+    result: T.ProjectConfigResult;
+  };
+  /** Save editable project settings if the revision still matches */
+  "project.config.write": {
+    params: T.WriteProjectConfigParams;
+    result: T.ProjectConfigResult;
   };
   /** Make a new directory under the home directory, make it a colocated jj repo and open it as a project */
   "project.create": {
@@ -1246,6 +1261,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.wait": { perm: "agent", mcp: true, doc: "Wait until the agent is not running (or the timeout passes); returns it" },
   "attention.clear": { perm: "client", mcp: false, doc: "Clear attention items by id or target" },
   "attention.list": { perm: "agent", mcp: false, doc: "List attention items on this host (agents: those in their scope)" },
+  "attention.mark_read": { perm: "client", mcp: false, doc: "Mark agents or workspaces as read, preserving permissions and trust prompts" },
   "cluster.create": { perm: "client", mcp: false, doc: "Create a cluster; this host becomes its first member" },
   "cluster.get": { perm: "client", mcp: false, doc: "The cluster record: id, name, members, links, ntfy topic" },
   "cluster.invite": { perm: "client", mcp: false, doc: "One-time code another host uses with cluster.join" },
@@ -1328,6 +1344,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "project.checkouts": { perm: "client", mcp: false, doc: "List the project's existing jj checkout directories" },
   "project.clone": { perm: "client", mcp: false, doc: "git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic" },
   "project.config": { perm: "agent", mcp: false, doc: "Merged project config (.paseo/config.toml plus host overrides)" },
+  "project.config.read": { perm: "client", mcp: false, doc: "Read editable project settings and their file revision" },
+  "project.config.write": { perm: "client", mcp: false, doc: "Save editable project settings if the revision still matches" },
   "project.create": { perm: "client", mcp: false, doc: "Make a new directory under the home directory, make it a colocated jj repo and open it as a project" },
   "project.list": { perm: "client", mcp: false, doc: "List projects, optionally only those cloned from one remote" },
   "project.open": { perm: "client", mcp: false, doc: "Open a folder as a project (idempotent by path): a jj repo or a plain directory; a git repo without jj is refused" },

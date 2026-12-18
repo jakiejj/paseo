@@ -22,6 +22,14 @@ pub(crate) fn lexical(root: &Path, rel: Option<&str>) -> ApiResult<(PathBuf, Pat
     } else {
         root.join(rel)
     };
+    let lexical = normalize(&joined);
+    if !lexical.starts_with(&root) {
+        return Err(ApiError::forbidden("path is outside the workspace"));
+    }
+    Ok((root, lexical))
+}
+
+pub(crate) fn normalize(joined: &Path) -> PathBuf {
     let mut lexical = PathBuf::new();
     for c in joined.components() {
         match c {
@@ -32,10 +40,7 @@ pub(crate) fn lexical(root: &Path, rel: Option<&str>) -> ApiResult<(PathBuf, Pat
             other => lexical.push(other),
         }
     }
-    if !lexical.starts_with(&root) {
-        return Err(ApiError::forbidden("path is outside the workspace"));
-    }
-    Ok((root, lexical))
+    lexical
 }
 
 /// Resolve `rel` inside `root`, rejecting anything that escapes it, symlinks included.
@@ -161,7 +166,7 @@ pub fn read(root: &Path, rel: &str) -> ApiResult<FileContent> {
             "file is {} bytes; the limit is {READ_CAP}",
             meta.len()
         ))
-        .with_data(serde_json::json!({ "size": meta.len() })));
+        .with_data(serde_json::json!({ "size": meta.len(),"download":true })));
     }
     let mtime = mtime_ms(&meta);
     let bytes = std::fs::read(&path).map_err(|e| ApiError::from_io(&e))?;
@@ -192,8 +197,17 @@ fn binary(bytes: Vec<u8>, size: u64, mtime: i64) -> FileContent {
 }
 
 /// Paths matching `query` as a fuzzy subsequence, best first. Respects `.gitignore`.
-pub fn search(root: &Path, query: &str, limit: usize) -> ApiResult<Vec<String>> {
+pub fn search(root: &Path, query: &str, limit: usize, suffix: bool) -> ApiResult<Vec<String>> {
     let root = std::fs::canonicalize(root).map_err(|e| ApiError::from_io(&e))?;
+    let query = if suffix {
+        query
+            .strip_prefix("./")
+            .or_else(|| query.strip_prefix('/'))
+            .unwrap_or(query)
+    } else {
+        query
+    };
+    let suffix_path = suffix.then(|| Path::new(query));
     let query: Vec<char> = query
         .to_lowercase()
         .chars()
@@ -209,6 +223,9 @@ pub fn search(root: &Path, query: &str, limit: usize) -> ApiResult<Vec<String>> 
             continue;
         }
         let rel = rel_of(&root, entry.path());
+        if suffix_path.is_some_and(|q| !Path::new(&rel).ends_with(q)) {
+            continue;
+        }
         if let Some(score) = fuzzy_score(&query, &rel) {
             hits.push((score, rel));
         }

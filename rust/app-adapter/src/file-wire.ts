@@ -28,6 +28,7 @@ export const wireFileChunk = z.object({
   offset: z.number(),
   size: z.number(),
   eof: z.boolean(),
+  mtime: z.number(),
 }) satisfies z.ZodType<Chunk>;
 
 export const wireDownloadToken = z.object({

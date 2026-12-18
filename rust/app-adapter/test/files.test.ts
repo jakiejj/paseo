@@ -25,19 +25,10 @@ class RpcError extends Error {
 type Params = Record<string, unknown>;
 type Handler = (params: Params) => unknown;
 
-const workspaces = [
-  { id: "w1", path: "/repo", archived: false },
-  { id: "w2", path: "/repo/.paseo/worktrees/feat", archived: false },
-  { id: "w3", path: "/home/me/notes", archived: false },
-  { id: "old", path: "/old", archived: true },
-];
-
-function createHost(methods: Record<string, Handler> = {}) {
+function createHost(methods: Record<string, Handler> = {}, supported = true) {
   const calls: Array<{ method: string; params: Params }> = [];
   const uploads: Array<{ params: Params; bytes: Uint8Array }> = [];
   const handlers: Record<string, Handler> = {
-    "workspace.list": () => workspaces,
-    "fs.suggest": () => [{ path: "/home/me/code" }],
     ...methods,
   };
   const source: FileSource = {
@@ -49,60 +40,68 @@ function createHost(methods: Record<string, Handler> = {}) {
       return handler(record);
     },
   };
-  const client = createFileMethods({
-    rustTopicSource: () => source,
-    rustFileUpload: async (params: Record<string, unknown>, bytes: Uint8Array) => {
-      uploads.push({ params, bytes });
-      return { upload: "u1", path: "big.txt", size: bytes.length };
+  const client = createFileMethods(
+    {
+      rustTopicSource: () => source,
+      rustFileUpload: async (params: Record<string, unknown>, bytes: Uint8Array) => {
+        uploads.push({ params, bytes });
+        return { upload: "u1", path: "big.txt", size: bytes.length, mtime: 42 };
+      },
     },
-  });
+    () => supported,
+  );
   const callsTo = (method: string) =>
     calls.filter((call) => call.method === method).map((call) => call.params);
   return { client, handlers, callsTo, uploads };
 }
 
 describe("paths", () => {
-  async function readAt(cwd: string, path: string) {
+  it.each([
+    ["/repo", "/repo/src/a.ts"],
+    ["/", "/repo/.paseo/worktrees/feat/x.ts"],
+    ["/repo", "./src/../.gitignore"],
+    ["/repo/", "src/a.ts"],
+    ["~", "~/notes/todo.md"],
+  ])("leaves resolution of %s and %s to the host", async (cwd, path) => {
     const host = createHost({
       "file.read": () => ({ text: "x", size: 1, binary: false, mtime: 5 }),
     });
     await readHostFile(host.client, { cwd, path });
-    return host.callsTo("file.read").at(-1);
-  }
-
-  it("makes the app's absolute, relative, dotted and ~ paths workspace-relative", async () => {
-    expect(await readAt("/repo", "/repo/src/a.ts")).toEqual({
-      workspace_id: "w1",
-      path: "src/a.ts",
-    });
-    expect(await readAt("/", "/repo/README.md")).toEqual({ workspace_id: "w1", path: "README.md" });
-    // A worktree nested in the main checkout wins over the checkout.
-    expect(await readAt("/", "/repo/.paseo/worktrees/feat/x.ts")).toEqual({
-      workspace_id: "w2",
-      path: "x.ts",
-    });
-    expect(await readAt("/repo", "./src/../.gitignore")).toEqual({
-      workspace_id: "w1",
-      path: ".gitignore",
-    });
-    expect(await readAt("/repo/", "src/a.ts")).toEqual({ workspace_id: "w1", path: "src/a.ts" });
-    // Home-relative paths come with cwd "~" and resolve against the home fs.suggest browses.
-    expect(await readAt("~", "~/notes/todo.md")).toEqual({ workspace_id: "w3", path: "todo.md" });
+    expect(host.callsTo("file.read")).toEqual([{ cwd, path }]);
+    expect(host.callsTo("workspace.list")).toEqual([]);
+    expect(host.callsTo("fs.suggest")).toEqual([]);
   });
 
-  it("refuses paths outside every workspace without calling the daemon", async () => {
-    const host = createHost();
-    const error = await readHostFile(host.client, { cwd: "/", path: "/etc/passwd" }).catch(
-      (cause: unknown) => cause,
-    );
-    expect(error).toMatchObject({ code: "forbidden" });
-    expect(String(error)).toContain("/etc/passwd");
-    await expect(readHostFile(host.client, { cwd: "/repo", path: "../old/a.ts" })).rejects.toThrow(
-      /outside every workspace/,
-    );
-    expect(host.callsTo("file.read")).toHaveLength(0);
-    const deleted = await deleteHostFileEntry(host.client, { cwd: "/", path: "/tmp/x" });
-    expect(deleted).toMatchObject({ success: false, error: expect.stringMatching(/outside/) });
+  it("reports host refusals without retrying with other methods", async () => {
+    const denied = () => {
+      throw new RpcError("forbidden", "outside every workspace");
+    };
+    const host = createHost({ "file.read": denied, "fs.entry.delete": denied });
+    await expect(
+      readHostFile(host.client, { cwd: "/", path: "/etc/passwd" }),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    expect(await deleteHostFileEntry(host.client, { cwd: "/", path: "/tmp/x" })).toMatchObject({
+      success: false,
+      error: "outside every workspace",
+    });
+    expect(host.callsTo("file.download")).toEqual([]);
+  });
+
+  it("requires a host update before any cwd call or attachment-like upload", async () => {
+    const host = createHost({}, false);
+    const target = { cwd: "/repo", path: "big.txt" };
+    await expect(readHostFile(host.client, target)).rejects.toThrow(/Update the host/);
+    const result = await writeHostFile(host.client, {
+      ...target,
+      content: "x".repeat(5 * 1024 * 1024 + 1),
+      expectedModifiedAt: new Date(0).toISOString(),
+    });
+    expect(result).toMatchObject({
+      status: "error",
+      error: expect.stringMatching(/Update the host/),
+    });
+    expect(host.uploads).toEqual([]);
+    expect(host.callsTo("file.read")).toEqual([]);
   });
 });
 
@@ -125,7 +124,7 @@ describe("reading", () => {
       },
     });
     const listing = await listHostDirectory(host.client, { cwd: "/repo", path: "." });
-    expect(host.callsTo("file.list")[0]).toEqual({ workspace_id: "w1" });
+    expect(host.callsTo("file.list")[0]).toEqual({ cwd: "/repo", path: "." });
     expect(listing).toEqual({
       path: ".",
       entries: [
@@ -146,7 +145,7 @@ describe("reading", () => {
       ],
     });
     await listHostDirectory(host.client, { cwd: "/repo", path: "/repo/src" });
-    expect(host.callsTo("file.list")[1]).toEqual({ workspace_id: "w1", path: "src" });
+    expect(host.callsTo("file.list")[1]).toEqual({ cwd: "/repo", path: "/repo/src" });
     await expect(listHostDirectory(host.client, { cwd: "/repo", path: "gone" })).rejects.toThrow(
       "no such directory",
     );
@@ -170,17 +169,28 @@ describe("reading", () => {
     expect([image.kind, image.mime, [...image.bytes]]).toEqual(["image", "image/png", [0, 1, 2]]);
   });
 
+  it("does not treat invalid file paths as oversized files", async () => {
+    const host = createHost({
+      "file.read": () => {
+        throw new RpcError("bad_request", "invalid path");
+      },
+    });
+    await expect(readHostFile(host.client, { cwd: "/repo", path: "bad" })).rejects.toThrow(
+      "invalid path",
+    );
+    expect(host.callsTo("file.download")).toEqual([]);
+  });
+
   it("reads past 5 MiB with file.download", async () => {
     const parts = ["AAEC", "AwQ="];
     const host = createHost({
       "file.read": () => {
-        throw new RpcError("bad_request", "file is larger than 5 MiB");
+        throw new RpcError("bad_request", "file is larger than 5 MiB", { download: true });
       },
       "file.download": (params) => {
         const index = params.offset === 0 ? 0 : 1;
-        return { base64: parts[index], offset: params.offset, size: 5, eof: index === 1 };
+        return { base64: parts[index], offset: params.offset, size: 5, mtime: 9, eof: index === 1 };
       },
-      "file.list": () => [{ name: "big.bin", path: "big.bin", kind: "file", size: 5, mtime: 9 }],
     });
     const read = await readHostFile(host.client, { cwd: "/repo", path: "big.bin" });
     expect([...read.bytes]).toEqual([0, 1, 2, 3, 4]);
@@ -191,8 +201,8 @@ describe("reading", () => {
       modifiedAt: new Date(9).toISOString(),
     });
     expect(host.callsTo("file.download")).toEqual([
-      { workspace_id: "w1", path: "big.bin", offset: 0 },
-      { workspace_id: "w1", path: "big.bin", offset: 3 },
+      { cwd: "/repo", path: "big.bin", offset: 0 },
+      { cwd: "/repo", path: "big.bin", offset: 3 },
     ]);
   });
 
@@ -205,7 +215,7 @@ describe("reading", () => {
     });
     const token = await requestHostDownloadToken(host.client, { cwd: "/repo", path: "big.bin" });
     expect(token).toMatchObject({ token: "tok1", fileName: "big.bin", size: 5, error: null });
-    expect(host.callsTo("file.download_token")[0]).toEqual({ workspace_id: "w1", path: "big.bin" });
+    expect(host.callsTo("file.download_token")[0]).toEqual({ cwd: "/repo", path: "big.bin" });
     const missing = await requestHostDownloadToken(host.client, { cwd: "/repo", path: "gone" });
     expect(missing).toMatchObject({ token: null, error: "no such file" });
   });
@@ -216,17 +226,13 @@ describe("writing", () => {
     let mtime = 86_400_000;
     let exists = true;
     const host = createHost({
-      "file.list": (params) => {
-        expect(params.path).toBe("src");
-        return [{ name: "a.ts", path: "src/a.ts", kind: "file", size: 3, mtime }];
-      },
       "file.write": (params) => {
         if (!exists) throw new RpcError("conflict", "file changed", { missing: true });
         if (params.if_mtime !== mtime) {
           throw new RpcError("conflict", "file changed", { mtime, size: 3 });
         }
         mtime += 1000;
-        return { path: "src/a.ts", size: 5 };
+        return { path: "src/a.ts", size: 5, mtime };
       },
     });
     const target = { cwd: "/repo", path: "src/a.ts" };
@@ -235,9 +241,9 @@ describe("writing", () => {
       content: "hello",
       expectedModifiedAt: "1970-01-02T00:00:00.000Z",
     });
-    expect(written).toEqual({ status: "written", modifiedAt: "1970-01-02T00:00:01.000Z", size: 3 });
+    expect(written).toEqual({ status: "written", modifiedAt: "1970-01-02T00:00:01.000Z", size: 5 });
     expect(host.callsTo("file.write")[0]).toEqual({
-      workspace_id: "w1",
+      cwd: "/repo",
       path: "src/a.ts",
       if_mtime: 86_400_000,
       text: "hello",
@@ -281,9 +287,7 @@ describe("writing", () => {
   });
 
   it("writes over 5 MiB through the connection's upload channel", async () => {
-    const host = createHost({
-      "file.list": () => [{ name: "big.txt", path: "big.txt", kind: "file", size: 1, mtime: 0 }],
-    });
+    const host = createHost();
     const content = "x".repeat(5 * 1024 * 1024 + 1);
     const written = await writeHostFile(host.client, {
       cwd: "/repo",
@@ -291,10 +295,15 @@ describe("writing", () => {
       content,
       expectedModifiedAt: new Date(0).toISOString(),
     });
-    expect(written.status).toBe("written");
+    expect(written).toEqual({
+      status: "written",
+      size: content.length,
+      modifiedAt: new Date(42).toISOString(),
+    });
+    expect(host.callsTo("file.list")).toEqual([]);
     expect(host.uploads).toHaveLength(1);
     expect(host.uploads[0].params).toEqual({
-      workspace_id: "w1",
+      cwd: "/repo",
       path: "big.txt",
       overwrite: true,
       if_mtime: 0,
@@ -306,8 +315,8 @@ describe("writing", () => {
   it("maps explorer create, rename, duplicate and delete onto fs.entry.*", async () => {
     const entry = (path: unknown) => ({ name: "n", path, kind: "file", size: 0, mtime: 0 });
     const host = createHost({
-      "fs.entry.create": (params) => entry(params.path),
-      "fs.entry.rename": (params) => entry(params.to),
+      "fs.entry.create": (params) => entry(params.path === "." ? "n" : "src/lib"),
+      "fs.entry.rename": () => entry("src/b.ts"),
       "fs.entry.duplicate": () => entry("src/a copy.ts"),
       "fs.entry.delete": (params) => {
         if (params.path === "nope") throw new RpcError("not_found", "no such file");
@@ -322,8 +331,9 @@ describe("writing", () => {
     });
     expect(created).toMatchObject({ parentPath: "/repo/src/", path: "src/lib", success: true });
     expect(host.callsTo("fs.entry.create")[0]).toEqual({
-      workspace_id: "w1",
-      path: "src/lib",
+      cwd: "/repo",
+      path: "/repo/src/",
+      name: "lib",
       kind: "dir",
     });
     const atRoot = await createHostFileEntry(host.client, {
@@ -341,9 +351,9 @@ describe("writing", () => {
     });
     expect(renamed).toMatchObject({ renamedPath: "src/b.ts", success: true });
     expect(host.callsTo("fs.entry.rename")[0]).toEqual({
-      workspace_id: "w1",
+      cwd: "/repo",
       path: "src/a.ts",
-      to: "src/b.ts",
+      name: "b.ts",
     });
 
     const duplicated = await duplicateHostFileEntry(host.client, {

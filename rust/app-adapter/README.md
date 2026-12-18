@@ -239,9 +239,9 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   availability follows the key.
 - **Killing a terminal removes it** (`terminal.remove`). `terminal.kill` keeps the exited
   terminal listed, and the old kill dropped it.
-- **Project settings stay in `.paseo/config.toml`.** The adapter maps setup, teardown and scripts
-  to the shared settings shape. It preserves unrelated TOML sections and checks the modification
-  time before overwriting. Script `type` and `port` are dropped.
+- **Project settings stay in `.paseo/config.toml`.** The daemon edits setup, teardown and
+  scripts, preserving unrelated TOML sections. It checks both modification time and size before
+  overwriting. Script `type` and `port` are dropped. See the [native commands](INVENTORY.md#native-commands).
 - **Host settings are fixed.** `getDaemonConfig` builds the old config from `provider.list`: every
   listed provider is enabled, MCP tools always reach agents, and relay, browser tools, plugins,
   usage, terminal agent hooks and auto-archive are off. `resume_on_startup` and `idle_stop_secs`

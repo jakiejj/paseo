@@ -50,6 +50,120 @@ async fn env() -> anyhow::Result<Env> {
 }
 
 #[tokio::test]
+async fn cwd_resolves_home_and_respects_path_boundaries() -> anyhow::Result<()> {
+    let e = env().await?;
+    let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    let dir = tempfile::tempdir_in(home)?;
+    let root = dir.path().join("repo");
+    std::fs::create_dir(&root)?;
+    e.call("project.open", json!({"path":root})).await?;
+    let relative = PathBuf::from("~").join(dir.path().file_name().unwrap_or_default());
+    e.call(
+        "file.write",
+        json!({"cwd":relative.join("repo"),"path":"note","text":"ok"}),
+    )
+    .await?;
+    let read = e
+        .call(
+            "file.read",
+            json!({"cwd":"/","path":relative.join("repo/note")}),
+        )
+        .await?;
+    assert_eq!(read["text"], "ok");
+    assert_eq!(
+        e.code("file.list", json!({"cwd":relative.join("repo-extra")}))
+            .await,
+        "forbidden"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cwd_file_targets_use_deepest_active_workspace_and_enforce_scope() -> anyhow::Result<()> {
+    let e = env().await?;
+    let nested = e.root.join("inner");
+    std::fs::create_dir_all(nested.join("sub"))?;
+    let opened = e.call("project.open", json!({"path":nested})).await?;
+    let sub = nested.join("sub");
+    let target = json!({"cwd":sub,"path":"../sub/t.txt","text":"hello"});
+    let written = e.call("file.write", target.clone()).await?;
+    assert_eq!(written["path"], "sub/t.txt");
+    let read = e
+        .call("file.read", json!({"cwd":"/","path":sub.join("t.txt")}))
+        .await?;
+    assert_eq!(read["text"], "hello");
+    assert!(read["mtime"].is_i64());
+    assert_eq!(read["mtime"], written["mtime"]);
+    let chunk = e
+        .call("file.download", json!({"cwd":sub,"path":"t.txt"}))
+        .await?;
+    assert_eq!(chunk["mtime"], written["mtime"]);
+    let err = e
+        .call_as(agent(&e, "agt_a", &e.wid), "file.write", target.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "forbidden");
+    assert_eq!(
+        e.code("file.list", json!({"cwd":sub,"workspace_id":e.wid}))
+            .await,
+        "bad_request"
+    );
+    assert_eq!(
+        e.code("file.read", json!({"cwd":e.root,"path":"../outside"}))
+            .await,
+        "forbidden"
+    );
+    std::os::unix::fs::symlink(&e.outside, sub.join("link"))?;
+    assert_eq!(
+        e.code(
+            "file.write",
+            json!({"cwd":sub,"path":"link/x","text":"bad"})
+        )
+        .await,
+        "forbidden"
+    );
+    e.call("workspace.archive", json!({"id":opened["workspace"]["id"]}))
+        .await?;
+    let written = e.call("file.write", target).await?;
+    assert_eq!(written["path"], "inner/sub/t.txt");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cwd_entry_names_and_suffix_search() -> anyhow::Result<()> {
+    let e = env().await?;
+    let create = |name: &str| json!({"cwd":e.root,"path":"src","name":name,"kind":"file"});
+    for name in ["..", "a/b", r"a\b", ""] {
+        assert_eq!(e.code("fs.entry.create", create(name)).await, "bad_request");
+    }
+    e.call("fs.entry.create", create("a.txt")).await?;
+    let sub = e.root.join("src");
+    e.call(
+        "fs.entry.rename",
+        json!({"cwd":sub,"path":"a.txt","name":"long.txt"}),
+    )
+    .await?;
+    e.call(
+        "fs.entry.duplicate",
+        json!({"cwd":sub,"path":"long.txt","to":"short.txt"}),
+    )
+    .await?;
+    let items = e
+        .call(
+            "file.search",
+            json!({"cwd":sub,"query":"./long.txt","limit":1,"suffix":true}),
+        )
+        .await?;
+    assert_eq!(items, json!(["long.txt"]));
+    let list = e.call("file.list", json!({"cwd":sub})).await?;
+    assert_eq!(list[0]["path"], "src/long.txt");
+    e.call("fs.entry.delete", json!({"cwd":sub,"path":"short.txt"}))
+        .await?;
+    assert!(!sub.join("short.txt").exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn write_creates_replaces_and_stays_inside() -> anyhow::Result<()> {
     let e = env().await?;
     let w = |path: &str, extra: Value| {
@@ -60,7 +174,9 @@ async fn write_creates_replaces_and_stays_inside() -> anyhow::Result<()> {
         p
     };
     let r = e.call("file.write", w("new/dir/b.txt", json!({}))).await?;
-    assert_eq!(r, json!({"path": "new/dir/b.txt", "size": 2}));
+    assert_eq!(r["path"], "new/dir/b.txt");
+    assert_eq!(r["size"], 2);
+    assert!(r["mtime"].is_i64());
     assert_eq!(std::fs::read_to_string(e.root.join("new/dir/b.txt"))?, "hi");
 
     // Overwrite by default keeps the mode; overwrite:false refuses.
@@ -199,7 +315,22 @@ async fn upload_over_a_socket() -> anyhow::Result<()> {
     c.upload(channel(&r), b"abc".to_vec().into(), false).await?;
     c.upload(channel(&r), b"def".to_vec().into(), true).await?;
     let done = c.call("file.upload.finish", finish(&r), None).await?;
-    assert_eq!(done, json!({"path": "up/u.bin", "size": 6}));
+    assert_eq!(done["path"], "up/u.bin");
+    assert_eq!(done["size"], 6);
+    assert!(done["mtime"].is_i64());
+    let second = c
+        .call(
+            "file.upload",
+            json!({"cwd":e.root.join("up"),"path":"v.bin","size":3}),
+            None,
+        )
+        .await?;
+    c.upload(channel(&second), b"abc".to_vec().into(), true)
+        .await?;
+    let uploaded = c.call("file.upload.finish", finish(&second), None).await?;
+    assert_eq!(uploaded["path"], "up/v.bin");
+    assert!(uploaded["mtime"].is_i64());
+    std::fs::remove_file(e.root.join("up/v.bin"))?;
     assert_eq!(std::fs::read(e.root.join("up/u.bin"))?, b"abcdef");
 
     // Existing file without overwrite: refused up front.

@@ -24,14 +24,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::fileops::{lexical_entry, under_git};
-use crate::{files, ws_for};
+use crate::{files, resolve_file_target};
 
 pub const DOWNLOAD_PATH: &str = "/api/files/download";
 pub const TOKEN_TTL: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TokenParams {
-    pub workspace_id: String,
+    /// Use a workspace id with a workspace-relative path, or cwd with an app path.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
     /// Relative to the workspace root.
     pub path: String,
 }
@@ -259,11 +263,18 @@ pub(crate) fn register(reg: &mut Registry) {
         move |req, p: TokenParams| {
             let tokens = tokens.clone();
             async move {
-                let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
+                let (w, path) = resolve_file_target(
+                    &req.ctx,
+                    &req.caller,
+                    p.workspace_id.as_deref(),
+                    p.cwd.as_deref(),
+                    &p.path,
+                )
+                .await?;
                 let root = PathBuf::from(&w.path);
                 let r = root.clone();
                 let (path, rel, size) = tokio::task::spawn_blocking(move || {
-                    let (path, rel) = download_target(&r, &p.path)?;
+                    let (path, rel) = download_target(&r, &path)?;
                     let size = std::fs::metadata(&path).map_err(|e| ApiError::from_io(&e))?.len();
                     Ok::<_, ApiError>((path, rel, size))
                 })

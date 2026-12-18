@@ -88,7 +88,12 @@ beforeEach(async () => {
     name: "laptop",
     version: "0.0.0-test",
     protocol: 1,
-    capabilities: ["dictation"],
+    capabilities: [
+      "dictation",
+      "native_file_targets",
+      "attention_mark_read",
+      "project_config_edit",
+    ],
   }));
   daemon.methods.set("workspace.list", () => [workspace]);
   daemon.methods.set("project.list", () => [project]);
@@ -1998,18 +2003,63 @@ describe("scripts", () => {
 });
 
 describe("agent actions", () => {
-  it("marks only finished and failed attention as read for each selected agent", async () => {
-    daemon.methods.set("attention.clear", () => ({ cleared: 1 }));
+  it("marks each selection read in one call without enumerating attention", async () => {
+    daemon.methods.set("attention.mark_read", () => ({ cleared: 1 }));
     const c = client();
     await c.connect();
     await c.clearAgentAttention("a1");
     await c.clearAgentAttention(["a2", "a3"]);
-    expect(calls("attention.clear").map((m) => m.params)).toEqual(
-      ["a1", "a2", "a3"].flatMap((target) => [
-        { target, kind: "agent_finished" },
-        { target, kind: "agent_error" },
-      ]),
-    );
+    await c.clearWorkspaceAttention(["w1", "w2"]);
+    expect(calls("attention.mark_read").map((m) => m.params)).toEqual([
+      { agent_ids: ["a1"] },
+      { agent_ids: ["a2", "a3"] },
+      { workspace_ids: ["w1", "w2"] },
+    ]);
+    expect(calls("attention.clear")).toEqual([]);
+    expect(calls("attention.list")).toEqual([]);
+  });
+
+  it("uses one native operation per config request and returns stale revisions unchanged", async () => {
+    const revision = { mtimeMs: 1000, size: 10 };
+    const repoRoot = "/repo";
+    const config = { worktree: { setup: ["npm ci"] } };
+    const read = { requestId: "read", repoRoot, ok: true, config, revision };
+    const stale = {
+      requestId: "write",
+      repoRoot,
+      ok: false,
+      error: { code: "stale_project_config", currentRevision: revision },
+    };
+    daemon.methods.set("project.config.read", () => read);
+    daemon.methods.set("project.config.write", () => stale);
+    const c = client();
+    await c.connect();
+    const input = { requestId: "write", repoRoot, config, expectedRevision: null };
+    expect(await c.readProjectConfig(repoRoot, "read")).toEqual(read);
+    expect(await c.writeProjectConfig(input)).toEqual(stale);
+    expect(calls("project.config.read").map((m) => m.params)).toEqual([
+      { requestId: "read", repoRoot },
+    ]);
+    expect(calls("project.config.write").map((m) => m.params)).toEqual([input]);
+    for (const name of ["file.read", "file.write", "workspace.list"])
+      expect(calls(name)).toEqual([]);
+  });
+
+  it("requires a host update for missing native operations", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "old",
+      version: "0.1.0",
+      protocol: 1,
+      capabilities: [],
+    }));
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.workspaceFileEditing).toBe(false);
+    await expect(c.clearAgentAttention("a")).rejects.toThrow("Update the host");
+    await expect(c.readProjectConfig("/repo")).rejects.toThrow("Update the host");
+    expect(calls("attention.mark_read")).toEqual([]);
+    expect(calls("project.config.read")).toEqual([]);
   });
 
   it("maps refresh, rename, delete, close and history onto agent and terminal calls", async () => {

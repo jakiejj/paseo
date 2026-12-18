@@ -544,6 +544,8 @@ export interface Chunk {
   base64: string;
   /** True when this chunk reaches the end of the file. */
   eof: boolean;
+  /** Modification time in milliseconds, when available. */
+  mtime?: number;
   offset: number;
   /** Total file size. */
   size: number;
@@ -907,11 +909,13 @@ export interface Done {
 }
 
 export interface DownloadParams {
+  cwd?: string | null;
   /** Default and maximum 4 MiB. */
   length?: number | null;
   offset?: number | null;
   path: string;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface DownloadToken {
@@ -928,15 +932,39 @@ export interface DownloadToken {
 }
 
 export interface DuplicateParams {
+  cwd?: string | null;
   path: string;
   /** Default: `<name> copy[ N].<ext>` next to the original. */
   to?: string | null;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface EditParams {
   change_id: string;
   workspace_id: string;
+}
+
+export interface EditableProjectConfig {
+  scripts: Record<string, Record<string, unknown>>;
+  worktree: EditorWorktree;
+}
+
+export interface EditableProjectConfigInput {
+  scripts?: Record<string, Record<string, unknown>>;
+  worktree?: EditorWorktreeInput;
+}
+
+export type EditorCommands = string | string[];
+
+export interface EditorWorktree {
+  setup: EditorCommands;
+  teardown: EditorCommands;
+}
+
+export interface EditorWorktreeInput {
+  setup?: EditorCommands;
+  teardown?: EditorCommands;
 }
 
 /** The merged settings for one create (or for `workspace.cache_rules`). */
@@ -999,21 +1027,28 @@ export interface FileContent {
 }
 
 export interface FileListParams {
+  cwd?: string | null;
   /** Directory relative to the workspace; default its root. */
   path?: string | null;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface FileReadParams {
+  cwd?: string | null;
   path: string;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface FileSearchParams {
+  cwd?: string | null;
   /** Default 50. */
   limit?: number | null;
   query: string;
-  workspace_id: string;
+  suffix?: boolean | null;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied";
@@ -1078,23 +1113,33 @@ export interface ForkParams {
 }
 
 export interface FsEntryCreateParams {
+  cwd?: string | null;
   /** `file` (empty) or `dir`. */
   kind: string;
+  /** If set, path names the parent directory. */
+  name?: string | null;
   /** Relative to the workspace root; missing parent directories are created. */
   path: string;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface FsEntryDeleteParams {
+  cwd?: string | null;
   path: string;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface FsEntryRenameParams {
+  cwd?: string | null;
+  /** Rename within the same directory. */
+  name?: string | null;
   path: string;
   /** New path relative to the workspace root (may move it); must not exist. */
-  to: string;
-  workspace_id: string;
+  to?: string | null;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface GetParams {
@@ -1521,6 +1566,13 @@ export interface LogsParams {
   id: string;
   /** Lines from the end, default 200, at most 2000. */
   tail?: number | null;
+}
+
+export interface MarkReadParams {
+  /** Clear finished and error items for these agents. */
+  agent_ids?: string[];
+  /** Also clear waiting terminals in these workspaces. */
+  workspace_ids?: string[];
 }
 
 /** An MCP server passed to agents. Either `command` (stdio) or `url` (HTTP). */
@@ -2087,6 +2139,39 @@ export interface ProjectConfig {
   worktree: WorktreeHooks;
 }
 
+export type ProjectConfigError =
+  | {
+    code: "project_not_found";
+  }
+  | {
+    code: "invalid_project_config";
+  }
+  | {
+    code: "write_failed";
+  }
+  | {
+    code: "stale_project_config";
+    currentRevision: ProjectConfigRevision | null;
+  };
+
+export type ProjectConfigResult = {
+  ok: boolean;
+  repoRoot: string;
+  requestId: string;
+} & (
+  | {
+    config: EditableProjectConfig | null;
+    revision: ProjectConfigRevision | null;
+  }
+  | {
+    error: ProjectConfigError;
+  });
+
+export interface ProjectConfigRevision {
+  mtimeMs: number;
+  size: number;
+}
+
 export interface ProjectJj {
   /** A `.git` sits next to `.jj`, so git tools work in the project. */
   colocated: boolean;
@@ -2331,6 +2416,11 @@ export interface ReactionParams {
 export interface ReactionResult {
   item: TimelineItem;
   prompt: PromptResult;
+}
+
+export interface ReadProjectConfigParams {
+  repoRoot: string;
+  requestId: string;
 }
 
 export interface RebaseParams {
@@ -3242,9 +3332,11 @@ export interface TokenInfo {
 }
 
 export interface TokenParams {
+  cwd?: string | null;
   /** Relative to the workspace root. */
   path: string;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
 }
 
 export interface TopicParams {
@@ -3423,19 +3515,20 @@ export interface UpgradeStarted {
 }
 
 export interface UploadParams {
+  cwd?: string | null;
   /** As in `file.write`, checked when the upload lands. Workspace uploads only. */
   if_mtime?: number | null;
   /** Replace an existing file (default false). Workspace uploads only. */
   overwrite?: boolean | null;
   /**
-   * Relative to the workspace root; without `workspace_id`, the file name
+   * Relative to the workspace root; without either selector, the file name
    * (its last component, sanitized).
    */
   path: string;
   /** Exact byte count the client will send; a short or long upload fails. */
   size: number;
   /**
-   * Omit to stage the file outside any workspace (attachments): it lands
+   * Omit both workspace_id and cwd to stage the file outside any workspace (attachments): it lands
    * in `$PASEO_RS_HOME/uploads/<upload>/<name>` and is removed after 24 h.
    */
   workspace_id?: string | null;
@@ -3693,6 +3786,7 @@ export interface WorktreeHooks {
 
 export interface WriteParams {
   base64?: string | null;
+  cwd?: string | null;
   /**
    * Write only if the file's current mtime (ms, as in `file.list`) is
    * this; otherwise `conflict` and the file is left alone. A missing file
@@ -3705,10 +3799,20 @@ export interface WriteParams {
   path: string;
   /** UTF-8 content; exactly one of `text` and `base64`. */
   text?: string | null;
-  workspace_id: string;
+  /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
+  workspace_id?: string | null;
+}
+
+export interface WriteProjectConfigParams {
+  config: EditableProjectConfigInput;
+  expectedRevision?: ProjectConfigRevision | null;
+  repoRoot: string;
+  requestId: string;
 }
 
 export interface Written {
+  /** Modification time in milliseconds, when available. */
+  mtime?: number;
   /** Relative to the workspace root; absolute for a staged upload. */
   path: string;
   size: number;

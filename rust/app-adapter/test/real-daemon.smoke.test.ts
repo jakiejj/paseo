@@ -1,6 +1,12 @@
 // Smoke test against a running Rust daemon. Skipped unless PASEO_RS_SMOKE_URL,
 // PASEO_RS_SMOKE_TOKEN and PASEO_RS_SMOKE_REPO (a git repo the daemon can open) are set.
 // See README.md "Smoke test" for how to start a throwaway daemon. Never point it at port 6767.
+import { randomUUID } from "node:crypto";
+import { listHostDirectory, readHostFile } from "../../../packages/app/src/host-files/operations";
+import {
+  readHostProjectConfig,
+  writeHostProjectConfig,
+} from "../../../packages/app/src/project-config/operations";
 import { describe, expect, it } from "vitest";
 import { Connection } from "../src/connection";
 import { DaemonClient } from "../src/daemon-client";
@@ -52,6 +58,61 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
       await c.close();
     }
   }, 30_000);
+
+  it("runs native app commands without workspace discovery or follow-up reads", async () => {
+    const c = new DaemonClient({ url: url!, clientId: "smoke-commands", password: token! });
+    const cwd = repo!;
+    const name = "smoke-" + randomUUID();
+    try {
+      await c.connect();
+      const opened = await c.addProject(cwd);
+      if (!opened.workspaceId) throw new Error(opened.error ?? "Fixture workspace could not open");
+      const created = await c.createFileEntry({ cwd, parentPath: ".", name, kind: "directory" });
+      if (!created.success) throw new Error(created.error ?? "Fixture directory could not open");
+      try {
+        const calls: string[] = [];
+        const stop = c.rustTopicSource().onCalled((method) => calls.push(method));
+        const repoRoot = cwd + "/" + name;
+        const input = {
+          repoRoot,
+          config: { scripts: { dev: { command: "echo smoke" } } },
+          expectedRevision: null,
+        };
+        const saved = await writeHostProjectConfig(c, input);
+        expect(saved.ok).toBe(true);
+        if (!saved.ok) return;
+        expect(await readHostProjectConfig(c, repoRoot)).toMatchObject({
+          ok: true,
+          config: input.config,
+          revision: saved.revision,
+        });
+        expect(await writeHostProjectConfig(c, input)).toMatchObject({
+          ok: false,
+          error: { code: "stale_project_config", currentRevision: saved.revision },
+        });
+        const dir = await listHostDirectory(c, { cwd: repoRoot, path: ".paseo" });
+        expect(dir.entries.map((entry) => entry.name)).toContain("config.toml");
+        const file = await readHostFile(c, { cwd: repoRoot, path: ".paseo/config.toml" });
+        expect(new TextDecoder().decode(file.bytes)).toContain("echo smoke");
+        await c.clearAgentAttention([randomUUID(), randomUUID()]);
+        await c.clearWorkspaceAttention(randomUUID());
+        stop();
+        expect(calls).toEqual([
+          "project.config.write",
+          "project.config.read",
+          "project.config.write",
+          "file.list",
+          "file.read",
+          "attention.mark_read",
+          "attention.mark_read",
+        ]);
+      } finally {
+        expect(await c.deleteFileEntry({ cwd, path: name })).toMatchObject({ success: true });
+      }
+    } finally {
+      await c.close();
+    }
+  });
 
   it("reopens an archived Main workspace through the adapter", async () => {
     const c = new DaemonClient({ url: url!, clientId: "smoke-recovery", password: token! });

@@ -93,7 +93,7 @@ import type {
 import { installAbsent } from "./absent";
 import { createClientCommands } from "./client-commands";
 import { createFileMethods } from "./files";
-import { readProjectConfig, writeProjectConfig } from "./project-config";
+import type { Methods } from "../../client-ts/src/generated/api";
 import { createScheduleApi } from "./schedules";
 import type { CreateScheduleOptions, UpdateScheduleOptions } from "./old-client";
 import { installUnsupported } from "./unsupported";
@@ -108,10 +108,8 @@ import {
 import { createWebSocketTransportFactory, defaultWebSocketFactory } from "./websocket-transport";
 import type {
   Agent,
-  Attention,
   BackgroundTask,
   CollectionDelta,
-  AttentionKind,
   GroqKeyStatus,
   NotifyConfig,
   NotifySubscribeUrl,
@@ -553,10 +551,6 @@ function skillsState(notInstalled: boolean, opCount: number): AgentSkillsStatus[
 const UPLOAD_CHUNK = 256 * 1024;
 
 const PAGE_INFO = { nextCursor: null, prevCursor: null, hasMore: false };
-/** The attention kinds that marking read clears. */
-const AGENT_READ_CLEARS: AttentionKind[] = ["agent_finished", "agent_error"];
-const READ_CLEARS = new Set<AttentionKind>([...AGENT_READ_CLEARS, "terminal_waiting"]);
-
 function tokenFrom(config: DaemonClientConfig): string | undefined {
   if (config.password) return config.password;
   const header = config.authHeader;
@@ -952,6 +946,7 @@ class AdapterDaemonClient {
       }
     }
     const info = this.hostInfo;
+    const nativeFiles = info.capabilities.includes("native_file_targets");
     const dictation = info.capabilities.includes("dictation");
     const voice = await this.voiceCapability();
     this.serverInfo = {
@@ -1001,13 +996,13 @@ class AdapterDaemonClient {
         // terminal.resize takes intent claim/update and a client id; see sendTerminalInput.
         "terminal-size-ownership": true,
         // file.write / fs.file / fs.entry.*, the app still observes fs.file directly.
-        workspaceFileEditing: true,
+        workspaceFileEditing: nativeFiles,
         // The chat outline and find, served from the store's timeline
         // (packages/app/src/timeline/store-timeline-owner.rust.ts).
         agentTimelinePromptIndex: true,
-        fileByteWrites: true,
-        fsEntryOps: true,
-        fsEntryDuplicate: true,
+        fileByteWrites: nativeFiles,
+        fsEntryOps: nativeFiles,
+        fsEntryDuplicate: nativeFiles,
         // project.remove / project.clone (a pasted URL or owner/repo; no repository search).
         projectRemove: true,
         projectGithubClone: true,
@@ -2543,24 +2538,28 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- attention
 
-  async clearAgentAttention(agentId: string | string[]): Promise<void> {
-    const targets = Array.isArray(agentId) ? agentId : [agentId];
-    await Promise.all(
-      targets.flatMap((target) =>
-        AGENT_READ_CLEARS.map((kind) => this.call("attention.clear", { target, kind })),
-      ),
-    );
+  private requireCapability(capability: "attention_mark_read" | "project_config_edit") {
+    if (!this.hostInfo?.capabilities.includes(capability)) {
+      throw new Error(
+        capability === "attention_mark_read"
+          ? "Update the host to mark items as read."
+          : "Update the host to edit project settings.",
+      );
+    }
   }
 
-  /** Mark as read; pending permissions and `project_untrusted` stay until answered or trusted. */
+  async clearAgentAttention(agentId: string | string[]): Promise<void> {
+    this.requireCapability("attention_mark_read");
+    await this.call("attention.mark_read", {
+      agent_ids: Array.isArray(agentId) ? agentId : [agentId],
+    } satisfies Methods["attention.mark_read"]["params"]);
+  }
+
   async clearWorkspaceAttention(workspaceId: string | string[]): Promise<void> {
-    const ids = new Set(Array.isArray(workspaceId) ? workspaceId : [workspaceId]);
-    const items = await this.call<Attention[]>("attention.list", {});
-    await Promise.all(
-      items
-        .filter((a) => ids.has(a.workspace_id) && READ_CLEARS.has(a.kind))
-        .map((a) => this.call("attention.clear", { id: a.id })),
-    );
+    this.requireCapability("attention_mark_read");
+    await this.call("attention.mark_read", {
+      workspace_ids: Array.isArray(workspaceId) ? workspaceId : [workspaceId],
+    } satisfies Methods["attention.mark_read"]["params"]);
   }
 
   // ---------------------------------------------------------------- hosts
@@ -3151,7 +3150,10 @@ class AdapterDaemonClient {
   }
 
   // ---------------------------------------------------------------- files
-  private readonly fileMethods = createFileMethods(this);
+  private readonly fileMethods = createFileMethods(
+    this,
+    () => this.hostInfo?.capabilities.includes("native_file_targets") === true,
+  );
   readonly listDirectory = this.fileMethods.listDirectory;
   readonly readFile = this.fileMethods.readFile;
   readonly readFileConditional = this.fileMethods.readFileConditional;
@@ -3173,20 +3175,33 @@ class AdapterDaemonClient {
   readonly renameTerminal = this.clientCommands.renameTerminal;
   readonly cloneGithubProject = this.clientCommands.cloneGithubProject;
 
-  readProjectConfig(repoRoot: string, requestId?: string) {
-    return readProjectConfig(this.rustTopicSource(), this.requestId(requestId), repoRoot);
+  async readProjectConfig(
+    repoRoot: string,
+    requestId?: string,
+  ): ReturnType<OldDaemonClient["readProjectConfig"]> {
+    this.requireCapability("project_config_edit");
+    return this.call("project.config.read", {
+      repoRoot,
+      requestId: this.requestId(requestId),
+    } satisfies Methods["project.config.read"]["params"]);
   }
 
-  writeProjectConfig(input: Parameters<OldDaemonClient["writeProjectConfig"]>[0]) {
-    return writeProjectConfig(this.rustTopicSource(), this.requestId(input.requestId), input);
+  async writeProjectConfig(
+    input: Parameters<OldDaemonClient["writeProjectConfig"]>[0],
+  ): ReturnType<OldDaemonClient["writeProjectConfig"]> {
+    this.requireCapability("project_config_edit");
+    return this.call("project.config.write", {
+      ...input,
+      requestId: this.requestId(input.requestId),
+    } satisfies Methods["project.config.write"]["params"]);
   }
 
   /**
    * `file.upload`: bytes on the returned channel, `END` last, then `file.upload.finish`.
-   * Without `workspace_id` the file is staged for attachments.
+   * Without `workspace_id` or `cwd` the file is staged for attachments.
    */
   private async upload(params: Record<string, unknown>, bytes: Uint8Array) {
-    const started = await this.call<{ upload: string; channel: number }>("file.upload", {
+    const started = await this.call<Methods["file.upload"]["result"]>("file.upload", {
       ...params,
       size: bytes.length,
     });
@@ -3194,7 +3209,7 @@ class AdapterDaemonClient {
       this.conn.upload(started.channel, bytes.subarray(at, at + UPLOAD_CHUNK), false);
     }
     this.conn.upload(started.channel, new Uint8Array(0), true);
-    const done = await this.call<{ path: string; size: number }>("file.upload.finish", {
+    const done = await this.call<Methods["file.upload.finish"]["result"]>("file.upload.finish", {
       upload: started.upload,
     });
     return { upload: started.upload, ...done };

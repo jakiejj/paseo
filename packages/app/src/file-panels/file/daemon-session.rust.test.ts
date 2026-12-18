@@ -39,7 +39,6 @@ function createHost() {
       return { close: () => (sub.closed = true) };
     },
     async call(method) {
-      if (method === "workspace.list") return [{ id: "w1", path: "/repo", archived: false }];
       throw new RpcError("not_found", method);
     },
   };
@@ -65,6 +64,19 @@ function session(client: ReturnType<typeof createHost>["client"]) {
   );
 }
 
+it("requires native file targets before opening a subscription", async () => {
+  const host = createHost();
+  const files = createDaemonFileSession(
+    host.client,
+    { workspaceFileEditing: false, fileByteWrites: false },
+    { serverId: "srv" },
+  );
+  await expect(files.observe({ cwd: "/repo", path: "a.ts" }, () => {})).rejects.toThrow(
+    "Update the host",
+  );
+  expect(host.subs).toHaveLength(0);
+});
+
 it("follows the file's fs.file topic and reports its deletion as missing", async () => {
   const host = createHost();
   const observed: FileObservation[] = [];
@@ -73,7 +85,7 @@ it("follows the file's fs.file topic and reports its deletion as missing", async
   );
   await vi.waitFor(() => expect(host.open()).toBeDefined());
   const sub = host.open()!;
-  expect(sub.params).toEqual({ workspace_id: "w1", path: "src/a.ts" });
+  expect(sub.params).toEqual({ cwd: "/repo", path: "src/a.ts" });
   sub.handlers.snapshot(
     { text: "one", size: 3, binary: false, mtime: 86_400_000 },
     {

@@ -51,6 +51,8 @@ Set `UPSTREAM_REMOTE` and `FORK_REMOTE` if the remote names differ.
 ## Continuous parity
 
 Use upstream TypeScript as the executable reference for day-to-day work and every sync.
+Check the [daemon ground rules](../rust/DAEMON-SPEC.md#ground-rules) and any recorded feature
+decision before porting a change. Revisit the reason for a difference when upstream changes.
 Run `bash scripts/ci/provider-parity.sh sync` from the candidate root after `npm ci`.
 Run it on the final candidate after conflict resolution and again after a push race.
 

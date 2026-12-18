@@ -211,43 +211,47 @@ Add lifecycle hooks later as shell commands in project config (`worktree.setup` 
 
 ## D10. Reuse the Paseo app's UI behind a new data layer
 
-**Status:** accepted 2026-11-29, staged so the existing app source is used directly first:
+**Current implementation.** The [V2 implementation](V2-SPEC.md#v4-app-stages-2-and-3-generated-client-types)
+kept a [TypeScript client](app-adapter/README.md) inside the RS app. It connects directly to the
+Rust daemon. The [interface inventory](app-adapter/INVENTORY.md) records where that client
+translates calls, combines results or makes extra requests.
 
-1. **Stage 1, app source unchanged** ([app-adapter](app-adapter/README.md), built for v1: the Paseo RS APK, web and desktop builds run on it, and `test/real-daemon.smoke.test.ts` checks it against a live daemon): fork the app and replace only the inside of `@getpaseo/client` with an adapter that implements the methods and events the app uses on top of the new protocol. Methods for dropped features return `unsupported` and their UI is hidden behind a flag. The app runs against the new daemon with its data layer and UI untouched. The adapter is client code and temporary; the protocol never changes to make it easier.
-2. **Stage 2, view models:** move the UI's types into `app/src/view-models/`, as in step 3 below.
-3. **Stage 3, data layer:** replace `host-runtime`, `session-store`, `directory-sync` and `replica-cache` with the generic subscription store, one area at a time, deleting the matching adapter code as each area moves. The adapter is gone when stage 3 ends.
+**Target.** Implement shared operations in Rust so the app can use the upstream TS/TSX path
+directly. Follow the [daemon ground rules](DAEMON-SPEC.md#ground-rules). Keep the RS transport
+and generate typed bindings from the daemon's schemas where practical. The client should
+send requests, manage the connection and deliver results. Keep feature decisions in the daemon.
 
-**Built (v2):** stages 2 and 3 are done for the data that comes from topics. `packages/app/src/view-models/` maps the generated `@paseo-rs/client` types, and one store keyed by `(host, topic, params)` (`packages/app/src/subscriptions/`) holds every topic in Rust builds, so the adapter holds no subscriptions. The adapter owns the connection and maps the app client interface to Rust RPCs. Shared host runtime, session store and replica cache remain because Paseo and Paseo RS share app sources; TypeScript-only transport modules have `.rust.ts` replacements. Set `APP_VARIANT=rust` to select the adapter and Rust modules.
+- **Commands.** Start from the inputs, results and errors the shared caller expects. When they
+  differ from the RS API, change the Rust handler or add a compatible operation. Preserve existing
+  callers during rollout. For example, let Rust resolve a working directory and file path against
+  its workspace registry. Fetching the workspace list in TypeScript for that lookup costs a round
+  trip and can race a workspace move.
+- **Live data.** Keep RS topic subscriptions in the app subscription store. Map snapshots and
+  deltas to the shared view models. Preserve resume and ordering guarantees, such as terminal
+  replay from the emulator's last byte offset. A matching snapshot alone cannot establish parity.
+- **RS extensions.** Keep a separate component or `.rust.ts` / `.rust.tsx` module when the
+  interaction or data lifecycle differs. For example, jj bookmarks and changes need their
+  own actions, but Fetch, Push and Rebase can share Git's pending, success and retry feedback.
 
-The hardest part of stage 1 is emulating old resync behavior (timeline epochs, terminal snapshot/replay) from D1's `seq`. Where emulation gets ugly, move that area to stage 3 early instead.
+### Migration and acceptance
 
-**Goal:** reuse as much of the Expo app (iOS, Android, web, Electron) as possible without bending the daemon design to fit it.
+1. Start with file commands, editable project settings and marking attention read. Each normal
+   operation takes one request. Large files can stream. Return the revision with each write and
+   the current revision on a conflict. Keep the check and write together in the filesystem owner.
+   Resolve paths and check workspace scope on the host. Apply a whole read selection in one
+   transaction and leave prompts that require action pending.
+2. Apply the same review to project cloning and terminal commands. Trace the shared caller through
+   the [inventory](app-adapter/INVENTORY.md). Remove lookups and follow-up reads when the daemon
+   already knows the target or result. Keep RS-only choices explicit.
+3. Review live subscriptions separately. Exercise initial load, deltas, disconnect, resume,
+   deletion and out-of-order delivery before retiring a separate store or screen.
 
-**How the app is wired today** (measured in `packages/app/src`, 334k lines):
-
-| Layer                          | Where                                                                                                                      | Coupling to the old protocol                                                                                                                           |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Transport and client           | `@getpaseo/client` (13.7k lines)                                                                                           | All of it                                                                                                                                              |
-| Data layer                     | `runtime/host-runtime.ts` (116 KB), `stores/session-store.ts` (67 KB), `runtime/directory-sync/`, `runtime/replica-cache/` | Direct: 202 distinct client methods called from 111 files, 85 event listeners                                                                          |
-| UI: components, screens, hooks | everything else                                                                                                            | Mostly through **types**: 407 type-only imports of `@getpaseo/protocol` against 72 value imports, two-thirds of them from `messages` and `agent-types` |
-
-So the UI mostly needs the _shapes_ of agents, timeline items, workspaces and so on, not the wire messages.
-
-**Proposal:**
-
-1. **Rewrite the transport and client.** Generate it from D2's registry: `call()`, `subscribe()`, typed per method. It replaces `@getpaseo/client`.
-2. **Rewrite the data layer as one generic subscription store.** A (host, topic) pair (D1, D11) maps to a store slice holding snapshot plus deltas. Frames are decompressed natively before they reach JS (D1). This replaces `host-runtime`, `session-store`, `directory-sync` and `replica-cache`, which together implement ten resync paths.
-3. **Keep the UI, fed by app-owned view models.** Move the types the UI uses (agent, timeline item, workspace, terminal, schedule) out of `@getpaseo/protocol` into `app/src/view-models/`. The store maps wire types to view models. Where the new wire shape is the same, the mapping is the identity. Where it differs (ACP timeline updates under D4), the mapping lives in the client, not in the protocol.
-4. **Delete the UI for concepts the new daemon doesn't have:** plugin slots, voice mode (dictation stays), relay pairing, Hub, workspace labels and pins, background workspaces, checkout sessions, the project-config editor (D9) and usage reports. Removing UI is cheap; keeping UI for removed concepts is how the old design leaks back in.
-   - **Steer, rewind and background-task controls stay, gated on the agent's capabilities (D4).** Hidden in v1, they reappear when a native adapter reports the capability.
-   - **Saved hosts become the cluster's member list (D11).** The app connects to one entry host, subscribes per host through it, and merges agents and attention across hosts in the store.
-5. **Hook call sites:** the 111 files that call the client switch to the new generated methods. Most are one-line changes; any that encode old protocol quirks (epochs, resync) get deleted in favour of the generic store.
-
-**The rule that keeps this from compromising the design:** the daemon and wire protocol never change shape to suit a component. If a component needs something the wire doesn't carry directly, derive it in the view-model mapping. If that mapping gets ugly, change the component.
-
-**Cost:** rewriting the client and data layer (roughly the 13.7k-line client plus the ~10k-line runtime and stores), type churn across the ~330 files that import protocol types (mechanical once view models exist), and deleting dropped-feature UI. Screens, the composer, the timeline renderer, the terminal view (xterm), the diff and file views, navigation, theming and the Electron shell stay.
-
-**Order:** do step 3 first, inside a fork of Paseo, while it still talks to the old daemon. Moving the types and putting a mapping layer in front of the current client is a refactor you can verify against the running app. Then swapping the transport and store for the new daemon touches only the layers below the view models.
+For each operation, record the shared caller, native method, capability and remaining differences.
+Use generated request and result types. Test the handler and the shared app path, including
+rejection, retry and request count. Retire the duplicate implementation in the same change.
+A Rust method that chains the old RPCs still leaves two implementations to maintain. Call the
+owning service directly and keep a single decision about scope, state transitions and errors.
+A missing capability should prompt a host update. Keep existing RS callers working during rollout.
 
 ## D11. Clusters: a set of hosts that act as one
 
@@ -318,20 +322,20 @@ These are already sound; borrow them as they are:
 
 ## Effect on the spec
 
-| Spec item              | With this design                                        |
-| ---------------------- | ------------------------------------------------------- |
-| 0.2 Transport          | D1 protocol, loopback + ET                              |
-| 0.3 Auth               | D6                                                      |
-| 0.5 Persistence        | D3 SQLite                                               |
-| 2.1–2.5 Agents         | D3 timeline storage, D4 ACP                             |
-| 2.6–2.11 Providers     | Replaced by ACP in v1; native adapters optional later   |
-| 2.12 MCP server        | Generated from D2                                       |
-| 3.1–3.4 Workspaces     | D5                                                      |
-| 4.2 Terminal worker    | D7 `pty-holder`                                         |
-| 7.4 Plugins, 7.6 Usage | D8: no plugin runtime; V11 lifecycle hooks              |
-| 6.3 Connected hosts    | Replaced by D11 clusters (required)                     |
-| 6.1 Relay, 6.4 Hub     | Not in this design                                      |
-| Client                 | D10: Paseo app UI kept, client and data layer rewritten |
-| Windows desktop        | Not in v1: the daemon builds for Linux and macOS only   |
+| Spec item              | With this design                                      |
+| ---------------------- | ----------------------------------------------------- |
+| 0.2 Transport          | D1 protocol, loopback + ET                            |
+| 0.3 Auth               | D6                                                    |
+| 0.5 Persistence        | D3 SQLite                                             |
+| 2.1–2.5 Agents         | D3 timeline storage, D4 ACP                           |
+| 2.6–2.11 Providers     | Replaced by ACP in v1; native adapters optional later |
+| 2.12 MCP server        | Generated from D2                                     |
+| 3.1–3.4 Workspaces     | D5                                                    |
+| 4.2 Terminal worker    | D7 `pty-holder`                                       |
+| 7.4 Plugins, 7.6 Usage | D8: no plugin runtime; V11 lifecycle hooks            |
+| 6.3 Connected hosts    | Replaced by D11 clusters (required)                   |
+| 6.1 Relay, 6.4 Hub     | Not in this design                                    |
+| Client                 | D10: shared app, Rust operations and RS topic store   |
+| Windows desktop        | Not in v1: the daemon builds for Linux and macOS only |
 
 Rough size of a v1 built this way (agents over ACP, workspaces, git, diffs, files, terminals, schedules, push, ET): 20–30k lines of Rust, against ~110k lines of TypeScript for the comparable Paseo preset.

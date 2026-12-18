@@ -237,6 +237,51 @@ struct ClearParams {
     kind: Option<AttentionKind>,
 }
 
+#[derive(Deserialize, JsonSchema, Default)]
+struct MarkReadParams {
+    /// Clear finished and error items for these agents.
+    #[serde(default)]
+    agent_ids: Vec<String>,
+    /// Also clear waiting terminals in these workspaces.
+    #[serde(default)]
+    workspace_ids: Vec<String>,
+}
+
+// Select and remove in one transaction. A refresh reuses the attention id, so
+// listing first and deleting by stale id could clear a newer notification.
+async fn mark_read(ctx: &Ctx, p: MarkReadParams) -> ApiResult<usize> {
+    if p.agent_ids.is_empty() && p.workspace_ids.is_empty() {
+        return Ok(0);
+    }
+    ctx.changes
+        .write(move |tx| {
+            let ids = {
+                let mut delete = tx.prepare(
+                    "DELETE FROM attention
+                     WHERE (kind IN (?1, ?2) AND target IN (SELECT value FROM json_each(?4)))
+                        OR (kind IN (?1, ?2, ?3) AND workspace_id IN (SELECT value FROM json_each(?5)))
+                     RETURNING id",
+                )?;
+                delete.query_map(
+                    params![
+                        kind_str(AttentionKind::AgentFinished),
+                        kind_str(AttentionKind::AgentError),
+                        kind_str(AttentionKind::TerminalWaiting),
+                        serde_json::to_string(&p.agent_ids)?,
+                        serde_json::to_string(&p.workspace_ids)?,
+                    ],
+                    |row| row.get::<_, String>(0),
+                )?.collect::<Result<Vec<_>, _>>()?
+            };
+            for id in &ids {
+                tx.remove(TOPIC, id)?;
+            }
+            Ok(ids.len())
+        })
+        .await
+        .map_err(internal)
+}
+
 #[derive(Serialize, JsonSchema)]
 struct ClearResult {
     /// How many items were cleared.
@@ -244,6 +289,7 @@ struct ClearResult {
 }
 
 pub(crate) fn register(reg: &mut Registry) {
+    reg.capability("attention_mark_read");
     reg.method(
         "attention.list",
         MethodOpts::agent("List attention items on this host (agents: those in their scope)"),
@@ -266,6 +312,16 @@ pub(crate) fn register(reg: &mut Registry) {
             Ok(ClearResult { cleared })
         },
     );
+    reg.method(
+        "attention.mark_read",
+        MethodOpts::client(
+            "Mark agents or workspaces as read, preserving permissions and trust prompts",
+        ),
+        |req, p: MarkReadParams| async move {
+            let cleared = mark_read(&req.ctx, p).await?;
+            Ok(ClearResult { cleared })
+        },
+    );
     reg.topic::<Empty, _, _>(
         TOPIC,
         MethodOpts::client("Attention items: snapshot then upsert/remove deltas"),
@@ -280,4 +336,65 @@ pub(crate) fn register(reg: &mut Registry) {
         },
     );
     reg.topic_events::<Vec<Attention>, paseo_protocol::CollectionChange<Attention>>(TOPIC);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::db::Db;
+
+    #[tokio::test]
+    async fn mark_read_removes_each_matching_badge_once() -> anyhow::Result<()> {
+        use AttentionKind::*;
+        let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
+        let mut removed = Vec::new();
+        for (kind, target, workspace, clear) in [
+            (AgentFinished, "a", "w1", true),
+            (AgentError, "a", "w1", true),
+            (AgentFinished, "b", "w2", true),
+            (AgentError, "c", "w2", true),
+            (TerminalWaiting, "term", "w2", true),
+            (TerminalWaiting, "a", "w1", false),
+            (PermissionPending, "a", "w1", false),
+            (PermissionPending, "b", "w2", false),
+            (ProjectUntrusted, "proj", "w2", false),
+            (ThreadPost, "thread", "w2", false),
+            (AgentFinished, "other", "w1", false),
+        ] {
+            let item = raise(&ctx, kind, target, workspace, "test")
+                .await
+                .expect("raise");
+            if clear {
+                removed.push(item.id);
+            }
+        }
+        let mut changes = ctx.changes.listen();
+        assert_eq!(
+            mark_read(&ctx, MarkReadParams::default())
+                .await
+                .expect("empty"),
+            0
+        );
+        let params = || MarkReadParams {
+            agent_ids: vec!["a".into(), "a".into(), "b".into()],
+            workspace_ids: vec!["w2".into(), "w2".into()],
+        };
+        assert_eq!(
+            mark_read(&ctx, params()).await.expect("mark"),
+            removed.len()
+        );
+        assert_eq!(mark_read(&ctx, params()).await.expect("repeat"), 0);
+        let mut actual = Vec::new();
+        while let Ok(event) = changes.try_recv() {
+            assert_eq!(event.topic, TOPIC);
+            assert_eq!(event.delta["op"], "remove");
+            actual.push(event.delta["id"].as_str().expect("removed id").to_owned());
+        }
+        actual.sort();
+        removed.sort();
+        assert_eq!(actual, removed);
+        assert_eq!(list(&ctx).await.expect("list").len(), 6);
+        Ok(())
+    }
 }

@@ -1,11 +1,29 @@
 # Paseo daemon: feature spec for a new Rust daemon
 
-**Ground rules.** This is a new project. Paseo is a source to borrow from, not a contract:
+## Ground rules
 
-- No backward compatibility with Paseo's protocol, `$PASEO_HOME` files, PID file, CLI packaging or app versions. No COMPAT shims, no legacy messages, no migrations from Paseo data.
-- Borrow behavior, edge cases and code wherever they save work. The `file:line` gotchas below are things Paseo learned the hard way; keep the ones that still apply.
-- The protocol is ours. If the new project forks the Expo app as its client, keep message shapes where that saves app work and change both sides where it doesn't.
-- Remote access goes over Eternal Terminal (§6.6).
+This is a new project. Paseo is a source to borrow from, not a contract.
+
+**Preserve upstream TypeScript behavior by default.** For a feature both products support,
+use the upstream implementation and tests as the reference. Compare what users can do and
+what they see, including intermediate states, errors, retries and recovery. A different
+implementation alone is no reason to change those outcomes.
+
+- Reuse upstream TS/TSX when practical. Implement the [shared app interfaces](DESIGN.md#d10-reuse-the-paseo-apps-ui-behind-a-new-data-layer) in Rust by default.
+- Keep RS improvements. Add new functionality through separate capabilities or extensions.
+  If a feature is unavailable, omit its capability and report unsupported when called.
+- Change behavior only for a concrete reason, such as fixing a bug or respecting a different
+  workspace model. Record the upstream behavior, what changes for users, why the change helps
+  and how to verify it in the owning feature spec. Link the decision from the relevant
+  [parity scenario](../docs/parity-scenarios.md). Treat unexplained differences as open parity gaps.
+
+RS owns its protocol, storage, runtime and packaging. The original Paseo app need not connect
+to RS. There is no requirement to support upstream wire messages, `$PASEO_HOME` files, PID files
+or CLI packaging. Keep compatibility within each product as described in
+[protocol compatibility](../docs/protocol-compatibility.md). Remote access goes over Eternal
+Terminal (§6.6).
+
+## Reading the feature inventory
 
 This spec covers `packages/server` (about 210k LOC of TypeScript) and breaks it into features you can keep or drop. Each feature lists:
 
@@ -13,7 +31,7 @@ This spec covers `packages/server` (about 210k LOC of TypeScript) and breaks it 
 - the WebSocket messages it owns,
 - the state it persists,
 - the external commands and services it uses,
-- the gotchas a port must match, with `file:line` references,
+- the upstream edge cases to check, with `file:line` references,
 - what it depends on,
 - its size in TypeScript,
 - the proposed Rust design.

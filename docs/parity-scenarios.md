@@ -1,8 +1,8 @@
 # Parity scenarios
 
-A parity scenario states one behaviour once and runs it on both daemons. The TS daemon is the
-spec. RS must match it unless the scenario says otherwise. A failing RS run is a parity gap, and
-the fix belongs to RS.
+A parity scenario states one behavior once and runs it on both daemons. Follow the
+[daemon ground rules](../rust/DAEMON-SPEC.md#ground-rules). Start with the upstream TS
+expectation. Investigate a failing RS run before changing the expectation or the driver.
 
 ## Where it lives
 
@@ -22,7 +22,9 @@ the fix belongs to RS.
 - Scenarios use only driver operations. A scenario that needs an operation the driver lacks is
   `pending` with the reason. It is not dropped.
 - `only: "rs"` or `only: "ts"` marks a scenario that is intentionally one-sided; say why.
-- Each scenario cites the TS test it mirrors. The citation is the spec.
+- Cite the TS test a shared scenario mirrors. For an intentional difference, link the feature
+  decision and test the expected outcome on each side. Keep the difference visible in the scenario
+  instead of normalizing it away in the driver.
 
 ## Driver operations
 

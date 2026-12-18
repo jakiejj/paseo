@@ -398,6 +398,29 @@ pub async fn remove_project(ctx: &Ctx, id: &str) -> ApiResult<()> {
     }
 }
 
+/// Bind full ancestor paths, so e.g. /repo never matches /repo-copy. For
+/// multiple workspaces at the same path use the same order as workspace_by_path.
+pub(super) async fn active_workspace_containing(
+    ctx: &Ctx,
+    path: &std::path::Path,
+) -> ApiResult<Option<Workspace>> {
+    let ancestors =
+        serde_json::to_string(&path.ancestors().collect::<Vec<_>>()).map_err(internal)?;
+    let q = format!(
+        "SELECT {WS_COLS} FROM workspaces
+         WHERE archived=0 AND path IN (SELECT value FROM json_each(?1))
+         ORDER BY length(path) DESC, created_at, rowid LIMIT 1"
+    );
+    ctx.db
+        .call(move |c| {
+            Ok(c.prepare_cached(&q)?
+                .query_row([ancestors], ws_row)
+                .optional()?)
+        })
+        .await
+        .map_err(internal)
+}
+
 /// The workspace at `path`, archived or not.
 pub async fn workspace_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Workspace>> {
     let path = path.to_string();
