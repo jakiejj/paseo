@@ -30,6 +30,94 @@ so a new tab stays visible until the topic catches up. The app keeps its resize 
 `terminal.remove` to close a tab. Cloning uses the request ID for the optional `clone` progress
 subscription. The CLI can still pass a full destination to `project.clone`.
 
+## Phase 2 tasks
+
+Partially implemented. The [native command table](#native-commands) lists the shipped
+interfaces. Checked items identify delivered work. Open items include acceptance checks
+that still need confirmation. Finish 2.1 before splitting clone and terminal work between
+owners. Run 2.6 after integration. Live subscription changes belong to [Phase 3](#phase-3-tasks).
+
+### 2.1 Pin the shared behavior
+
+- [ ] Add cases to the existing suites for `hooks/clone-project.ts` and `terminal/commands.ts`.
+      Use the request and response schemas in `packages/protocol/src/messages.ts` and the
+      behavior in `packages/server/src/server/session.ts` and
+      `packages/server/src/terminal/terminal-session-controller.ts`. Capture success,
+      domain failure, disconnect and retry separately. Check supplied and generated request IDs.
+- [ ] Define additive RS inputs and result types alongside the owning handlers. Keep existing
+      RS CLI, agent and app calls valid. Use a distinct method when a result would break an
+      existing caller. Both forms must call the same underlying service directly.
+- [ ] Check `project_clone_github` and `terminal_create_cwd` on the destination host.
+      Gate optional input features
+      independently. Test direct and routed hosts, including a mixed-version pair. An old
+      host must prompt an update before any unsupported mutation.
+
+### 2.2 Clone a project
+
+- [x] Accept the shared clone request in `project.clone.github` and return a project descriptor.
+- [ ] In `rust/crates/workspaces/src/clone.rs`, verify `repo`, `cloneProtocol`, the parent
+      `targetDirectory` and a correlation ID. Resolve the repository and final directory once.
+      Preserve the existing RS `project.clone` form where `dir` is the final destination.
+      Test HTTPS and SSH shorthand, full URLs, scp-style addresses, trailing separators,
+      `~`, filesystem root, invalid names, path escape and an occupied destination.
+- [ ] Reuse staging, cleanup, credential redaction and project registration. Return normalized
+      repo, checkout path, project descriptor and error in the shared result. Use the same
+      [project identity](../../docs/project-identity.md) as project open. Keep RS workspace
+      details additive. On failure return a null project and retain the checkout path if
+      already resolved. Verify a failed clone leaves no partial checkout and retry succeeds.
+- [ ] Keep the bounded wait for the progress subscription. Use the same ID for progress
+      and completion. Test concurrent clones, progress unavailable, timeout and unsubscribe
+      on every exit. Assert one clone request and zero discovery or descriptor lookups.
+
+### 2.3 Create a terminal
+
+- [x] Let `terminal.create` resolve `cwd` on the host and remove the client workspace lookup.
+- [ ] In `rust/crates/terminals`, honor an explicit active workspace ID. Otherwise use the
+      workspace service to resolve the owning active workspace from `cwd`. Verify caller
+      scope before spawn. Test nested roots, archived and missing workspaces, denied paths,
+      symlinks and ambiguous ownership. Keep existing agent restrictions.
+- [ ] Pass the requested working directory through to the PTY. Check the actual directory
+      and returned directory agree, including a subdirectory with an explicit workspace ID.
+      Cover name, command, arguments, initial dimensions and default colors. Reject
+      agent-backed creation as TS does. A failed spawn returns a null terminal and error.
+- [ ] Return the shared terminal descriptor and enough RS data for the held directory to
+      show it before the promise resolves. Test both orders of response and topic delta.
+      An immediate refresh must keep the tab focused without duplicating it or overwriting
+      newer state. Assert one create and no workspace, home-directory or terminal lookup.
+
+### 2.4 Rename and close a terminal
+
+- [ ] Validate titles in the terminal owner. Match TS trimming, empty titles, the 200 UTF-16
+      code unit boundary and missing IDs. Verify the response and directory agree.
+- [ ] Use the remove lifecycle for app close. Preserve RS kill-and-retain for existing callers.
+      Check exit delivery, stream teardown, directory removal and completion ordering for
+      running, exited, missing and repeated closes. Match the TS success flag on manager
+      failure. Each rename or close takes one request without a refresh.
+
+### 2.5 Send input and resize
+
+- [ ] Keep ordered, fire-and-forget input and stable client identity. Test Unicode, escapes,
+      disconnects and two clients competing for size. Only the current owner's layout update
+      may resize the PTY. Keep one send per input with no state lookup or acknowledgement wait.
+- [ ] The client currently drops mouse and palette messages and ignores initial colors.
+      Check support in the PTY and emulator before advertising it. Test mouse events,
+      first-byte colors and palette ownership across focus changes where supported. Gate
+      missing features explicitly and record follow-up work. Do not claim parity for them.
+
+### 2.6 Integrate and verify
+
+- [x] Remove client URL construction, project identity derivation and `file-target.ts`.
+- [ ] Finish moving terminal descriptor construction and title validation out of
+      `rust/app-adapter/src/client-commands.ts`. Regenerate `rust/client-ts` bindings
+      and run the generator's check mode.
+- [ ] Run focused Rust handler tests, shared helper tests and adapter request-count tests.
+      Extend `rust/app-adapter/test/real-daemon.smoke.test.ts` against an isolated daemon
+      with a disposable repository and a real PTY. Verify progress cleanup, the actual
+      checkout and terminal lifecycle. Run lint and typecheck on the integrated snapshot.
+- [ ] Update the [native command table](#native-commands) and [API](../API.md) with shipped
+      capabilities and limits. Record intentional differences under the
+      [parity rules](../../docs/parity-scenarios.md) before closing each task.
+
 ## Phase 3 tasks
 
 Checked items have focused evidence. Open items include partially covered behavior.

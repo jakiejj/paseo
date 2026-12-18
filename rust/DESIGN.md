@@ -225,9 +225,8 @@ send requests, manage the connection and deliver results. Keep feature decisions
    the current revision on a conflict. Keep the check and write together in the filesystem owner.
    Resolve paths and check workspace scope on the host. Apply a whole read selection in one
    transaction and leave prompts that require action pending.
-2. Apply the same review to project cloning and terminal commands. Trace the shared caller through
-   the [inventory](app-adapter/INVENTORY.md). Remove lookups and follow-up reads when the daemon
-   already knows the target or result. Keep RS-only choices explicit.
+2. Follow the [Phase 2 tasks](app-adapter/INVENTORY.md#phase-2-tasks) for project cloning
+   and terminal commands. Keep RS-only choices explicit.
 3. Review live subscriptions separately. Exercise initial load, deltas, disconnect, resume,
    deletion and out-of-order delivery before retiring a separate store or screen.
    Extend the shared [host update flow](app-adapter/INVENTORY.md#39-host-update-notifications)
