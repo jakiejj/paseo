@@ -28,6 +28,136 @@ so a new tab stays visible until the topic catches up. The app keeps its resize 
 `terminal.remove` to close a tab. Cloning uses the request ID for the optional `clone` progress
 subscription. The CLI can still pass a full destination to `project.clone`.
 
+## Phase 3 tasks
+
+Planned. Start with 3.1 as the first end-to-end case. Use its fixtures to establish 3.2.
+Then split 3.3–3.8 by data owner. Agree on agent and workspace IDs, event ordering and
+deletion semantics before integrating the feeds. Finish with 3.9. Follow
+[D10](../DESIGN.md#migration-and-acceptance) and the
+[parity scenarios](../../docs/parity-scenarios.md) throughout.
+
+### 3.1 Restore the context window meter
+
+The shared composer reads `agent.lastUsage`. Keep the existing meter and its “No context data” state.
+
+- [ ] Trace a Codex `thread/tokenUsage/updated` event through the Rust provider, agent
+      store and app replica. Compare the same event with
+      `packages/server/src/server/agent/providers/codex-app-server-agent.ts`. Use the
+      last turn's total tokens and the model's reported context limit. Cumulative session
+      totals and account quotas cannot measure current context occupancy.
+- [ ] Persist the latest valid usage for the agent session. Include it in agent snapshots
+      and live updates so the shared composer receives `contextWindowUsedTokens` and
+      `contextWindowMaxTokens` without polling. Keep both fields optional. Verify that
+      unrelated updates preserve usage and a new session cannot inherit stale values.
+- [ ] Replay matching TS and RS cases for initial load, a later turn, compaction, reconnect
+      and daemon restart. Verify the displayed count and percentage can decrease after
+      compaction. Check that a provider with no usable count or limit still shows
+      “No context data” and that another agent's updates never change the selected meter.
+
+### 3.2 Establish live update tests
+
+- [ ] Capture the same user actions on TS and RS. Compare the visible state after each
+      action, including loading, empty, stale, missing and denied states. Record requests,
+      subscriptions and bytes transferred for initial load, one change and reconnect.
+- [ ] In the existing subscription tests, replay a snapshot, duplicate and late deltas,
+      a sequence gap, resumed delivery and a forced fresh snapshot. A late event must
+      never undo a newer value or resurrect a deleted item. Retain the last usable view
+      through a temporary disconnect where the shared UI does so.
+- [ ] Open two consumers of the same host, topic and parameters. Verify one subscription,
+      continued delivery after the first closes and release after the last closes. Switch
+      hosts with overlapping IDs and verify old callbacks cannot update the new host.
+
+### 3.3 Supply agent status and controls
+
+- [ ] Trace `runtime/directory-sync/agent-feed.rust.ts` and `rust-agent-extras.ts` for
+      turn start time, activity, model, mode, options, session metrics and cost. Compare
+      the composer, elapsed timer and agent row against TS on start, cancel, finish,
+      model change and resume. Keep account limits separate from session metrics.
+- [ ] Have the Rust agent owner publish changes to per-session values. Share provider
+      choices across agents on the same host. Keep expensive details on demand. Opening
+      a directory must not issue one options or history request per agent.
+- [ ] Change an option from another device. Verify both clients converge without a local
+      command callback. An unrelated status change must not reload provider metadata.
+      Remove each superseded lookup and cache when its native source passes these cases.
+
+### 3.4 Deliver permissions and attention
+
+- [ ] Give the authorized client enough information to render a pending request, including
+      its stable ID, agent, tool and review details. Exercise multiple simultaneous requests
+      while the agent remains blocked. Avoid scanning timeline pages to reconstruct a prompt.
+- [ ] Approve or deny on one device while another is offline. Verify the resolved prompt
+      disappears on both, a second response cannot execute the action again and a newer
+      request stays visible. Check host and agent scope before exposing tool details.
+- [ ] Verify Phase 1 mark-read updates the agent and workspace badges through live data.
+      Preserve pending permissions and trust prompts. A late badge update must not restore
+      a resolved prompt or cause a second notification.
+
+### 3.5 Reconcile workspaces, setup and scripts
+
+- [ ] Compare `runtime/directory-sync/workspace-feed.rust.ts` with the shared sidebar for
+      project grouping, workspace title, active agents, attention, archive and restore.
+      Deliver project, workspace and agent changes in different orders. Preserve selection
+      and avoid duplicate rows. Follow [project identity](../../docs/project-identity.md).
+- [ ] Check `panels/use-workspace-setup-snapshot.rust.ts` against the directory summary
+      through setup start, failure, retry and completion. A late result from the prior run
+      must not replace the retry. Reopening the panel must recover the current run.
+- [ ] Replace repeated `script.list` calls in `runtime/directory-sync/script-status-source.rust.ts`
+      with authoritative script state or changes from the owning service. Cover a script
+      edit, start, exit, restart and terminal removal. Updating one script must not refresh
+      every workspace. A normal terminal change must trigger zero script reads.
+
+### 3.6 Preserve chat history and streaming
+
+- [ ] Exercise `timeline/store-timeline-owner.rust.ts` against the
+      [timeline invariants](../../docs/timeline-sync.md). Open mid-turn, page older history
+      while text streams, disconnect during a tool call and resume after completion.
+      Verify text, tool results and prompt order with no gaps or duplicate items.
+- [ ] Test rewind, replacement history and a delayed page from the previous revision.
+      Retired items must stay gone. Keep streaming work bounded to the changing portion
+      of the transcript. Measure a long chat and reject full-history reads per delta.
+- [ ] Reuse the shared timeline owner where ordering and recovery agree. Retain RS paging
+      and revision handling where needed. Keep a single writer to the visible transcript.
+
+### 3.7 Preserve terminal directory and output
+
+- [ ] Build on Phase 2 create and close tests. Exercise `terminal/directory.rust.ts`
+      with two panels, a remote rename, a script exit and a reconnect during close.
+      Verify focus, activity and terminal identity survive either response/delta order.
+- [ ] Test `terminal/runtime/terminal-stream-controller.rust.ts` with split UTF-8 bytes,
+      interrupted output and an expired replay offset. Resume from the emulator's consumed
+      byte offset or restore from a fresh snapshot when required. Check the final grid,
+      input modes and size ownership against uninterrupted playback.
+- [ ] Measure first output and input echo against the
+      [terminal performance baseline](../../docs/terminal-performance.md). Keep binary
+      transport and replay semantics when sharing UI code. Avoid a second output stream.
+
+### 3.8 Verify file, Git and jj observations
+
+- [ ] Exercise `file-panels/file/daemon-session.rust.ts` with an external edit, conflict,
+      delete, recreate and reconnect. Two panels on one target must converge without
+      workspace discovery. Preserve unsaved edits and distinguish missing from denied.
+- [ ] Trace `git/use-status-query.rust.ts` and `git/checkout-diff-observation.rust.ts`.
+      Change the selected checkout while a diff is in flight. Verify the old result
+      cannot overwrite the new tree. Coalesce duplicate invalidations and check that an
+      unrelated repository change causes zero diff reads.
+- [ ] Compare shared Git status and diff presentation on Git and colocated repositories.
+      Keep jj changes, bookmarks and operation history explicit. Verify that a jj operation
+      refreshes the relevant view even when the Git branch name stays unchanged.
+
+### 3.9 Integrate and retire duplicate paths
+
+- [ ] Test `runtime/host-discovery.rust.ts` with a standalone host, a routed member and
+      entry-host failover. Check destination capabilities and subscription identity after
+      reconnect. A sequence number from one host must never resume another host's stream.
+- [ ] Inventory every remaining `.rust.ts` and `.rust.tsx` override. For each, name the
+      shared replacement and delete the duplicate, or record the RS behavior that still
+      needs it. Remove obsolete client calls and caches in the same change. Do not add
+      a second translation layer or require the original app to connect to RS.
+- [ ] Regenerate bindings for changed schemas. Verify old peers can parse additive fields
+      and gate unavailable features on the destination host. Run focused handler, replica
+      and UI tests, then replay the shared cases on isolated TS and RS daemons. Compare
+      the 3.2 measurements, document remaining gaps and run integrated lint and typecheck.
+
 ## Imports
 
 | Specifier                                                     | Files | Used for                                                                                |
