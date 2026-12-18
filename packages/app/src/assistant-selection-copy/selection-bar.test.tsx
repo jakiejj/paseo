@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useReactToReply } from "@/rust-v2/reactions";
+import { clearPendingReactions } from "@/rust-v2/reaction-state";
 import { QUICK_EMOJIS } from "./quote";
 import { SelectionActionBar } from "./selection-bar";
 
@@ -40,6 +42,15 @@ vi.mock("@/components/ui/button", () => ({
     ),
 }));
 
+const { call, error } = vi.hoisted(() => ({ call: vi.fn(), error: vi.fn() }));
+vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error }) }));
+vi.mock("@/rust-v2/source", () => ({
+  useRustSource: () => ({}),
+  callRust: call,
+  toRustCallError: () => ({ message: "failed" }),
+}));
+
+afterEach(clearPendingReactions);
 afterEach(cleanup);
 
 function buttonTexts(container: HTMLElement): string[] {
@@ -86,4 +97,24 @@ it("puts the mic before the quick emojis and dictates a quoted reply", () => {
   expect(mic.getAttribute("data-icon")).toBe("yes");
   fireEvent.click(mic);
   expect(onDictate).toHaveBeenCalledTimes(1);
+});
+
+it("stores the anchor without sending and submits once through the quote handler", async () => {
+  const onQuote = vi.fn();
+  const { result } = renderHook(() =>
+    useReactToReply({ serverId: "s", agentId: "a", readOnly: false, onQuote }),
+  );
+  call.mockResolvedValueOnce({ item: { id: "m" } });
+  result.current?.("m", "🤔", "review this", 1);
+  expect(call.mock.calls[0]?.[2]).toEqual({
+    id: "a",
+    item: "m",
+    emoji: "🤔",
+    anchor: { quote: "review this", occurrence: 1 },
+  });
+  await waitFor(() => expect(onQuote).toHaveBeenCalledExactlyOnceWith("review this", "🤔"));
+  call.mockRejectedValueOnce(new Error("still streaming"));
+  result.current?.("m", "👍", "review this");
+  await waitFor(() => expect(error).toHaveBeenCalledOnce());
+  expect(onQuote).toHaveBeenCalledOnce();
 });

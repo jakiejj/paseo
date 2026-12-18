@@ -145,7 +145,7 @@ export interface Methods {
     params: T.QueuedParams;
     result: T.QueueResult;
   };
-  /** React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs */
+  /** Store an emoji on a reply. If text is supplied, also send it as a prompt. */
   "agent.reaction.add": {
     params: T.ReactionParams;
     result: T.ReactionResult;
@@ -1025,7 +1025,7 @@ export interface Methods {
     params: T.SessionParams;
     result: T.Done;
   };
-  /** Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed */
+  /** Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout. */
   "workspace.archive": {
     params: T.IdParams;
     result: T.Workspace;
@@ -1288,7 +1288,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.queue.draft": { perm: "client", mcp: false, doc: "Read a queued user prompt in full before withdrawing it for editing" },
   "agent.queue.promote": { perm: "client", mcp: false, doc: "Run queued prompts through the selected row in order. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept" },
   "agent.queue.remove": { perm: "client", mcp: false, doc: "Drop a queued prompt" },
-  "agent.reaction.add": { perm: "client", mcp: false, doc: "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs" },
+  "agent.reaction.add": { perm: "client", mcp: false, doc: "Store an emoji on a reply. If text is supplied, also send it as a prompt." },
   "agent.rename": { perm: "agent", mcp: true, doc: "Set an agent's title" },
   "agent.rewind": { perm: "agent", mcp: true, doc: "Rewind the conversation in place: the rows after `rev` leave the timeline (they stay stored), the child agents they spawned are archived, and the provider session restarts from the transcript that is left. Same agent, same id. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`" },
   "agent.rewind.undo": { perm: "agent", mcp: true, doc: "Undo the latest rewind of this agent: its rows come back, the provider session it started from resumes. Refused once a turn has run after the rewind" },
@@ -1464,7 +1464,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "voice.speak": { perm: "agent", mcp: true, doc: "Speak text to the user via daemon-managed voice output. Blocks until playback completes." },
   "voice.start": { perm: "client", mcp: false, doc: "Voice mode with an agent: stream microphone PCM on the returned channel; events carry speech state, transcripts and audio until voice.stop" },
   "voice.stop": { perm: "client", mcp: false, doc: "End a voice session; its voice.start call returns" },
-  "workspace.archive": { perm: "client", mcp: false, doc: "Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed" },
+  "workspace.archive": { perm: "agent", mcp: true, doc: "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout." },
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)" },

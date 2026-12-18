@@ -1898,6 +1898,29 @@ async fn promoting_one_thread_notification_keeps_the_next_separate() -> anyhow::
     Ok(())
 }
 
+#[tokio::test]
+async fn reaction_without_text_only_stores_the_chip() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hello")).await?;
+    e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let reply = &of_kind(&items, TimelineKind::AssistantMessage)[0].id;
+    let anchor = json!({"quote": "part0", "occurrence": 0});
+    let r = e
+        .call(
+            "agent.reaction.add",
+            json!({
+                "id": a.id, "item": reply, "emoji":"🤔", "anchor":anchor
+            }),
+        )
+        .await?;
+    assert!(r.get("prompt").is_none());
+    assert_eq!(r["item"]["data"]["reactions"][0]["anchor"], anchor);
+    let items = e.items(&a.id).await?;
+    assert_eq!(of_kind(&items, TimelineKind::UserMessage).len(), 1);
+    Ok(())
+}
+
 /// `agent.reaction.add` stores the emoji on the reply it answers, so every
 /// device sees the chip and a reload keeps it, and sends the quote reply as a
 /// prompt: sent at once when the agent is idle, queued behind a running turn

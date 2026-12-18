@@ -5,7 +5,7 @@
 - **Quote Reply** opens an editor beside the selected span on desktop and below the source message on mobile. Mark the quoted span while editing.
 - **Enter** sends the reply from the quote editor. **Command+Enter** or **Ctrl+Enter** appends the quote and reply to the chat draft without sending. **Shift+Enter** adds a line. Disable sending an empty reply.
 - Dictation uses the composer's recorder (`useDictation`) and controls (`DictationControls`), transcribed by the host. The selection bar starts its emoji row with a mic, styled like the emojis: it opens the quote editor already recording, without raising the keyboard. The editor has the same mic for later recordings. The live transcript shows in the editor; **Insert transcription** adds it to the reply for review; the mic, now a send arrow, inserts it and sends the reply. While recording, the editor is read-only, Escape stops the recording, and losing focus does not close the draft (on a phone, a read-only field gives up focus). A recording that cannot start leaves the editor focused for typing.
-- For typed replies sent in place, send the quote and reply as a regular message using the main chat's existing send behavior, including its busy-agent policy. Leave the main composer's draft, attachments, and focus alone. The agent's answer appears in the main timeline.
+- Typed replies, dictated sends and quick emoji use the main chat’s send behavior. A quick reaction sends the selected passage and the literal emoji. Read 👍 as agreement, 👎 as disagreement, ❓ as a request for clarification, 🤔 as a reason to reconsider and ✋ as a request to pause. Only the send setting controls delivery. Use Stop to cancel a running turn. Leave the main composer's draft, attachments, and focus alone. The agent's answer appears in the main timeline.
 - Collapse the editor into a 💬 chip after the send is accepted. While pending, prevent duplicate submissions. If sending fails, keep the draft visible with an inline error and a retry action.
 
 ### Shared quote chip
@@ -39,9 +39,10 @@ Until the metadata below exists, the chat reads replies back from its own histor
 whether it was sent from the quote reply input or the composer, so this covers both. Each block
 quote and the text after it is a reply, filed under the newest earlier agent reply whose rendered
 text has the quote, on its first occurrence. A reply that is a quick emoji, or matches a stored
-reaction on the same quote, is a reaction and gets no 💬. The scan keeps those too, since
-`agent.reaction.add` sends every emoji as a prompt: they give the card when each emoji was sent and
-where the agent answered it.
+reaction on the same quote, is a reaction and gets no 💬. The selection bar stores the chip with
+`agent.reaction.add` before sending through the same quote handler as typed replies. Omit `text`
+from that call so the daemon does not send a second prompt. The scan keeps reactions for the
+card’s send times and jumps to answers.
 
 Replies to a span join its reaction group, so one chip row and one underline serve both. The 💬 chip
 shows the count when there is more than one reply. Any chip in the group opens one card for the

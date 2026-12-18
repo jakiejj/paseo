@@ -326,12 +326,11 @@ impl Agents {
         item: &str,
         emoji: &str,
         anchor: Option<ReactionAnchor>,
-        prompt: Prompt,
-    ) -> ApiResult<ReactionResult> {
-        let actor = prompt.sender.clone();
+        actor: &str,
+    ) -> ApiResult<TimelineItem> {
         self.runtime(id)
             .await?
-            .react(item, emoji, anchor, &actor, prompt)
+            .react(item, emoji, anchor, actor)
             .await
     }
 

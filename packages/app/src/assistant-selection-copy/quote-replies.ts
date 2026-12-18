@@ -31,7 +31,7 @@ export interface QuoteReply {
 }
 
 /**
- * An emoji you sent on a quote (`agent.reaction.add` sends the quote and the emoji as a prompt).
+ * An emoji sent through the quote editor or selection bar.
  * The reply's chip says which emoji; this says when it was sent and where the agent answered it.
  */
 export interface QuoteReaction {

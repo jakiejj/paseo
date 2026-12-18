@@ -2566,17 +2566,17 @@ export interface ReactionParams {
   id: string;
   /** The reply's timeline item id. */
   item: string;
-  /** The prompt that goes to the agent: the quote and the emoji. */
-  text: string;
+  /** Omit to store only the chip. Older clients include a prompt to send. */
+  text?: string | null;
 }
 
 /**
  * What `agent.reaction.add` returns: the reply with its chips, and the
- * prompt that sent the quote reply.
+ * optional receipt for clients that send text with the reaction.
  */
 export interface ReactionResult {
   item: TimelineItem;
-  prompt: PromptResult;
+  prompt?: PromptResult;
 }
 
 export interface ReadProjectConfigParams {

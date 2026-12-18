@@ -580,11 +580,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const streamHead = providedStreamHead ?? sessionStreamHead;
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
-    const reactToReply = useReactToReply({
-      serverId: resolvedServerId,
-      agentId,
-      readOnly: Boolean(readOnly),
-    });
     const rustBranching = useRustAgentBranching({
       serverId: resolvedServerId,
       agentId,
@@ -1311,6 +1306,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       pendingPermissionItems.length > 0,
     );
 
+    const reactToReply = useReactToReply({
+      serverId: resolvedServerId,
+      agentId,
+      readOnly: Boolean(readOnly),
+      onQuote: quoteSelection,
+    });
     const pendingPermissionsNode = useMemo(
       () =>
         renderPendingPermissionsNode({

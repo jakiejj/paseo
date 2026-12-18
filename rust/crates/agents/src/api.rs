@@ -16,7 +16,7 @@ use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
 use crate::runtime::{
     AGENTS_TOPIC, Agents, ConfigOption, Configuration, Image, NewAgent, PendingPermission, Prompt,
-    ReactionAnchor, RespondParams, Source, TIMELINE_TOPIC,
+    ReactionAnchor, ReactionResult, RespondParams, Source, TIMELINE_TOPIC,
 };
 use crate::runtime::{
     BackgroundTask, PromoteBehavior, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult,
@@ -187,8 +187,9 @@ struct ReactionParams {
     item: String,
     /// One emoji; the reply keeps one chip per distinct emoji and anchor.
     emoji: String,
-    /// The prompt that goes to the agent: the quote and the emoji.
-    text: String,
+    /// Omit to store only the chip. Older clients include a prompt to send.
+    #[serde(default)]
+    text: Option<String>,
     /// The quoted span the emoji answers. Omitted for a reaction on the whole reply.
     #[serde(default)]
     anchor: Option<ReactionAnchor>,
@@ -1167,7 +1168,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.reaction.add",
         MethodOpts::client(
-            "React to a reply with an emoji: stores a chip on it and sends `text` (the quote and the emoji) as a prompt, queued while a turn runs",
+            "Store an emoji on a reply. If text is supplied, also send it as a prompt.",
         ),
         move |req, p: ReactionParams| {
             let a = a.clone();
@@ -1176,28 +1177,23 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if emoji.is_empty() || emoji.len() > 32 || emoji.chars().any(char::is_control) {
                     return Err(ApiError::bad_request("not an emoji"));
                 }
-                if p.text.trim().is_empty() {
+                if p.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
                     return Err(ApiError::bad_request("empty prompt"));
                 }
                 if p.anchor.as_ref().is_some_and(|a| a.quote.trim().is_empty()) {
                     return Err(ApiError::bad_request("empty anchor"));
                 }
                 scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                a.react(
-                    &p.id,
-                    &p.item,
-                    emoji,
-                    p.anchor,
-                    Prompt {
-                        text: p.text,
-                        images: vec![],
-                        sender: req.caller.name().to_string(),
-                        source: None,
-                        switch: None,
-                        origin: paseo_core::origin::current(),
-                    },
-                )
-                .await
+                let item = a
+                    .react(&p.id, &p.item, emoji, p.anchor, req.caller.name())
+                    .await?;
+                let prompt = match p.text {
+                    Some(text) => {
+                        Some(prompt_as(&req.ctx, &a, &req.caller, &p.id, text, vec![], None).await?)
+                    }
+                    None => None,
+                };
+                Ok(ReactionResult { item, prompt })
             }
         },
     );
