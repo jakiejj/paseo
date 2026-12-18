@@ -241,27 +241,39 @@ impl AgentRt {
                 None => Ok(()),
             };
         };
-        match task {
-            Some(t) => {
-                if guard.watch.stop(t).await.map_err(internal)? {
-                    Ok(())
-                } else {
-                    Err(ApiError::not_found(format!("no background task {t}")))
-                }
+        guard.stop(task).await
+    }
+}
+
+impl TaskGuard {
+    async fn stop(&self, task: Option<&str>) -> ApiResult<()> {
+        let ids: Vec<String> = match task {
+            Some(id) => vec![id.to_owned()],
+            None => self.tx.borrow().iter().map(|t| t.id.clone()).collect(),
+        };
+        for id in ids {
+            if self.newest.load(Ordering::SeqCst) != self.generation {
+                return Err(ApiError::conflict("the agent session changed"));
             }
-            None => {
-                let ids: Vec<String> = self
-                    .tasks_tx
-                    .borrow()
-                    .iter()
-                    .map(|t| t.id.clone())
-                    .collect();
-                for id in ids {
-                    guard.watch.stop(&id).await.map_err(internal)?;
+            // A previous stop can refresh the list and change the next task's policy.
+            if self
+                .tx
+                .borrow()
+                .iter()
+                .any(|t| t.id == id && t.can_stop == Some(false))
+            {
+                if task.is_some() {
+                    return Err(ApiError::unsupported(format!(
+                        "only the agent can stop task {id}"
+                    )));
                 }
-                Ok(())
+                continue;
+            }
+            if !self.watch.stop(&id).await.map_err(internal)? && task.is_some() {
+                return Err(ApiError::not_found(format!("no background task {id}")));
             }
         }
+        Ok(())
     }
 }
 
@@ -307,6 +319,39 @@ mod tests {
             newest: newest.clone(),
         };
         (g, alive)
+    }
+
+    #[tokio::test]
+    async fn task_veto_blocks_one_stop_and_preserves_stoppable_siblings() -> anyhow::Result<()> {
+        #[derive(Default)]
+        struct Stops(std::sync::Mutex<Vec<String>>);
+        #[async_trait]
+        impl TaskWatch for Stops {
+            async fn stop(&self, id: &str) -> anyhow::Result<bool> {
+                paseo_core::lock(&self.0).push(id.to_owned());
+                Ok(true)
+            }
+        }
+        let (tx, _rx) = watch::channel(vec![
+            BackgroundTask {
+                can_stop: Some(false),
+                ..task()
+            },
+            BackgroundTask {
+                id: "shell".into(),
+                can_stop: Some(true),
+                ..task()
+            },
+        ]);
+        let (mut g, _) = guard(&tx, 1, &Arc::new(AtomicU64::new(1)));
+        let stops = Arc::new(Stops::default());
+        g.watch = stops.clone();
+        assert!(g.stop(Some("bg1")).await.is_err());
+        g.stop(None).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        g.newest.store(2, Ordering::SeqCst);
+        assert!(g.stop(Some("shell")).await.is_err());
+        assert_eq!(*paseo_core::lock(&stops.0), ["shell"]);
+        Ok(())
     }
 
     #[test]

@@ -62,6 +62,10 @@ pub async fn refreshes() -> anyhow::Result<()> {
     isolated(|home| Box::pin(async move { refresh(&home).await })).await
 }
 
+pub async fn refresh_hands_back_busy() -> anyhow::Result<()> {
+    isolated(|home| Box::pin(async move { fail_refresh(&home).await })).await
+}
+
 /// A home cut over to the holder by a deploy, served from `bin`, with an
 /// idle agent that has a provider session.
 struct Home {
@@ -536,6 +540,71 @@ async fn until_said(home: &Path, text: &str, before: usize) -> anyhow::Result<()
     })
     .await
     .with_context(|| format!("the daemon never said {text:?}"))
+}
+
+// A compatible holder can accept new work during the trial. The standby
+// must reconnect to that owner if the candidate daemon subsequently dies.
+async fn fail_refresh(home: &Path) -> anyhow::Result<()> {
+    let h = cut_over(home).await?;
+    let candidate = built(home, h.protocol, "refresh-then-fail")?;
+    let attempt = start_deploy(
+        &h.bin,
+        home,
+        &candidate,
+        "refresh-then-fail",
+        &["--skip-preflight", "--trial-secs", "600"],
+    )
+    .await?;
+    let record_trial = record(home, &attempt, |r| r.outcome == UpgradeOutcome::Trial).await?;
+    ensure!(record_trial.holder_refresh.is_some(), "{record_trial:?}");
+    let holder = holder_pid(home)?;
+    ensure!(holder != h.holder && alive(holder));
+    let trial = local(home).await?;
+    let child = owner(home).context("trial candidate")?;
+    ensure!(child != h.serving && command_of(child).contains("--child"));
+    blocked(&trial, &h.id, "blocked-in-trial").await?;
+    let id = json!({"id":h.id});
+    let pending = trial.call("agent.permissions", id.clone(), None).await?;
+    ensure!(pending[0]["request_id"].is_string(), "{pending}");
+    ensure!(prompt(&trial, &h.id, QUEUED, "queued-in-trial").await?["position"] == 1);
+    trial.shutdown().await;
+    signal(child, "-KILL")?;
+    let failed = record(home, &attempt, |r| r.outcome.finished()).await?;
+    ensure!(
+        failed.outcome == UpgradeOutcome::Fail && !failed.agent_store_restored,
+        "{failed:?}"
+    );
+    let client = local(home).await?;
+    ensure!(owner(home) == Some(h.serving));
+    ensure!(
+        holder_pid(home)? == holder && alive(holder),
+        "the failed refresh killed the busy holder"
+    );
+    ensure!(!home.join(format!("upgrade/{attempt}.agents.db")).exists());
+    assert_eq!(client.call("agent.permissions", id, None).await?, pending);
+    let reply = json!({"id":h.id, "request_id":pending[0]["request_id"], "option_id":"accept"});
+    client
+        .call("agent.permission.respond", reply.clone(), None)
+        .await?;
+    ensure!(
+        client
+            .call("agent.permission.respond", reply, None)
+            .await
+            .is_err()
+    );
+    let agent = idle(&client, &h.id).await?;
+    ensure!(agent.session_id.as_deref() == Some(h.session.as_str()));
+    client.shutdown().await;
+    let calls = provider_requests(home)?;
+    assert_eq!(count(&calls, "thread/start"), 1);
+    assert_eq!(count(&calls, "turn/interrupt"), 0);
+    let turns = turn_texts(&calls);
+    let expected = [FIRST, BLOCKED, QUEUED];
+    ensure!(
+        turns.len() == expected.len() && turns.iter().zip(expected).all(|(t, e)| t.contains(e)),
+        "provider turns {turns:?}"
+    );
+    Ok(())
 }
 
 async fn fail(home: &Path) -> anyhow::Result<()> {

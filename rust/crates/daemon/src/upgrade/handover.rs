@@ -354,10 +354,8 @@ async fn cutover(home: &Path, attempt: &str, exe: &Path) -> anyhow::Result<Strin
     ))
 }
 
-/// After a fail or a stop in a holder protocol bump, before the candidate
-/// is discarded: this build's holder runs the agents again
-/// ([`super::holder_bump::hand_back`], waiting at most `wait_secs` for the
-/// candidate holder's turns). Returns `reason` with what went wrong there.
+/// Hand back the holder before discarding the candidate. Only a protocol
+/// bump needs to wait for active turns. A refresh can retain a busy owner.
 async fn holder_back(
     home: &Path,
     plan: &Plan,
@@ -372,7 +370,7 @@ async fn holder_back(
     let exe = plan.install.candidate_exe();
     let back = super::holder_bump::hand_back(
         home,
-        &rec.attempt,
+        rec,
         &exe,
         Duration::from_secs(wait_secs),
         listen,

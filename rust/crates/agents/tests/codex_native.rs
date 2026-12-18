@@ -646,7 +646,7 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
     );
     assert_eq!(
         json!({"tasks": [strip_started(&listed[0])]}),
-        json!({"tasks": [{"id": "bg1", "kind": "shell", "command": "sleep 100", "cwd": "/tmp", "pid": 4242}]})
+        json!({"tasks": [{"id": "bg1", "kind": "shell", "can_stop": true, "command": "sleep 100", "cwd": "/tmp", "pid": 4242}]})
     );
     assert_eq!(current, json!([listed[0].clone()]));
     let missing = e

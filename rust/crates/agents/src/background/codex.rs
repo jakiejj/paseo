@@ -65,12 +65,12 @@ impl Shared {
             .adapter
             .request(TASKS_METHOD, json!({"sessionId": self.session_id}))
             .await?;
-        Ok(r["tasks"]
+        r["tasks"]
             .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(parse_task)
-            .collect())
+            .ok_or_else(|| anyhow::anyhow!("invalid Codex task inventory"))?
+            .iter()
+            .map(|row| parse_task(row).ok_or_else(|| anyhow::anyhow!("invalid Codex task")))
+            .collect()
     }
 
     /// Re-list and send the set when it changed. A failed list keeps the last set.
@@ -312,6 +312,30 @@ mod tests {
             requests[0],
             (TASKS_METHOD.to_string(), json!({"sessionId": "thread-1"}))
         );
+    }
+
+    #[tokio::test]
+    async fn task_veto_survives_malformed_inventory() {
+        let mut locked = task_json("locked");
+        locked["canStop"] = json!(false);
+        let adapter = FakeAdapter::new(vec![
+            json!({"tasks": [locked]}),
+            json!({"tasks": [{}]}),
+            json!({}),
+        ]);
+        let (sunk, sink) = sink();
+        let shared = Shared {
+            adapter,
+            session_id: "thread-1".into(),
+            sink,
+            last: tokio::sync::Mutex::new(vec![]),
+        };
+        for _ in 0..3 {
+            shared.refresh().await;
+        }
+        let rows = paseo_core::lock(&sunk);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0].can_stop, Some(false));
     }
 
     #[tokio::test]

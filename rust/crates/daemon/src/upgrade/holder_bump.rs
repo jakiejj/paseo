@@ -27,9 +27,9 @@
 //! sets `holder_refresh` only while no agent is busy; [`hand_over`] then asks
 //! the holder to stop once, without waiting. A holder that refuses (a turn
 //! started meanwhile) keeps serving and the candidate attaches to it: a
-//! refresh never interrupts a turn. Steps 3 and 4 are the same as for a bump;
-//! after an interrupted refresh the candidate's holder speaks this build's
-//! protocol, so [`recover`] leaves it running.
+//! refresh never interrupts a turn. The same rule applies on handback when
+//! the candidate accepted work during its trial. After an interrupted
+//! refresh [`recover`] leaves the compatible holder running.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -194,7 +194,7 @@ pub(super) struct Handback {
 /// the candidate holder's turns.
 pub(super) async fn hand_back(
     home: &Path,
-    attempt: &str,
+    record: &super::UpgradeRecord,
     candidate: &Path,
     cap: Duration,
     listen: &str,
@@ -207,10 +207,23 @@ pub(super) async fn hand_back(
         .inspect_err(|e| tracing::warn!("upgrade handback: {e:#}"))
         .ok();
     let result = async {
-        stop_holder(home, cap, |wait| candidate_stop(home, candidate, wait))
-            .await
-            .context("stop the candidate's agent holder")?;
-        restored = restore(home, attempt)?;
+        if record.holder_bump.is_some() {
+            stop_holder(home, cap, |wait| candidate_stop(home, candidate, wait))
+                .await
+                .context("stop the candidate's agent holder")?;
+        } else if let Err(e) = crate::holder_owner::stop(home, 0).await
+            && claimed(home)?
+        {
+            // A failed trial can leave work waiting for the standby to serve
+            // again. Verify the live owner before discarding its backup.
+            crate::holder_probe(home)
+                .await
+                .context("probe the refreshed agent holder")?;
+            tracing::info!("upgrade handback: keeping the refreshed holder: {e:#}");
+            passed(home, &record.attempt);
+            return Ok(());
+        }
+        restored = restore(home, &record.attempt)?;
         crate::holder_fixture::ensure_started(home, &marker(home), this)
             .await
             .context("start this build's agent holder")
