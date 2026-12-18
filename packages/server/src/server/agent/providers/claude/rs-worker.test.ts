@@ -536,6 +536,35 @@ test("offers only an exact session Bash grant for RS parity", async () => {
     behavior: "allow",
     updatedPermissions: [{ type: "addRules", rules, behavior: "allow", destination: "session" }],
   });
+  // A plugin-originated ask can carry the same suggestion even though Claude
+  // will not retain a rule from its answer, including a session-only rule.
+  const restricted = launch.canUseTool!(
+    "Bash",
+    { command },
+    {
+      signal: new AbortController().signal,
+      toolUseID: "tool-2",
+      suppressAlwaysAllowRule: true,
+      suggestions: [{ type: "addRules", rules, behavior: "allow", destination: "localSettings" }],
+    },
+  );
+  const restrictedFrame = () =>
+    frames.find(
+      (entry) => entry.method === "session/request_permission" && entry.id !== frame()?.id,
+    );
+  await vi.waitFor(() => expect(restrictedFrame()).toBeDefined());
+  await worker.receive(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: restrictedFrame()?.id,
+      result: { outcome: { outcome: "selected", optionId: "allow_for_session" } },
+    }),
+  );
+  const response = await restricted;
+  expect(restrictedFrame()).toMatchObject({
+    params: { options: [{ optionId: "allow_once" }, { optionId: "reject_once" }] },
+  });
+  expect(response).toMatchObject({ behavior: "deny" });
   await finish();
 });
 

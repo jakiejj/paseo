@@ -1,6 +1,6 @@
 //! Notifications through ntfy (spec 5.5). Anyone who knows the topic can read
 //! it, so a notification carries only the provider name, the workspace title
-//! and a script name. Never agent titles (the prompt's first line until
+//! and a script name, or an upgrade verdict and short build hashes. Never agent titles (the prompt's first line until
 //! renamed), terminal titles (set by programs, often a path), prompt text,
 //! output, paths or error messages.
 //!
@@ -110,6 +110,9 @@ struct TestResult {
 
 #[derive(Serialize, JsonSchema)]
 struct ConfigView {
+    /// This daemon handles upgrade verdicts when enabled. Older hosts omit this flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    upgrade_verdicts: bool,
     /// Whether notifications are posted from this host.
     enabled: bool,
     topic: String,
@@ -342,6 +345,37 @@ fn terminal_link(scheme: &str, host: &str, workspace_id: &str, terminal_id: &str
     )
 }
 
+/// Only the serving daemon sends the verdict. Labels, installation paths
+/// and failure reasons can all contain private, user-supplied text.
+pub fn notify_upgrade(ctx: &Ctx, title: &'static str, from: &str, to: &str) {
+    let Some(n) = ctx.services.get::<Notifier>() else {
+        return;
+    };
+    if !n.enabled() {
+        return;
+    }
+    let message = Message {
+        title,
+        tags: "package",
+        body: format!("{from:.12} → {to:.12} · View host"),
+        click: Some(format!(
+            "{}://settings/hosts/{}/daemon",
+            n.cfg.scheme,
+            enc(&ctx.host_id)
+        )),
+    };
+    tokio::spawn(async move {
+        let result = match n.topic().await {
+            Ok(topic) if n.enabled() => n.post(&topic, &message).await,
+            Ok(_) => return,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            tracing::warn!("upgrade notification failed: {}", e.message);
+        }
+    });
+}
+
 impl Notifier {
     fn settings(&self) -> Settings {
         lock(&self.settings).clone()
@@ -422,6 +456,7 @@ impl Notifier {
     async fn view(&self, unreached: Vec<String>) -> ApiResult<ConfigView> {
         let topic = self.topic().await?;
         Ok(ConfigView {
+            upgrade_verdicts: true,
             enabled: self.enabled(),
             subscribe_url: self.url(&topic),
             server: self.server(),

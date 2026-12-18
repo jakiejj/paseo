@@ -19,18 +19,23 @@ refuses upgrades, so the trial used a separate foreground daemon with these sett
    countdown false and installed version `2612181139-eb5ce17d`. Stop the test
    daemon and remove the temporary directory and shell terminal.
 
-This checks the daemon side of a local CLI upgrade. The feed was disabled.
-The macOS prompt in `scripts/rs-ci.sh` activates a modal AppKit window on the
-logged-in desktop. Both Macs reported that the shell user owned the live console. No isolated
-Mac GUI session was available for a modal, background banner or OS tap.
-The visible countdown, Update now, Later, automatic acceptance and remote
-initiation from the app remain open.
+## AppKit countdown and deferral
+
+On M1 I ran the `fe0faf062` CI prompt in the logged-in macOS session with
+disposable state and a QA title. With no input the real modal returned
+`Update now` after 10.554 seconds. I also ran the CI postponement case in a
+temporary copy with its shell response stub replaced by the real AppKit
+dialog. A timer clicked the chosen button inside the test process. The first
+harness attempt passed an extra argument to osascript and failed. After
+correcting that invocation, Later postponed the next revision, the stored
+deadline was about an hour ahead and Update now accepted the latest revision
+after the fixture reset the deadline. Deployment itself stayed stubbed. The
+separate real install checks use the CLI above and a remote app below.
 
 ## Mobile readiness
 
 The M1 Pro runs macOS 27.0 (26A428), Xcode 27.2 (27B52) and the iOS 27.2
-simulator runtime. Device discovery reported one available and one unavailable
-iPhone. No physical device was opened or changed. The two simulator bundles
+simulator runtime. The two simulator bundles
 found outside DerivedData were build 19002999. Their JavaScript contained
 `daemon.status` and no `daemon.update.check`, `daemon.update.apply`, `last_upgrade`
 or `countdown_active`. The cached Agent Device CLI was version 0.21.46.
@@ -120,13 +125,73 @@ bounds and the app returned to the workspace composer. I could not establish
 whether the runner activated the app first or iOS dispatched the notification
 response. Leave native tap routing and actual background delivery open.
 
-## Mac countdown fixture
+## Simulator links and remote initiation
 
-On M1 the two cases below passed against the archived checkout. They run the
-real prompt script with simulated AppKit calls and isolate deployment commands.
-They covered ten countdown labels, automatic acceptance, both buttons and
-one-hour deferral across revisions. No modal was opened on the user's desktop.
+A second disposable iOS 27.2 simulator used the same staging approach with
+`fe0faf062`. Its host was an isolated M1 debug daemon reporting 0.0.9 with
+a loopback feed and ephemeral Ed25519 key. I paired via the app's direct URI
+form and allowed notifications. Both a warm open (including the system Open
+prompt) and a cold open reached **Daemon** and showed the paired endpoint
+online, with one Update card. The URL below tests the ntfy Click destination
+independently of notification transport.
 
 ```sh
-node --test --test-name-pattern="Mac update dialog counts down|Mac CI postpones across revisions" scripts/ci-workflow.test.mjs
+xcrun simctl openurl "$device" "paseo-rs://settings/hosts/$host_id/daemon"
 ```
+
+1. I tapped Update and confirmed the restart. The deliberately incorrect
+   download produced **Update failed** and a SHA-256 mismatch. The original
+   worker remained online with Update available.
+2. The first retry used a binary built with debug version overrides still
+   enabled. It reported the old version. I reset the disposable host and
+   removed the override from the replacement's configuration. With the older
+   `6920acf2` target I saw **Socket is not connected** and an error card
+   even though the daemon later reported 0.1.0. This target lacked
+   `instance`. Both workers reported a build digest.
+3. I repeated the interactive update from `012bb0d9` to `eb5ce17d`. The
+   target and downloaded binary matched, the host kept its identity and
+   the worker instance changed. The app displayed **Worker updated to 0.1.0**.
+   The separate Version row still showed 0.0.9 during the same visit.
+4. I rebuilt the app with the interrupted acknowledgement and settings cache
+   fixes. I repeated the two taps from `012bb0d9` to the older `6920acf2`.
+   The daemon changed from 0.0.9 to 0.1.0 and its SHA-256 prefix changed
+   from `8b6db1c2` to `b1c8bca7`. The replacement omitted `instance`.
+   The first snapshot after installation and another ten seconds later
+   both showed **Worker updated to 0.1.0** and Version **0.1.0-6920acf29**
+   on the same page.
+
+The saved offer cursor contained `offered: "0.1.0"` when the same target
+appeared again. Only one card was visible on each host-page snapshot. I did
+not count background OS deliveries from those snapshots.
+
+## Physical iPhone
+
+M1 saw an unlocked, wired iPhone running iOS 27.2.1 with Developer Mode
+enabled. I checked that slot B was absent, copied the staged iPhone build to
+a temporary directory and signed it with the matching B development profile.
+The disposable app used `sh.paseo.rs.b`, the label **Paseo QA B** and its
+own URL scheme. Slot A retained its bundle ID and production URL schemes.
+The system refused the first launch while locked. After unlock both the
+initial and warm pairing launches succeeded, but the disposable host saw no
+connection and the app had no corresponding update cursor.
+
+I added a temporary startup call to `probeAndUpsertDirectConnection` in the
+staged JavaScript, signed the app again and verified its signature. The call
+used a separate M1 daemon on the private LAN and recorded the probe result
+in slot B's AsyncStorage. The first attempt reported **Network is down**.
+On retry the host ID matched, a TCP connection stayed open and the app
+stored `offered: "0.1.0"`. The update and notification code stayed unchanged.
+
+- With the app open I upgraded the test daemon from `012bb0d9` to `eb5ce17d`
+  using the CLI. After **Preflight → Trial → Pass** the phone stored the
+  matching attempt with `finished: true` and `announced: true`.
+- I relaunched slot B using `devicectl device process launch --no-activate`
+  and switched the daemon back to `012bb0d9`. The trial passed and the
+  phone recorded the new attempt as finished and announced before reopen.
+  I reopened slot B with `paseo-qa43://settings/hosts/<host_id>/daemon`.
+  Two more samples showed the same cursor. The OS accepted the URL. I
+  did not inspect the phone screen or verify a physical notification tap.
+
+I uninstalled slot B and verified that its bundle ID was absent. I stopped
+the disposable hosts and feeds, deleted the simulator and removed the staged
+apps and credentials.

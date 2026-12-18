@@ -64,7 +64,29 @@ inspect pending requests before repeating the same request ID.
   Both calls returned 73 with one permission row. The 74 command and the same
   73 command in a fresh agent prompted again. Denied 74 and canceled the fresh
   request. The latter left one failed tool row and one canceled permission.
-  Simultaneous Claude approvals remain unverified because Claude serialized them.
+
+### Concurrent Claude approvals in one session
+
+Repeated on 18 December with Claude Code 2.1.353, SDK 0.3.326, `haiku`, default mode.
+TS and the separately bundled Claude worker used `68cc45b8`. The isolated RS daemon
+reported `2612181248-3b685b4a`. Each daemon used one parent agent in a separate copy
+of the same jj fixture with only a tracked `seed` file.
+
+Ask Claude to issue two built-in Agent calls in a single batch, each a foreground
+general-purpose subagent sharing the parent directory. Assign one Bash command
+to each child, `printf A >> tally` or `printf B >> tally`. Forbid retries, alternate
+tools and worktree isolation. Wait for **two distinct pending Bash IDs** on the parent
+before answering either one. Match commands to request IDs because arrival order varies.
+
+| Daemon | Pending commands | Allow second                         | Deny first, then retry stale replies |
+| ------ | ---------------- | ------------------------------------ | ------------------------------------ |
+| TS     | A, B             | B completed, only A remained pending | Idle, zero pending, one byte B       |
+| RS     | B, A             | A completed, only B remained pending | Idle, zero pending, one byte A       |
+
+Both child tasks finished on each host. The rejected Bash call failed. RS rejected
+stale replies with `not_found`. Neither host appended another byte. The earlier
+single-agent Bash probe serialized requests. The two subagents exercised concurrent
+approvals within the same parent session.
 
 ### Failures and reproductions
 
@@ -85,6 +107,14 @@ RS new ask 0 Q, ask 1 P, decline 1, P declined, Q declined, resolved 0, cancel 0
 ```
 
 ## Deterministic checks
+
+SDK 0.3.326 documents `suppressAlwaysAllowRule` on `CanUseTool`. Its wire field
+`suppress_always_allow_rule` covers plugin-initiated calls that cannot retain even
+a session rule. In `offers only an exact session Bash grant for RS parity` the
+worker previously offered three choices for a suppressed ask. After the fix
+(`e2565eec`) it offered only allow once and deny, and rejected an unoffered
+session choice. The same exact command without suppression still produced a
+session-only SDK rule.
 
 The [sync check](../../scripts/ci/provider-parity.sh) requires the named regressions.
 The focused `codex_provider_parity_withdrawn_sibling` replay passed.

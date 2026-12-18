@@ -928,7 +928,7 @@ async fn daemon_run(
     #[cfg(unix)]
     let mut process = process;
     #[cfg(unix)]
-    let mut handed_back = false;
+    let mut handed_back = None;
     #[cfg(unix)]
     let (mut link, received) = if handover {
         let (l, r) = paseo_daemon::upgrade::handover::Link::connect()?;
@@ -966,10 +966,14 @@ async fn daemon_run(
             listeners: Some(listeners.for_run()?),
             #[cfg(unix)]
             link: link.take(),
+            #[cfg(unix)]
+            handed_back: handed_back.clone(),
         };
         let end = paseo_daemon::run_with(config.clone(), opts).await;
         #[cfg(unix)]
-        if handed_back && let Err(e) = &end {
+        if handed_back.take().is_some()
+            && let Err(e) = &end
+        {
             paseo_daemon::upgrade::note_serve_again_failed(&config.home, e);
         }
         // The error also goes to the log: an upgrade candidate's stderr is the
@@ -1010,6 +1014,7 @@ async fn daemon_run(
                 use paseo_daemon::upgrade::handover::{Verdict, standby};
                 tracing::info!(attempt = %plan.record.attempt, "standing by for the candidate");
                 let installed = plan.install.installed_exe();
+                let attempt = plan.record.attempt.clone();
                 drop(lock.take());
                 match standby(&config.home, *plan, &listeners, &args).await {
                     Verdict::Pass if process.child => return Ok(0),
@@ -1019,7 +1024,7 @@ async fn daemon_run(
                         tracing::info!("serving again after the failed upgrade");
                         #[cfg(unix)]
                         {
-                            handed_back = true;
+                            handed_back = Some(attempt);
                         }
                         lock = Some(acquire_lock(&config, Duration::from_secs(60)).await?);
                     }

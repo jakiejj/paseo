@@ -736,6 +736,7 @@ export function UpdateDaemonCard({ host }: { host: HostProfile }) {
         });
 
         void updateDaemonFromSettings(host.serverId, {
+          releaseTarget: source ? offer : undefined,
           updateDaemon: async () => {
             if (source && offer) return applyRelease(source, offer);
             const result = await daemonClient.updateDaemon(requestId);

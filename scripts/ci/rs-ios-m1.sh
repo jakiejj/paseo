@@ -20,7 +20,20 @@ SDK_REVISION=${RS_CI_ET_SDK_REVISION:-1652021}
 SDK_SOURCE=${RS_CI_ET_SDK_SOURCE:-$HOME/github/et-tunnel-sdk}
 SDK_ROOT=${ET_TUNNEL_SDK:-$HOME/.cache/paseo-rs/et-sdk-$SDK_REVISION}
 XFER_DIR="$HOME/.ios-xfer"
-MODE=${RS_CI_IOS_MODE:-ifirst-a}
+MODE=${RS_CI_IOS_MODE:-}
+if [[ -z "$MODE" ]]; then
+  IOS_PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ci-m1-ios.plist"
+  if [[ -f "$IOS_PLIST" ]]; then
+    MODE=$(/usr/bin/python3 -I - "$IOS_PLIST" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(plistlib.load(f).get("EnvironmentVariables", {}).get("RS_CI_IOS_MODE", "ab"))
+PY
+)
+  else
+    MODE=ab
+  fi
+fi
 case "$MODE" in
   ab) slot=$("$SIGNER" candidate-slot); signer_mode=candidate ;;
   ifirst-a) slot=A; signer_mode=ifirst-a ;;

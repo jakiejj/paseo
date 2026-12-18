@@ -41,7 +41,7 @@ case $ROLE in
     plutil -lint "$PLIST" >/dev/null
     launchctl bootout "gui/$(id -u)/sh.paseo.rs.ci-m2" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$PLIST"
-    # Daily check that renews iFirst's slot A profile only when under 48 hours remain.
+    # Daily check that renews iFirst's installed slot profiles only when under 48 hours remain.
     # LaunchAgents run in the Aqua session, whose login keychain Xcode signing needs.
     PROFILE_PLIST="$HOME/Library/LaunchAgents/sh.paseo.rs.ios-profile-m2.plist"
     mkdir -p "$HOME/.paseo-rs/ci"
@@ -59,7 +59,18 @@ case $ROLE in
     install -m 755 "$HERE/rs-ios-sign.sh" "$HOME/.local/bin/paseo-rs-ios-sign"
     install -m 755 "$HERE/sign-install.sh" "$HOME/.ios-xfer/sign-install.sh"
     install -m 644 "$HERE/find-ios-profile.py" "$HOME/.local/libexec/paseo-rs/find-ios-profile.py"
-    IOS_MODE=${RS_CI_IOS_MODE:-ifirst-a}
+    if [[ ${RS_CI_IOS_MODE+x} ]]; then
+      IOS_MODE=$RS_CI_IOS_MODE
+    elif [[ -f "$IOS_PLIST" ]]; then
+      IOS_MODE=$(/usr/bin/python3 -I - "$IOS_PLIST" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(plistlib.load(f).get("EnvironmentVariables", {}).get("RS_CI_IOS_MODE", "ab"))
+PY
+)
+    else
+      IOS_MODE=ab
+    fi
     [[ "$IOS_MODE" = ab || "$IOS_MODE" = ifirst-a ]] || { echo "invalid RS_CI_IOS_MODE" >&2; exit 2; }
     install -m 755 "$HERE/rs-ios-m1.sh" "$HOME/.local/bin/rs-ios-m1.sh"
     # The M1 role takes the M2's passed bundle over LAN; the template ships disabled.

@@ -64,6 +64,9 @@ profile_for_slot() {
   preferred=$PROFILE_UUID_A
   [[ "$slot" = B ]] && preferred="${RS_CI_IOS_PROFILE_UUID_B:-}"
   args=(--team-id "$TEAM_ID" --bundle-id "$(bundle_id "$slot")" --preferred-uuid "$preferred" --udid "$UDID_IFIRST")
+  if [[ "$COMMAND" = candidate || "$COMMAND" = ifirst-a || "$COMMAND" = export-profile-* ]]; then
+    args+=(--signing-identity "$IDENTITY")
+  fi
   python3 "$PROFILE_FINDER" "${args[@]}"
 }
 
@@ -179,9 +182,13 @@ renew_profile() {
 renew_profile_if_needed() {
   local slot=$1 force=${2:-0} expiry
   profile=$(profile_for_slot "$slot" 2>/dev/null || true)
-  if [[ "$COMMAND" = ifirst-a ]] && { [[ -z "$profile" ]] || (( $(profile_field expirationEpoch) < $(date +%s) + 172800 )); }; then
-    import_profile_a
-    profile=$(profile_for_slot A)
+  if [[ "$COMMAND" = ifirst-a || "$COMMAND" = candidate ]]; then
+    if [[ -z "$profile" ]] || (( $(profile_field expirationEpoch) < $(date +%s) + 172800 )); then
+      import_profile "$slot"
+      profile=$(profile_for_slot "$slot")
+    fi
+    profile_uuid=$(profile_field uuid)
+    return 0
   fi
   if [[ -z "$profile" ]]; then
     echo "no iOS development profile covers $(bundle_id "$slot") and iFirst. Register that bundle ID and create/install a team profile containing iFirst's UDID." >&2
@@ -220,20 +227,24 @@ mirror_a() {
 
 # M2 renews the profile in its signed-in Xcode session. Only the profile crosses
 # the LAN. Validate team, device, app and expiry before installing it on M1.
-import_profile_a() (
+import_profile() (
+  local slot=$1
   set -e
   dir=$(mktemp -d "$XFER_DIR/profile.XXXXXXXX")
   trap 'rm -rf "$dir"' EXIT
-  peer ios-profile > "$dir/A.mobileprovision"
-  profile=$(python3 "$PROFILE_FINDER" --profile-dir "$dir" --team-id "$TEAM_ID" --bundle-id sh.paseo.rs --udid "$UDID_IFIRST")
+  peer ios-profile "$slot" > "$dir/$slot.mobileprovision"
+  profile=$(python3 "$PROFILE_FINDER" --profile-dir "$dir" --team-id "$TEAM_ID" --bundle-id "$(bundle_id "$slot")" --udid "$UDID_IFIRST" --signing-identity "$IDENTITY")
   uuid=$(profile_field uuid)
   [[ "$uuid" =~ ^[A-Fa-f0-9-]{36}$ && $(profile_field expirationEpoch) -ge $(( $(date +%s) + 172800 )) ]]
-  mv "$dir/A.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$uuid.mobileprovision"
+  mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+  mv "$dir/$slot.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$uuid.mobileprovision"
 )
 
 case "$COMMAND" in
-  export-profile-a)
-    profile=$(profile_for_slot A)
+  export-profile-a|export-profile-b)
+    slot=A
+    [[ "$COMMAND" = export-profile-b ]] && slot=B
+    profile=$(profile_for_slot "$slot")
     cat "$(profile_field path)"
     ;;
   ios-store|ios-install)
@@ -373,6 +384,14 @@ EOF
     mv "$(slot_dir "$slot")/manifest.tmp" "$(slot_dir "$slot")/manifest"
     log "installed revision $REVISION (build $build_number) into slot $slot on iFirst"
     ;;
+  renew-profiles)
+    # Separate processes keep a failure in one slot from skipping the other.
+    status=0
+    for slot in A B; do
+      /bin/bash "$0" renew-profile "$slot" "${@:2}" || status=1
+    done
+    exit "$status"
+    ;;
   renew-profile)
     slot=${2:-A}
     is_slot "$slot" || { echo "usage: $0 renew-profile <A|B> [--dry-run] [--force]" >&2; exit 2; }
@@ -411,5 +430,5 @@ EOF
       printf 'slot %s (%s): %s (build %s)\n' "$slot" "$(bundle_id "$slot")" "${revision:-empty}" "${build_number:-unknown}"
     done
     ;;
-  *) echo "usage: $0 [candidate|ifirst-a] <revision> [--dry-run] | renew-profile <A|B> [--dry-run] [--force] | mark-good <A|B> [--dry-run] | status" >&2; exit 2 ;;
+  *) echo "usage: $0 [candidate|ifirst-a] <revision> [--dry-run] | renew-profile <A|B> [--dry-run] [--force] | renew-profiles [--dry-run] | mark-good <A|B> [--dry-run] | status" >&2; exit 2 ;;
 esac

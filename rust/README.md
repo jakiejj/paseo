@@ -445,6 +445,8 @@ Both use Groq by default. Set the key from the app (`groq.key.set`, stored on th
 
 When an agent finishes, needs a permission or fails, or a terminal is waiting for input, and no client is watching it, the daemon posts to [ntfy](https://ntfy.sh). The body names the provider and the workspace (`Claude Code finished in Login page`). It never carries the agent's title (without an LLM key that is the prompt's first line) or the agent's output. Tapping the notification opens the agent (or the workspace with that terminal) in the Paseo RS app through a `paseo-rs://h/<host>/…` link; `[notify] scheme` changes the scheme.
 
+When a host upgrade finishes, the serving daemon posts the verdict and short build hashes. Tap it to open that host’s update details. The ntfy subscription is independent of Paseo’s foreground notices. It works with Paseo closed and can also alert while you’re looking at the host.
+
 ```bash
 paseo call notify.test                       # sends a test and prints {topic, server, subscribe_url, enabled}
 paseo call notify.config.get                 # this host's effective {enabled, topic, server, subscribe_url}

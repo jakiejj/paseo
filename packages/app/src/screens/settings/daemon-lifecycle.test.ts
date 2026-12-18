@@ -233,3 +233,103 @@ test("a different destination cannot confirm an update", async () => {
     }),
   ).rejects.toThrow("identity changed");
 });
+
+const originalWorker = {
+  serverId: "peer",
+  pid: 42,
+  version: "0.0.9",
+  instance: "original",
+  build: { sha256: "old" },
+};
+const newWorker = {
+  ...originalWorker,
+  version: "0.1.0",
+  instance: "replacement",
+  build: { sha256: "new" },
+};
+const lostReply = Object.assign(new Error("Socket is not connected"), {
+  code: "DAEMON_CONNECTION_LOST",
+});
+
+test.each([
+  ["instance", newWorker],
+  ["legacy digest", { ...newWorker, instance: undefined }],
+] as const)(
+  "a lost release acknowledgment waits for the replacement by %s without reapplying",
+  async (_, replacement) => {
+    const updateDaemon = vi.fn().mockRejectedValue(lostReply);
+    const getStatus = vi
+      .fn()
+      .mockResolvedValueOnce(originalWorker)
+      .mockRejectedValueOnce(lostReply)
+      .mockResolvedValueOnce(originalWorker)
+      .mockResolvedValueOnce(replacement);
+    vi.useFakeTimers();
+    try {
+      const result = updateDaemonFromSettings("peer", {
+        releaseTarget: "0.1.0",
+        getStatus,
+        updateDaemon,
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      await expect(result).resolves.toEqual({ workerVersion: "0.1.0" });
+      expect(updateDaemon).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each([
+  [{ ...newWorker, serverId: "other" }, "identity changed"],
+  [{ ...newWorker, version: "0.1.1" }, "observed worker 0.1.1"],
+] as const)(
+  "a lost release acknowledgment rejects a mismatched replacement %o",
+  async (worker, reason) => {
+    const getStatus = vi.fn().mockResolvedValueOnce(originalWorker).mockResolvedValueOnce(worker);
+    await expect(
+      updateDaemonFromSettings("peer", {
+        releaseTarget: "0.1.0",
+        getStatus,
+        updateDaemon: vi.fn().mockRejectedValue(lostReply),
+      }),
+    ).rejects.toThrow(reason);
+  },
+);
+
+test("the requested version alone cannot confirm a legacy release", async () => {
+  const getStatus = vi
+    .fn()
+    .mockResolvedValueOnce(originalWorker)
+    .mockResolvedValueOnce({ ...newWorker, instance: undefined, build: originalWorker.build })
+    .mockRejectedValueOnce(new Error("Status permission denied"));
+  vi.useFakeTimers();
+  try {
+    const result = expect(
+      updateDaemonFromSettings("peer", {
+        releaseTarget: "0.1.0",
+        getStatus,
+        updateDaemon: vi.fn().mockRejectedValue(lostReply),
+      }),
+    ).rejects.toThrow("Status permission denied");
+    await vi.advanceTimersByTimeAsync(250);
+    await result;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a rejected release request is final even when the error mentions a socket", async () => {
+  const refusal = Object.assign(new Error("Socket is not connected"), {
+    code: "permission_denied",
+  });
+  const getStatus = vi.fn().mockResolvedValue(originalWorker);
+  await expect(
+    updateDaemonFromSettings("peer", {
+      releaseTarget: "0.1.0",
+      getStatus,
+      updateDaemon: vi.fn().mockRejectedValue(refusal),
+    }),
+  ).rejects.toBe(refusal);
+  expect(getStatus).toHaveBeenCalledTimes(1);
+});

@@ -6440,6 +6440,10 @@ class ClaudeAgentSession implements AgentSession {
     const kind = resolvePermissionKind(toolName, input);
     const requestInput = normalizeClaudeAskUserQuestionRequestInput(toolName, input);
     const metadata: AgentMetadata = {};
+    // For plugin-originated asks Claude may decline to store even a session rule.
+    if (options.suppressAlwaysAllowRule) {
+      metadata.suppressAlwaysAllowRule = true;
+    }
     if (options.toolUseID) {
       metadata.toolUseId = options.toolUseID;
     }

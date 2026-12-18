@@ -911,13 +911,38 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
     };
     let (ctx2, up2) = (ctx.clone(), up.clone());
     let skip_preflight = p.skip_preflight;
+    let preparing = attempt.clone();
     tokio::spawn(async move {
         if let Err(reason) = prepare(&ctx2, &up2, plan, skip_preflight).await {
             up2.busy.store(false, Ordering::SeqCst);
             tracing::warn!("upgrade: {reason}");
+            notify_verdict(&ctx2, &preparing);
         }
     });
     Ok(UpgradeStarted { attempt, record })
+}
+
+/// The standby writes the verdict after the old runtime has shut down.
+/// Notify from the process that keeps serving, once for this transition.
+/// Never replay the last result on an ordinary restart.
+pub(crate) fn notify_verdict(ctx: &Ctx, attempt: &str) {
+    #[cfg(not(feature = "extras"))]
+    let _ = (ctx, attempt);
+    #[cfg(feature = "extras")]
+    if !ctx.cancel.is_cancelled()
+        && let Some(last) = history(&ctx.config.home).pop()
+        && last.attempt == attempt
+    {
+        let title = match last.outcome {
+            UpgradeOutcome::Pass => "Paseo host updated",
+            UpgradeOutcome::Fail if last.inconclusive => "Paseo host update inconclusive",
+            UpgradeOutcome::Fail => "Paseo host update failed",
+            UpgradeOutcome::Aborted => "Paseo host update stopped",
+            UpgradeOutcome::PreflightFailed => "Paseo host update failed preflight",
+            _ => return,
+        };
+        paseo_extras::notify_upgrade(ctx, title, &last.from.sha256, &last.to.sha256);
+    }
 }
 
 /// Preflight, drain, then end the run with the plan for the handover.

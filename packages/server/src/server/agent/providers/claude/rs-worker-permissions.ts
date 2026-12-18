@@ -36,6 +36,7 @@ function sessionGrant(request: AgentPermissionRequest) {
     request.name !== "Bash" ||
     request.mcp ||
     request.actions?.length ||
+    request.metadata?.suppressAlwaysAllowRule === true ||
     typeof command !== "string" ||
     !/^[a-zA-Z0-9_./-]+(?: [a-zA-Z0-9_./-]+)*$/.test(command) ||
     request.suggestions?.length !== 1

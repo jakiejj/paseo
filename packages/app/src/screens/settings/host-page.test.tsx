@@ -10,7 +10,8 @@ import { parseServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import type { HostProfile } from "@/types/host-connection";
 import { ClientHostDetailPage, ClientHostsSection } from "./client-hosts-page";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { rustDaemonStatusQueryKey } from "@/rust-host/client";
 import { HostUpdateNotices } from "@/runtime/host-update-notices";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
@@ -306,6 +307,42 @@ describe("Host settings labels", () => {
       }
     },
   );
+
+  it("refreshes the open daemon Version row only for the updated host", async () => {
+    const host = updateHost("version-row");
+    const query = new QueryClient();
+    const queryKey = rustDaemonStatusQueryKey(host.serverId);
+    const other = rustDaemonStatusQueryKey("other");
+    query.setQueryData(queryKey, { version: "0.0.9" });
+    query.setQueryData(other, { version: "0.0.9" });
+    const observer = new QueryObserver(query, {
+      queryKey,
+      queryFn: async () => ({ version: "0.1.0" }),
+      staleTime: 30_000,
+    });
+    const stop = observer.subscribe(noop);
+    const api = testToast(() => noop);
+    try {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={query}>
+            <ToastApiProvider api={api}>
+              <HostUpdateNotices host={host} />
+            </ToastApiProvider>
+          </QueryClientProvider>,
+        ),
+      );
+      const updates = hostUpdates(host.serverId);
+      updates.set({ status: "updating", phase: "Starting" });
+      expect(query.getQueryData(queryKey)).toEqual({ version: "0.0.9" });
+      updates.set({ status: "complete", workerVersion: "0.1.0" });
+      await vi.waitFor(() => expect(query.getQueryData(queryKey)).toEqual({ version: "0.1.0" }));
+      expect(query.getQueryState(other)?.isInvalidated).toBe(false);
+    } finally {
+      stop();
+      query.clear();
+    }
+  });
 
   it("updates one notice in place and routes background results to the same destination", async () => {
     const host = updateHost("notice-peer");

@@ -22,11 +22,15 @@ On a miss M2 builds immediately. M1 waits for a verified M2 bundle and retries o
 
 ## iFirst updates
 
-M1 builds and signs slot A (`sh.paseo.rs`) in its login session. It installs over the previous A build on iFirst. Leave slot B parked. The default `ifirst-a` mode replaces A in place, so there is no second installed copy to roll back to.
+M1 builds and signs alternating slots A (`sh.paseo.rs`) and B (`sh.paseo.rs.b`) in its login session. The installed mode is `ab`; the first candidate goes to the slot opposite the known-good slot. A new candidate stays pending until you check it on iFirst and mark it good. If it fails, leave the known-good slot unchanged and the next build replaces the failed candidate.
 
-M1 sends the signed A archive to M2 over the same direct LAN route used by desktop CI. M2 checks the digest, code signature, team and bundle ID before caching it. A missed copy retries without reinstalling on the phone. M1 tries the paired device first. If that fails, it asks M2 to install that exact archive. Neither Mac filters the phone by network type. If neither can reach it through CoreDevice, the next timer tick retries the latest revision. Bakery is outside this path.
+After an install, check `paseo-rs-ios-sign status` on M1 and exercise the candidate app on iFirst. Once it is healthy, run `paseo-rs-ios-sign mark-good B` (or `A`, matching the candidate slot). This records the slot for the next build. Do not mark a candidate good before checking it on the phone. `mark-good <slot> --dry-run` previews the change.
 
-M1 owns the build counter and installation records. Check `paseo-rs-ios-sign status` there. Preview the next build with `scripts/ci/rs-ios-m1.sh <repo> <state> --dry-run`. Keep the dedicated checkout at `~/.paseo-rs/ci/ios-build` to reuse dependencies when the lockfile is unchanged.
+Set `RS_CI_IOS_MODE=ifirst-a` when installing or running the M1 job to keep the legacy A-only behavior. Reinstalling without an override preserves the mode stored in the existing iOS LaunchAgent; a fresh installation defaults to `ab`. In `ifirst-a`, A is replaced in place and there is no second installed copy to roll back to. M2 mirroring and fallback installation apply to `ifirst-a`; in `ab` mode, M1 installs the candidate directly on iFirst.
+
+In `ifirst-a` mode, M1 sends the signed A archive to M2 over the same direct LAN route used by desktop CI. M2 checks the digest, code signature, team and bundle ID before caching it. A missed copy retries without reinstalling on the phone. M1 tries the paired device first. If that fails, it asks M2 to install that exact archive. Neither Mac filters the phone by network type. If neither can reach it through CoreDevice, the next timer tick retries the latest revision. Bakery is outside this path.
+
+M1 owns the build counter and installation records. Check `paseo-rs-ios-sign status` there. Preview the next build and selected slot with `scripts/ci/rs-ios-m1.sh <repo> <state> --dry-run`; it uses the same `RS_CI_IOS_MODE` as the LaunchAgent. Keep the dedicated checkout at `~/.paseo-rs/ci/ios-build` to reuse dependencies when the lockfile is unchanged.
 
 ## The loop
 
@@ -37,7 +41,7 @@ M1 owns the build counter and installation records. Check `paseo-rs-ios-sign sta
 3. Builds only the newest commit. Commits that landed while a build was running are skipped; the next run picks up the newest.
 4. On M1, before checking for a daemon bundle, the loop kickstarts the separate iOS LaunchAgent. That agent owns the build and M2 handoff, so it remains alive after the daemon loop exits. Launchd sends `SIGTERM` to background children when the daemon job exits, so the iOS build must run as its own job. Its five-minute interval retries builds, LAN copies, or installs that have not completed.
 5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
-6. Records the verdict and sends one ntfy message per verdict.
+6. Records the verdict. The serving daemon posts it when ntfy is enabled. Set `RS_CI_NTFY` to a separate ntfy.sh topic for operator reports. CI skips its copy when the daemon posts to that URL. A rollback to an older daemon restores the previous CI delivery to the configured operator topic or the cluster topic.
 
 The target's revision comes from jj (`main@fork`, nine characters). Every build runs with it in `PASEO_BUILD_REVISION`, and the stamp is that commit's committer time: `YYMMDDHHMM` in Pacific time (America/Los_Angeles, set explicitly because Bakery and the Macs run in different zones). The label people see is `<stamp>-<first 8 of revision>`, e.g. `2612140733-c8c76e54` for `c8c76e54f`, committed 2026-12-14 07:33 Pacific. The same commit gets the same label on every host and every rebuild. It shows in `paseo --version`, `host.info` and `daemon.status` (`version_label`), upgrade records (`to.label`), the desktop and web apps, and the iOS About screen as `<label> (A|B)`. `rust/crates/protocol/build.rs` and `scripts/build-revision.mjs` read the time from jj, then git, for the same revision the hash names (for a local build with changes, @'s committer time). An explicit `PASEO_BUILD_STAMP` wins; the Linux wrapper sets it because it also passes it to the web export. Builds without a revision (releases) show the plain version.
 
@@ -56,7 +60,7 @@ Rules:
 - A daemon that refuses to start the upgrade, such as with the canary on a holder home, is not a failure. The deploy wrapper prints `REFUSED <commit> <reason>` and exits 3, and CI records the verdict `refused`, alerts once per commit and tries the same commit again after the 30-minute gap. The commit is not skipped and the refusal does not count toward the pause.
 - An inconclusive trial, where no canary provider could run a turn ([provider outages](rs-deploy.md#provider-outages)), is not a failure either. CI records the verdict `inconclusive`, alerts once per commit and tries the same commit again after the 30-minute gap. The commit is not skipped and the trial does not count toward the pause. The deploy wrapper's follower logs it as `inconclusive, not a build failure`.
 - Three consecutive failures on one host pause its deploys (`~/.paseo-rs/ci/paused`) and send an alert. Builds continue. Clear the pause by deleting the file.
-- M1 needs the signing identity in its login keychain. M2 has the signed-in Xcode account. Its daily Aqua job checks the A development profile at 09:17 using Xcode 16.2, which has the platform for iFirst. When fewer than 48 hours remain, it builds a throwaway project to refresh the profile. Check `~/.ios-xfer/profile-renew.log` on M2. M1 fetches a replacement over the LAN when needed and checks the team, bundle ID, device and expiry before signing. Private keys stay on their Macs.
+- M1 needs the signing identity in its login keychain. M2 has the signed-in Xcode account. Its daily Aqua job checks both development profiles at 09:17 using Xcode 16.2, which has the platform for iFirst. When fewer than 48 hours remain, it builds a throwaway project to refresh the profile. Check `~/.ios-xfer/profile-renew.log` on M2. M1 fetches the selected slot’s replacement over the LAN when needed and checks the team, bundle ID, signing certificate, device and expiry. If M2 has no fresh profile, the install waits for a later tick. Private keys stay on their Macs.
 
 ## Concurrent builds
 
@@ -170,7 +174,7 @@ always runs again.
 
 ## Daemon rollback
 
-`paseo daemon upgrade --rollback` runs the build the last pass replaced (`<install>.previous`) through the same trial. `scripts/rs-ci.sh <host> rollback` does the same and reports to ntfy. A rollback is not a deploy of a new commit, so the commit it rolls off stays skipped.
+`paseo daemon upgrade --rollback` runs the build the last pass replaced (`<install>.previous`) through the same trial. `scripts/rs-ci.sh <host> rollback` does the same with the [usual verdict notifications](#the-loop). A rollback is not a deploy of a new commit, so the commit it rolls off stays skipped.
 
 ## Status
 
@@ -188,7 +192,7 @@ always runs again.
 | `scripts/ci/sh.paseo.rs.ci-m2.plist`          | M2 timer (launchd `sh.paseo.rs.ci-m2`)                                        |
 | `scripts/ci/paseo-rs-ci.service` / `.timer`   | bakery timer (`paseo-rs-ci.timer`)                                            |
 | `scripts/ci/sh.paseo.rs.ci-m1.plist`          | M1 daemon CI timer, disabled by default                                       |
-| `scripts/ci/sh.paseo.rs.ios-profile-m2.plist` | M2 daily slot A profile renewal check                                         |
+| `scripts/ci/sh.paseo.rs.ios-profile-m2.plist` | M2 daily A/B profile renewal check                                            |
 | `scripts/ci/sh.paseo.rs.ci-m1-ios.plist`      | M1 iOS build/sign/install worker timer                                        |
 | `rust/scripts/paseo-rs-deploy-mac`            | Mac build and deploy wrapper                                                  |
 | `rust/scripts/paseo-rs-deploy-linux`          | bakery build and deploy wrapper                                               |

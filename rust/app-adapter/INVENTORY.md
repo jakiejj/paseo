@@ -327,7 +327,8 @@ on a standalone subscription and over three hops. `runtime/host-updates.test.ts`
 attempt identity and persisted notices. `notification-open/model.test.ts` checks the destination
 daemon route. The mounted `host-page.test.tsx` checks release offers for direct TS and standalone
 RS hosts, progress across navigation, **View host**, OS notification payloads and disabled
-notifications. See [device checks](#43-host-updates-on-devices-p1) for Mac and paired simulator results.
+notifications. See [device checks](#43-host-updates-on-devices-p1) for Mac, paired iPhone,
+simulator and daemon notification results.
 
 #### Shared behavior
 
@@ -335,7 +336,9 @@ notifications. See [device checks](#43-host-updates-on-devices-p1) for Mac and p
       `screens/settings/daemon-lifecycle.ts`. Preserve the version mismatch check, desktop
       management guidance, confirmation, progress, reconnect and failure states. For a
       self-update, verify the same server ID, a replacement worker and the requested
-      version before reporting success. Keep the desktop app updater separate.
+      version before reporting success. An older RS worker can keep its PID across exec
+      and omit its instance ID. In that case require a changed running binary digest.
+      Keep the desktop app updater separate.
 - [x] When a host offers a newer build, show **Update available** once per host and
       target. A version mismatch alone can mean the app is older. Keep the host name,
       current version and offered version visible. Dismissing the notice leaves the
@@ -347,7 +350,8 @@ notifications. See [device checks](#43-host-updates-on-devices-p1) for Mac and p
       explain what failed and which build is still running, when known. Avoid a second
       alert when the host card already shows the result.
 - [x] Show an in-app notice while Paseo is active and a Mac notification when it is in
-      the background. Keep the result in Settings if notifications are disabled.
+      the background. Replace the same host's progress notice with its result.
+      Keep the result in Settings if notifications are disabled.
       Test a direct TS host and a standalone RS host before adding routed cases.
 
 #### RS cluster extension
@@ -409,22 +413,22 @@ follows the socket, while explicit destinations and entry-scoped requests keep t
 
 ## Phase 4 tasks
 
-Partially verified. The [TS reference and recorded exceptions](../DAEMON-SPEC.md#ground-rules)
-apply to shared behavior. RS holder and cluster checks cover RS extensions. Unchecked
-items identify the remaining comparisons.
+All 13 checks passed within the scopes below. The [TS reference and recorded exceptions](../DAEMON-SPEC.md#ground-rules)
+apply to shared behavior. RS holder and cluster checks cover RS extensions.
 
 ### 4.1 Live provider parity (P0)
 
 [Live checks](../../docs/qa-evidence/phase4-providers.md) covered both providers on both daemons.
 Codex exposed simultaneous approvals on both hosts and a session grant only on RS.
-Claude retained an exact Bash rule on both hosts but serialized its approvals.
-The concurrent Claude case remains unverified.
+Claude retained an exact Bash rule on both hosts. A single agent serialized its
+approvals. Two foreground subagents in one parent session produced simultaneous
+requests on each daemon. Answering the second first applied only the allowed write.
 
 - [x] Run the same controlled tasks on isolated TS and RS daemons with live Claude and
       Codex, matching provider versions, model, settings and initial repository state.
       Compare tool calls, streaming, context usage, cancellation, failure and resume by
       observable state transitions. Allow variation in generated text.
-- [ ] Exercise allow, deny, session grants, two approvals answered out of order and a
+- [x] Exercise allow, deny, session grants, two approvals answered out of order and a
       disconnect while answering. Verify the provider honors the next matching request
       and each decision takes effect once. Follow the [provider transport decisions](../../docs/providers.md#paseo-rs-provider-transports).
 - [x] Reduce each unexplained difference to a shared scenario or sanitized recording.
@@ -447,16 +451,23 @@ daemons and an RS restart with pending work, entry failover and return.
 
 ### 4.3 Host updates on devices (P1)
 
-[Mac and paired simulator checks](../../docs/qa-evidence/phase4-devices.md) covered a local
-upgrade, failed preflight, retry and an in-app tap. The simulator recovered a verdict
-from an older host without relaunching after the refresh fix. The AppKit countdown
-and deferral ran with simulated buttons. Live Mac background delivery, notification
-routing and remote initiation still need verification. Mobile uses remote notifications.
+[Device checks](../../docs/qa-evidence/phase4-devices.md) covered the live Mac countdown
+and deferral, local CLI installs and a simulator-initiated update with failure and retry.
+The paired physical iPhone used a QA build preconfigured with the disposable host.
+Its saved attempts stayed complete across reopen. The simulator verified the host page
+and both warm and cold links.
 
-- [ ] Run [3.9](#39-host-update-notifications) on a Mac and a paired mobile device with
+[Mac notifications](../../docs/qa-evidence/phase4-mac.md) reached Notification Center.
+Two real progress banner clicks opened the correct host. The final verdict replaced
+progress once, with no stale countdown on reopen. The verdict click was simulated.
+[Daemon notifications](../../docs/qa-evidence/phase4-notifications.md) reached a local
+HTTP receiver. Delivery through ntfy to a phone and a physical notification tap
+remain unverified.
+
+- [x] Run [3.9](#39-host-update-notifications) on a Mac and a paired mobile device with
       the app foregrounded, backgrounded and reopened. Cover local and remote initiation,
       countdown, deferral, installation, failure and retry on disposable hosts.
-- [ ] Capture notification delivery and tap routing. Verify the correct host, one current
+- [x] Capture notification delivery and tap routing. Verify the correct host, one current
       prompt per update and no stale countdown after completion. Record OS versions,
       notification permissions and any delivery restrictions in the [QA evidence](../../docs/qa.md).
 

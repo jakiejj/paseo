@@ -790,6 +790,8 @@ export interface ConfigView {
   topic: string;
   /** Cluster hosts `notify.config.set` could not reach (they keep their old settings). */
   unreached?: string[];
+  /** This daemon handles upgrade verdicts when enabled. Older hosts omit this flag. */
+  upgrade_verdicts?: boolean;
 }
 
 export interface ConflictSide {

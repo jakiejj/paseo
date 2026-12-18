@@ -67,6 +67,7 @@ pub async fn run(ctx: Ctx, link: Arc<Link>) {
         _ = ctx.cancel.cancelled() => return,
         _ = link.recv() => {
             finish_without_standby(&ctx.config.home, &link.attempt);
+            super::notify_verdict(&ctx, &link.attempt);
             return;
         }
     };
@@ -81,6 +82,7 @@ pub async fn run(ctx: Ctx, link: Arc<Link>) {
                 Some(Msg::InstallFailed { reason }) => hand_back(&ctx, &link, reason.into()).await,
                 _ => finish_without_standby(&ctx.config.home, &link.attempt),
             }
+            super::notify_verdict(&ctx, &link.attempt);
         }
         Err(reason) => hand_back(&ctx, &link, reason).await,
     }

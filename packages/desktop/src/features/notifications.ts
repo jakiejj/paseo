@@ -13,7 +13,7 @@ interface NotificationClickPayload {
   data?: Record<string, unknown>;
 }
 
-const activeNotifications = new Set<Notification>();
+const activeNotifications = new Map<Notification, string | null>();
 
 function toTrimmedString(value: unknown): string | null {
   if (typeof value !== "string") {
@@ -104,9 +104,20 @@ export function registerNotificationHandlers(): void {
       silent: !settings.notifications.playSound,
     });
 
-    activeNotifications.add(notification);
+    // Keep a strong reference until click/close. A verdict supersedes an
+    // outstanding update offer or progress banner for the same destination.
+    const updateHost = data?.kind === "host-update" ? toTrimmedString(data.serverId) : null;
+    if (updateHost) {
+      for (const [previous, host] of activeNotifications) {
+        if (host !== updateHost) continue;
+        activeNotifications.delete(previous);
+        previous.removeAllListeners("click");
+        previous.close();
+      }
+    }
+    activeNotifications.set(notification, updateHost);
 
-    notification.on("click", () => {
+    notification.once("click", () => {
       const win = focusSenderWindow(event.sender);
       if (win && data && Object.keys(data).length > 0) {
         const payload: NotificationClickPayload = { data };

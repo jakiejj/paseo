@@ -126,6 +126,8 @@ fn main() -> ExitCode {
     let filter = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
     let mut ok = true;
     for (name, f) in [
+        #[cfg(all(unix, feature = "extras"))]
+        ("update_verdict_push", 39),
         ("upgrade_passes_and_installs", 0),
         ("upgrade_fails_and_hands_back", 1),
         ("a_stop_during_the_drain_stops", 2),
@@ -210,6 +212,8 @@ fn main() -> ExitCode {
         }
         let r = rt.block_on(async {
             match f {
+                #[cfg(all(unix, feature = "extras"))]
+                39 => update_verdict_push().await,
                 0 => passes().await,
                 1 => fails().await,
                 2 => stop_while_draining().await,
@@ -1117,4 +1121,87 @@ async fn cli_follows_a_lost_reply() -> anyhow::Result<()> {
         record.attempt
     );
     h.stop().await
+}
+
+#[cfg(all(unix, feature = "extras"))]
+async fn update_verdict_push() -> anyhow::Result<()> {
+    use paseo_daemon::upgrade::UpgradeOutcome::*;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let server = format!("http://{}", listener.local_addr()?);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().fallback(
+        move |uri: axum::http::Uri, headers: axum::http::HeaderMap, body: String| {
+            let _ = tx.send((uri, headers, body));
+            async { "{}" }
+        },
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let h = start_cfg(
+        false,
+        1,
+        Path::new("bin/paseo"),
+        &format!("[notify]\nserver = \"{server}\"\ntopic = \"local\"\n"),
+        "canary = false\n",
+        &[],
+    )
+    .await?;
+    let bad = h.home.join("private-path");
+    std::fs::write(&bad, "invalid executable")?;
+    let limit = Duration::from_secs(120);
+    for (enabled, outcome, title) in [
+        (false, PreflightFailed, ""),
+        (true, PreflightFailed, "Paseo host update failed preflight"),
+        (true, Fail, "Paseo host update failed"),
+        (true, Pass, "Paseo host updated"),
+    ] {
+        let c = h.client().await?;
+        let id = c.call("daemon.status", json!({}), None).await?["host_id"]
+            .as_str()
+            .context("host id")?
+            .to_owned();
+        let cfg = c
+            .call("notify.config.set", json!({"enabled": enabled}), None)
+            .await?;
+        assert_eq!(cfg["upgrade_verdicts"], true);
+        let candidate = if outcome == Pass {
+            Path::new(env!("CARGO_BIN_EXE_paseo"))
+        } else {
+            &bad
+        };
+        let r = c
+            .call(
+                "daemon.upgrade.start",
+                json!({
+                    "candidate": candidate, "install": h.bin, "label": "private-label",
+                    "skip_preflight": outcome != PreflightFailed, "trial_secs": 1, "force": true,
+                }),
+                None,
+            )
+            .await?;
+        let rec = h
+            .outcome(r["attempt"].as_str().context("attempt")?, limit)
+            .await?;
+        assert_eq!(rec.outcome, outcome, "{rec:?}");
+        if enabled {
+            let (uri, headers, body) = tokio::time::timeout(limit, rx.recv())
+                .await?
+                .context("post")?;
+            assert_eq!(uri.path(), "/local");
+            assert_eq!(headers["title"], title);
+            assert_eq!(
+                headers["click"],
+                format!("paseo-rs://settings/hosts/{id}/daemon")
+            );
+            assert_eq!(
+                body,
+                format!(
+                    "{:.12} → {:.12} · View host",
+                    rec.from.sha256, rec.to.sha256
+                )
+            );
+        }
+    }
+    h.stop().await?;
+    assert!(rx.try_recv().is_err());
+    Ok(())
 }

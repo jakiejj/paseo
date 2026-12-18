@@ -48,6 +48,10 @@ export interface NotifyConfigInput {
   server?: string;
 }
 
+export function rustDaemonStatusQueryKey(serverId: string) {
+  return ["rust-host-daemon-status", serverId] as const;
+}
+
 const DaemonStatusSchema = z.object({
   host_id: z.string(),
   host_name: z.string(),

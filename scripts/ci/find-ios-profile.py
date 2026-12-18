@@ -4,6 +4,7 @@
 import argparse
 import datetime as dt
 import glob
+import hashlib
 import json
 import os
 import plistlib
@@ -29,6 +30,7 @@ def main():
     parser.add_argument("--team-id", default="82HNL64J77")
     parser.add_argument("--bundle-id", default="sh.paseo.rs")
     parser.add_argument("--preferred-uuid", default="")
+    parser.add_argument("--signing-identity")
     parser.add_argument(
         "--profile-dir",
         action="append",
@@ -55,6 +57,14 @@ def main():
                 continue
             if not (app_id == f"{args.team_id}.{args.bundle_id}" or app_id == f"{args.team_id}.*"):
                 continue
+            if args.signing_identity:
+                if app_id != f"{args.team_id}.{args.bundle_id}":
+                    continue
+                if not any(
+                    hashlib.sha1(cert).hexdigest() == args.signing_identity.lower()
+                    for cert in profile.get("DeveloperCertificates", [])
+                ):
+                    continue
             devices = set(profile.get("ProvisionedDevices", []))
             if not set(args.udid).issubset(devices):
                 continue
@@ -74,8 +84,8 @@ def main():
 
     if not candidates:
         return 1
-    preferred = [item for item in candidates if item["uuid"] == args.preferred_uuid]
-    best = max(preferred or candidates, key=lambda item: item["expirationEpoch"])
+    # An expired preferred profile must not hide its replacement after a LAN import.
+    best = max(candidates, key=lambda item: (item["expirationEpoch"], item["uuid"] == args.preferred_uuid))
     print(json.dumps(best, separators=(",", ":")))
     return 0
 

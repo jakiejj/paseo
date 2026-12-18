@@ -13,6 +13,7 @@ mod peers;
 mod schedule;
 pub mod voice;
 
+pub use notify::notify_upgrade;
 pub use schedule::MIGRATIONS;
 
 /// Create tables, register methods and topics, store services.
@@ -61,7 +62,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     dictation::register(ctx, reg, http.clone(), dictation_cfg, keys.clone())?;
     llm::register(ctx, reg, http.clone(), llm_cfg, keys)?;
-    // Kept in services only so `start` can find it; no other crate uses it.
     ctx.services.put(notify::register(ctx, reg, http)?);
     Ok(())
 }

@@ -6,6 +6,7 @@ interface UnconfirmedTerminalProcess {
 }
 interface WorkerStatus {
   instance?: string;
+  build?: { sha256: string };
   pid: number;
   serverId: string;
   version: string | null;
@@ -62,6 +63,7 @@ export async function restartDaemonFromSettings(
 export async function updateDaemonFromSettings(
   hostServerId: string,
   deps: StatusReader & {
+    releaseTarget?: string;
     updateDaemon: () => Promise<{
       success: boolean;
       error: string | null;
@@ -70,21 +72,30 @@ export async function updateDaemonFromSettings(
   },
 ): Promise<{ workerVersion: string }> {
   const previous = await readSelectedWorker(hostServerId, deps);
-  const installed = await deps.updateDaemon();
-  if (!installed.success) throw new Error(installed.error ?? "Package installation failed");
+  const target = deps.releaseTarget;
+  if (target && previous.version === target) throw new Error("Daemon already runs this release");
+  // A signed release can finish installing after the socket drops. Never replay
+  // apply. Only this path knows the requested version independently of the reply.
+  const installed = await deps.updateDaemon().catch((error: unknown) => {
+    if (!target || !isReconnectFailure(error)) throw error;
+    return undefined;
+  });
+  if (installed && !installed.success)
+    throw new Error(installed.error ?? "Package installation failed");
+  const expected = target ?? installed?.newVersion;
   try {
-    const worker = await observeReplacement(previous, deps);
-    if (!worker.version || !installed.newVersion || worker.version !== installed.newVersion) {
+    const worker = await observeReplacement(previous, deps, target);
+    if (!worker.version || worker.version !== expected) {
       throw new Error(
-        `Expected installed version ${installed.newVersion ?? "unknown"}; observed worker ${worker.version}.`,
+        `Expected installed version ${expected ?? "unknown"}; observed worker ${worker.version}.`,
       );
     }
     return { workerVersion: worker.version };
   } catch (error) {
-    throw new Error(
-      `Package installed; replacement worker version was not confirmed. ${String(error)}`,
-      { cause: error },
-    );
+    const result = installed ? "Package installed" : "Installation not acknowledged";
+    throw new Error(`${result}; replacement worker version was not confirmed. ${String(error)}`, {
+      cause: error,
+    });
   }
 }
 
@@ -97,6 +108,7 @@ async function readSelectedWorker(serverId: string, deps: StatusReader): Promise
 async function observeReplacement(
   previous: WorkerStatus,
   deps: StatusReader,
+  releaseTarget?: string,
 ): Promise<WorkerStatus> {
   const deadline = Date.now() + 600_000;
   while (Date.now() < deadline) {
@@ -104,7 +116,8 @@ async function observeReplacement(
       const current = await readSelectedWorker(previous.serverId, deps);
       if (
         current.pid !== previous.pid ||
-        (previous.instance && current.instance && current.instance !== previous.instance)
+        (previous.instance && current.instance && current.instance !== previous.instance) ||
+        replacedLegacyBuild(previous, current, releaseTarget)
       )
         return current;
     } catch (error) {
@@ -113,6 +126,19 @@ async function observeReplacement(
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   throw new Error("Replacement worker could not be confirmed. Check daemon status and logs.");
+}
+
+// Older RS builds lack instance IDs and exec preserves the PID. Require a
+// changed running binary as well as the exact requested release on that host.
+function replacedLegacyBuild(previous: WorkerStatus, current: WorkerStatus, target?: string) {
+  return (
+    target &&
+    current.version === target &&
+    (!previous.instance || !current.instance) &&
+    previous.build?.sha256 &&
+    current.build?.sha256 &&
+    previous.build.sha256 !== current.build.sha256
+  );
 }
 
 export interface AgentHolderStatus {

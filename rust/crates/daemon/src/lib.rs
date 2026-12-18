@@ -390,6 +390,9 @@ pub enum RunEnd {
 #[derive(Default)]
 pub struct RunOpts {
     pub process: upgrade::Process,
+    /// Set only on the first run after a failed handover.
+    #[cfg(unix)]
+    pub handed_back: Option<String>,
     /// Serve on these; `None` binds `[server] listen` and the local socket.
     pub listeners: Option<listeners::RunListeners>,
     /// Set when this daemon is an upgrade candidate: its trial runs.
@@ -424,6 +427,10 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
         tracing::warn!("installing the jj/git shims at {}: {e}", exe.display());
     }
     let ctx = build_with(config, opts.process).await?;
+    #[cfg(unix)]
+    if let Some(attempt) = opts.handed_back {
+        upgrade::notify_verdict(&ctx, &attempt);
+    }
     let cancel = ctx.cancel.clone();
     #[cfg(unix)]
     let link = opts.link.clone();

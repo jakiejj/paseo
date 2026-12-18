@@ -10,7 +10,7 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
-import { getRustHostClient, type RustHostClient } from "./client";
+import { getRustHostClient, rustDaemonStatusQueryKey, type RustHostClient } from "./client";
 import { ConfirmSheet } from "./confirm-sheet";
 import {
   classifyGroqKeyError,
@@ -38,7 +38,7 @@ export function RustDaemonSection({ serverId }: { serverId: string }) {
 function RustDaemonStatusCard({ serverId, client }: { serverId: string; client: RustHostClient }) {
   const { t } = useTranslation();
   const statusQuery = useFetchQuery({
-    queryKey: ["rust-host-daemon-status", serverId],
+    queryKey: rustDaemonStatusQueryKey(serverId),
     queryFn: () => client.getDaemonStatus(),
     dataShape: "value",
     staleTimeMs: 30_000,

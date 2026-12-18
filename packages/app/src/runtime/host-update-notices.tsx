@@ -13,6 +13,7 @@ import { sendOsNotification } from "@/utils/os-notifications";
 import { openHostOverview } from "@/navigation/settings-navigation";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
+import { rustDaemonStatusQueryKey } from "@/rust-host/client";
 import { useSessionStore } from "@/stores/session-store";
 import { getTopicSource } from "@/subscriptions/source";
 import type { HostProfile } from "@/types/host-connection";
@@ -84,7 +85,11 @@ export function HostUpdateNotices({ host }: { host: HostProfile }) {
   useEffect(
     () =>
       updates.store.subscribe((current, prev) => {
-        if (current.external || current.state === prev.state) return;
+        if (current.state === prev.state) return;
+        if (current.state.status === "complete") {
+          void queryClient.invalidateQueries({ queryKey: rustDaemonStatusQueryKey(id) });
+        }
+        if (current.external) return;
         if (
           current.state.status === "updating" &&
           prev.state.status === "updating" &&
@@ -93,7 +98,7 @@ export function HostUpdateNotices({ host }: { host: HostProfile }) {
           return;
         if (current.state.status === "updating" || prev.state.status === "updating") notify();
       }),
-    [updates, notify],
+    [updates, notify, queryClient, id],
   );
 
   const visible = useAppVisible();

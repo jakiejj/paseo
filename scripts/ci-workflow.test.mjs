@@ -2342,10 +2342,10 @@ ssh() {
   cat
 }
 export -f dscacheutil route ipconfig ssh
-bash "$1" m1 ios-store "$2"
+bash "$1" m1 "$3" "$2"
 `;
-  const run = (iface, hash) =>
-    spawnSync("bash", ["-c", drive, "test", ci.pathname, hash], {
+  const run = (iface, hash, operation = "ios-store") =>
+    spawnSync("bash", ["-c", drive, "test", ci.pathname, hash, operation], {
       env: { ...process.env, HOME: root, RS_CI_STATE: root, IFACE: iface },
       encoding: "utf8",
       input: "signed bytes",
@@ -2360,6 +2360,12 @@ bash "$1" m1 ios-store "$2"
       assert.notEqual(denied.status, 0);
       assert.equal(denied.stdout, "");
     }
+    for (const slot of ["A", "B"]) {
+      const profile = run("en0", slot, "ios-profile");
+      assert.equal(profile.status, 0, profile.stderr);
+      assert.match(profile.stdout, new RegExp("export-profile-" + slot.toLowerCase()));
+    }
+    assert.equal(run("en0", "invalid", "ios-profile").status, 2);
     const home = join(root, ".ios-xfer");
     mkdirSync(home);
     writeFileSync(
@@ -2381,6 +2387,71 @@ bash "$1" m1 ios-store "$2"
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("M1 iFirst dry-run follows the installed mode unless explicitly overridden", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ios-mode-"));
+  const home = join(root, "home");
+  const bin = join(home, ".local/bin");
+  const agent = join(home, "Library/LaunchAgents");
+  const state = join(root, "state");
+  const repo = join(root, "repo");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(agent, { recursive: true });
+  mkdirSync(state);
+  mkdirSync(repo);
+  writeFileSync(
+    join(bin, "paseo-rs-ios-sign"),
+    '#!/bin/bash\nif [[ $1 = candidate-slot ]]; then echo B; else echo "$*"; fi\n',
+    { mode: 0o755 },
+  );
+  const jj = join(root, "jj");
+  writeFileSync(jj, "#!/bin/bash\nif [[ $* == *' log '* ]]; then echo 123456789; fi\n", {
+    mode: 0o755,
+  });
+  const plistPath = join(agent, "sh.paseo.rs.ci-m1-ios.plist");
+  const run = (mode, override) => {
+    writeFileSync(
+      plistPath,
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>EnvironmentVariables</key><dict><key>RS_CI_IOS_MODE</key><string>${mode}</string></dict></dict></plist>`,
+    );
+    const env = {
+      ...process.env,
+      HOME: home,
+      PATH: `${bin}:${process.env.PATH}`,
+      RS_CI_JJ: jj,
+      RS_CI_DEVELOPER_DIR: "/Applications/Xcode.app",
+    };
+    if (override) env.RS_CI_IOS_MODE = override;
+    else delete env.RS_CI_IOS_MODE;
+    return spawnSync(
+      "bash",
+      [new URL("scripts/ci/rs-ios-m1.sh", repoRoot).pathname, repo, state, "--dry-run"],
+      { encoding: "utf8", env },
+    );
+  };
+  try {
+    const legacy = run("ifirst-a");
+    assert.equal(legacy.status, 0, legacy.stderr);
+    assert.match(legacy.stdout, /slot A gets build/);
+    const ab = run("ab");
+    assert.equal(ab.status, 0, ab.stderr);
+    assert.match(ab.stdout, /slot B gets build/);
+    const override = run("ab", "ifirst-a");
+    assert.equal(override.status, 0, override.stderr);
+    assert.match(override.stdout, /slot A gets build/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("M1 iFirst installer defaults to AB and retains an explicit launch-agent mode", () => {
+  const install = readFileSync(new URL("scripts/ci/install.sh", repoRoot), "utf8");
+  const m1 = install.slice(install.indexOf("  m1)"), install.indexOf("  bakery)"));
+  assert.match(m1, /if \[\[ \$\{RS_CI_IOS_MODE\+x\} \]\]; then[\s\S]*IOS_MODE=\$RS_CI_IOS_MODE/);
+  assert.match(m1, /elif \[\[ -f "\$IOS_PLIST" \]\]; then[\s\S]*get\("RS_CI_IOS_MODE", "ab"\)/);
+  assert.match(m1, /else\s+IOS_MODE=ab/);
+  assert.match(m1, /"RS_CI_IOS_MODE": ios_mode/);
 });
 
 test("M2 renews an iOS profile with a throwaway project and restores it when none appears", () => {
@@ -2496,15 +2567,115 @@ echo "BUILD SUCCEEDED"
   }
 });
 
-test("M2 installs a daily slot A profile check in the Aqua session without --force", () => {
+test("iFirst candidates import the matching M2 profile before signing", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ios-import-"));
+  const signer = new URL("scripts/ci/rs-ios-sign.sh", repoRoot);
+  const finder = new URL("scripts/ci/find-ios-profile.py", repoRoot);
+  const bin = join(root, ".local/bin");
+  const xfer = join(root, ".ios-xfer");
+  const profiles = join(root, "Library/Developer/Xcode/UserData/Provisioning Profiles");
+  const uuid = "00000000-0000-0000-0000-000000000001";
+  const target = join(profiles, uuid + ".mobileprovision");
+  const identity = "a9993e364706816aba3e25717850c26c9cd0d89d";
+  const script = (name, body) =>
+    writeFileSync(join(bin, name), "#!/bin/bash\n" + body, { mode: 0o755 });
+  try {
+    for (const path of [bin, profiles, join(xfer, "ab-slots")])
+      mkdirSync(path, { recursive: true });
+    script("rs-ci.sh", 'test "$*" = "m1 ios-profile $SLOT" || exit 2\ncat "$HOME/incoming"');
+    script(
+      "security",
+      'if [[ $1 = cms ]]; then cat "$4"; else echo "$RS_CI_IOS_SIGNING_IDENTITY"; fi',
+    );
+    script("sign-install", 'echo "signing $5"\nexit 44');
+    const run = (slot, bundle, cert = "abc", expiry = 300000) => {
+      rmSync(target, { force: true });
+      writeFileSync(join(xfer, "ab-slots/known-good"), slot === "B" ? "A" : "B");
+      writeFileSync(
+        join(xfer, `PaseoRS-${slot}.app.meta`),
+        `slot=${slot}\nrevision=123456789\nbuild_number=19003172\nsha256=${"a".repeat(64)}\n`,
+      );
+      writeFileSync(
+        join(root, "incoming"),
+        execFileSync("python3", [
+          "-c",
+          `
+import datetime, plistlib, sys
+plistlib.dump(dict(UUID="${uuid}", TeamIdentifier=["82HNL64J77"],
+  ApplicationIdentifierPrefix=["82HNL64J77"], ProvisionedDevices=["00008110-00163D522E13601E"],
+  DeveloperCertificates=[b"${cert}"], Entitlements={"application-identifier":"82HNL64J77.${bundle}"},
+  ExpirationDate=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)+datetime.timedelta(seconds=${expiry})),
+  sys.stdout.buffer)`,
+        ]),
+      );
+      return spawnSync("bash", [signer.pathname, "candidate", "123456789"], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PATH: `${bin}:${process.env.PATH}`,
+          SLOT: slot,
+          RS_CI_PROFILE_FINDER: finder.pathname,
+          RS_CI_IOS_SIGNING_IDENTITY: identity,
+          RS_CI_SIGN_INSTALL: join(bin, "sign-install"),
+        },
+      });
+    };
+    for (const args of [
+      ["B", "sh.paseo.rs"],
+      ["B", "sh.paseo.rs.b", "bad"],
+      ["B", "sh.paseo.rs.b", "abc", 60],
+    ]) {
+      const denied = run(...args);
+      assert.notEqual(denied.status, 0);
+      assert.ok(!existsSync(target));
+    }
+    for (const [slot, bundle] of [
+      ["A", "sh.paseo.rs"],
+      ["B", "sh.paseo.rs.b"],
+    ]) {
+      const ok = run(slot, bundle);
+      assert.equal(ok.status, 44, ok.stderr);
+      assert.equal(ok.stdout.trim(), `signing ${slot}`);
+      assert.ok(existsSync(target));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("M2 checks B even when A has no profile", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-renew-both-"));
+  const signer = new URL("scripts/ci/rs-ios-sign.sh", repoRoot);
+  try {
+    const finder = join(root, "finder.py");
+    writeFileSync(
+      finder,
+      `import json,sys
+if sys.argv[sys.argv.index("--bundle-id")+1]!="sh.paseo.rs.b":sys.exit(1)
+print(json.dumps({"uuid":"B","expirationEpoch":4102444800}))`,
+    );
+    const result = spawnSync("bash", [signer.pathname, "renew-profiles", "--dry-run"], {
+      env: { ...process.env, HOME: root, RS_CI_PROFILE_FINDER: finder },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /no iOS development profile covers sh\.paseo\.rs and iFirst/);
+    assert.match(result.stdout, /no renewal needed for sh\.paseo\.rs\.b/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("M2 installs a daily A/B profile check in the Aqua session without --force", () => {
   const plist = readFileSync(
     new URL("scripts/ci/sh.paseo.rs.ios-profile-m2.plist", repoRoot),
     "utf8",
   );
   const args = new Set([...plist.matchAll(/<string>([^<]*)<\/string>/g)].map((match) => match[1]));
   assert.ok(args.has("__HOME__/.local/bin/paseo-rs-ios-sign-m2"));
-  assert.ok(args.has("renew-profile") && args.has("A"));
-  assert.ok(!plist.includes("--force") && !args.has("B"));
+  assert.ok(args.has("renew-profiles"));
+  assert.ok(!plist.includes("--force"));
   assert.match(plist, /<key>LimitLoadToSessionType<\/key><string>Aqua<\/string>/);
   assert.match(plist, /<key>StartCalendarInterval<\/key>\s*<dict>\s*<key>Hour<\/key>/);
   assert.doesNotMatch(plist, /StartInterval|RunAtLoad/);
@@ -2981,6 +3152,70 @@ bash "$1" "$2" run
       "corrupt",
     );
     assert.equal(tick("m1", "corrupt-m1"), "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rs-ci keeps a separate operator verdict and skips the daemon's ntfy destination", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ntfy-"));
+  const cli = join(root, "paseo");
+  try {
+    writeFileSync(
+      cli,
+      `#!/bin/bash
+if [ "$2" = notify.config.get ]; then echo "$NOTIFY_CONFIG"; fi
+if [ "$1" = cluster ]; then echo '{"ntfy_topic":"legacy"}'; fi
+`,
+      { mode: 0o755 },
+    );
+    const current = {
+      enabled: true,
+      upgrade_verdicts: true,
+      subscribe_url: "https://ntfy.sh/phone",
+    };
+    const disabled = { ...current, enabled: false };
+    const old = { enabled: true, subscribe_url: "https://ntfy.sh/phone" };
+    for (const [topic, cfg] of [
+      ["", current],
+      ["phone", current],
+      ["operator", current],
+      ["", disabled],
+      ["operator", disabled],
+      ["", old],
+      ["phone", old],
+    ]) {
+      const run = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+curl() { echo "$*" >> "$HOME/posts"; }
+export -f curl
+bash "$1" bakery rollback
+`,
+          "test",
+          new URL("scripts/rs-ci.sh", repoRoot).pathname,
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: root,
+            RS_CI_PASEO: cli,
+            RS_CI_NTFY: topic,
+            NOTIFY_CONFIG: JSON.stringify(cfg),
+            RS_CI_STATE: root,
+          },
+          encoding: "utf8",
+        },
+      );
+      assert.equal(run.status, 0, run.stderr);
+    }
+    const posts = readFileSync(join(root, "posts"), "utf8").trim().split("\n");
+    assert.deepEqual(
+      posts.map((line) => line.split("/").at(-1)),
+      ["operator", "operator", "legacy", "phone"],
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

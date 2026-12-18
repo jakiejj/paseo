@@ -7,8 +7,7 @@
   <array>
     <string>/bin/bash</string>
     <string>__HOME__/.local/bin/paseo-rs-ios-sign-m2</string>
-    <string>renew-profile</string>
-    <string>A</string>
+    <string>renew-profiles</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

@@ -322,11 +322,41 @@ notify_failure() { # pause reason, local summary, ntfy details
     summary="Deployments paused after $FAILS failures. $summary"
   fi
   mac_alert "$summary"
-  ntfy "$3"
+  if [ "$1" = trials ]; then ntfy_verdict "$3"; else ntfy "$3"; fi
   if [ "$FAILS" -ge "$MAX_FAILS" ]; then ntfy "paused deploys on $ROLE after $FAILS failures"; fi
 }
 
-ntfy() { # one message per verdict; the topic comes from the cluster record
+# A rollback or failed trial can leave an older daemon serving. It has no
+# upgrade notifications, so keep the previous CI delivery in that case.
+ntfy_verdict() {
+  # A timeout is a CI alert, not a verdict recorded by the daemon.
+  if [ "${VERDICT:-}" != timeout ] && python3 -I - "$PASEO" <<'PYTHON'
+import json, os, subprocess, sys, time
+
+# After a handback the verdict can be visible before the socket reopens.
+for attempt in range(3):
+    try:
+        raw = subprocess.check_output([sys.argv[1], "call", "notify.config.get", "{}"],
+                                      stderr=subprocess.DEVNULL, timeout=3)
+        cfg = json.loads(raw)
+        if not cfg.get("upgrade_verdicts"):
+            sys.exit(1)
+        topic = os.environ.get("RS_CI_NTFY")
+        if not topic or (cfg["enabled"] and cfg["subscribe_url"] == "https://ntfy.sh/" + topic):
+            sys.exit(0)
+        sys.exit(1)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, AttributeError):
+        if attempt < 2:
+            time.sleep(1)
+sys.exit(1)
+PYTHON
+  then
+    return 0
+  fi
+  ntfy "$1"
+}
+
+ntfy() { # CI alerts outside a daemon trial can still use the cluster topic
   local topic=${RS_CI_NTFY:-}
   [ -n "$topic" ] || topic=$("$PASEO" cluster get 2>/dev/null | sed -n 's/.*"ntfy_topic": *"\([^"]*\)".*/\1/p' | head -1)
   [ -n "$topic" ] || { log "no ntfy topic; not notified: $1"; return 0; }
@@ -435,7 +465,11 @@ case "$CMD" in
   ios-profile|ios-store|ios-install)
     [[ "$ROLE" = m1 ]] || exit 2
     if [[ "$CMD" = ios-profile ]]; then
-      peer_ssh '~/.local/bin/paseo-rs-ios-sign-m2 export-profile-a'
+      case "${3-A}" in
+        A) peer_ssh '~/.local/bin/paseo-rs-ios-sign-m2 export-profile-a' ;;
+        B) peer_ssh '~/.local/bin/paseo-rs-ios-sign-m2 export-profile-b' ;;
+        *) exit 2 ;;
+      esac
     else
       [[ "${3:-}" =~ ^[a-f0-9]{64}$ ]] || exit 2
       peer_ssh "~/.local/bin/paseo-rs-ios-sign-m2 $CMD $3"
@@ -461,7 +495,7 @@ if [ "$CMD" = rollback ]; then
   rc=$?
   log "rollback finished rc=$rc"
   [ "$rc" = 0 ] || mac_alert "Rollback failed"
-  ntfy "rollback $([ $rc = 0 ] && echo passed || echo failed) on $ROLE"
+  ntfy_verdict "rollback $([ $rc = 0 ] && echo passed || echo failed) on $ROLE"
   exit $rc
 fi
 
@@ -638,7 +672,7 @@ VERDICT=$(wait_attempt "$ATTEMPT")
 if [ "$VERDICT" = pass ]; then
   put fails 0
   record "$TARGET" pass "$ATTEMPT"
-  ntfy "passed $TARGET on $ROLE ($ATTEMPT)"
+  ntfy_verdict "passed $TARGET on $ROLE ($ATTEMPT)"
   if [ "$ROLE" != bakery ]; then
     if [ "$INPUT" = "$TARGET" ]; then
       publish_bundle "$TARGET"
@@ -653,7 +687,7 @@ elif [ "$VERDICT" = inconclusive ]; then
   # is tried again once the gap since this deploy has passed. One alert per commit.
   REASON=$("$PASEO" daemon upgrades --last 1 2>/dev/null | tail -1 | cut -c1-300)
   log "$TARGET: the trial was inconclusive: $REASON"
-  [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = inconclusive ] || ntfy "inconclusive trial of $TARGET on $ROLE: $REASON"
+  [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = inconclusive ] || ntfy_verdict "inconclusive trial of $TARGET on $ROLE: $REASON"
   record "$TARGET" inconclusive "$REASON"
   put seen "$SEEN"
 else
