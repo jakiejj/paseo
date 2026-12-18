@@ -410,7 +410,7 @@ async fn run(fixture: &mut Fixture) -> anyhow::Result<()> {
         bail!("the anchor exited with {anchor}");
     }
     let host = rusqlite::Connection::open(home.join("paseo.db"))?;
-    let tables: u64 = host.query_row(
+    let tables: i64 = host.query_row(
         "SELECT count(*) FROM sqlite_master WHERE name IN ('agents', 'prompt_ops')",
         [],
         |row| row.get(0),
