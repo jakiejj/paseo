@@ -124,8 +124,8 @@ A failed database deletion reports `success: false` and retains the exited tab f
 
 The adapter test holds back the input reply, then verifies a second send, an ordered resize
 and independent claims across a reconnect. The native size and palette tests check competing
-owners. Raw mouse messages remain unsupported. A future implementation needs PTY and emulator
-support before advertising that capability.
+owners. Raw mouse messages remain unsupported. See [the mouse comparison](#44-remaining-feature-gaps-p1)
+for xterm reporting through ordinary input.
 
 - [x] Keep ordered, fire-and-forget input and stable client identity. Test Unicode, escapes,
       disconnects and two clients competing for size. Only the current owner's layout update
@@ -327,7 +327,7 @@ on a standalone subscription and over three hops. `runtime/host-updates.test.ts`
 attempt identity and persisted notices. `notification-open/model.test.ts` checks the destination
 daemon route. The mounted `host-page.test.tsx` checks release offers for direct TS and standalone
 RS hosts, progress across navigation, **View host**, OS notification payloads and disabled
-notifications. Live Mac countdown and background delivery still need device verification.
+notifications. See [device checks](#43-host-updates-on-devices-p1) for Mac and paired simulator results.
 
 #### Shared behavior
 
@@ -409,36 +409,49 @@ follows the socket, while explicit destinations and entry-scoped requests keep t
 
 ## Phase 4 tasks
 
-Planned. Start with 4.1 and 4.2 in parallel. Use the [TS reference and recorded exceptions](../DAEMON-SPEC.md#ground-rules)
-for shared features. Test RS extensions against their own guarantees. Keep live, replay,
-device and benchmark results separate. For each check record the revisions, environment,
-expected and observed behavior, and a link to evidence. Leave skipped checks open.
+Partially verified. The [TS reference and recorded exceptions](../DAEMON-SPEC.md#ground-rules)
+apply to shared behavior. RS holder and cluster checks cover RS extensions. Unchecked
+items identify the remaining comparisons.
 
 ### 4.1 Live provider parity (P0)
 
-- [ ] Run the same controlled tasks on isolated TS and RS daemons with live Claude and
+[Live checks](../../docs/qa-evidence/phase4-providers.md) covered both providers on both daemons.
+Codex exposed simultaneous approvals on both hosts and a session grant only on RS.
+Claude retained an exact Bash rule on both hosts but serialized its approvals.
+The concurrent Claude case remains unverified.
+
+- [x] Run the same controlled tasks on isolated TS and RS daemons with live Claude and
       Codex, matching provider versions, model, settings and initial repository state.
       Compare tool calls, streaming, context usage, cancellation, failure and resume by
       observable state transitions. Allow variation in generated text.
 - [ ] Exercise allow, deny, session grants, two approvals answered out of order and a
       disconnect while answering. Verify the provider honors the next matching request
       and each decision takes effect once. Follow the [provider transport decisions](../../docs/providers.md#paseo-rs-provider-transports).
-- [ ] Reduce each unexplained difference to a shared scenario or sanitized recording.
+- [x] Reduce each unexplained difference to a shared scenario or sanitized recording.
       Show the failure before the fix and replay it afterward. Repeat the live case for
       behavior that depends on the provider.
 
 ### 4.2 Recovery under load (P0)
 
-- [ ] Interrupt a stream during history catch-up, append turns while disconnected and
+[Recovery evidence](../../docs/qa-evidence/phase4-recovery.md) covers disconnected paging on both
+daemons and an RS restart with pending work, entry failover and return.
+
+- [x] Interrupt a stream during history catch-up, append turns while disconnected and
       reconnect. Restart the isolated daemon with a pending approval and queued work.
       Check the final timeline against an authoritative fetch, including order, IDs,
       terminal states, pending requests and duplicate tool side effects.
-- [ ] On RS, fail over the entry host during a routed session, then restore it. Verify
+- [x] On RS, fail over the entry host during a routed session, then restore it. Verify
       destination identity, capabilities, subscription cursors and terminal output offsets.
       Confirm no cross-host delivery, lost output or repeated mutations. Record the time
       to recover and any user action required.
 
 ### 4.3 Host updates on devices (P1)
+
+[Mac and paired simulator checks](../../docs/qa-evidence/phase4-devices.md) covered a local
+upgrade, failed preflight, retry and an in-app tap. The simulator recovered a verdict
+from an older host without relaunching after the refresh fix. The AppKit countdown
+and deferral ran with simulated buttons. Live Mac background delivery, notification
+routing and remote initiation still need verification. Mobile uses remote notifications.
 
 - [ ] Run [3.9](#39-host-update-notifications) on a Mac and a paired mobile device with
       the app foregrounded, backgrounded and reopened. Cover local and remote initiation,
@@ -449,29 +462,40 @@ expected and observed behavior, and a link to evidence. Leave skipped checks ope
 
 ### 4.4 Remaining feature gaps (P1)
 
-- [ ] Start with raw terminal mouse input from [2.5](#25-send-input-and-resize). Compare
+[Mouse checks](../../docs/qa-evidence/phase4-mouse.md) distinguish xterm-generated SGR
+bytes from unsupported raw messages. Both routed PTYs and an older RS host accepted
+the encoded input after resize. Keep the raw capability off.
+
+- [x] Start with raw terminal mouse input from [2.5](#25-send-input-and-resize). Compare
       TS and RS with mouse reporting on and off. Test press, motion and release after
       resize, and confirm selection and scrolling still work outside reporting mode.
-- [ ] Verify delivery through the emulator and a real PTY before advertising support.
+- [x] Verify delivery through the emulator and a real PTY before advertising support.
       Check old and routed hosts. Keep unavailable features gated. Give each remaining
       difference a reproduction, a disposition and a verification case.
 
 ### 4.5 Upstream regression coverage (P1)
 
-- [ ] Extend the existing [continuous parity checks](../../docs/upstream-sync.md#continuous-parity)
+The [regression map and negative control](../../docs/qa-evidence/phase4-recovery.md)
+cover the unattended cases separately from live providers and devices.
+
+- [x] Extend the existing [continuous parity checks](../../docs/upstream-sync.md#continuous-parity)
       with the deterministic cases from 4.1–4.4. Map incoming changes in shared behavior
       to a test, a recording or a documented exception. Keep account and device requirements
       out of the unattended suite.
-- [ ] Demonstrate that a deliberate mismatch fails the candidate check and identifies
+- [x] Demonstrate that a deliberate mismatch fails the candidate check and identifies
       the case, destination and first divergent state. Remove the mismatch and verify
       the final candidate passes. Report skipped coverage separately from passes.
 
 ### 4.6 Performance baseline (P2)
 
-- [ ] Repeat the [3.2 workloads](#32-establish-live-update-tests) on both daemons with
+The [Linux baseline](../../docs/qa-evidence/phase4-performance.md) uses eight matched
+pairs. Timings end at decoded client state and exclude painting. The budgets guide
+manual review. Automated thresholds stay off.
+
+- [x] Repeat the [3.2 workloads](#32-establish-live-update-tests) on both daemons with
       matched hardware, fixtures and network conditions. Include cold and warm starts,
       large timelines, terminal bursts and reconnects.
-- [ ] Record sample counts, RPC and byte counts, median and p95 user-visible latency,
+- [x] Record sample counts, RPC and byte counts, median and p95 user-visible latency,
       CPU time and peak resident memory. Separate daemon and client costs. Repeat noisy
       runs and set regression budgets from measured variation. Link reproducible regressions
       to an owning operation before enabling automated thresholds.

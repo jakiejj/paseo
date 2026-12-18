@@ -547,6 +547,40 @@ async fn steers_sent_while_a_turn_cancels_run_in_send_order() -> anyhow::Result<
 }
 
 #[tokio::test]
+async fn codex_provider_parity_withdrawn_sibling() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("withdraw sibling").await?;
+    let wait_for = async |count: usize, title: &str| -> anyhow::Result<Value> {
+        for _ in 0..200 {
+            let requests = e.call("agent.permissions", json!({"id":a.id})).await?;
+            if let Some(list) = requests.as_array()
+                && list.len() == count
+                && let Some(request) = list.iter().find(|p| p["title"] == title)
+            {
+                return Ok(request["request_id"].clone());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::bail!("expected {count} pending including {title}")
+    };
+    let sibling = wait_for(2, "sibling").await?;
+    let deny = wait_for(2, "deny").await?;
+    let answer = |id: Value, option: &str| json!({"id":a.id,"request_id":id,"option_id":option});
+    e.call("agent.permission.respond", answer(deny, "decline"))
+        .await?;
+    let remaining = wait_for(1, "remaining").await?;
+    assert!(
+        e.call("agent.permission.respond", answer(sibling, "accept"))
+            .await
+            .is_err()
+    );
+    e.call("agent.permission.respond", answer(remaining, "accept"))
+        .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    Ok(())
+}
+
+#[tokio::test]
 async fn command_approval_round_trip() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create("needs permission").await?;

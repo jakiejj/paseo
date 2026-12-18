@@ -191,7 +191,8 @@ export async function createRsDriver(): Promise<ParityDriver> {
         throw error;
       }
     },
-    async reconnect() {
+    async reconnect(whileDisconnected) {
+      await whileDisconnected?.();
       // Each RS operation opens its own connection, so there is no session to drop.
     },
     async status(id) {

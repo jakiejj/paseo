@@ -861,7 +861,7 @@ impl Handler for AppSide {
                     Ok((acp_id, reply)) => tokio::select! {
                         result = reply => result.unwrap_or(Value::Null),
                         _ = cancel.cancelled() => {
-                            let _ = acp.notify("$/cancel_request", json!({"id": acp_id})).await;
+                            let _ = acp.notify("$/cancel_request", json!({"requestId": acp_id})).await;
                             Value::Null
                         }
                     },

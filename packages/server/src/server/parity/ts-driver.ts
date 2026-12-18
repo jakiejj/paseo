@@ -1,4 +1,4 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { FetchAgentTimelinePayload } from "@getpaseo/client/internal/daemon-client";
@@ -128,16 +128,22 @@ export async function createTsDriver(): Promise<ParityDriver> {
       return timelineItems(await client.fetchAgentTimeline(agentId, { direction: "tail" }));
     },
     async *timelinePages(id, limit) {
-      let page = await client.fetchAgentTimeline(id, { direction: "tail", limit });
-      yield timelineItems(page);
-      while (page.hasOlder) {
-        if (!page.startCursor) throw new Error("older timeline rows without a start cursor");
-        page = await client.fetchAgentTimeline(id, {
-          direction: "before",
-          cursor: page.startCursor,
-          limit,
-        });
+      const stream = client.subscribeAgentTimeline(id, () => {});
+      try {
+        await stream.ready;
+        let page = await client.fetchAgentTimeline(id, { direction: "tail", limit });
         yield timelineItems(page);
+        while (page.hasOlder) {
+          if (!page.startCursor) throw new Error("older timeline rows without a start cursor");
+          page = await client.fetchAgentTimeline(id, {
+            direction: "before",
+            cursor: page.startCursor,
+            limit,
+          });
+          yield timelineItems(page);
+        }
+      } finally {
+        await stream.release();
       }
     },
     async answerPermission(agentId: string, requestId: string, decision: PermissionDecision) {
@@ -180,8 +186,18 @@ export async function createTsDriver(): Promise<ParityDriver> {
         offResolved();
       }
     },
-    async reconnect() {
+    async reconnect(whileDisconnected) {
       await client.close();
+      if (whileDisconnected) {
+        // A second client advances the agent while the original reader is offline.
+        client = new DaemonClient(clientConfig);
+        await client.connect();
+        try {
+          await whileDisconnected();
+        } finally {
+          await client.close();
+        }
+      }
       client = new DaemonClient(clientConfig);
       await client.connect();
     },
@@ -248,6 +264,7 @@ export async function createTsDriver(): Promise<ParityDriver> {
     async close() {
       await client.close();
       await daemon.close();
+      await rm(workdir, { recursive: true, force: true });
     },
   };
 }

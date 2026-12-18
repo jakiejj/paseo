@@ -275,42 +275,66 @@ export const SCENARIOS: Scenario[] = [
     run: async (d) => {
       const id = await d.createAgent();
       const prompts = ["first hang", "second hang", "third hang"];
-      for (const [index, prompt] of prompts.entries()) {
+      const complete = async (prompt: string) => {
         await d.send(id, prompt, "queue");
-        await until(
-          `turn ${index + 1} to start`,
-          async () => (await d.startedPrompts(id)).length === index + 1,
-        );
+        await until(prompt, async () => (await d.startedPrompts(id)).includes(prompt));
         await d.releaseTurn(id);
         await until("turn to finish", async () => (await d.status(id)) === "idle");
-      }
-      const expected = await d.timeline(id);
-      const recorded = expected
-        .filter((row) => row.kind === "user_message" && row.text !== "finish")
-        .map((row) => row.text);
-      if (JSON.stringify(recorded) !== JSON.stringify(prompts)) {
-        throw new Error(`missing or repeated prompts in history: ${JSON.stringify(recorded)}`);
-      }
-      await d.reconnect();
+      };
+      for (const prompt of prompts) await complete(prompt);
+      const before = await d.timeline(id);
       const limit = 2;
-      const recovered: typeof expected = [];
-      let pages = 0;
+      const recovered: typeof before = [];
+      const offline = ["fourth hang", "fifth hang"];
       for await (const page of d.timelinePages(id, limit)) {
-        if (
-          !page.length ||
-          page.length > limit ||
-          recovered.length + page.length > expected.length
-        ) {
-          throw new Error(`invalid or repeated page ${pages + 1}: ${JSON.stringify(page)}`);
+        if (!page.length || page.length > limit || recovered.length + page.length > before.length) {
+          throw new Error(
+            `invalid or repeated page at ${recovered.length}: ${JSON.stringify(page)}`,
+          );
+        }
+        if (!recovered.length) {
+          await d.reconnect(async () => {
+            for (const prompt of offline) await complete(prompt);
+          });
         }
         recovered.unshift(...page);
-        pages++;
       }
-      if (pages < 2 || JSON.stringify(recovered) !== JSON.stringify(expected)) {
-        throw new Error(
-          `history after ${pages} pages: ${JSON.stringify(recovered)} vs ${JSON.stringify(expected)}`,
+      assert.ok(before.length > limit);
+      assert.deepEqual(recovered, before);
+      // Recover the gap from the new tail up to the saved boundary, without
+      // using the authoritative read to decide which rows to retain.
+      const boundary = recovered.at(-1)?.position;
+      const gap: typeof before = [];
+      for await (const page of d.timelinePages(id, limit)) {
+        if (!page.length || (gap.length && page.at(-1)!.position >= gap[0]!.position)) {
+          throw new Error(`${d.daemon} catch-up did not advance at ${gap.length}`);
+        }
+        const index = page.findIndex((row) => row.position === boundary);
+        gap.unshift(...page.slice(index + 1));
+        if (index >= 0) break;
+      }
+      recovered.push(...gap);
+      const expected = await d.timeline(id);
+      for (let i = 0; i < Math.max(expected.length, recovered.length); i++) {
+        assert.deepEqual(
+          recovered[i],
+          expected[i],
+          `destination ${d.daemon}/${id} first divergent timeline row ${i}`,
         );
       }
+      const all = [...prompts, ...offline];
+      assert.deepEqual(
+        recovered
+          .filter((row) => row.kind === "user_message" && row.text !== "finish")
+          .map((row) => row.text),
+        all,
+      );
+      // TS broadcasts completion on the stream. RS also persists a turn_end row.
+      assert.equal(await d.status(id), "idle");
+      if (d.daemon === "rs") {
+        assert.equal(recovered.filter((row) => row.kind === "turn_completed").length, all.length);
+      }
+      assert.deepEqual(await d.pendingPermissions(id), []);
     },
   },
   {

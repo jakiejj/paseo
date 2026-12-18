@@ -1,4 +1,5 @@
-import { page, userEvent } from "@vitest/browser/context";
+import "@xterm/xterm/css/xterm.css";
+import { cdp, page, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
 import type { TerminalFile } from "../file-paste";
@@ -513,6 +514,109 @@ describe("terminal emulator runtime in a real browser", () => {
 
       expect(mounted.inputs).toEqual(reportsMouse ? ["\x1b[<1;1;1M", "\x1b[<1;1;1m"] : []);
       expect(release.defaultPrevented).toBe(reportsMouse);
+    },
+  );
+
+  it.skipIf(!navigator.platform.includes("Linux"))(
+    "sends xterm SGR press, motion and release while mouse tracking is active",
+    async () => {
+      const mounted = createTerminalHost({ width: 720, height: 360 });
+      await new Promise<void>((resolve) =>
+        mounted.runtime.write({
+          data: terminalOutput("\x1b[?1002h\x1b[?1006hready"),
+          onCommitted: resolve,
+        }),
+      );
+      await waitFor({ predicate: () => mounted.sizes.length > 0 });
+      const initial = latestSize(mounted.sizes);
+      mounted.root.style.width = "450px";
+      mounted.root.style.height = "200px";
+      mounted.runtime.resize({ forceRefresh: true, shouldClaim: true });
+      await waitFor({
+        predicate: () =>
+          latestSize(mounted.sizes).cols < initial.cols &&
+          latestSize(mounted.sizes).rows < initial.rows,
+      });
+      await nextFrame();
+      const screen = mounted.host.querySelector(".xterm-screen")!;
+      const bounds = screen.getBoundingClientRect();
+      const point = {
+        bubbles: true,
+        cancelable: true,
+        clientX: bounds.x + 2,
+        clientY: bounds.y + 2,
+      };
+
+      screen.dispatchEvent(new MouseEvent("mousedown", { ...point, button: 0, buttons: 1 }));
+      screen.dispatchEvent(new MouseEvent("mousemove", { ...point, button: 0, buttons: 1 }));
+      screen.dispatchEvent(new MouseEvent("mouseup", { ...point, button: 0, buttons: 0 }));
+
+      expect(mounted.inputs).toEqual(["\x1b[<0;1;1M", "\x1b[<32;1;1M", "\x1b[<0;1;1m"]);
+
+      await new Promise<void>((resolve) =>
+        mounted.runtime.write({
+          data: terminalOutput("\x1b[?1002l\x1b[?1006l\r\n" + "selectable\r\n".repeat(50)),
+          onCommitted: resolve,
+        }),
+      );
+      const terminal = window.__paseoTerminal!;
+      screen.dispatchEvent(
+        new MouseEvent("mousedown", { ...point, detail: 1, button: 0, buttons: 1 }),
+      );
+      const end = { ...point, clientX: bounds.x + (bounds.width / terminal.cols) * 6 };
+      screen.dispatchEvent(new MouseEvent("mousemove", { ...end, button: 0, buttons: 1 }));
+      screen.dispatchEvent(new MouseEvent("mouseup", { ...end, button: 0, buttons: 0 }));
+      expect(terminal.getSelection()).toBe("select");
+      // xterm synchronizes its DOM scroll dimensions on the render after a resize.
+      await nextFrame();
+      await nextFrame();
+      const bottom = terminal.buffer.active.viewportY;
+      expect(bottom).toBeGreaterThan(0);
+      // CDP uses the browser viewport, including Vitest's scaled iframe.
+      const frame = window.frameElement?.getBoundingClientRect();
+      const scaleX = frame ? frame.width / window.innerWidth : 1;
+      const scaleY = frame ? frame.height / window.innerHeight : 1;
+      await cdp().send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: Math.round((frame?.left ?? 0) + (bounds.x + bounds.width / 2) * scaleX),
+        y: Math.round((frame?.top ?? 0) + (bounds.y + bounds.height / 2) * scaleY),
+        deltaX: 0,
+        deltaY: -120,
+      });
+      await waitFor({ predicate: () => terminal.buffer.active.viewportY < bottom });
+      expect(mounted.inputs).toHaveLength(3);
+    },
+  );
+
+  it.skipIf(!navigator.platform.includes("Linux"))(
+    "does not turn ordinary shell clicks into terminal input",
+    async () => {
+      const mounted = createTerminalHost({ width: 720, height: 360 });
+      await waitFor({ predicate: () => mounted.sizes.length > 0 });
+      const screen = mounted.host.querySelector(".xterm-screen")!;
+      const bounds = screen.getBoundingClientRect();
+      screen.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 1,
+          clientX: bounds.x + 2,
+          clientY: bounds.y + 2,
+        }),
+      );
+      screen.dispatchEvent(
+        new MouseEvent("mouseup", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          buttons: 0,
+          clientX: bounds.x + 2,
+          clientY: bounds.y + 2,
+        }),
+      );
+
+      expect(mounted.inputs).toEqual([]);
     },
   );
 

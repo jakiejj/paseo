@@ -66,7 +66,7 @@ export interface ParityDriver {
     decision: PermissionDecision,
   ): Promise<"accepted" | "expired">;
   /** Drops the driver's connection to the daemon and opens a new one. The agent is unaffected. */
-  reconnect(): Promise<void>;
+  reconnect(whileDisconnected?: () => Promise<void>): Promise<void>;
   /** Stops the running turn and whatever it waits on. */
   cancel(agentId: string): Promise<void>;
   /** The agent's status as the daemon reports it, e.g. "idle" or "running". */

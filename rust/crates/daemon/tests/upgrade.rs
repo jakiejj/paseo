@@ -199,6 +199,8 @@ fn main() -> ExitCode {
         #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
         ("holder_fixture_routed_agent_scope_and_handoff", 36),
         #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
+        ("holder_fixture_routed_failover", 38),
+        #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
         ("holder_fixture_routed_timeline_survives_handback", 27),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_keeps_provider_profiles", 29),
@@ -279,6 +281,8 @@ fn main() -> ExitCode {
                 26 => holder_plugins::follows_plugin_settings().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
                 36 => holder_routed::routed_agent_scope_and_handoff().await,
+                #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
+                38 => holder_routed::routed_failover().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
                 27 => holder_routed::routed_timeline_survives_handback().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]

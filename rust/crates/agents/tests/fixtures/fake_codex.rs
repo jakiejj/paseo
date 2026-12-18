@@ -187,6 +187,23 @@ impl Fake {
             while !gate.exists() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
+        } else if text == "withdraw sibling" {
+            // A declined command can cause Codex to resolve another request
+            // without waiting for the user's answer. Keep the turn open.
+            let method = "item/commandExecution/requestApproval";
+            let request =
+                |name: &str| json!({"threadId":th,"turnId":turn,"itemId":name,"command":name});
+            self.next_id += 1;
+            let sibling = self.next_id;
+            send(&json!({"id":sibling,"method":method,"params":request("sibling")}));
+            let decision = self.ask(method, request("deny"));
+            if decision["decision"] == "decline" {
+                notify(
+                    "serverRequest/resolved",
+                    json!({"threadId":th,"requestId":sibling}),
+                );
+            }
+            self.ask(method, request("remaining"));
         } else if text.contains("permission") {
             let r = self.ask(
                 "item/commandExecution/requestApproval",
@@ -194,6 +211,16 @@ impl Fake {
                        "command": "rm -rf build", "cwd": "/tmp", "reason": "clean"}),
             );
             let d = r["decision"].as_str().unwrap_or("none").to_string();
+            // A holder test can opt into a visible, non-idempotent tool
+            // effect by creating the marker before it grants permission.
+            if d == "accept"
+                && let Some(log) = std::env::var_os("FAKE_CODEX_LOG")
+                && let Ok(mut effects) = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(std::path::PathBuf::from(log).with_file_name("permission-effects"))
+            {
+                let _ = effects.write_all(b"accepted\n");
+            }
             self.message(&turn, "m-perm", &format!("decision: {d}"), false);
         } else if text.contains("question") {
             let r = self.ask(

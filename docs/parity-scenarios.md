@@ -37,7 +37,9 @@ voice operations. The following differences affect what a scenario proves.
 - Compare pages within each daemon. Walk backwards from the tail via the TS start
   cursor or RS first index, then compare positions, kinds and text in chronological
   order. Positions identify otherwise identical entries and differ across daemons.
-- Reconnect closes and reopens the TS socket. Each RS CLI call already connects afresh.
+- The catch-up case closes the TS reader with its timeline subscription active. A second
+  client appends turns before the reader reconnects. Each RS CLI call connects afresh.
+  Exercise a persistent RS stream with the [routed fixture](../rust/crates/daemon/tests/upgrade/holder_failover.rs).
 - Switch to the scripted provider's second mode (`always-ask` on TS, `plan` on RS).
 
 ## Run
@@ -113,6 +115,11 @@ are running. Warnings flag invalid frames or disagreements without logging task 
 
 ## CI
 
+The [sync candidate](upstream-sync.md#continuous-parity) also checks routed recovery and
+host update reconciliation. On Linux it runs the xterm pointer cases in headless Chromium.
+Set `PASEO_TEST_CHROMIUM` to an installed browser if the host lacks both Google Chrome and
+Playwright Chromium. Keep live provider and paired device evidence separate.
+
 - The `rust` job runs the full suite after `cargo test`. It reuses the RS daemon (`paseo`) and the
   fake ACP agent (the `e2e` test target) that `cargo test` built, and sets `PASEO_PARITY_RS_BIN`
   and `PASEO_PARITY_FAKE_ACP`. It runs on every Rust change.
@@ -135,7 +142,7 @@ coverage belongs in the [transport inventory](providers.md#paseo-rs-provider-tra
 | Queue controls                      | Shared `QueueTrackView` and send preference. Separate RS tests for full text, images, provider settings and failed saves. Read `agent.queue.draft` before withdrawal because subscriptions carry previews. | Older RS rows omit the edit flag. Separate tests cover FIFO promotion through the selected row, including steering, interrupt, attachments and commands. Compare a crash while awaiting acknowledgement. |
 | Stop and failed dispatch            | Shared for Stop followed by a direct prompt. Separate RS tests cover restart, commands and releasing a prefix of a paused queue.                                                                           | Compare Stop racing with an admitted prompt before provider acknowledgement, and withdrawal while dispatch starts.                                                                                       |
 | Approvals                           | Shared for allow, deny, two simultaneous requests answered out of order, session choice reaching the provider, cancellation and a late reply                                                               | A scripted provider acknowledging a session choice does not prove a live provider will retain the grant. Compare duplicate replies and disconnects during resolution.                                    |
-| Timeline and reconnect              | Shared for item order, a fresh read after reconnect and backward pagination over repeated turns                                                                                                            | Separate RS tests cover resumed live deltas across restarts. Compare concurrent appends during catch-up.                                                                                                 |
+| Timeline and reconnect              | Shared for item order, backward pagination across disconnect and concurrent appends, and reconciliation with a fresh read                                                                                  | The RS holder case covers approval replay, queue and timeline identity, and PTY offsets on entry failover and return.                                                                                    |
 | Schedule delivery                   | Shared for a firing during an active turn                                                                                                                                                                  | Compare queued inter-agent messages, awaited agents, notifications and heartbeats across restart.                                                                                                        |
 | Child ownership and tabs            | Separate tests for inherited mode, same-project restrictions, recursive archive and detaching open or cross-workspace children. Recheck parentage and tabs under the child lifecycle lock.                 | Open a child tab or start a turn after listing finished agents and before archiving. Verify the parent relationship and runtime again.                                                                   |
 | Archive and recovery                | Shared for stopping and marking a running agent archived                                                                                                                                                   | Separate tests cover unarchive after directory removal, recursive archive, delete and archive during startup. Compare simultaneous workspace and child changes.                                          |

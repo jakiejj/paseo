@@ -236,3 +236,26 @@ it("relays the full session metrics and their removal independently of usage", (
     { sessionUpdate: "paseo_session_metrics", metrics: [] },
   ]);
 });
+
+it("ignores a denied result after cancellation of the same tool for RS parity", () => {
+  const { timeline, observe, updates } = capture();
+  const tool = {
+    type: "tool_call",
+    name: "Bash",
+    callId: "a",
+    error: null,
+    detail: { type: "shell", command: "cat seed" },
+  } as const;
+  timeline({ ...tool, status: "running" });
+  timeline({ ...tool, status: "canceled" });
+  observe({ type: "turn_canceled", provider: "claude", reason: "stop" });
+  const count = updates.length;
+  timeline({ ...tool, name: "tool", status: "failed", error: "Permission request denied" });
+  expect(updates).toHaveLength(count);
+  timeline({ ...tool, callId: "b", status: "failed" });
+  expect(updates.at(-1)).toMatchObject({ toolCallId: "b", status: "failed" });
+  timeline({ ...tool, status: "canceled" });
+  observe({ type: "turn_started", provider: "claude" });
+  timeline({ ...tool, status: "failed" });
+  expect(updates.at(-1)).toMatchObject({ toolCallId: "a", status: "failed" });
+});

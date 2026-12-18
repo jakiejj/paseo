@@ -44,14 +44,22 @@ pub(super) fn configure(env: &mut BTreeMap<String, String>, shims: &Path) -> std
         install(name, &ZSH.replace("@FILE@", name))?;
     }
     install("bash-env", BASH_ENV)?;
-    for (key, target) in [("ZDOTDIR", dir.clone()), ("BASH_ENV", dir.join("bash-env"))] {
+    for (key, wrapper) in [
+        ("ZDOTDIR", ".agent-shell"),
+        ("BASH_ENV", ".agent-shell/bash-env"),
+    ] {
         let previous = env.get(key).cloned().or_else(|| std::env::var(key).ok());
+        // A daemon started by another agent inherits that agent's wrappers.
+        // Sourcing the outer bash-env as the user profile recurses until SIGSEGV.
         if let Some(previous) = previous
-            && Path::new(&previous) != target
+            && !Path::new(&previous).ends_with(wrapper)
         {
             env.insert(format!("PASEO_USER_{key}"), previous);
         }
-        env.insert(key.into(), target.to_string_lossy().into_owned());
+        env.insert(
+            key.into(),
+            shims.join(wrapper).to_string_lossy().into_owned(),
+        );
     }
     Ok(())
 }
@@ -99,7 +107,13 @@ mod tests {
             ("PASEO_AGENT_SHIMS".into(), shims.display().to_string()),
         ]);
         super::super::prepend_path(&mut env, &shims);
+        configure(&mut env, &tmp.path().join("outer shims"))?;
         configure(&mut env, &shims)?;
+        assert_eq!(
+            env["PASEO_USER_BASH_ENV"],
+            user.join("my-bash-env").display().to_string()
+        );
+        assert_eq!(env["PASEO_USER_ZDOTDIR"], user.display().to_string());
         configure(&mut env, &shims)?;
         let out = Command::new(shell)
             .env_clear()
@@ -134,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn bash_preserves_user_startup_and_restores_shims() -> anyhow::Result<()> {
+    fn provider_parity_bash_preserves_user_startup_and_restores_shims() -> anyhow::Result<()> {
         probe("/bin/bash", "-c")?;
         probe("/bin/bash", "-lc")
     }

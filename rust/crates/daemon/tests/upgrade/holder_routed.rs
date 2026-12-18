@@ -123,15 +123,7 @@ impl Member {
             .issue_client(MEMBER_CLIENT)
             .await?
             .1;
-        let mut command = Command::new(env!("CARGO_BIN_EXE_paseo"));
-        command.args(["daemon", "run"]);
-        clean_env(&mut command, &home);
-        let daemon = command
-            .stdin(Stdio::null())
-            .stdout(std::fs::File::create(home.join("daemon.out"))?)
-            .stderr(std::fs::File::create(home.join("daemon.err"))?)
-            .kill_on_drop(true)
-            .spawn()?;
+        let daemon = Self::spawn(&home)?;
         local(&home).await?.shutdown().await;
         Ok(Self {
             _temp: temp,
@@ -140,6 +132,19 @@ impl Member {
             token,
             daemon,
         })
+    }
+
+    fn spawn(home: &Path) -> anyhow::Result<Child> {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_paseo"));
+        command.args(["daemon", "run"]);
+        clean_env(&mut command, home);
+        let daemon = command
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(home.join("daemon.out"))?)
+            .stderr(std::fs::File::create(home.join("daemon.err"))?)
+            .kill_on_drop(true)
+            .spawn()?;
+        Ok(daemon)
     }
 }
 
@@ -209,7 +214,15 @@ fn crashing_candidate(home: &Path) -> anyhow::Result<std::path::PathBuf> {
     Ok(path)
 }
 
+#[path = "holder_failover.rs"]
+mod failover;
+
+pub async fn routed_failover() -> anyhow::Result<()> {
+    with_cluster(Scenario::Failover).await
+}
+
 enum Scenario {
+    Failover,
     Handback,
     AgentScope,
 }
@@ -225,7 +238,7 @@ pub async fn routed_agent_scope_and_handoff() -> anyhow::Result<()> {
 async fn with_cluster(scenario: Scenario) -> anyhow::Result<()> {
     let mut fixture = Fixture::start("pr", UPGRADE).await?;
     let mut member = Member::start().await?;
-    let result = run(&mut fixture, &member, scenario).await;
+    let result = run(&mut fixture, &mut member, scenario).await;
     if result.is_err() {
         for (who, home) in [("host", &fixture.home), ("member", &member.home)] {
             for log in ["daemon.err", "daemon.log"] {
@@ -245,7 +258,25 @@ async fn with_cluster(scenario: Scenario) -> anyhow::Result<()> {
     result
 }
 
-async fn run(fixture: &mut Fixture, member: &Member, scenario: Scenario) -> anyhow::Result<()> {
+async fn join(host: &Client, member: &Member, host_id: &str) -> anyhow::Result<Client> {
+    let code = host.call("cluster.invite", json!({}), None).await?["code"]
+        .as_str()
+        .context("invite code")?
+        .to_owned();
+    let unreachable = format!("ws://127.0.0.1:{}/ws", super::free_port()?);
+    let app = Client::connect(&member.url, &member.token).await?;
+    app.call(
+        "cluster.join",
+        json!({"code": code, "self_address": unreachable}),
+        None,
+    )
+    .await?;
+    until_reaches(&app, host_id).await?;
+
+    Ok(app)
+}
+
+async fn run(fixture: &mut Fixture, member: &mut Member, scenario: Scenario) -> anyhow::Result<()> {
     let home = fixture.home.clone();
     let home = home.as_path();
     let id = fixture.initial.id.clone();
@@ -254,7 +285,7 @@ async fn run(fixture: &mut Fixture, member: &Member, scenario: Scenario) -> anyh
     let bin = home.join("bin/paseo");
     std::fs::create_dir_all(bin.parent().context("bin dir")?)?;
     std::fs::copy(env!("CARGO_BIN_EXE_paseo"), &bin)?;
-    let _service = super::holder_upgrade::daemon(&bin, home)?;
+    let mut service = super::holder_upgrade::daemon(&bin, home)?;
     let host = local(home).await?;
     let serving = owner(home).context("the host daemon")?;
     let host_id = host.call("daemon.status", json!({}), None).await?["host_id"]
@@ -269,20 +300,27 @@ async fn run(fixture: &mut Fixture, member: &Member, scenario: Scenario) -> anyh
         None,
     )
     .await?;
-    let code = host.call("cluster.invite", json!({}), None).await?["code"]
-        .as_str()
-        .context("invite code")?
-        .to_owned();
-    let unreachable = format!("ws://127.0.0.1:{}/ws", super::free_port()?);
-    let app = Client::connect(&member.url, &member.token).await?;
-    app.call(
-        "cluster.join",
-        json!({"code": code, "self_address": unreachable}),
-        None,
-    )
-    .await?;
-    until_reaches(&app, &host_id).await?;
-
+    let app = join(&host, member, &host_id).await?;
+    if matches!(scenario, Scenario::Failover) {
+        let mut alternate = Member::start().await?;
+        let result = tokio::time::timeout(TIMEOUT, async {
+            let backup = join(&host, &alternate, &host_id).await?;
+            failover::run(
+                fixture,
+                member,
+                &mut service,
+                &host,
+                &host_id,
+                &app,
+                &backup,
+            )
+            .await
+        })
+        .await;
+        let _ = paseo_daemon::pidfile::stop(&alternate.home, TIMEOUT).await;
+        alternate.daemon.wait().await?;
+        return result.context("entry failover timed out")?;
+    }
     if matches!(scenario, Scenario::AgentScope) {
         return tokio::time::timeout(TIMEOUT, agent_scope(fixture, member, &host, &app, &host_id))
             .await

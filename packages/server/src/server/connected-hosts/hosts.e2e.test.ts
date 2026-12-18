@@ -335,6 +335,60 @@ test("routed authority isolates simultaneous sessions and preserves ordinary per
   await remote.dispose();
 });
 
+test.skipIf(process.platform === "win32")(
+  "routed PTY accepts SGR input after resize and ignores legacy mouse messages",
+  async () => {
+    const destination = await daemon();
+    const wire = await hostWire(destination);
+    const admin = await api(await daemon());
+    await admin.paseo.hosts.add({ connection: wire.connection });
+    const serverId = (await online(admin.paseo)).hosts[0]!.serverId!;
+    const remote = await admin.paseo.hosts.client(serverId);
+    const workspace = await remote.workspaces.create({
+      source: { kind: "directory", path: destination.workDir },
+    });
+    const terminal = await workspace.terminals.create({
+      command: process.execPath,
+      args: [
+        "-e",
+        `
+      process.stdin.setRawMode(true);
+      process.stdin.pipe(process.stdout);
+      function size() { console.log(process.stdout.columns, process.stdout.rows); }
+      process.stdout.on("resize", size);
+      size();
+    `,
+      ],
+      name: "Mouse",
+    });
+    const peer = await RoutePeer.open(admin.client, serverId);
+    try {
+      await peer.subscribeTerminal(terminal.id);
+      peer.send({
+        type: "terminal_input",
+        terminalId: terminal.id,
+        message: { type: "resize", rows: 10, cols: 50 },
+      });
+      await expect.poll(() => peer.output()).toContain("50 10");
+      for (const action of ["down", "move", "up"] as const) {
+        peer.send({
+          type: "terminal_input",
+          terminalId: terminal.id,
+          message: { type: "mouse", row: 1, col: 1, button: 0, action },
+        });
+      }
+      const sgr = "\x1b[<0;1;1M\x1b[<32;1;1M\x1b[<0;1;1m";
+      peer.input(sgr);
+      await expect
+        .poll(() => peer.output())
+        .toMatch(new RegExp("50 10\\r?\\n" + sgr.replaceAll("[", "\\[") + "$"));
+    } finally {
+      await peer.close();
+      await terminal.kill();
+    }
+  },
+);
+
 test("distinct origin sessions cannot collide through a caller-selected route scope, including terminal binary output", async () => {
   const b = await daemon();
   const wire = await hostWire(b);

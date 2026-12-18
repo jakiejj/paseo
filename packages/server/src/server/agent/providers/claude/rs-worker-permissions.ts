@@ -20,6 +20,33 @@ interface Request {
 
 const deny: AgentPermissionResponse = { behavior: "deny" };
 
+const bashGrant = z.strictObject({
+  type: z.literal("addRules"),
+  behavior: z.literal("allow"),
+  destination: z.enum(["localSettings", "session"]),
+  rules: z.tuple([z.strictObject({ toolName: z.literal("Bash"), ruleContent: z.string() })]),
+});
+
+function sessionGrant(request: AgentPermissionRequest) {
+  const command = request.input?.command;
+  // Claude rules support globs and can prompt again for shell redirections.
+  // Offer only the SDK's exact, single literal command, scoped to this session.
+  if (
+    request.kind !== "tool" ||
+    request.name !== "Bash" ||
+    request.mcp ||
+    request.actions?.length ||
+    typeof command !== "string" ||
+    !/^[a-zA-Z0-9_./-]+(?: [a-zA-Z0-9_./-]+)*$/.test(command) ||
+    request.suggestions?.length !== 1
+  ) {
+    return;
+  }
+  const grant = bashGrant.safeParse(request.suggestions[0]);
+  if (!grant.success || grant.data.rules[0].ruleContent !== command) return;
+  return { ...grant.data, destination: "session" };
+}
+
 export function permissionRequest(sessionId: string, request: AgentPermissionRequest): Request {
   const toolCallId = request.metadata?.toolUseId ?? request.id;
   if (request.kind === "question") {
@@ -75,12 +102,25 @@ export function permissionRequest(sessionId: string, request: AgentPermissionReq
       },
     };
   }
+  const grant = sessionGrant(request);
   const actions = request.actions?.length
     ? request.actions
     : [
         { id: "allow_once", label: "Allow once", behavior: "allow" },
         { id: "reject_once", label: "Deny", behavior: "deny" },
       ];
+  const options = actions.map((action) => ({
+    optionId: action.id,
+    name: action.label,
+    kind: action.behavior === "allow" ? "allow_once" : "reject_once",
+  }));
+  if (grant) {
+    options.push({
+      optionId: "allow_for_session",
+      name: "Allow this command for this session",
+      kind: "allow_always",
+    });
+  }
   return {
     method: "session/request_permission",
     params: {
@@ -91,17 +131,16 @@ export function permissionRequest(sessionId: string, request: AgentPermissionReq
         tool_name: request.name,
         rawInput: request.input,
       },
-      options: actions.map((action) => ({
-        optionId: action.id,
-        name: action.label,
-        kind: action.behavior === "allow" ? "allow_once" : "reject_once",
-      })),
+      options,
     },
     answer(result) {
       const choice = z
         .object({ outcome: z.object({ outcome: z.literal("selected"), optionId: z.string() }) })
         .safeParse(result);
       if (!choice.success) return deny;
+      if (grant && choice.data.outcome.optionId === "allow_for_session") {
+        return { behavior: "allow", updatedPermissions: [grant] };
+      }
       const action = actions.find((a) => a.id === choice.data.outcome.optionId);
       return action?.behavior === "allow"
         ? { behavior: "allow", selectedActionId: action.id }

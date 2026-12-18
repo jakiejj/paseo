@@ -14,7 +14,7 @@ case "$mode" in
       rust/crates/agents/src/{runtime.rs,runtime/holder/stop.rs,runtime/tasks.rs,runtime/tasks/worker.rs,runtime/tasks/worker} \
       rust/crates/agents/src/{background/claude,background/claude.rs,subagents.rs} \
       rust/crates/agents/tests/{codex_native.rs,fixtures/fake_codex.rs,fixtures/claude-sdk-cli.cjs} \
-      rust/crates/agents/src/{codex,codex.rs,acp.rs,rewind.rs} rust/crates/agents/tests/fixtures/{claude,codex}-*.jsonl | git hash-object --stdin)
+      rust/crates/agents/src/{codex,codex.rs,acp.rs,rewind.rs,jj/shell.rs} rust/crates/agents/tests/fixtures/{claude,codex}-*.jsonl | git hash-object --stdin)
     if [[ -n "$key" && -f "$stamp" && "$(cat "$stamp")" = "$key" ]]; then
       echo "Provider parity already passed for these inputs"
       exit 0
@@ -32,6 +32,7 @@ trap 'rm -f "$report"' EXIT
 npm run test:unit --workspace=@getpaseo/server -- \
   src/server/agent/providers/claude/agent.sub-agent-replay.test.ts \
   src/server/agent/providers/claude/background-work.test.ts \
+  src/server/agent/providers/claude/rs-worker-events.test.ts \
   src/server/agent/providers/claude/rs-worker.test.ts \
   src/server/agent/providers/claude/runtime-safety.test.ts \
   src/server/agent/providers/codex-interrupted-turn-terminals.test.ts \
@@ -41,7 +42,12 @@ npm run test:unit --workspace=@getpaseo/server -- \
 node - "$report" <<'JS'
 const { testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
 const required = {
+  "claude/rs-worker-events": [
+    "ignores a denied result after cancellation of the same tool for RS parity",
+  ],
   "claude/rs-worker": [
+    "offers only an exact session Bash grant for RS parity",
+    "declines unoffered session choices for RS parity",
     "records Claude interrupted approval and in-flight resume for RS parity",
     "keeps built-in SDK tools on old Claude during resume for RS parity",
     "custom paseo overrides built-in tools for RS parity",
@@ -54,7 +60,7 @@ const required = {
   ],
 };
 for (const file of [
-  "claude/agent.sub-agent-replay", "claude/background-work", "claude/runtime-safety", "claude/rs-worker",
+  "claude/agent.sub-agent-replay", "claude/background-work", "claude/runtime-safety", "claude/rs-worker", "claude/rs-worker-events",
   "codex-interrupted-turn-terminals", "codex-app-server-agent",
 ]) {
   const result = testResults.find((row) => row.name.endsWith("/" + file + ".test.ts"));
@@ -97,7 +103,8 @@ fi
 ) | tee "$replay_log"
 # A filter matching no tests also exits successfully.
 for case_name in claude_provider_parity_{tasks,subagents,runtime_safety,events,wakeups} \
-  codex_provider_parity_{interrupted_terminals,runtime_safety,child_compaction,plan_compaction,conversation,conversation_rewind}; do
+  provider_parity_bash_preserves_user_startup_and_restores_shims \
+  codex_provider_parity_{withdrawn_sibling,interrupted_terminals,runtime_safety,child_compaction,plan_compaction,conversation,conversation_rewind}; do
   grep -Eq "^test (.*::)?${case_name} [.][.][.] ok$" "$replay_log" || {
     echo "error: Provider parity replay $case_name did not pass" >&2
     exit 1
@@ -138,8 +145,66 @@ node - "$report" <<'JS'
 const { testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
 const tests = testResults.flatMap(file => file.assertionResults);
 for (const daemon of ["ts", "rs"]) {
-  if (!tests.some(test => test.title.startsWith(daemon + ": ") && test.status === "passed")) {
-    throw new Error("No parity scenarios passed on " + daemon);
+  for (const scenario of [
+    "paged catch-up returns the whole timeline across pages",
+    "answering a permission after the turn was cancelled is rejected",
+    "two permission requests can be pending at once",
+  ]) {
+    const title = daemon + ": " + scenario;
+    if (!tests.some(test => test.title === title && test.status === "passed")) {
+      throw new Error("Missing parity scenario: " + title);
+    }
   }
 }
 JS
+
+# The upgrade harness accepts a substring filter and exits zero for zero matches.
+(
+  cd rust
+  cargo test -p paseo-daemon --features holder-fixture --test upgrade -- holder_fixture_routed_failover
+) | tee "$report"
+grep -Fxq 'test holder_fixture_routed_failover ... ok' "$report"
+
+require_cases() {
+  node - "$report" "$@" <<'JS'
+const { testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
+const tests = testResults.flatMap(file => file.assertionResults);
+for (const state of process.argv.slice(3)) {
+  if (!tests.some(test => test.title.includes(state) && test.status === "passed")) {
+    throw new Error("Missing regression case: " + state);
+  }
+}
+JS
+}
+
+(
+  cd packages/server
+  npx vitest run src/server/connected-hosts/hosts.e2e.test.ts --bail=1 \
+    -t "routed PTY accepts" --reporter=default --reporter=json --outputFile.json="$report"
+)
+require_cases "routed PTY accepts SGR input after resize and ignores legacy mouse messages"
+
+# Exercise host update recovery without a paired device or a release feed.
+npm run test -w @getpaseo/app -- --project unit --bail=1 \
+  src/runtime/host-updates.test.ts src/runtime/host-discovery.rust.test.ts \
+  src/screens/settings/host-page.test.tsx \
+  -t "one result per destination|offline update once|scopes failover|external trial ending" \
+  --reporter=default --reporter=json --outputFile.json="$report"
+require_cases "one result per destination" "offline update once" "scopes failover" \
+  "external trial ending in pass" "external trial ending in fail"
+
+# These xterm pointer fixtures assert Linux behavior. Prefer an installed
+# browser on sync hosts without Playwright's downloaded headless shell.
+if [[ $(uname -s) == Linux ]]; then
+  if [[ -z ${PASEO_TEST_CHROMIUM:-} ]] && command -v google-chrome >/dev/null; then
+    export PASEO_TEST_CHROMIUM
+    PASEO_TEST_CHROMIUM=$(command -v google-chrome)
+  fi
+  npm run test:browser -w @getpaseo/app -- --bail=1 \
+    src/terminal/runtime/terminal-emulator-runtime.browser.test.ts \
+    -t "sends xterm SGR|ordinary shell clicks" \
+    --reporter=default --reporter=json --outputFile.json="$report"
+  require_cases "sends xterm SGR" "ordinary shell clicks"
+else
+  echo "SKIP Linux-only xterm pointer cases"
+fi

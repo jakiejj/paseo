@@ -11,6 +11,7 @@ import { useToast } from "@/contexts/toast-context";
 import { getIsAppActivelyVisible } from "@/utils/app-visibility";
 import { sendOsNotification } from "@/utils/os-notifications";
 import { openHostOverview } from "@/navigation/settings-navigation";
+import { useAppVisible } from "@/hooks/use-app-visible";
 import { useLocalDaemonServerIdState } from "@/hooks/use-is-local-daemon";
 import { useSessionStore } from "@/stores/session-store";
 import { getTopicSource } from "@/subscriptions/source";
@@ -23,6 +24,10 @@ import {
   npmRelease,
   statusSchema,
 } from "./host-updates";
+
+function pendingExternalUpdate({ external, state }: HostUpdate) {
+  return external && state.status === "updating";
+}
 
 export function HostUpdateNotices({ host }: { host: HostProfile }) {
   const { serverId: id, label } = host;
@@ -91,24 +96,41 @@ export function HostUpdateNotices({ host }: { host: HostProfile }) {
     [updates, notify],
   );
 
+  const visible = useAppVisible();
+  useEffect(() => {
+    if (visible && pendingExternalUpdate(updates.store.getState())) updates.invalidate();
+  }, [visible, updates]);
+
   useEffect(() => {
     if (!client || !connected) return;
     let generation = 0;
     let retries = 0;
+    let missedStatuses = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const source = getTopicSource(client);
-    async function read() {
-      const request = ++generation;
+    function reconcilePending(s: ReturnType<typeof statusSchema.parse>) {
+      const before = updates.store.getState();
+      if (updates.reconcile(AsyncStorage, s)) notify();
+      const current = updates.store.getState();
+      if (pendingExternalUpdate(current)) {
+        // Only an accepted status extends the retry budget. A stale or empty
+        // response leaves the store unchanged.
+        if (current !== before) missedStatuses = 0;
+        return true;
+      }
+      if (s.last_upgrade && !s.build && s.last_upgrade.outcome === "pass" && retries++ < 3) {
+        retry = setTimeout(refresh, 5000);
+        return true;
+      }
+      return false;
+    }
+    async function read(request: number) {
       await updates.load(AsyncStorage);
       if (request !== generation) return;
       if (source) {
         const s = statusSchema.parse(await source.call("daemon.status", {}));
         if (request !== generation || s.host_id !== id) return;
-        if (updates.reconcile(AsyncStorage, s)) notify();
-        if (s.last_upgrade && !s.build && s.last_upgrade.outcome === "pass" && retries++ < 3) {
-          retry = setTimeout(refresh, 5000);
-          return;
-        }
+        if (reconcilePending(s)) return;
         if (desktop.status !== "loading" && s.last_upgrade?.outcome !== "trial") {
           const release = await checkRelease(source, s.version, local).catch(() => undefined);
           if (
@@ -124,9 +146,23 @@ export function HostUpdateNotices({ host }: { host: HostProfile }) {
     }
     function refresh() {
       clearTimeout(retry);
-      void read().catch(() => {
-        /* An older or restricted destination may not expose status. */
-      });
+      const request = ++generation;
+      void read(request)
+        .catch(() => {
+          /* An older or restricted destination may not expose status. */
+        })
+        .finally(() => {
+          // Older hosts omit upgrade_marker. Follow only an observed external attempt,
+          // including across transient status errors, until its verdict arrives.
+          if (
+            source &&
+            request === generation &&
+            pendingExternalUpdate(updates.store.getState()) &&
+            missedStatuses++ < 3
+          ) {
+            retry = setTimeout(refresh, 5000);
+          }
+        });
     }
     const unwatch = updates.watch(refresh);
     refresh();

@@ -102,6 +102,7 @@ export class ClaudeWorkerEvents {
   private readonly children = new Map<string, WorkerChild>();
   private readonly historicalChildren = new Set<string>();
   private tasks = new Map<string, WorkerTask>();
+  private readonly canceledCalls = new Set<string>();
   private readonly openCalls = new Set<string>();
   private foreground = false;
   private turnId?: string;
@@ -232,6 +233,7 @@ export class ClaudeWorkerEvents {
           this.update({ sessionUpdate: "current_mode_update", currentModeId: event.currentModeId });
         break;
       case "turn_started":
+        this.canceledCalls.clear();
         this.turnId = event.turnId;
         this.canStopRuntime = false;
         if (!this.foreground && !this.autonomousId) {
@@ -330,6 +332,10 @@ export class ClaudeWorkerEvents {
         });
         break;
       case "tool_call": {
+        // After canceling a pending approval the SDK can still deliver a denial.
+        // RS has closed the turn and would append a second row for that call.
+        if (this.canceledCalls.delete(item.callId) && item.status === "failed") return;
+        if (item.status === "canceled") this.canceledCalls.add(item.callId);
         const running = item.status === "running";
         const failed = item.status === "failed" || item.status === "canceled";
         this.update({

@@ -132,6 +132,7 @@ vi.mock(import("@/desktop/settings/desktop-settings"), async (importOriginal) =>
 });
 vi.mock("./host-appearance-section", () => ({ HostAppearanceSection: () => null }));
 
+vi.mock("@/hooks/use-app-visible", () => ({ useAppVisible: () => hostState.active }));
 vi.mock("@/utils/app-visibility", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/app-visibility")>()),
   getIsAppActivelyVisible: () => hostState.active,
@@ -234,6 +235,75 @@ describe("Host settings labels", () => {
       });
       expect(show).toHaveBeenCalledTimes(1);
       query.clear();
+    },
+  );
+
+  it.each(["pass", "fail"])(
+    "reconciles an external trial ending in %s without a host marker",
+    async (outcome) => {
+      vi.useFakeTimers();
+      const host = updateHost("external-" + outcome);
+      const updates = hostUpdates(host.serverId);
+      const query = new QueryClient();
+      const show = vi.fn(() => noop);
+      const api = testToast(show);
+      const from = { sha256: "old" };
+      const to = { sha256: "new" };
+      const trial = { attempt: "1", started_at: 1, from, to, outcome: "trial" };
+      const status = { host_id: host.serverId, pid: 10, version: "1", build: to };
+      const call = vi
+        .fn()
+        .mockResolvedValueOnce({ ...status, last_upgrade: trial })
+        .mockRejectedValueOnce(new Error("transient disconnect"))
+        .mockResolvedValueOnce({
+          ...status,
+          build: undefined,
+          last_upgrade: { ...trial, outcome: outcome === "pass" ? "pass" : "trial" },
+        })
+        .mockResolvedValueOnce({
+          ...status,
+          build: outcome === "pass" ? to : from,
+          last_upgrade: { ...trial, outcome },
+        })
+        .mockResolvedValue({ current: "1", available: false });
+      hostState.client = { rustTopicSource: () => ({ call }) };
+      const render = () =>
+        act(async () =>
+          root.render(
+            <QueryClientProvider client={query}>
+              <ToastApiProvider api={api}>
+                <HostUpdateNotices host={host} />
+              </ToastApiProvider>
+            </QueryClientProvider>,
+          ),
+        );
+      try {
+        hostState.active = false;
+        await render();
+        expect(updates.store.getState().state.status).toBe("updating");
+        hostState.active = true;
+        await render();
+        expect(call).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(updates.store.getState().state.status).not.toBe("complete");
+        expect(show).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(updates.store.getState().state).toMatchObject(
+          outcome === "pass" ? { status: "complete" } : { status: "failed", title: "Rolled back" },
+        );
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(call.mock.calls.map(([method]) => method)).toEqual([
+          "daemon.status",
+          "daemon.status",
+          "daemon.status",
+          "daemon.status",
+          "daemon.update.check",
+        ]);
+        expect(show).toHaveBeenCalledTimes(1);
+      } finally {
+        query.clear();
+        vi.useRealTimers();
+      }
     },
   );
 

@@ -502,3 +502,68 @@ test("records Claude interrupted approval and in-flight resume for RS parity", a
   }
   await expect(rows.join("\n") + "\n").toMatchFileSnapshot(fixtures + "claude-resume.jsonl");
 }, 20000);
+
+test("offers only an exact session Bash grant for RS parity", async () => {
+  const { launch, frames, worker, finish } = await open();
+  const command = "node -p 73";
+  const rules = [{ toolName: "Bash", ruleContent: command }];
+  const result = launch.canUseTool!(
+    "Bash",
+    { command },
+    {
+      signal: new AbortController().signal,
+      toolUseID: "tool-1",
+      suggestions: [{ type: "addRules", rules, behavior: "allow", destination: "localSettings" }],
+    },
+  );
+  const frame = () => frames.find((entry) => entry.method === "session/request_permission");
+  await vi.waitFor(() => expect(frame()).toBeDefined());
+  expect(frame()).toMatchObject({
+    params: {
+      options: expect.arrayContaining([
+        expect.objectContaining({ optionId: "allow_for_session", kind: "allow_always" }),
+      ]),
+    },
+  });
+  await worker.receive(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: frame()?.id,
+      result: { outcome: { outcome: "selected", optionId: "allow_for_session" } },
+    }),
+  );
+  await expect(result).resolves.toMatchObject({
+    behavior: "allow",
+    updatedPermissions: [{ type: "addRules", rules, behavior: "allow", destination: "session" }],
+  });
+  await finish();
+});
+
+test("declines unoffered session choices for RS parity", () => {
+  for (const [command, ruleContent] of [
+    ["node -p 73", "node -p 74"],
+    ["node -p 73", "node *"],
+    ["node *", "node *"],
+    ["printf S >> tally", "printf S >> tally"],
+  ]) {
+    const request = permissionRequest("session", {
+      id: "p",
+      provider: "claude",
+      kind: "tool",
+      name: "Bash",
+      input: { command },
+      suggestions: [
+        {
+          type: "addRules",
+          rules: [{ toolName: "Bash", ruleContent }],
+          behavior: "allow",
+          destination: "localSettings",
+        },
+      ],
+    });
+    expect(request.params.options).toHaveLength(2);
+    expect(
+      request.answer({ outcome: { outcome: "selected", optionId: "allow_for_session" } }),
+    ).toEqual({ behavior: "deny" });
+  }
+});

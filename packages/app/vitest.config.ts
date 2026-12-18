@@ -214,6 +214,7 @@ export default defineConfig({
             enabled: true,
             provider: playwright({
               launchOptions: {
+                executablePath: process.env.PASEO_TEST_CHROMIUM,
                 args: [
                   // Exercise real WebGL glyph rendering on GPU-less CI runners.
                   "--enable-unsafe-swiftshader",

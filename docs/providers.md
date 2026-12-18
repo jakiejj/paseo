@@ -42,7 +42,9 @@ for packaging and explicit overrides.
 
 A recording compares the Rust decision with the TypeScript output after the same input.
 A scripted test checks one implementation against a fixture. Keep those evidence levels
-separate when judging whether a decision can move into Rust.
+separate when judging whether a decision can move into Rust. Verify permission retention
+with [live provider checks](qa-evidence/phase4-providers.md). Check the next matching
+request, the next unrelated request and a fresh session.
 
 | Boundary                                                                    | Evidence                                                                                                                                                                                                                          | Remaining comparison                                                                                                                |
 | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
