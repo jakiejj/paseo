@@ -2722,20 +2722,22 @@ bash "$1" m2 run
 test("Mac update dialog counts down once and respects either button before expiry", () => {
   const source = readFileSync(new URL("scripts/rs-ci.sh", repoRoot), "utf8");
   const script = source.split("<<'JXA'\n")[1].split("\nJXA\n")[0];
-  function dialog(button) {
+  function dialog(button, hiddenAt = -1, cancelAt = -1, locked = false) {
+    let elapsed = 0;
     const labels = [];
     const buttons = [];
     let tick;
     let result;
     let invalidated = false;
     const alert = {
+      window: { isKeyWindow: true, occlusionState: 2 },
       addButtonWithTitle(title) {
         const control = { title };
         buttons.push(control);
         return control;
       },
       get runModal() {
-        for (let elapsed = 0; elapsed < 10; elapsed++) {
+        for (; elapsed < 18; elapsed++) {
           labels.push(this.accessoryView.stringValue);
           if (elapsed === 3 && button !== undefined) return button;
           tick();
@@ -2747,6 +2749,10 @@ test("Mac update dialog counts down once and respects either button before expir
     const $ = {
       NSApplication: {
         sharedApplication: {
+          setActivationPolicy() {},
+          get isActive() {
+            return elapsed !== hiddenAt;
+          },
           activateIgnoringOtherApps() {},
           stopModalWithCode(code) {
             result = code;
@@ -2758,6 +2764,14 @@ test("Mac update dialog counts down once and respects either button before expir
       NSMakeRect() {},
       NSFont: { boldSystemFontOfSize() {} },
       NSAlertFirstButtonReturn: 1000,
+      NSWindowOcclusionStateVisible: 2,
+      NSFileManager: { defaultManager: { fileExistsAtPath: () => elapsed !== cancelAt } },
+      CGMainDisplayID: () => 1,
+      CGDisplayIsAsleep: () => false,
+      CGSessionCopyCurrentDictionary: () => ({
+        kCGSSessionOnConsoleKey: true,
+        CGSSessionScreenIsLocked: locked,
+      }),
       NSModalPanelRunLoopMode: "modal",
       NSTimer: {
         timerWithTimeIntervalRepeatsBlock(interval, repeats, callback) {
@@ -2780,16 +2794,22 @@ test("Mac update dialog counts down once and respects either button before expir
         },
       },
     };
-    const answer = runInNewContext(script + '\nrun(["old", "new", "notes", "impact"])', {
-      $,
-      ObjC: { import() {} },
-    });
+    const answer = runInNewContext(
+      script + '\nrun(["old", "new", "notes", "impact", "/test/update-countdown"])',
+      {
+        $,
+        ObjC: { import() {}, castRefToObject: (x) => x, deepUnwrap: (x) => x },
+      },
+    );
     assert.equal(buttons[1].keyEquivalent, "\x1b");
     assert.equal(invalidated, true);
     return { answer, labels };
   }
   const automatic = dialog();
-  assert.equal(automatic.answer, "Update now");
+  assert.equal(dialog(undefined, 4).answer, "Hidden");
+  assert.equal(dialog(undefined, -1, -1, true).answer, "Hidden");
+  assert.equal(dialog(undefined, -1, 4).answer, "Cancelled");
+  assert.equal(automatic.answer, "Automatic");
   assert.deepEqual(
     automatic.labels.map((label) => Number(label.match(/\d+/)[0])),
     [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
@@ -2818,7 +2838,7 @@ git() {
   esac
 }
 dscacheutil() { return 1; }
-osascript() { shift 2; echo "$*" >> "$HOME/prompts"; echo "$ANSWER"; }
+osascript() { shift 2; echo "$*" >> "$HOME/prompts"; if [ "$ANSWER" = "race" ]; then rm "$HOME/update-countdown"; echo Automatic; else echo "$ANSWER"; fi; }
 export -f jj git dscacheutil osascript
 bash "$1" m2 run
 `,
@@ -2862,7 +2882,12 @@ esac
       '#!/bin/bash\necho "$1" >> "$HOME/installed"\necho "SKIPPED $1 fixture"\nexit 4\n',
       { mode: 0o755 },
     );
-    tick("123456789", "Later (1 hour)");
+    for (const answer of ["Hidden", "Cancelled", "race"]) {
+      tick("123456789", answer);
+      assert.equal(existsSync(join(root, "installed")), false);
+      assert.equal(existsSync(join(root, "remind_at")), false);
+    }
+    tick("123456789", "Later");
     tick("987654321", "Update now");
     const prompts = () => readFileSync(join(root, "prompts"), "utf8");
     assert.match(

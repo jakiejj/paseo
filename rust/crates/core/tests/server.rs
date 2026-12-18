@@ -1733,6 +1733,43 @@ async fn fenced_prefixes_answer_unavailable() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", debug_assertions))]
+#[tokio::test]
+async fn agent_input_cancels_the_local_update_countdown_before_dispatch() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let config = Config {
+        home: home.path().to_owned(),
+        ..Config::default()
+    };
+    let marker = home.path().join("update-countdown");
+    let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    let inputs = [
+        "agent.create",
+        "agent.prompt",
+        "agent.steer",
+        "agent.queue_prompt",
+    ];
+    for name in inputs {
+        reg.method(
+            name,
+            paseo_core::MethodOpts::internal("input"),
+            |req, _: paseo_core::Empty| async move {
+                assert!(!req.ctx.config.home.join("update-countdown").exists());
+                Ok(Value::Null)
+            },
+        );
+    }
+    ctx.install_registry(reg);
+    for name in inputs {
+        std::fs::write(&marker, "")?;
+        ctx.call_internal::<Value>("host.ping", json!({})).await?;
+        assert!(marker.exists());
+        ctx.call_internal::<Value>(name, json!({})).await?;
+    }
+    Ok(())
+}
+
 /// A connection's hello names the device its calls carry as their origin
 /// (`paseo_core::origin`); a hello without a device kind, from an older client, carries an
 /// unknown device.

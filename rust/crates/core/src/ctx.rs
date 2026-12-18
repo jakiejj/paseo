@@ -272,6 +272,20 @@ impl Ctx {
                 caller.name()
             )));
         }
+        // Cancel the Mac CI alert before dispatch: the holder can be busy or
+        // stalled, and waiting for the prompt receipt can outlast the dialog.
+        #[cfg(any(target_os = "macos", debug_assertions))]
+        if matches!(
+            method,
+            "agent.create" | "agent.prompt" | "agent.steer" | "agent.queue_prompt"
+        ) {
+            let marker = self.config.home.join("update-countdown");
+            if let Err(e) = std::fs::remove_file(marker)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!("cannot cancel the Mac update countdown: {e}");
+            }
+        }
         if !method.starts_with("usage.") {
             self.usage
                 .bump(&format!("rpc:{}:{method}", caller.kind()), 1);

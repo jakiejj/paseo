@@ -277,11 +277,13 @@ confirm_mac_update() {
   fi
   notes=$(git -C "$REPO" log --first-parent -6 --format='• %s' "$range" 2>/dev/null | cut -c1-110)
   local marker="${PASEO_RS_HOME:-$HOME/.paseo-rs}/update-countdown"
-  touch "$marker"
-  choice=$(osascript -l JavaScript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" "$(mac_update_impact)" <<'JXA'
+  touch "$marker" || return 1
+  choice=$(osascript -l JavaScript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" "$(mac_update_impact)" "$marker" <<'JXA'
 ObjC.import("AppKit");
+ObjC.import("CoreGraphics");
 function run(args) {
   const app = $.NSApplication.sharedApplication;
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
   const alert = $.NSAlert.alloc.init;
   alert.messageText = "Paseo RS update";
   alert.informativeText = "Current: " + args[0] + "\nNew: " + args[1] + "\n\n" + args[3] + "\n\nRecent changes\n" + args[2];
@@ -296,23 +298,50 @@ function run(args) {
     countdown.stringValue = "Updating automatically in " + seconds + (seconds === 1 ? " second" : " seconds");
   }
   render();
+  const panel = alert.window;
+  panel.level = $.NSFloatingWindowLevel;
+  panel.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces |
+    $.NSWindowCollectionBehaviorFullScreenAuxiliary;
   app.activateIgnoringOtherApps(true);
+  let outcome;
+  let previous = Date.now();
+  function stop(reason) {
+    outcome = reason;
+    app.stopModalWithCode($.NSAlertFirstButtonReturn);
+  }
+  function visible() {
+    const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()));
+    return session && session.kCGSSessionOnConsoleKey && !session.CGSSessionScreenIsLocked &&
+      !$.CGDisplayIsAsleep($.CGMainDisplayID()) && app.isActive && panel.isKeyWindow &&
+      (panel.occlusionState & $.NSWindowOcclusionStateVisible);
+  }
   // A modal alert runs its own event loop. Default-mode timers pause here.
   const timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(1, true, () => {
-    if (--seconds === 0) app.stopModalWithCode($.NSAlertFirstButtonReturn);
+    if (!$.NSFileManager.defaultManager.fileExistsAtPath(args[4])) return stop("Cancelled");
+    const now = Date.now();
+    if (!visible() || now - previous > 2000) return stop("Hidden");
+    previous = now;
+    if (--seconds === 0) stop("Automatic");
     else render();
   });
   $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSModalPanelRunLoopMode);
   try {
-    return alert.runModal === $.NSAlertFirstButtonReturn ? "Update now" : "Later";
+    const button = alert.runModal;
+    return outcome || (button === $.NSAlertFirstButtonReturn ? "Update now" : "Later");
   } finally {
     timer.invalidate;
   }
 }
 JXA
   ) || choice=
-  rm -f "$marker"
-  [ "$choice" = "Update now" ]
+  # A request can land between the final timer tick and the shell waking up.
+  if ! rm "$marker" 2>/dev/null; then choice=Cancelled; fi
+  case "$choice" in
+    "Update now"|Automatic) log "$TARGET update confirmed: $choice"; return 0 ;;
+    Later) put remind_at "$(( $(date +%s) + 3600 ))"; log "postponed $TARGET for one hour" ;;
+    *) log "$TARGET countdown stopped: ${choice:-dialog unavailable}; retry next tick" ;;
+  esac
+  return 1
 }
 
 notify_failure() { # pause reason, local summary, ntfy details
@@ -601,9 +630,7 @@ if [ "$ROLE" != bakery ]; then
   # Keep the target eligible if the prompt or login session is interrupted.
   put seen "$SEEN"
   if ! confirm_mac_update; then
-    put remind_at "$(( $(date +%s) + 3600 ))"
     if [ "$INPUT" != "$TARGET" ]; then rm -rf "$STATE/pull-$TARGET"; fi
-    log "postponed $TARGET for one hour"
     exit 0
   fi
   put seen "$TARGET"
