@@ -511,6 +511,71 @@ manual review. Automated thresholds stay off.
       runs and set regression budgets from measured variation. Link reproducible regressions
       to an owning operation before enabling automated thresholds.
 
+## Phase 5 tasks
+
+Use the [TS reference and recorded exceptions](../DAEMON-SPEC.md#ground-rules).
+For each completed check, link the tested revisions, reproduction commands, results
+and remaining differences here. Leave unverified work open.
+
+### 5.1 Timeline performance
+
+The [Phase 4 benchmark](../../docs/qa-evidence/phase4-performance.md) measured RS
+p95 of 114.29 ms for `timeline` and 160.01 ms for `pages`. The provisional targets
+are **58 ms** and **68 ms** respectively, based on the TS measurements. Review
+these against repeat runs and report any miss with the measured cause.
+
+- [ ] Profile `agent.timeline.get` and `agent.timeline.page` from history lookup
+      through projection, serialization, transfer and client decode. Measure rows,
+      bytes, calls and time per stage. Remove repeated reads and projection work.
+- [ ] Repeat the original walk and add a matched fixture with identical projected
+      rows, payloads and 32-row limits. Aim for **at most four calls** only on the
+      matched four-page fixture. Account for the extra RS tool and plan rows in
+      the original 14-call walk. Verify every row in order across page boundaries.
+- [ ] Trace reconciliation in `timeline/store-timeline-owner.rust.ts` and the
+      shared [timeline replica](../../docs/timeline-sync.md). Reduce redundant
+      merges and renders. Exercise older-page loads during streaming, replay and
+      rewind. Check revisions, row identity, scroll position and final contents
+      against authoritative history, including retired rows.
+- [ ] Repeat the eight paired runs with the Phase 4 sampling and resource metrics.
+      Report before and after median and p95 for both workloads. Separately trace
+      the app from opening history to visible rows and from requesting older rows
+      to a stable viewport. Record render counts and frame times on the same build
+      configuration and hardware. Keep paint out of the decoded-state timings.
+
+### 5.2 Feature completeness
+
+- [ ] Reconcile the current TS public client and SDK namespaces with
+      `src/old-methods.ts`, adapter implementations, RS commands and topics, and
+      app callers in both builds. Include gated and unreachable paths, subscriptions,
+      sends and features missing from either surface. Publish counts and a per-member
+      mapping that accounts for every entry, including native replacements.
+- [ ] Inspect `src/unsupported.ts`, `src/absent.ts`, the `src/index.ts` namespace
+      proxy and inline fallbacks in the adapter, app and daemon. Trace rejected
+      calls, false probes, silent no-ops, swallowed errors and empty or synthetic
+      successes. Test with populated data and observe actual effects of writes.
+- [ ] Give each difference a reproduction and disposition. Link the equivalent
+      implementation or the design decision for an intentional difference, such
+      as jj-specific actions. A missing implementation or disabled probe alone
+      does not establish an exception. Keep unresolved differences open.
+- [ ] Implement every confirmed shared gap through the daemon, adapter and app.
+      Verify results, effects, live updates and failure behavior against TS with
+      [shared scenarios](../../docs/parity-scenarios.md) and focused app checks.
+      Reconcile the inventory below with the final audit. Account for every
+      remaining unsupported or empty path and verify its user-visible behavior.
+
+### 5.3 Architecture cleanup
+
+- [ ] Trace the [RS overrides](#rs-overrides), adapter wrappers, legacy client
+      surface and parallel TS and RS implementations to their callers. Identify
+      the owner of each shared behavior and the contract requiring each split.
+- [ ] Consolidate duplicate behavior under that owner. Remove redundant adapters,
+      dead code and obsolete compatibility paths after checking generated and
+      dynamic callers, platform resolution and [version compatibility](../../docs/protocol-compatibility.md).
+      Preserve required wire contracts and host capability gates.
+- [ ] Update the override and command tables. Link removed paths to their surviving
+      owner or evidence of disuse. Verify both app resolutions, affected behavior
+      and retained compatibility cases with focused checks, typecheck and lint.
+
 ## RS overrides
 
 The app resolves these modules only for RS. Keep shared screens and actions above the
