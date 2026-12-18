@@ -341,6 +341,22 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: "idle cleanup preserves force and hook settings while disabled",
+    mirrors: "daemon-config-store.test.ts: persists idle cleanup, force and hook settings",
+    run: async (d) => {
+      const defaults = { enabled: true, force: false, hook: "" };
+      assert.deepEqual(await d.idleSettings(), defaults);
+      const hook = 'echo "released"\necho "done"';
+      await d.patchIdleSettings({ force: true, hook });
+      await d.patchIdleSettings({ enabled: false });
+      assert.deepEqual(await d.idleSettings(), { enabled: false, force: true, hook });
+      await d.patchIdleSettings({ enabled: true, hook: "  " });
+      assert.deepEqual(await d.idleSettings(), { ...defaults, force: true });
+      await d.patchIdleSettings({ force: false });
+      assert.deepEqual(await d.idleSettings(), defaults);
+    },
+  },
+  {
     name: "voice mode stays off until the speech settings turn it on",
     mirrors:
       "daemon-config-store.test.ts: keeps voice mode off until it is turned on; voice-session.ts refuses set_voice_mode with the readiness reason",

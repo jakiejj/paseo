@@ -51,6 +51,7 @@ fn seed_fixture(db: &Db) -> anyhow::Result<()> {
             INSERT INTO npx_bins VALUES ('fixture', '{}');
             INSERT INTO agent_commands VALUES ('agt_fixture', 'codex', '/fixture', '[]', 1);
             INSERT INTO kv VALUES ('fixture.host_setting', 'host-owned');
+            INSERT INTO kv VALUES ('agents.idle_cleanup', '{"generation":1,"values":{"enabled":false}}');
             DELETE FROM timeline_fts;
             "#,
         )?;
@@ -157,5 +158,6 @@ async fn drained_copy_reopens_with_exact_queue_retry_records_and_timeline_cursor
         Ok(())
     })?;
     assert_eq!(ctx.db.kv_get_now("fixture.host_setting")?, None);
+    assert!(!crate::idle_cleanup::load(&ctx).await?.enabled);
     Ok(())
 }

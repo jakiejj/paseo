@@ -1304,6 +1304,18 @@ export interface IdParams {
   id: string;
 }
 
+export interface IdleCleanup {
+  enabled: boolean;
+  force: boolean;
+  hook: string;
+}
+
+export interface IdleCleanupPatch {
+  enabled?: boolean | null;
+  force?: boolean | null;
+  hook?: string | null;
+}
+
 export interface Image {
   base64: string;
   mime: string;

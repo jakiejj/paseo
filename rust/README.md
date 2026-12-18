@@ -155,7 +155,9 @@ et_listen = "0.0.0.0:2022"             # embedded Eternal Terminal server for et
 [agents]
 resume_on_startup = false              # after a restart, prompt agents that were running
 resume_prompt = "Resume working."      # the prompt sent then
-# idle_stop_secs = 3600                # opt in to releasing idle adapters after one hour
+# idle_runtime_cleanup = true          # release idle resumable sessions
+# force_idle_runtime_cleanup = false   # skip provider vetoes and queued deliveries
+# idle_stop_secs = 3600                # idle period for either mode
 # idle_release_hook = "notify-idle"    # run in PASEO_RS_HOME when a sweep releases the final agent runtime
 probe = true                           # start each installed provider once to learn its models and modes
 
@@ -216,6 +218,12 @@ targets = ["~/.agents/skills", "~/.claude/skills", "~/.gemini/config/skills"]  #
 [projects."/home/me/code/app"]         # per-host overrides of that project's .paseo/config.toml
 scripts.dev = "npm run dev"
 ```
+
+### Idle agents
+
+Use **Host → Daemon** to change [idle cleanup](../docs/agent-lifecycle.md) on a running host. Saved settings override the corresponding `[agents]` defaults across restarts. Force release can interrupt provider background work. It keeps the same idle period.
+
+The idle release hook runs with the daemon user's permissions in `PASEO_RS_HOME`. Disabling cleanup preserves the script. Save an empty script to clear it.
 
 ### Project config: `.paseo/config.toml`
 

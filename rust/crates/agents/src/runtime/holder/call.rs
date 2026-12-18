@@ -24,6 +24,7 @@ const READS: &[&str] = &[
     "agent.btw.list",
     "agent.commands.list",
     "agent.get",
+    "agent.idle_cleanup.get",
     "agent.list",
     "agent.options.list",
     "agent.permissions",

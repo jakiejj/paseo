@@ -242,14 +242,12 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
 - **Project settings stay in `.paseo/config.toml`.** The daemon edits setup, teardown and
   scripts, preserving unrelated TOML sections. It checks both modification time and size before
   overwriting. Script `type` and `port` are dropped. See the [native commands](INVENTORY.md#native-commands).
-- **Host settings are fixed.** `getDaemonConfig` builds the old config from `provider.list`: every
-  listed provider is enabled, MCP tools always reach agents, and relay, browser tools, plugins,
-  usage, terminal agent hooks and auto-archive are off. `resume_on_startup` and `idle_stop_secs`
-  are left out (the daemon does not report them), so the app shows its defaults. Terminal profiles
-  are the app's defaults for the providers `provider.list` reports available, so the menu does not
-  offer CLIs that are not installed.
-  `patchDaemonConfig` accepts only `mcp` (a no-op) and answers the same config; anything else is
-  unsupported.
+- **Host settings follow host capabilities.** The adapter builds the base config from
+  `provider.list` and offers terminal profiles only for available providers. The shared app
+  reads and edits provider settings, profiles, speech and idle cleanup when supported.
+  A host advertising `idle_runtime_cleanup` supplies all three cleanup controls through
+  `agent.idle_cleanup.get` and `agent.idle_cleanup.patch`. Saving an empty script clears
+  the release hook. The MCP setting remains a no-op.
 - **The app reads workspaces, projects and checkout status from its subscription store.** The
   workspace directory is the `workspaces`, `projects`, `agents`, `attention`, `terminals` and
   `workspace.setups` topics (`packages/app/src/runtime/directory-sync/workspace-feed.rust.ts`,

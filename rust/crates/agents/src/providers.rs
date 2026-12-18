@@ -30,7 +30,13 @@ pub struct AgentsConfig {
     /// Default "Resume working.".
     #[serde(default)]
     pub resume_prompt: Option<String>,
-    /// Opt in to stopping resumable adapters after this many idle seconds.
+    /// Enable collection of idle resumable sessions (default true).
+    #[serde(default)]
+    pub idle_runtime_cleanup: Option<bool>,
+    /// Ignore provider vetoes and pending deliveries after the same idle period.
+    #[serde(default)]
+    pub force_idle_runtime_cleanup: bool,
+    /// Override the one-hour idle period.
     #[serde(default)]
     pub idle_stop_secs: Option<u64>,
     /// Run a host command after an idle sweep releases the last runtime.

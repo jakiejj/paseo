@@ -24,7 +24,15 @@ export interface TimelineItem {
   text: string | null;
 }
 
+export interface IdleSettings {
+  enabled: boolean;
+  force: boolean;
+  hook: string;
+}
+
 export interface ParityDriver {
+  idleSettings(): Promise<IdleSettings>;
+  patchIdleSettings(patch: Partial<IdleSettings>): Promise<void>;
   readonly daemon: "ts" | "rs";
   /** Creates the one agent a scenario talks to. Its turns are held until `releaseTurn`. */
   createAgent(): Promise<string>;

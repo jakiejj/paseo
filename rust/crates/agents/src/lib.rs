@@ -11,6 +11,7 @@ mod codex;
 mod commands;
 mod elicitation;
 mod external_sessions;
+mod idle_cleanup;
 mod jj;
 mod lineage;
 mod origin;

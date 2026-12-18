@@ -82,6 +82,11 @@ fn copy_and_verify(c: &mut Connection) -> anyhow::Result<BTreeMap<String, i64>> 
             "INSERT INTO main.{table} SELECT * FROM legacy.{table};"
         ))?;
     }
+    // Preserve the runtime policy without transferring host credentials or other settings.
+    tx.execute(
+        "INSERT INTO main.kv SELECT * FROM legacy.kv WHERE k=?1",
+        [crate::idle_cleanup::KEY],
+    )?;
     // Agent deletion can leave the retirement sequence above all surviving IDs.
     tx.execute_batch(
         "DELETE FROM main.sqlite_sequence WHERE name='timeline_retirements';

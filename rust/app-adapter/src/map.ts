@@ -734,15 +734,8 @@ function typedDetail(d: AcpToolCall): ToolCallDetail | null {
 // ---------------------------------------------------------------- config
 
 /**
- * The old `getDaemonConfig` shape for a Rust host. `providers` is every `provider.list` entry
- * (the Rust daemon has no per-provider switch, so each is enabled); the rest describe what the
- * Rust daemon does: MCP tools always go to agents; there is no relay, browser tools, plugins,
- * usage (unless the host advertises the `usage` capability), terminal agent hooks (unless it
- * advertises `terminal_agent_hooks`, set by `[terminals] agent_hooks` in its `config.toml`, which
- * the app cannot change) or auto-archive; and workspace names come from Groq
- * (`workspace.autoname`), not from agent providers, so `metadataGeneration` lists none. Keys the
- * Rust daemon keeps in `config.toml` without reporting them (`resume_on_startup`,
- * `idle_stop_secs`) are left out, so the app shows its defaults.
+ * Base host config from provider.list and advertised capabilities. getDaemonConfig adds
+ * settings with their own RPCs, including profiles, speech and idle cleanup.
  */
 export function toDaemonConfig(
   providers: ProviderInfo[],

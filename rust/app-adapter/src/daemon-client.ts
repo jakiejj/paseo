@@ -973,6 +973,13 @@ class AdapterDaemonClient {
         ...(info.capabilities.includes("agent_profiles")
           ? { agentProfiles: true, agentConfigApply: true }
           : {}),
+        ...(info.capabilities.includes("idle_runtime_cleanup")
+          ? {
+              idleRuntimeCleanupSetting: true,
+              forceIdleRuntimeCleanup: true,
+              idleRuntimeCleanupHook: true,
+            }
+          : {}),
         diffSubscription: true,
         // agent.tasks / agent.task.stop, polled; see observeAgentBackgroundWork. Agents without
         // `background_tasks` list nothing, and only listed items carry `canStop`.
@@ -2738,7 +2745,7 @@ class AdapterDaemonClient {
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     const supportsProfiles = this.hostInfo?.capabilities.includes("agent_profiles");
-    const [providers, profiles, speech] = await Promise.all([
+    const [providers, profiles, speech, idleCleanup] = await Promise.all([
       this.loadProviders(),
       supportsProfiles
         ? this.call<ProviderProfile[]>("provider.profiles.list", {})
@@ -2749,6 +2756,9 @@ class AdapterDaemonClient {
             {},
           )
         : Promise.resolve(undefined),
+      this.hostHasIdleCleanup()
+        ? this.call<Methods["agent.idle_cleanup.get"]["result"]>("agent.idle_cleanup.get", {})
+        : Promise.resolve(undefined),
     ]);
     return {
       requestId: this.requestId(requestId),
@@ -2757,6 +2767,13 @@ class AdapterDaemonClient {
           usage: this.hostHasUsage(),
           terminalAgentHooks: this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
         }),
+        ...(idleCleanup
+          ? {
+              idleRuntimeCleanup: idleCleanup.enabled,
+              forceIdleRuntimeCleanup: idleCleanup.force,
+              idleRuntimeCleanupHook: idleCleanup.hook,
+            }
+          : {}),
         ...(profiles ? { agentProfiles: profiles.map(toAgentProfile) } : {}),
         ...(speech ? { features: speech.features, envOverrides: speech.envOverrides } : {}),
       },
@@ -2773,6 +2790,9 @@ class AdapterDaemonClient {
       "agentProfiles",
       ...(this.hostHasProviderSettings() ? ["providers"] : []),
       ...(this.hostHasSpeech() ? ["features"] : []),
+      ...(this.hostHasIdleCleanup()
+        ? ["idleRuntimeCleanup", "forceIdleRuntimeCleanup", "idleRuntimeCleanupHook"]
+        : []),
     ]);
     if (keys.some((key) => !editable.has(key))) {
       throw notSupported("Changing these host settings");
@@ -2796,6 +2816,17 @@ class AdapterDaemonClient {
       const welcome = this.conn.welcome;
       if (welcome) await this.refreshServerInfo(welcome);
     }
+    if (
+      patch.idleRuntimeCleanup !== undefined ||
+      patch.forceIdleRuntimeCleanup !== undefined ||
+      patch.idleRuntimeCleanupHook !== undefined
+    ) {
+      await this.call("agent.idle_cleanup.patch", {
+        enabled: patch.idleRuntimeCleanup,
+        force: patch.forceIdleRuntimeCleanup,
+        hook: patch.idleRuntimeCleanupHook,
+      } satisfies Methods["agent.idle_cleanup.patch"]["params"]);
+    }
     if (patch.agentProfiles) {
       if (!this.hostInfo?.capabilities.includes("agent_profiles")) {
         throw notSupported("Changing agent profiles");
@@ -2816,6 +2847,10 @@ class AdapterDaemonClient {
     registry?: readonly string[];
   }): Promise<void> {
     await this.conn.call("usage.features.record", payload, { host: this.host });
+  }
+
+  private hostHasIdleCleanup(): boolean {
+    return this.hostInfo?.capabilities.includes("idle_runtime_cleanup") === true;
   }
 
   /** Whether the host serves `usage.list`: it advertises the `usage` capability. */

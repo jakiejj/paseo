@@ -1338,6 +1338,61 @@ describe("terminals and uploads", () => {
     expect(features.groqSpeechToText).toBe(true);
   });
 
+  it("maps idle cleanup controls and preserves omitted settings on partial writes", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["idle_runtime_cleanup"],
+    }));
+    daemon.methods.set("provider.list", () => []);
+    const settings = { enabled: true, force: false, hook: "notify-idle" };
+    daemon.methods.set("agent.idle_cleanup.get", () => settings);
+    daemon.methods.set("agent.idle_cleanup.patch", (patch) => Object.assign(settings, patch));
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features).toMatchObject({
+      idleRuntimeCleanupSetting: true,
+      forceIdleRuntimeCleanup: true,
+      idleRuntimeCleanupHook: true,
+    });
+    expect((await c.getDaemonConfig()).config).toMatchObject({
+      idleRuntimeCleanup: true,
+      forceIdleRuntimeCleanup: false,
+      idleRuntimeCleanupHook: "notify-idle",
+    });
+    await c.patchDaemonConfig({ forceIdleRuntimeCleanup: true });
+    await c.patchDaemonConfig({ idleRuntimeCleanupHook: "" });
+    const saved = await c.patchDaemonConfig({ idleRuntimeCleanup: false });
+    expect(calls("agent.idle_cleanup.patch").map((call) => call.params)).toEqual([
+      { force: true },
+      { hook: "" },
+      { enabled: false },
+    ]);
+    expect(saved.config).toMatchObject({
+      idleRuntimeCleanup: false,
+      forceIdleRuntimeCleanup: true,
+      idleRuntimeCleanupHook: "",
+    });
+  });
+
+  it("hides idle cleanup and avoids its RPCs on older hosts", async () => {
+    daemon.methods.set("provider.list", () => []);
+    const c = client();
+    await c.connect();
+    const features = c.getLastServerInfoMessage()?.features;
+    expect(features?.idleRuntimeCleanupSetting).toBeUndefined();
+    expect(features?.forceIdleRuntimeCleanup).toBeUndefined();
+    expect(features?.idleRuntimeCleanupHook).toBeUndefined();
+    expect((await c.getDaemonConfig()).config.idleRuntimeCleanup).toBeUndefined();
+    await expect(c.patchDaemonConfig({ idleRuntimeCleanup: true })).rejects.toThrow(
+      "Changing these host settings",
+    );
+    expect(calls("agent.idle_cleanup.get")).toEqual([]);
+    expect(calls("agent.idle_cleanup.patch")).toEqual([]);
+  });
+
   it("reads and patches speech settings through the daemon config", async () => {
     daemon.capabilities = ["speech"];
     daemon.methods.set("host.info", () => ({

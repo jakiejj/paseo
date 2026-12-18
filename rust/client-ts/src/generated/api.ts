@@ -70,6 +70,16 @@ export interface Methods {
     params: T.HandoffParams;
     result: T.Agent;
   };
+  /** Read idle agent runtime cleanup settings */
+  "agent.idle_cleanup.get": {
+    params: T.Empty;
+    result: T.IdleCleanup;
+  };
+  /** Patch idle agent runtime cleanup settings. A blank hook clears the command. */
+  "agent.idle_cleanup.patch": {
+    params: T.IdleCleanupPatch;
+    result: T.IdleCleanup;
+  };
   /** Adopt a provider session started outside Paseo, with its history */
   "agent.import": {
     params: T.ImportParams;
@@ -1227,6 +1237,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.fork": { perm: "agent", mcp: true, doc: "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy" },
   "agent.get": { perm: "agent", mcp: true, doc: "One agent: its status, provider, model, mode and title" },
   "agent.handoff": { perm: "agent", mcp: true, doc: "Continue this agent's work in a new agent (another provider, model or host): fork at the latest rev, then archive the source" },
+  "agent.idle_cleanup.get": { perm: "client", mcp: false, doc: "Read idle agent runtime cleanup settings" },
+  "agent.idle_cleanup.patch": { perm: "client", mcp: false, doc: "Patch idle agent runtime cleanup settings. A blank hook clears the command." },
   "agent.import": { perm: "client", mcp: false, doc: "Adopt a provider session started outside Paseo, with its history" },
   "agent.list": { perm: "agent", mcp: true, doc: "List agents, optionally by workspace and archived state" },
   "agent.options.list": { perm: "client", mcp: false, doc: "The session config options the agent's adapter offers" },

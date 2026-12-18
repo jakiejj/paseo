@@ -209,6 +209,21 @@ export async function createTsDriver(): Promise<ParityDriver> {
       await client.setAgentMode(agentId, "always-ask");
       return "always-ask";
     },
+    async idleSettings() {
+      const { config } = await client.getDaemonConfig();
+      return {
+        enabled: config.idleRuntimeCleanup !== false,
+        force: config.forceIdleRuntimeCleanup === true,
+        hook: config.idleRuntimeCleanupHook ?? "",
+      };
+    },
+    async patchIdleSettings({ enabled, force, hook }) {
+      await client.patchDaemonConfig({
+        idleRuntimeCleanup: enabled,
+        forceIdleRuntimeCleanup: force,
+        idleRuntimeCleanupHook: hook,
+      });
+    },
     async voiceModeEnabled() {
       const { config } = await client.getDaemonConfig();
       return config.features?.voiceMode.enabled === true;

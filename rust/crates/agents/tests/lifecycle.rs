@@ -3479,7 +3479,7 @@ async fn turns_continued_outside_reach_an_imported_agent_with_an_idle_adapter() 
         .services
         .get::<paseo_agents::Agents>()
         .expect("agent runtime");
-    assert_eq!(agents.idle_stop(), None);
+    assert_eq!(agents.idle_stop(), Duration::from_secs(3600));
     // The watcher has taken the transcript as read before the outside turn.
     // Past the runtime's OWN_WRITE_GRACE (3s).
     tokio::time::sleep(Duration::from_millis(3_500)).await;
@@ -3580,6 +3580,8 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
             .unwrap_or(-1)
     };
     assert_eq!(procs(), 1);
+    e.call("agent.idle_cleanup.patch", json!({"force":true}))
+        .await?;
     // Past the idle timeout (1s) and the runtime's OWN_WRITE_GRACE (3s), the
     // adapter writes a subagent's notification to the parent transcript.
     tokio::time::sleep(Duration::from_millis(3_500)).await;
@@ -7161,7 +7163,10 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
             if case == "smoke" {
                 for phase in ["new", "resume"] {
                     let marker = bin.join(format!("claude.{phase}.sdk"));
-                    assert!(marker.is_file(), "missing native Paseo SDK tools on {phase}");
+                    assert!(
+                        marker.is_file(),
+                        "missing native Paseo SDK tools on {phase}"
+                    );
                 }
                 // A disconnected observer would also report zero mismatches. Require
                 // positive evidence through the real SDK, worker and daemon dispatch.
@@ -7250,6 +7255,10 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
 }
 
 async fn claude_air_env() -> anyhow::Result<Env> {
+    claude_air_env_with_config("").await
+}
+
+async fn claude_air_env_with_config(settings: &str) -> anyhow::Result<Env> {
     let dir = tempfile::tempdir()?;
     let home = dir.path();
     std::fs::create_dir(home.join("repo"))?;
@@ -7257,13 +7266,60 @@ async fn claude_air_env() -> anyhow::Result<Env> {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[agents]\nprobe = false\n[agents.providers.claude]\ncommand = {bin:?}\nenv = {{ FAKE_ACP_ASYNC_TASKS = \"1\" }}\n"
+            "[agents]\nprobe = false\n{settings}\n[agents.providers.claude]\ncommand = {bin:?}\nenv = {{ FAKE_ACP_ASYNC_TASKS = \"1\" }}\n"
         ),
     )?;
     Ok(Env {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
     })
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn idle_cleanup_force_skips_the_task_veto_after_the_idle_period() -> anyhow::Result<()> {
+    let e = claude_air_env_with_config("idle_stop_secs = 1").await?;
+    let agents = e
+        .ctx
+        .services
+        .get::<paseo_agents::Agents>()
+        .expect("agents");
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id":WS, "provider":"claude", "prompt":"start shell task"}),
+        )
+        .await?,
+    )?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let hook = e.dir.path().join("forced.log");
+    let patch = "agent.idle_cleanup.patch";
+    e.call(
+        patch,
+        json!({"force":true, "hook":"echo released > forced.log"}),
+    )
+    .await?;
+    agents.stop_idle().await;
+    let tasks = json!({"id":a.id});
+    assert_eq!(
+        e.call("agent.tasks", tasks.clone()).await?["tasks"][0]["id"],
+        "bash-1"
+    );
+    e.call(patch, json!({"force":false})).await?;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    agents.stop_idle().await;
+    assert!(!hook.exists());
+    e.call(patch, json!({"enabled":false, "force":true}))
+        .await?;
+    agents.stop_idle().await;
+    assert_eq!(
+        e.call("agent.tasks", tasks).await?["tasks"][0]["id"],
+        "bash-1"
+    );
+    e.call(patch, json!({"enabled":true})).await?;
+    until("forced idle release hook", || hook.exists()).await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    Ok(())
 }
 
 #[tokio::test]

@@ -46,6 +46,7 @@ mod catalog;
 mod control;
 #[cfg(unix)]
 pub mod holder;
+mod idle;
 mod steer;
 mod tasks;
 pub(crate) use control::Configuration;
@@ -58,7 +59,7 @@ pub const TIMELINE_TOPIC: &str = "agent.timeline";
 pub const QUEUE_TOPIC: &str = "agent.queue";
 pub const TASKS_TOPIC: &str = "agent.tasks";
 /// Upper bound on the idle sweep interval.
-const IDLE_SWEEP: Duration = Duration::from_secs(5 * 60);
+const IDLE_SWEEP: Duration = Duration::from_secs(60);
 /// How long shutdown waits for an agent's state lock before giving up on it.
 const SHUTDOWN_LOCK: Duration = Duration::from_secs(5);
 /// An idle adapter's transcript writes count as its own for this long after
@@ -684,6 +685,7 @@ struct AgentRt {
     tasks_tx: watch::Sender<Vec<BackgroundTask>>,
     /// Bumped by each task watch started; see `TaskGuard`.
     tasks_generation: Arc<AtomicU64>,
+    idle_clocks: Mutex<[idle::Clock; 2]>,
     /// The adapter's extension notifications (`_`-prefixed methods), for the task watch.
     adapter_notes: broadcast::Sender<(String, Value)>,
     /// Waiting permission requests: where the answer goes, and the token the
@@ -775,6 +777,7 @@ impl AgentRt {
             queue_tx: watch::Sender::new(vec![]),
             tasks_tx: watch::Sender::new(vec![]),
             tasks_generation: Arc::new(AtomicU64::new(0)),
+            idle_clocks: Default::default(),
             adapter_notes: broadcast::channel(64).0,
             st: tokio::sync::Mutex::new(State {
                 agent,
@@ -2725,6 +2728,8 @@ impl AgentRt {
                     let _ = self.ctx.auth.revoke_agent(&agent.id).await;
                     return Err(ApiError::conflict("agent was archived while starting"));
                 }
+                st.last_active = Instant::now();
+                *paseo_core::lock(&self.idle_clocks) = Default::default();
                 st.live = Some(live.clone());
                 st.token = Some(token);
                 drop(st);
@@ -4307,66 +4312,23 @@ impl AgentRt {
         }
     }
 
-    /// `idle_for: Some(d)`: the idle sweep; stops the adapter once idle for
-    /// `d`, skipping busy agents and adapters that cannot resume (stopping
-    /// those would lose the conversation). `None`: shutdown.
-    async fn stop_process(&self, idle_for: Option<Duration>) -> Option<Arc<Conn>> {
-        let Some(idle_for) = idle_for else {
-            // Shutdown: kill through the slot first, so a turn holding `st`
-            // (or a start mid-handshake) cannot keep the adapter alive.
-            let conn = self.proc_slot().take();
-            if let Some(conn) = conn {
-                conn.kill().await;
-                if let Some(pid) = conn.pid() {
-                    procs::forget(&self.ctx, pid).await;
-                }
-            }
-            match tokio::time::timeout(SHUTDOWN_LOCK, self.st.lock()).await {
-                Ok(mut st) => st.live = None,
-                Err(_) => tracing::warn!(
-                    "agent {}: state still busy at shutdown; adapter killed anyway",
-                    self.agent().id
-                ),
-            }
-            return None;
-        };
-        let idle = |st: &State| {
-            st.live.as_ref().is_some_and(|l| {
-                st.perm_items.is_empty()
-                    && !st.busy
-                    && st.provider_turn.is_none()
-                    && l.load_session
-                    && !l.worker().is_some_and(|worker| worker.busy())
-                    && st.last_active.elapsed() >= idle_for
-            }) && self.tasks_tx.borrow().is_empty()
-        };
-        let mut st = self.st.try_lock().ok()?;
-        if !idle(&st) {
-            return None;
-        }
-        if let Some(live) = st.live.as_ref().filter(|l| l.native_codex) {
-            // Do not hold the agent lock over an app-server round trip. Verify
-            // it is still the same idle session when the inventories return.
-            let conn = live.conn.clone();
-            let last_active = st.last_active;
-            drop(st);
-            if conn.request(crate::codex::CAN_STOP, json!({})).await.ok() != Some(Value::Bool(true))
-            {
-                return None;
-            }
-            st = self.st.try_lock().ok()?;
-            if st.last_active != last_active
-                || !idle(&st)
-                || !Arc::ptr_eq(&st.live.as_ref()?.conn, &conn)
-            {
-                return None;
+    async fn stop_process(&self) {
+        // Shutdown: kill through the slot first, so a turn holding `st`
+        // (or a start mid-handshake) cannot keep the adapter alive.
+        let conn = self.proc_slot().take();
+        if let Some(conn) = conn {
+            conn.kill().await;
+            if let Some(pid) = conn.pid() {
+                procs::forget(&self.ctx, pid).await;
             }
         }
-        let live = st.live.take()?;
-        let a = &st.agent;
-        tracing::info!(agent = %a.id, provider = %a.provider, idle_secs = idle_for.as_secs(), "agent adapter stopped while idle");
-        self.kill_conn(&live.conn).await;
-        Some(live.conn)
+        match tokio::time::timeout(SHUTDOWN_LOCK, self.st.lock()).await {
+            Ok(mut st) => st.live = None,
+            Err(_) => tracing::warn!(
+                "agent {}: state still busy at shutdown; adapter killed anyway",
+                self.agent().id
+            ),
+        }
     }
 }
 
@@ -4609,6 +4571,7 @@ pub struct Agents {
     pub(crate) providers: Arc<Providers>,
     map: Mutex<HashMap<String, Arc<AgentRt>>>,
     load_lock: tokio::sync::Mutex<()>,
+    idle_sweep: tokio::sync::Mutex<()>,
     draining: Arc<AtomicU8>,
     operations: Mutex<HashMap<control::Operation, Weak<tokio::sync::Mutex<()>>>>,
     /// Set once [`Agents::shutdown`] has run; later calls wait for it.
@@ -4647,6 +4610,7 @@ impl Agents {
             providers,
             map: Mutex::new(HashMap::new()),
             load_lock: Default::default(),
+            idle_sweep: Default::default(),
             draining: Default::default(),
             operations: Default::default(),
             shut_down: Default::default(),
@@ -4666,13 +4630,12 @@ impl Agents {
 
         let probing = self.clone();
         tokio::spawn(async move { probing.probe_catalogs(Duration::ZERO).await });
-        let Some(timeout) = self.idle_stop() else {
-            return Ok(());
-        };
+        let timeout = self.idle_stop();
         let agents = self.clone();
         tokio::spawn(async move {
             let every = (timeout / 2).clamp(Duration::from_millis(100), IDLE_SWEEP);
-            let mut tick = tokio::time::interval(every);
+            let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
                     _ = agents.ctx.cancel.cancelled() => break,
@@ -5120,53 +5083,20 @@ impl Agents {
             .map_err(internal)
     }
 
-    /// Stop idle adapters and notify the host when a sweep drains the runtime pool.
-    pub async fn stop_idle(&self) {
-        let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-        let Some(idle_for) = cfg.idle_stop_secs.map(Duration::from_secs) else {
-            return;
-        };
-        let hook = cfg
-            .idle_release_hook
-            .as_deref()
-            .filter(|hook| !hook.trim().is_empty());
-        let mut released = Vec::new();
-        for rt in self.all() {
-            if self.ctx.cancel.is_cancelled() {
-                return;
-            }
-            if self.subagents_running(&rt).await {
-                continue;
-            }
-            if let Some(conn) = rt.stop_process(Some(idle_for)).await
-                && hook.is_some()
-            {
-                released.push(conn);
-            }
-        }
-        let Some(hook) = hook.filter(|_| !released.is_empty()) else {
-            return;
-        };
-        let exited =
-            futures::future::join_all(released.iter().map(|conn| conn.wait_for_process_exit()));
-        if tokio::time::timeout(Duration::from_secs(3), exited)
-            .await
-            .is_ok()
-        {
-            self.launch_idle_release_hook(hook).await;
-        } else {
-            tracing::warn!("Idle release hook skipped because an adapter did not exit in time");
-        }
-    }
-
-    async fn launch_idle_release_hook(&self, hook: &str) {
+    async fn launch_idle_release_hook(&self, settings: &crate::idle_cleanup::IdleCleanup) {
+        let hook = &settings.hook;
         let runtimes = self.all();
         let lock_idle_runtimes = async {
             let mut states = Vec::with_capacity(runtimes.len());
             for rt in &runtimes {
                 let state = rt.st.lock().await;
                 if state.busy
-                    || !state.queue.is_empty()
+                    || state.inflight.is_some()
+                    || matches!(
+                        state.agent.status,
+                        AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
+                    )
+                    || (!settings.force && !state.queue.is_empty())
                     || !state.perm_items.is_empty()
                     || rt.adapter_running()
                 {
@@ -5179,6 +5109,9 @@ impl Agents {
         let Ok(Some(states)) = tokio::time::timeout(SHUTDOWN_LOCK, lock_idle_runtimes).await else {
             return;
         };
+        if crate::idle_cleanup::load(&self.ctx).await.as_ref().ok() != Some(settings) {
+            return;
+        }
         // The state locks fence prompts and adapter starts. Hold the map
         // lock through shell startup so no agent can register after the check.
         let registered = paseo_core::lock(&self.map);
@@ -5228,10 +5161,10 @@ impl Agents {
         }
     }
 
-    /// Idle time alone cannot establish that a provider has finished its work.
-    pub fn idle_stop(&self) -> Option<Duration> {
+    /// The live cleanup switch controls collection independently of the idle period.
+    pub fn idle_stop(&self) -> Duration {
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-        cfg.idle_stop_secs.map(Duration::from_secs)
+        Duration::from_secs(cfg.idle_stop_secs.unwrap_or(3600))
     }
 
     /// Waiting permission requests of every loaded agent (only loaded agents
@@ -5253,7 +5186,7 @@ impl Agents {
                 self.probe_stop.cancel();
                 let probes: Vec<_> = paseo_core::lock(&self.probes).values().cloned().collect();
                 let all = self.all();
-                let agents = futures::future::join_all(all.iter().map(|rt| rt.stop_process(None)));
+                let agents = futures::future::join_all(all.iter().map(|rt| rt.stop_process()));
                 futures::future::join(agents, futures::future::join_all(probes)).await;
             })
             .await;
@@ -6245,7 +6178,7 @@ mod tests {
         let held = rt.st.lock().await;
         let stopper = tokio::spawn({
             let rt = rt.clone();
-            async move { rt.stop_process(None).await }
+            async move { rt.stop_process().await }
         });
         // Killed well before the lock wait gives up.
         let t0 = Instant::now();

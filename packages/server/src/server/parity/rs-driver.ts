@@ -6,7 +6,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { startDaemon, stopDaemon, sweepStaleDaemons } from "./daemon-process.js";
-import type { ParityDriver, PermissionDecision, SendBehavior, VoiceRefusal } from "./driver.js";
+import type {
+  IdleSettings,
+  ParityDriver,
+  PermissionDecision,
+  SendBehavior,
+  VoiceRefusal,
+} from "./driver.js";
 
 const run = promisify(execFile);
 
@@ -242,6 +248,12 @@ export async function createRsDriver(): Promise<ParityDriver> {
     },
     async deleteSchedule(scheduleId) {
       await call(rsBin, env, listen, token, "schedule.delete", { id: scheduleId });
+    },
+    async idleSettings() {
+      return (await call(rsBin, env, listen, token, "agent.idle_cleanup.get", {})) as IdleSettings;
+    },
+    async patchIdleSettings(patch) {
+      await call(rsBin, env, listen, token, "agent.idle_cleanup.patch", patch);
     },
     async voiceModeEnabled() {
       const read = (await call(rsBin, env, listen, token, "speech.settings.get", {})) as {

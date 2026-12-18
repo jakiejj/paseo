@@ -77,6 +77,10 @@ const PROVIDER_SUBAGENTS: &str = "provider_subagents";
 /// registered here and missing from this table.
 pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
     (
+        crate::idle_cleanup::CAPABILITY,
+        &[crate::idle_cleanup::GET, crate::idle_cleanup::PATCH],
+    ),
+    (
         PROVIDER_SETTINGS,
         &[SET_PROVIDER_ENABLED, REFRESH_PROVIDER_CATALOG],
     ),
@@ -992,6 +996,7 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
 pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     register_v12(reg, &agents);
+    crate::idle_cleanup::register(reg);
     crate::origin::register(reg, agents.clone());
     // The runtime's events, for host services (`AgentApi::agent_events`).
     paseo_core::agent_api::register_events(reg);
