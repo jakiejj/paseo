@@ -208,6 +208,9 @@ impl AgentRt {
         for row in std::iter::once(q).chain(&q.batch) {
             let mut data = row.p.user_data(live.images);
             data["steered"] = json!(true);
+            if let Some(id) = res["steerId"].as_str() {
+                data["steer_id"] = json!(id);
+            }
             data["prompt"] = json!(row.id);
             self.push(&mut st, TimelineKind::UserMessage, data).await;
         }

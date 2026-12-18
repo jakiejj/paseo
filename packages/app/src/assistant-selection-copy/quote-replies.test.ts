@@ -241,6 +241,30 @@ describe("scanQuoteReplies hiding", () => {
     expect(scan.replies.get("m1")?.[0]?.pending).toBeUndefined();
   });
 
+  it("waits for echoed steers and skips output from the previous model call", () => {
+    const steer = (id: string, text: string): UserItem => ({
+      ...(user(id, appendQuoteReply("", "the cache is shared", text)) as UserItem),
+      steered: true,
+      steerId: id,
+    });
+    const rows = [
+      source,
+      steer("s1", "where is it"),
+      assistant("late", "Still streaming"),
+      steer("s2", "how big?"),
+    ];
+    const pending = scanQuoteReplies(rows);
+    expect(indexAnswerQuotes(pending.replies, pending.reactions).size).toBe(0);
+    const answer = { ...assistant("answer", "In the shared folder"), answerToSteers: ["s1", "s2"] };
+    const scan = scanQuoteReplies([...rows, answer, assistant("later", "More")]);
+    expect(scan.replies.get("m1")?.map((reply) => reply.responseId)).toEqual([
+      "a-answer",
+      "a-answer",
+    ]);
+    const raced = scanQuoteReplies([source, answer, steer("s1", "where is it")]);
+    expect(raced.replies.get("m1")?.[0]?.responseId).toBe("a-answer");
+  });
+
   it("marks replies pending while unsent, running or queued", () => {
     const unsent = { ...user("u1", appendQuoteReply("", "Keep the cache small", "How small?")) };
     delete (unsent as { timelineCursor?: unknown }).timelineCursor;

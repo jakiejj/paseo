@@ -461,6 +461,7 @@ function userMessageRow(
     ...(caller ? { callerName: caller } : {}),
     ...(item.data.external === true ? { imported: true } : {}),
     ...(item.data.steered === true ? { steered: true } : {}),
+    ...(str(item.data.steer_id) ? { steerId: str(item.data.steer_id) } : {}),
     ...revOf(item),
   };
 }
@@ -483,6 +484,13 @@ export function toStreamItems(
         timelineCursor,
         text: textOf(item),
         timestamp,
+        ...(Array.isArray(item.data.answer_to_steers)
+          ? {
+              answerToSteers: item.data.answer_to_steers.filter(
+                (id): id is string => typeof id === "string" && id.length > 0,
+              ),
+            }
+          : {}),
         ...reactionsOf(item, options.callerName),
         ...revOf(item),
       };

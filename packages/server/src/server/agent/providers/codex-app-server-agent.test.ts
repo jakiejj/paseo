@@ -532,7 +532,9 @@ test("records Codex conversation for RS parity", async () => {
     const { turnId } = await session.startTurn("hang first");
     await server.waitForTurnStart();
     server.startsTurn(active);
-    await expect(session.steerActiveTurn("nudge", { expectedTurnId: turnId })).resolves.toEqual({
+    await expect(
+      session.steerActiveTurn("nudge", { expectedTurnId: turnId, clientMessageId: "steer-1" }),
+    ).resolves.toEqual({
       status: "accepted",
     });
     server.says({

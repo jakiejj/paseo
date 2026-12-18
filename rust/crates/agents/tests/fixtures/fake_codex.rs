@@ -252,6 +252,16 @@ impl Fake {
                         reply(&m["id"], json!({"turnId": turn}));
                         n += 1;
                         let s = text_of(&m["params"]["input"]);
+                        if text == "hang first" && n == 1 {
+                            self.message(&turn, "m-previous", "previous output", true);
+                        }
+                        notify(
+                            "item/completed",
+                            json!({"threadId":th,"turnId":turn,"item":{
+                                "type":"userMessage","id":format!("u-{n}"),"clientId":m["params"]["clientUserMessageId"],
+                                "content":m["params"]["input"]
+                            }}),
+                        );
                         self.message(
                             &turn,
                             &format!("m-steer-{n}"),

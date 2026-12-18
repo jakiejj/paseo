@@ -168,6 +168,7 @@ export interface UserMessageItem {
   attachments?: AgentAttachment[];
   /** Rust daemon: sent into a running turn (`agent.steer`), not as a new prompt. */
   steered?: boolean;
+  steerId?: string;
   /** Imported from the provider transcript between turns. */
   imported?: boolean;
   /** Rust daemon: the timeline item's `rev`, the point `agent.fork`/`agent.rewind` take. */
@@ -845,6 +846,7 @@ export function replaceWithCanonicalStream(
 export interface AssistantMessageItem {
   kind: "assistant_message";
   id: string;
+  answerToSteers?: string[];
   messageId?: string;
   turnId?: string;
   timelineCursor?: TimelinePosition;

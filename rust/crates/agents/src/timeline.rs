@@ -291,7 +291,10 @@ impl Timeline {
             return vec![];
         }
         let mut out = vec![];
-        if self.open.as_ref().is_some_and(|o| o.item.kind != kind) {
+        let answers = update["answerToSteers"]
+            .as_array()
+            .filter(|ids| !ids.is_empty());
+        if answers.is_some() || self.open.as_ref().is_some_and(|o| o.item.kind != kind) {
             out.extend(self.close_open());
         }
         match self.open.as_mut() {
@@ -320,7 +323,11 @@ impl Timeline {
                 }
             }
             None => {
-                let item = self.new_item(kind, json!({ "text": text }), false);
+                let mut data = json!({ "text": text });
+                if let Some(ids) = answers {
+                    data["answer_to_steers"] = json!(ids);
+                }
+                let item = self.new_item(kind, data, false);
                 out.push(Effect::both(item.clone()));
                 self.open = Some(Open {
                     item,

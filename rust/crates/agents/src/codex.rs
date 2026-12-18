@@ -144,6 +144,10 @@ struct Turn {
     /// An `error` notification Codex will not retry.
     error: Option<String>,
     proposal: Option<String>,
+    // A steer acknowledgement can precede the last output of the previous model call.
+    // Bind echoed input to the next message at item start, before its first delta.
+    consumed: Vec<String>,
+    answers: HashMap<String, Vec<String>>,
 }
 
 impl Inner {
@@ -496,6 +500,8 @@ impl Inner {
                 cancel: false,
                 error: None,
                 proposal: None,
+                consumed: Vec::new(),
+                answers: HashMap::new(),
             });
             st.fg_items.clear();
             st.fg_procs.clear();
@@ -679,9 +685,10 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        let req = json!({"threadId": thread, "input": input, "expectedTurnId": turn});
+        let client_id = paseo_core::ids::new_id("steer");
+        let req = json!({"threadId": thread, "input": input, "expectedTurnId": turn, "clientUserMessageId": client_id});
         match self.app()?.request("turn/steer", req).await {
-            Ok(_) => Ok(json!({"outcome": "injected"})),
+            Ok(_) => Ok(json!({"outcome": "injected", "steerId": client_id})),
             // The turn ended (or is ending) under us: it goes as a prompt.
             Err(e) => {
                 tracing::debug!("codex turn/steer: {e}");
@@ -943,6 +950,18 @@ impl Inner {
             .await;
     }
 
+    async fn send_text(&self, id: &str, kind: &str, text: &str) {
+        let mut update = items::text_chunk(kind, text);
+        if kind == "agent_message_chunk"
+            && let Some(turn) = self.st().turn.as_mut()
+            && let Some(ids) = turn.answers.remove(id)
+            && !ids.is_empty()
+        {
+            update["answerToSteers"] = json!(ids);
+        }
+        self.update(update).await;
+    }
+
     async fn delta(&self, params: &Value, kind: &str) {
         let Some(text) = params["delta"].as_str().filter(|t| !t.is_empty()) else {
             return;
@@ -950,7 +969,8 @@ impl Inner {
         if let Some(id) = params["itemId"].as_str() {
             self.st().streamed.insert(id.to_string());
         }
-        self.update(items::text_chunk(kind, text)).await;
+        self.send_text(params["itemId"].as_str().unwrap_or_default(), kind, text)
+            .await;
     }
 
     async fn output(&self, params: &Value) {
@@ -989,9 +1009,23 @@ impl Inner {
     async fn item(&self, item: &Value, started: bool) {
         let id = item["id"].as_str().unwrap_or_default();
         match item["type"].as_str() {
-            // The runtime shows the person's messages itself.
-            Some("userMessage") => {}
-            Some("agentMessage" | "reasoning") if started => {}
+            Some("userMessage") => {
+                if !started
+                    && let Some(client) = item["clientId"].as_str()
+                    && let Some(turn) = self.st().turn.as_mut()
+                {
+                    turn.consumed.push(client.to_owned());
+                }
+            }
+            Some("agentMessage") if started => {
+                if let Some(turn) = self.st().turn.as_mut()
+                    && !turn.consumed.is_empty()
+                {
+                    turn.answers
+                        .insert(id.to_owned(), std::mem::take(&mut turn.consumed));
+                }
+            }
+            Some("reasoning") if started => {}
             Some(ty @ ("agentMessage" | "reasoning")) => {
                 if self.st().streamed.remove(id) {
                     return;
@@ -1005,7 +1039,7 @@ impl Inner {
                     ("agent_thought_chunk", items::reasoning_text(item))
                 };
                 if !text.is_empty() {
-                    self.update(items::text_chunk(kind, &text)).await;
+                    self.send_text(id, kind, &text).await;
                 }
             }
             ty => {

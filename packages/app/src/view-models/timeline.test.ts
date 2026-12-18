@@ -107,6 +107,21 @@ describe("timeline view model", () => {
     expect(unknown.reactions?.map((reaction) => reaction.by)).toEqual([undefined, undefined]);
   });
 
+  it("keeps the Codex steer link on both timeline rows", () => {
+    expect(
+      toStreamItems(
+        item(0, "user_message", { text: "where?", steered: true, steer_id: "s1" }),
+        "codex",
+      )[0],
+    ).toMatchObject({ steerId: "s1" });
+    expect(
+      toStreamItems(
+        item(1, "assistant_message", { text: "here", answer_to_steers: ["s1", null] }),
+        "codex",
+      )[0],
+    ).toMatchObject({ answerToSteers: ["s1"] });
+  });
+
   it("marks a steered user message", () => {
     const [user] = toStreamItems(
       item(0, "user_message", { text: "also this", steered: true }),

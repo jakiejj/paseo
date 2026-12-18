@@ -47,7 +47,10 @@ Replies to a span join its reaction group, so one chip row and one underline ser
 shows the count when there is more than one reply. Any chip in the group opens one card for the
 span, newest first: each reply (two lines), each time an emoji was sent (the emoji and who sent it,
 from the daemon's `by` on the chip; your own show as "You"), and for every row when it was sent and
-"Jump to answer", which goes to the agent's first message after it in the same turn. A mouse-like
+"Jump to answer". For Codex steers with a recorded client ID, use the first message started after
+Codex echoes that ID. Output from the previous model call can arrive after the steer was accepted.
+Leave the answer unlinked until the matching message arrives. For other prompts and older history,
+use the first assistant message after the prompt in the same turn. A mouse-like
 pointer opens the card on hover; a press or tap opens it in an `AdaptiveModalSheet`. The card and the sheet render through portals,
 which React context does not cross, so their callers read the jump action and pass it in.
 

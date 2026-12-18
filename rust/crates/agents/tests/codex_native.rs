@@ -506,6 +506,26 @@ async fn steer_goes_into_the_running_turn() -> anyhow::Result<()> {
     assert_eq!(steers[0]["params"]["expectedTurnId"], "turn-1");
     let items = e.items(&a.id).await?;
     let assistant = texts(&items, TimelineKind::AssistantMessage).join("|");
+    let previous = items
+        .iter()
+        .find(|i| i.data["text"] == "previous output")
+        .unwrap();
+    assert!(previous.data["answer_to_steers"].is_null());
+    for (steer, text) in steers.iter().zip(["nudge", "please finish"]) {
+        let id = &steer["params"]["clientUserMessageId"];
+        assert!(id.is_string());
+        assert!(
+            items
+                .iter()
+                .any(|i| i.data["text"] == text && i.data["steer_id"] == *id)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.data["text"] == format!("steered: {text}")
+                    && i.data["answer_to_steers"] == json!([id]))
+        );
+    }
     assert!(assistant.contains("steered: nudge"), "{assistant}");
     assert!(assistant.contains("steered: please finish"), "{assistant}");
 
@@ -914,10 +934,13 @@ async fn codex_provider_parity_conversation() -> anyhow::Result<()> {
             .find(|m| !m["result"][key].is_null())
             .map(|m| m["result"].clone())
     };
+    let mut steer = sent(&log, "turn/steer")[0]["params"].clone();
+    assert!(steer["clientUserMessageId"].is_string());
+    steer["clientUserMessageId"] = json!("steer-1");
     assert_eq!(
         json!({
             "model":start["model"],"effort":start["effort"],
-            "steer":sent(&log,"turn/steer")[0]["params"],
+            "steer":steer,
             "text":texts(&e.items(id).await?,TimelineKind::AssistantMessage).join(""),
             "decision":reply("decision"),"answers":reply("answers")
         }),

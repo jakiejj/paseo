@@ -130,6 +130,18 @@ export interface QuoteRepliesScanInput {
   queued?: readonly { id: string; text: string; created_at?: number }[];
 }
 
+function indexSteerAnswers(items: readonly StreamItem[]) {
+  // The adapter can stream the answer before the steer RPC returns and writes its user row.
+  const steerAnswers = new Map<string, string>();
+  for (const item of items) {
+    if (item.kind !== "assistant_message" || !item.answerToSteers) continue;
+    for (const id of item.answerToSteers) {
+      if (!steerAnswers.has(id)) steerAnswers.set(id, item.id);
+    }
+  }
+  return steerAnswers;
+}
+
 const EMPTY_SCAN: QuoteRepliesScan = {
   replies: new Map(),
   reactions: new Map(),
@@ -154,6 +166,7 @@ export function scanQuoteReplies(
   ) {
     return EMPTY_SCAN;
   }
+  const steerAnswers = indexSteerAnswers(items);
   const sources: AssistantItem[] = [];
   const replies = new Map<string, QuoteReply[]>();
   const reactions = new Map<string, QuoteReaction[]>();
@@ -199,6 +212,11 @@ export function scanQuoteReplies(
       sent.push(entry);
     });
     if (hides) hiddenPromptIds.add(prompt.id);
+    if (prompt.steerId) {
+      const responseId = steerAnswers.get(prompt.steerId);
+      if (responseId) for (const entry of sent) entry.responseId = responseId;
+      return;
+    }
     awaiting = sent;
     awaitingTurn = prompt.turnId;
   };
