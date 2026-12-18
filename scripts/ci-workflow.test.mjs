@@ -8,6 +8,7 @@ import {
   realpathSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2559,6 +2560,9 @@ test("Mac CI postpones across revisions until the user approves the latest build
 jj() { echo "$REV"; }
 git() {
   case "$*" in
+    *123456789:rust/crates/agents/src/runtime/holder.rs) echo 'pub const PROTOCOL: u32 = 13;' ;;
+    *987654321:rust/crates/agents/src/runtime/holder.rs) echo 'pub const PROTOCOL: u32 = 14;' ;;
+    *:rust/Cargo.toml) echo 'version = "0.2.0"' ;;
     *--format=%cd*) echo 2612181030 ;;
     *abcdef01.."$REV") echo '• Fix reconnects' ;;
   esac
@@ -2576,6 +2580,7 @@ bash "$1" m2 run
         env: {
           ...process.env,
           HOME: root,
+          PASEO_RS_HOME: root,
           RS_CI_STATE: root,
           RS_CI_REPO: root,
           RS_CI_PASEO: join(root, "cli"),
@@ -2589,9 +2594,19 @@ bash "$1" m2 run
     assert.equal(run.status, 0, run.stderr);
   };
   try {
-    writeFileSync(join(root, "cli"), '#!/bin/bash\necho "paseo 2612171010-abcdef01"\n', {
-      mode: 0o755,
-    });
+    symlinkSync("store", join(root, "agent-store.owner"));
+    writeFileSync(
+      join(root, "cli"),
+      `#!/bin/bash
+case "$1 $2" in
+  "daemon holder-status") echo 'holder-status {"facts":{"protocol":13}}' ;;
+  "--version ") echo "paseo 2612171010-abcdef01" ;;
+esac
+`,
+      {
+        mode: 0o755,
+      },
+    );
     writeFileSync(
       join(root, "deploy"),
       '#!/bin/bash\necho "$1" >> "$HOME/installed"\necho "SKIPPED $1 fixture"\nexit 4\n',
@@ -2599,16 +2614,26 @@ bash "$1" m2 run
     );
     tick("123456789", "Later (1 hour)");
     tick("987654321", "Update now");
-    assert.equal(
-      readFileSync(join(root, "prompts"), "utf8"),
-      "- 2612171010-abcdef01 2612181030-12345678 • Fix reconnects\n",
+    const prompts = () => readFileSync(join(root, "prompts"), "utf8");
+    assert.match(
+      prompts(),
+      /^- 2612171010-abcdef01 2612181030-12345678 • Fix reconnects Daemon — Updates/,
     );
+    assert.match(prompts(), /Provider holder — Updates when idle/);
+    assert.match(prompts(), /New terminals use v0\.2\.0\. Existing shells and jobs keep running/);
+    assert.doesNotMatch(prompts(), /98765432/);
     assert.ok(Number(readFileSync(join(root, "remind_at"), "utf8")) > Date.now() / 1000 + 3500);
     writeFileSync(join(root, "remind_at"), "0");
     tick("987654321", "");
+    assert.match(prompts(), /Protocol 13 → 14 requires a restart.*may be interrupted/);
+    writeFileSync(join(root, "remind_at"), "0");
+    tick("aaaaaaaaa", "");
+    assert.match(prompts(), /Compatibility unknown/);
     assert.equal(existsSync(join(root, "installed")), false);
     writeFileSync(join(root, "remind_at"), "0");
+    rmSync(join(root, "agent-store.owner"));
     tick("987654321", "Update now");
+    assert.match(prompts(), /Agents — The daemon waits for running turns/);
     assert.equal(readFileSync(join(root, "installed"), "utf8"), "987654321\n");
   } finally {
     rmSync(root, { recursive: true, force: true });

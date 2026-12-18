@@ -235,6 +235,36 @@ mac_alert() {
   open -gn --env "RS_CI_ALERT=$ROLE: $1" "$app" || log "could not launch Paseo CI notification"
 }
 
+mac_update_impact() {
+  local home_dir=${PASEO_RS_HOME:-$HOME/.paseo-rs} live target version
+  echo "Daemon — Updates and briefly disconnects clients. Paseo RS relaunches on success."
+  if [ -L "$home_dir/agent-store.owner" ]; then
+    # The prompt precedes the build. Compare the running holder with the pinned
+    # source, not the installed CLI, which can be newer than a busy holder.
+    live=$("$PASEO" daemon holder-status 2>/dev/null | sed -nE 's/^holder-status .*"protocol":([0-9]+).*/\1/p')
+    target=$(git -C "$REPO" show "$TARGET:rust/crates/agents/src/runtime/holder.rs" 2>/dev/null |
+      sed -nE 's/^pub const PROTOCOL: u32 = ([0-9]+);.*/\1/p')
+    if [[ ! "$live" =~ ^[0-9]+$ || ! "$target" =~ ^[0-9]+$ ]]; then
+      echo "Provider holder — Compatibility unknown. A required restart can interrupt active work."
+    elif [ "$live" = "$target" ]; then
+      echo "Provider holder — Updates when idle. If agents stay busy, the current holder and active turns keep running."
+    else
+      echo "Provider holder — Protocol $live → $target requires a restart. Unfinished turns, pending approvals and background tasks may be interrupted."
+    fi
+  else
+    echo "Agents — The daemon waits for running turns to finish. Turns still running at the deadline are interrupted."
+  fi
+  version=$(git -C "$REPO" show "$TARGET:rust/Cargo.toml" 2>/dev/null |
+    sed -nE 's/^version = "([0-9A-Za-z.+-]+)"$/\1/p' | head -1)
+  if [ -n "$version" ] && [ -S "$home_dir/pty-$version.sock" ]; then
+    echo "Terminal holder — Reuses v$version. Shells and jobs keep running."
+  elif [ -n "$version" ]; then
+    echo "Terminal holder — New terminals use v$version. Existing shells and jobs keep running on their current holders."
+  else
+    echo "Terminal holder — Existing shells and jobs keep running on their current holders."
+  fi
+}
+
 confirm_mac_update() {
   local current stamp next range notes choice
   current=$("$PASEO" --version 2>/dev/null | awk 'NR==1 {print $2}') || current=
@@ -246,9 +276,10 @@ confirm_mac_update() {
     range="${BASH_REMATCH[1]}..$TARGET"
   fi
   notes=$(git -C "$REPO" log --first-parent -6 --format='• %s' "$range" 2>/dev/null | cut -c1-110)
-  choice=$(osascript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" <<'APPLESCRIPT'
+  choice=$(osascript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" "$(mac_update_impact)" <<'APPLESCRIPT'
 on run argv
-  set details to "Current: " & item 1 of argv & return & "New: " & item 2 of argv & return & return & "Recent changes" & return & item 3 of argv & return & return & "Updating may interrupt running turns and will restart Paseo RS."
+  set versions to "Current: " & item 1 of argv & return & "New: " & item 2 of argv
+  set details to versions & return & return & item 4 of argv & return & "Recent changes" & return & item 3 of argv
   set response to display dialog details with title "Paseo RS update" buttons {"Later (1 hour)", "Update now"} default button 1 cancel button 1 giving up after 120
   if not (gave up of response) then return button returned of response
 end run
