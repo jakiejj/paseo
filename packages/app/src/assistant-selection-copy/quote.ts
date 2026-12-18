@@ -1,7 +1,11 @@
 import type { ComposerFocusOptions } from "@/composer/model";
 
-export type SubmitQuoteReply = (reply: string) => void | Promise<void>;
-export type QuoteSelection = (markdown: string, reply?: string) => void | Promise<void>;
+export type SubmitQuoteReply = (reply: string, destination?: "composer") => void | Promise<void>;
+export type QuoteSelection = (
+  markdown: string,
+  reply?: string,
+  destination?: "composer",
+) => void | Promise<void>;
 
 /** The selection's Markdown as a blockquote: `> ` before every line, `>` alone on a blank one. */
 export function formatQuote(markdown: string): string {

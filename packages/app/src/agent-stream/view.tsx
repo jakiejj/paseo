@@ -137,7 +137,17 @@ import {
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
-import { quoteIntoComposer } from "@/assistant-selection-copy/quote";
+import { dispatchComposerAgentMessage, enqueueComposerAgentMessage } from "@/composer/actions";
+import { resolveActiveSendBehavior } from "@/composer/input/state";
+import { createMessageSubmissionWriter } from "@/composer/submission/writer";
+import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useRustSource } from "@/rust-v2/source";
+import {
+  appendQuoteReply,
+  quoteIntoComposer,
+  type QuoteSelection,
+} from "@/assistant-selection-copy/quote";
 import { useReactToReply } from "@/rust-v2/reactions";
 import { agentComposer } from "@/composer/agent-composer";
 import { AssistantFileLinkResolverProvider, createInlinePathOpener } from "@/assistant-file-links";
@@ -464,6 +474,48 @@ function ScrollToBottomButton({
   );
 }
 
+function useQuoteSelection(
+  serverId: string,
+  agentId: string,
+  isTurnActive: boolean,
+  hasPendingPermission: boolean,
+): QuoteSelection {
+  const quoteClient = useHostRuntimeClient(serverId);
+  const sendBehavior = useSettings((settings) => settings.sendBehavior);
+  const supportsQueue = useHostFeature(serverId, "agentMessageQueue");
+  const rustSource = useRustSource(serverId);
+  const behavior = resolveActiveSendBehavior(
+    sendBehavior,
+    hasPendingPermission,
+    supportsQueue || rustSource !== null,
+  );
+  return useCallback<QuoteSelection>(
+    async (markdown, reply, destination) => {
+      if (reply === undefined || destination === "composer") {
+        quoteIntoComposer(agentComposer(serverId, agentId), markdown, reply);
+        return;
+      }
+      if (!quoteClient) throw new Error("Host disconnected");
+      const message = {
+        client: quoteClient,
+        agentId,
+        text: appendQuoteReply("", markdown, reply),
+        attachments: [],
+      };
+      if (isTurnActive && behavior === "queue") {
+        await enqueueComposerAgentMessage(message);
+        return;
+      }
+      await dispatchComposerAgentMessage({
+        ...message,
+        submission: createMessageSubmissionWriter(serverId),
+        activeTurnBehavior: behavior === "steer" ? "steer" : "interrupt",
+      });
+    },
+    [agentId, serverId, quoteClient, isTurnActive, behavior],
+  );
+}
+
 const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamViewProps>(
   function AgentStreamView(
     {
@@ -528,12 +580,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const streamHead = providedStreamHead ?? sessionStreamHead;
     const forkAgent = useForkAgent({ serverId: resolvedServerId, toast, readOnly });
-    const quoteSelection = useCallback(
-      (markdown: string, reply?: string) => {
-        quoteIntoComposer(agentComposer(resolvedServerId, agentId), markdown, reply);
-      },
-      [agentId, resolvedServerId],
-    );
     const reactToReply = useReactToReply({
       serverId: resolvedServerId,
       agentId,
@@ -1256,6 +1302,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const pendingPermissionItems = useMemo(
       () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
       [pendingPermissions, agentId],
+    );
+
+    const quoteSelection = useQuoteSelection(
+      resolvedServerId,
+      agentId,
+      isTurnActive,
+      pendingPermissionItems.length > 0,
     );
 
     const pendingPermissionsNode = useMemo(

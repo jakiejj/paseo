@@ -102,7 +102,7 @@ interface QuoteReplyInputProps {
   onCancel: () => void;
 }
 
-/** One line that grows with its text. Enter quotes with the reply; Shift+Enter adds a line; Escape or a click outside cancels. */
+/** One line that grows with its text. Enter sends; Mod+Enter appends to the composer; Shift+Enter adds a line; Escape or a click outside cancels. */
 function PositionedQuoteReplyInput({
   serverId,
   startDictation,
@@ -123,9 +123,11 @@ function PositionedQuoteReplyInput({
   }, [onCancel]);
 
   const handleKeyPress = useCallback(
-    (event: TextInputKeyPressEvent, reply: string, submit: (reply: string) => void) => {
+    (event: TextInputKeyPressEvent, reply: string, submit: SubmitQuoteReply) => {
       const native = event.nativeEvent as TextInputKeyPressEvent["nativeEvent"] & {
         shiftKey?: boolean;
+        metaKey?: boolean;
+        ctrlKey?: boolean;
         isComposing?: boolean;
       };
       if (native.isComposing) return;
@@ -136,7 +138,7 @@ function PositionedQuoteReplyInput({
       }
       if (native.key !== "Enter" || native.shiftKey) return;
       event.preventDefault();
-      submit(reply);
+      void submit(reply, native.metaKey || native.ctrlKey ? "composer" : undefined);
     },
     [onCancel],
   );
@@ -332,9 +334,9 @@ export function AssistantSelectionCopySurface({
 
   const cancelDraft = useCallback(() => setDraft(null), []);
   const submitDraft = useCallback<SubmitQuoteReply>(
-    async (reply) => {
+    async (reply, destination) => {
       if (!draft || !onQuote) return;
-      await onQuote(draft.markdown, reply);
+      await onQuote(draft.markdown, reply, destination);
       setDraft((current) => (current?.range === draft.range ? null : current));
     },
     [draft, onQuote],

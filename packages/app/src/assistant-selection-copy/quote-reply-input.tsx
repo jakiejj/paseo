@@ -40,11 +40,7 @@ interface QuoteReplyInputProps {
   onSubmit: SubmitQuoteReply;
   onCancel: () => void;
   onTouchStart?: () => void;
-  onKeyPress?: (
-    event: TextInputKeyPressEvent,
-    reply: string,
-    submit: (reply: string) => void,
-  ) => void;
+  onKeyPress?: (event: TextInputKeyPressEvent, reply: string, submit: SubmitQuoteReply) => void;
 }
 
 export function QuoteReplyInput({
@@ -67,15 +63,17 @@ export function QuoteReplyInput({
   const handleBlur = useCallback(() => {
     if (!dictationActiveRef.current && !submittingRef.current && !submitError) onCancel();
   }, [onCancel, submitError]);
-  const submit = useCallback(
-    async (text: string) => {
+  const submit = useCallback<SubmitQuoteReply>(
+    async (text, destination) => {
+      if (!destination && !text.trim()) return;
       if (submittingRef.current) return;
       submittingRef.current = true;
       setSubmitting(true);
       setSubmitError(false);
       recordFeatureUse("composer.quoteReply");
       try {
-        await onSubmit(text);
+        if (destination) await onSubmit(text, destination);
+        else await onSubmit(text);
       } catch {
         setSubmitError(true);
       } finally {

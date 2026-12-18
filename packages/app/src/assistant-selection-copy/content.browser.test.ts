@@ -6,7 +6,7 @@ import { within } from "@testing-library/dom";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { WEB_RENDERERS } from "@/components/markdown/renderers.web";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -1318,6 +1318,19 @@ describe("quoted reply dictation in the browser", () => {
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
   }
 
+  it.each([
+    ["{Enter}", undefined],
+    ["{Meta>}{Enter}{/Meta}", "composer"],
+    ["{Control>}{Enter}{/Control}", "composer"],
+  ] as const)("routes a multiline reply with %s", async (keys, destination) => {
+    const onQuote = vi.fn();
+    await openQuoteReply(onQuote);
+    await userEvent.keyboard("one{Shift>}{Enter}{/Shift}two");
+    expect(onQuote).not.toHaveBeenCalled();
+    await userEvent.keyboard(keys);
+    expect(onQuote).toHaveBeenCalledExactlyOnceWith("Select these words", "one\ntwo", destination);
+  });
+
   // Mac: the quoted reply has the composer's mic. This page has no host to transcribe, so the
   // recording itself is covered in quote-reply-input.test.tsx.
   it("offers the mic in the quoted reply, ready once the host can transcribe", async () => {
@@ -1343,8 +1356,8 @@ describe("quoted reply dictation in the browser", () => {
       .getByRole("button")
       .elements()
       .map((node) => node.getAttribute("aria-label") ?? node.textContent);
-    expect(buttons.at(-1)).toBe("Dictate a reply to the quote");
-    expect(buttons.slice(-6, -1)).toEqual(["👍", "👎", "❓", "🤔", "✋"]);
+    expect(buttons.at(-6)).toBe("Dictate a reply to the quote");
+    expect(buttons.slice(-5)).toEqual(["👍", "👎", "❓", "🤔", "✋"]);
     await mic.click();
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
     expect(onQuote).not.toHaveBeenCalled();
