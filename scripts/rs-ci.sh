@@ -210,6 +210,42 @@ elif last and last.get("outcome") in ("pass", "fail", "aborted", "preflight_fail
   return 1
 }
 
+# A bare osascript process cannot reliably request Notification Center permission.
+install_mac_alert() (
+  set -e
+  mkdir -p "$HOME/Applications"
+  tmp=$(mktemp -d "$HOME/Applications/.ci-alert.XXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  app="$tmp/Paseo CI.app"
+  osacompile -o "$app" -e 'set msg to system attribute "RS_CI_ALERT"' \
+    -e 'if msg is not "" then display notification msg with title "Paseo CI" sound name "Basso"'
+  /usr/libexec/PlistBuddy -c 'Add :LSUIElement bool true' "$app/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleIdentifier string local.paseo.ci-alert' "$app/Contents/Info.plist"
+  codesign --force --sign - "$app"
+  mv "$app" "$HOME/Applications/"
+)
+
+mac_alert() {
+  [ "$ROLE" != bakery ] || return 0
+  local app="$HOME/Applications/Paseo CI.app"
+  if [ ! -d "$app" ]; then
+    install_mac_alert
+    if [ $? != 0 ]; then log "could not install Paseo CI notifications"; return 0; fi
+  fi
+  open -gn --env "RS_CI_ALERT=$ROLE: $1" "$app" || log "could not launch Paseo CI notification"
+}
+
+notify_failure() { # pause reason, local summary, ntfy details
+  local summary="$2 ($TARGET)"
+  if [ "$FAILS" -ge "$MAX_FAILS" ]; then
+    echo "$(date +%s) $1" > "$STATE/paused"
+    summary="Deployments paused after $FAILS failures. $summary"
+  fi
+  mac_alert "$summary"
+  ntfy "$3"
+  if [ "$FAILS" -ge "$MAX_FAILS" ]; then ntfy "paused deploys on $ROLE after $FAILS failures"; fi
+}
+
 ntfy() { # one message per verdict; the topic comes from the cluster record
   local topic=${RS_CI_NTFY:-}
   [ -n "$topic" ] || topic=$("$PASEO" cluster get 2>/dev/null | sed -n 's/.*"ntfy_topic": *"\([^"]*\)".*/\1/p' | head -1)
@@ -287,7 +323,7 @@ holder_upgrade_test() { # commit
   git -C "$dir/src" fetch -q "$REPO" "$c" 2>/dev/null || git -C "$dir/src" fetch -q origin || { echo "fetch failed"; return 1; }
   git -C "$dir/src" checkout -q --detach "$c" || { echo "checkout failed"; return 1; }
   bin=$(cd "$dir/src/rust" && CARGO_TARGET_DIR="$dir/target" build_phase nice cargo test -p paseo-daemon --test upgrade \
-    --no-run --message-format=json 2>>"$LOG" | python3 -I -c '
+    --no-run --message-format=json,json-render-diagnostics 2>>"$LOG" | python3 -I -c '
 import json, sys
 for line in sys.stdin:
     try: m = json.loads(line)
@@ -344,6 +380,7 @@ if [ "$CMD" = rollback ]; then
   "$PASEO" daemon upgrade --rollback --wait ${RS_CI_ROLLBACK_INSTALL:+--install "$RS_CI_ROLLBACK_INSTALL"} >>"$LOG" 2>&1
   rc=$?
   log "rollback finished rc=$rc"
+  [ "$rc" = 0 ] || mac_alert "Rollback failed"
   ntfy "rollback $([ $rc = 0 ] && echo passed || echo failed) on $ROLE"
   exit $rc
 fi
@@ -453,8 +490,7 @@ if ! WHY=$(holder_upgrade_test "$TARGET"); then
   echo "$TARGET" >> "$STATE/skipped"
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
   record "$TARGET" test-failed "$WHY"
-  ntfy "holder upgrade test failed for $TARGET on $ROLE: $WHY"
-  [ "$FAILS" -ge "$MAX_FAILS" ] && { echo "$(date +%s) test" > "$STATE/paused"; ntfy "paused deploys on $ROLE after $FAILS failures"; }
+  notify_failure test "Holder upgrade test failed" "holder upgrade test failed for $TARGET on $ROLE: $WHY"
   exit 1
 fi
 
@@ -497,12 +533,11 @@ if [ $rc != 0 ]; then
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
   echo "$TARGET" >> "$STATE/skipped"
   record "$TARGET" build-failed "$ENDS"
-  ntfy "build failed $TARGET on $ROLE: $ENDS"
-  [ "$FAILS" -ge "$MAX_FAILS" ] && { echo "$(date +%s) build" > "$STATE/paused"; ntfy "paused deploys on $ROLE after $FAILS failures"; }
+  notify_failure build "Build failed" "build failed $TARGET on $ROLE: $ENDS"
   exit 1
 fi
 
-ATTEMPT=$(marker_attempt "$OUT") || { log "no ATTEMPT line from the deploy; not waiting"; ntfy "no upgrade id from $ROLE deploy of $TARGET"; exit 1; }
+ATTEMPT=$(marker_attempt "$OUT") || { log "no ATTEMPT line from the deploy; not waiting"; mac_alert "Missing upgrade ID ($TARGET)"; ntfy "no upgrade id from $ROLE deploy of $TARGET"; exit 1; }
 date +%s > "$STATE/last_deploy_at"
 record "$TARGET" trial "$ATTEMPT"
 
@@ -533,7 +568,6 @@ else
   echo "$TARGET" >> "$STATE/skipped"
   FAILS=$(( $(get fails || echo 0) + 1 )); put fails "$FAILS"
   record "$TARGET" fail "$REASON"
-  ntfy "failed $TARGET on $ROLE: $REASON"
-  [ "$FAILS" -ge "$MAX_FAILS" ] && { echo "$(date +%s) trials" > "$STATE/paused"; ntfy "paused deploys on $ROLE after $FAILS failures"; }
+  notify_failure trials "Upgrade trial failed" "failed $TARGET on $ROLE: $REASON"
 fi
 exit 0

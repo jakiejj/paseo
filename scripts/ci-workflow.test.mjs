@@ -2551,7 +2551,7 @@ test("rs-ci reports a failed build with the error from the deploy log", () => {
   const home = join(root, "home");
   const state = join(root, "state");
   const deploy = join(root, "deploy");
-  mkdirSync(home);
+  mkdirSync(join(home, "Applications/Paseo CI.app"), { recursive: true });
   writeFileSync(join(home, "deploy.log"), "error: an older deploy's failure\n");
   // Like rust/scripts/paseo-rs-deploy-*: progress to stderr, build output to the deploy log.
   writeFileSync(
@@ -2565,29 +2565,45 @@ exit 101
   );
   const driveCi = `
 git() { return 0; }
-jj() { echo testcommit; }
-export -f git jj
-bash "$1" bakery run
+jj() { echo 123456789; }
+dscacheutil() { return 1; }
+open() { echo "$3" >> "$HOME/alerts"; return 1; }
+curl() { echo "$*" >> "$HOME/push"; }
+export -f git jj dscacheutil open curl
+bash "$1" "$2" run
 `;
   try {
-    const run = spawnSync("bash", ["-c", driveCi, "test", ci.pathname], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PASEO_RS_HOME: home,
-        RS_CI_DEPLOY: deploy,
-        RS_CI_NTFY: "",
-        RS_CI_PASEO: "/bin/false",
-        RS_CI_REPO: root,
-        RS_CI_STATE: state,
-      },
-    });
-    assert.equal(run.status, 1, run.stderr);
-    const recorded = readFileSync(join(state, "verdict.testcommit"), "utf8");
-    assert.match(recorded, /^build-failed /);
-    assert.match(recorded, /error\[E0425\]: cannot find value `x` in this scope/);
-    assert.doesNotMatch(recorded, /older deploy/);
-    assert.doesNotMatch(recorded, /deploy wrapper failed/);
+    for (const role of ["bakery", "m2"]) {
+      const dir = join(state, role);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "fails"), "2\n");
+      const run = spawnSync("bash", ["-c", driveCi, "test", ci.pathname, role], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PASEO_RS_HOME: home,
+          RS_CI_DEPLOY: deploy,
+          HOME: home,
+          RS_CI_NTFY: "fixture",
+          RS_CI_PASEO: "/bin/false",
+          RS_CI_REPO: root,
+          RS_CI_STATE: dir,
+        },
+      });
+      assert.equal(run.status, 1, run.stderr);
+      const recorded = readFileSync(join(dir, "verdict.123456789"), "utf8");
+      assert.match(recorded, /^build-failed /);
+      assert.match(recorded, /error\[E0425\]: cannot find value `x` in this scope/);
+      assert.doesNotMatch(recorded, /older deploy/);
+      assert.doesNotMatch(recorded, /deploy wrapper failed/);
+      assert.ok(existsSync(join(dir, "paused")));
+      assert.equal(existsSync(join(home, "alerts")), role === "m2");
+    }
+    assert.equal(
+      readFileSync(join(home, "alerts"), "utf8").trim(),
+      "RS_CI_ALERT=m2: Deployments paused after 3 failures. Build failed (123456789)",
+    );
+    assert.equal(readFileSync(join(home, "push"), "utf8").trim().split("\n").length, 4);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
