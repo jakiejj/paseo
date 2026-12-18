@@ -160,9 +160,38 @@ impl Reader {
     }
 }
 
+#[derive(Default)]
+struct Latency {
+    sequence: u64,
+    sent: Option<tokio::time::Instant>,
+    smoothed_ms: Option<u32>,
+}
+
+impl Latency {
+    fn ping(&mut self) -> Bytes {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.sent = Some(tokio::time::Instant::now());
+        Bytes::copy_from_slice(&self.sequence.to_be_bytes())
+    }
+
+    fn pong(&mut self, payload: &[u8]) {
+        if payload != self.sequence.to_be_bytes() {
+            return;
+        }
+        if let Some(sent) = self.sent.take() {
+            let sample = sent.elapsed().as_millis().clamp(1, u32::MAX as u128) as u32;
+            // Give the newest observation a quarter of the weight.
+            self.smoothed_ms = Some(self.smoothed_ms.map_or(sample, |old| {
+                ((3 * u64::from(old) + u64::from(sample) + 2) / 4) as u32
+            }));
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Client {
     pub welcome: Welcome,
+    latency: Arc<Mutex<Latency>>,
     next: Arc<AtomicU64>,
     tx: mpsc::Sender<Cmd>,
     pending: Arc<Mutex<Pending>>,
@@ -312,6 +341,9 @@ impl Client {
         let closed = CancellationToken::new();
         let sent_close = CancellationToken::new();
 
+        let latency = Arc::new(Mutex::new(Latency::default()));
+        let writer_latency = latency.clone();
+        let reader_latency = latency.clone();
         let wclosed = closed.clone();
         let wsent = sent_close.clone();
         tokio::spawn(async move {
@@ -322,7 +354,8 @@ impl Client {
                     c = rx.recv() => match c { Some(c) => c, None => break },
                     _ = wclosed.cancelled() => break,
                     _ = ping.tick() => {
-                        if sink.send(Message::Ping(Bytes::new())).await.is_err() {
+                        let payload = crate::lock(&writer_latency).ping();
+                        if sink.send(Message::Ping(payload)).await.is_err() {
                             break;
                         }
                         continue;
@@ -391,6 +424,10 @@ impl Client {
                             Inbound::Fail => break,
                         }
                     }
+                    Message::Pong(payload) => {
+                        crate::lock(&reader_latency).pong(&payload);
+                        continue;
+                    }
                     Message::Close(frame) => {
                         if let Some(CloseFrame { code, reason: why }) = frame {
                             *crate::lock(&reason) = Some((code.into(), why.to_string()));
@@ -453,6 +490,7 @@ impl Client {
 
         Ok(Self {
             welcome,
+            latency,
             next: Arc::new(AtomicU64::new(1)),
             tx,
             pending,
@@ -461,6 +499,11 @@ impl Client {
             _drop: Arc::new(closed.clone().drop_guard()),
             closed,
         })
+    }
+
+    /// Smoothed round-trip time of this connection's WebSocket keepalives.
+    pub fn rtt_ms(&self) -> Option<u32> {
+        crate::lock(&self.latency).smoothed_ms
     }
 
     /// Drop the connection. Pending calls fail and subscriptions end. Dropping
