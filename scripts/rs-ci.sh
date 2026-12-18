@@ -276,14 +276,38 @@ confirm_mac_update() {
     range="${BASH_REMATCH[1]}..$TARGET"
   fi
   notes=$(git -C "$REPO" log --first-parent -6 --format='• %s' "$range" 2>/dev/null | cut -c1-110)
-  choice=$(osascript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" "$(mac_update_impact)" <<'APPLESCRIPT'
-on run argv
-  set versions to "Current: " & item 1 of argv & return & "New: " & item 2 of argv
-  set details to versions & return & return & item 4 of argv & return & "Recent changes" & return & item 3 of argv
-  set response to display dialog details with title "Paseo RS update" buttons {"Later (1 hour)", "Update now"} default button 1 cancel button 1 giving up after 120
-  if not (gave up of response) then return button returned of response
-end run
-APPLESCRIPT
+  choice=$(osascript -l JavaScript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" "$(mac_update_impact)" <<'JXA'
+ObjC.import("AppKit");
+function run(args) {
+  const app = $.NSApplication.sharedApplication;
+  const alert = $.NSAlert.alloc.init;
+  alert.messageText = "Paseo RS update";
+  alert.informativeText = "Current: " + args[0] + "\nNew: " + args[1] + "\n\n" + args[3] + "\n\nRecent changes\n" + args[2];
+  alert.addButtonWithTitle("Update now");
+  alert.addButtonWithTitle("Later (1 hour)").keyEquivalent = "\x1b";
+  const countdown = $.NSTextField.labelWithString("");
+  countdown.frame = $.NSMakeRect(0, 0, 410, 22);
+  countdown.font = $.NSFont.boldSystemFontOfSize(13);
+  alert.accessoryView = countdown;
+  let seconds = 10;
+  function render() {
+    countdown.stringValue = "Updating automatically in " + seconds + (seconds === 1 ? " second" : " seconds");
+  }
+  render();
+  app.activateIgnoringOtherApps(true);
+  // A modal alert runs its own event loop. Default-mode timers pause here.
+  const timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(1, true, () => {
+    if (--seconds === 0) app.stopModalWithCode($.NSAlertFirstButtonReturn);
+    else render();
+  });
+  $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSModalPanelRunLoopMode);
+  try {
+    return alert.runModal === $.NSAlertFirstButtonReturn ? "Update now" : "Later";
+  } finally {
+    timer.invalidate;
+  }
+}
+JXA
   ) || return 1
   [ "$choice" = "Update now" ]
 }

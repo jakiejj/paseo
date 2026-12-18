@@ -2548,6 +2548,85 @@ bash "$1" m2 run
   }
 });
 
+test("Mac update dialog counts down once and respects either button before expiry", () => {
+  const source = readFileSync(new URL("scripts/rs-ci.sh", repoRoot), "utf8");
+  const script = source.split("<<'JXA'\n")[1].split("\nJXA\n")[0];
+  function dialog(button) {
+    const labels = [];
+    const buttons = [];
+    let tick;
+    let result;
+    let invalidated = false;
+    const alert = {
+      addButtonWithTitle(title) {
+        const control = { title };
+        buttons.push(control);
+        return control;
+      },
+      get runModal() {
+        for (let elapsed = 0; elapsed < 10; elapsed++) {
+          labels.push(this.accessoryView.stringValue);
+          if (elapsed === 3 && button !== undefined) return button;
+          tick();
+          if (result !== undefined) break;
+        }
+        return result;
+      },
+    };
+    const $ = {
+      NSApplication: {
+        sharedApplication: {
+          activateIgnoringOtherApps() {},
+          stopModalWithCode(code) {
+            result = code;
+          },
+        },
+      },
+      NSAlert: { alloc: { init: alert } },
+      NSTextField: { labelWithString: () => ({}) },
+      NSMakeRect() {},
+      NSFont: { boldSystemFontOfSize() {} },
+      NSAlertFirstButtonReturn: 1000,
+      NSModalPanelRunLoopMode: "modal",
+      NSTimer: {
+        timerWithTimeIntervalRepeatsBlock(interval, repeats, callback) {
+          assert.equal(interval, 1);
+          assert.equal(repeats, true);
+          tick = callback;
+          return {
+            get invalidate() {
+              invalidated = true;
+              return true;
+            },
+          };
+        },
+      },
+      NSRunLoop: {
+        currentRunLoop: {
+          addTimerForMode(_, mode) {
+            assert.equal(mode, "modal");
+          },
+        },
+      },
+    };
+    const answer = runInNewContext(script + '\nrun(["old", "new", "notes", "impact"])', {
+      $,
+      ObjC: { import() {} },
+    });
+    assert.equal(buttons[1].keyEquivalent, "\x1b");
+    assert.equal(invalidated, true);
+    return { answer, labels };
+  }
+  const automatic = dialog();
+  assert.equal(automatic.answer, "Update now");
+  assert.deepEqual(
+    automatic.labels.map((label) => Number(label.match(/\d+/)[0])),
+    [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+  );
+  assert.equal(dialog(1001).answer, "Later");
+  assert.equal(dialog(1000).answer, "Update now");
+});
+
 test("Mac CI postpones across revisions until the user approves the latest build", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-prompt-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
@@ -2568,7 +2647,7 @@ git() {
   esac
 }
 dscacheutil() { return 1; }
-osascript() { echo "$*" >> "$HOME/prompts"; echo "$ANSWER"; }
+osascript() { shift 2; echo "$*" >> "$HOME/prompts"; echo "$ANSWER"; }
 export -f jj git dscacheutil osascript
 bash "$1" m2 run
 `,
