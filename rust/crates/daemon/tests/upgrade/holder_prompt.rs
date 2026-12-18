@@ -332,7 +332,7 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
 
     // The daemon kept no agent or op records of its own.
     let host = rusqlite::Connection::open(home.join("paseo.db"))?;
-    let tables: u64 = host.query_row(
+    let tables: i64 = host.query_row(
         "SELECT count(*) FROM sqlite_master WHERE name IN ('agents', 'prompt_ops')",
         [],
         |row| row.get(0),

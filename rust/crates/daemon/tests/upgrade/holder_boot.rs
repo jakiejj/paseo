@@ -365,7 +365,7 @@ pub async fn boots_and_reattaches() -> anyhow::Result<()> {
         host.query_row(
             "SELECT count(*) FROM sqlite_master WHERE name = 'agents'",
             [],
-            |row| row.get::<_, u64>(0)
+            |row| row.get::<_, i64>(0)
         )?,
         0
     );
