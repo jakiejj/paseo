@@ -676,6 +676,38 @@ describe("terminal-emulator-runtime clipboard shortcuts", () => {
     return { handler: handler as KeyHandler, paste };
   }
 
+  it("copies a terminal selection with Command+C on macOS", () => {
+    const clipboard = createClipboard(true);
+    const runtime = new TerminalEmulatorRuntime({ isMac: true }, clipboard);
+    const handlerRef: { current?: KeyHandler } = {};
+    runtime.attachKeyEventHandler({
+      attachCustomKeyEventHandler: (next: KeyHandler) => {
+        handlerRef.current = next;
+      },
+      hasSelection: () => true,
+      getSelection: () => "selected text",
+      paste: vi.fn(),
+      input: vi.fn(),
+      scrollToBottom: vi.fn(),
+    });
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    const event = {
+      type: "keydown",
+      key: "c",
+      isComposing: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      metaKey: true,
+      preventDefault,
+      stopPropagation,
+    } as unknown as KeyboardEvent;
+    expect(handlerRef.current?.(event)).toBe(false);
+    expect(clipboard.writeText).toHaveBeenCalledWith("selected text");
+    expect(preventDefault).toHaveBeenCalled();
+  });
+
   function ctrlKey(key: string) {
     const preventDefault = vi.fn();
     const event = {

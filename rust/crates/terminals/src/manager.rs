@@ -550,8 +550,6 @@ pub struct Manager {
     pub script_lock: tokio::sync::Mutex<()>,
     /// Where the shell integration scripts live; `None` if they could not be written.
     pub shell_dir: Option<PathBuf>,
-    /// The `paseo` CLI's directory, put first on every terminal's `PATH`.
-    cli_dir: Option<PathBuf>,
 }
 
 /// Constant-time equality, so a token's prefix cannot be found by timing.
@@ -560,18 +558,25 @@ fn same_secret(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// The directory of the running `paseo` binary (the daemon is the CLI);
-/// `None` when this process is something else, such as a test.
-fn cli_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    if exe.file_stem() != Some(OsStr::new("paseo")) {
-        return None;
+fn set_cli_env(env: &mut BTreeMap<String, String>, launch: &holder_client::Launch) {
+    let holder_client::Launch::Exe { running, installed } = launch else {
+        return;
+    };
+    // Even terminals opened during the upgrade trial can outlive the staged bundle.
+    let cli = installed.as_ref().unwrap_or(running);
+    env.insert(
+        agent_hooks::ENV_HOOK_CLI.into(),
+        cli.to_string_lossy().into_owned(),
+    );
+    if let Some(dir) = cli.parent() {
+        let current = env
+            .get("PATH")
+            .map(OsString::from)
+            .or_else(|| std::env::var_os("PATH"));
+        let path = prepend_path(dir, current.as_deref());
+        env.insert("PATH".into(), path.to_string_lossy().into_owned());
     }
-    exe.parent().map(Path::to_path_buf)
 }
-
-/// The CLI's file name in [`cli_dir`], for `PASEO_HOOK_CLI`.
-const CLI_NAME: &str = if cfg!(windows) { "paseo.exe" } else { "paseo" };
 
 /// `path` with `dir` first and nowhere else.
 pub fn prepend_path(dir: &Path, path: Option<&OsStr>) -> OsString {
@@ -612,7 +617,6 @@ impl Manager {
             starting: tokio::sync::Mutex::new(()),
             script_lock: tokio::sync::Mutex::new(()),
             shell_dir,
-            cli_dir: cli_dir(),
         }
     }
 
@@ -967,22 +971,7 @@ impl Manager {
         if let Some(url) = self.ctx.loopback_url(agent_hooks::ACTIVITY_PATH) {
             env.insert(agent_hooks::ENV_URL.into(), url);
         }
-        if let Some(dir) = &self.cli_dir {
-            env.insert(
-                agent_hooks::ENV_HOOK_CLI.into(),
-                dir.join(CLI_NAME).to_string_lossy().into_owned(),
-            );
-        }
-        // After the caller's env, so `paseo` resolves to this daemon even
-        // with a PATH of its own.
-        if let Some(dir) = &self.cli_dir {
-            let current = env
-                .get("PATH")
-                .map(OsString::from)
-                .or_else(|| std::env::var_os("PATH"));
-            let path = prepend_path(dir, current.as_deref());
-            env.insert("PATH".into(), path.to_string_lossy().into_owned());
-        }
+        set_cli_env(&mut env, &self.holder.launch);
         let info = Terminal {
             id: id.clone(),
             workspace_id: spec.workspace_id.clone(),
@@ -1681,6 +1670,38 @@ mod tests {
         assert!(!same_secret("abc", "abd"));
         assert!(!same_secret("abc", "ab"));
         assert!(!same_secret("", "x"));
+    }
+
+    #[test]
+    fn terminal_cli_survives_removing_the_staged_bundle() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let stage = root.path().join("stage");
+        let bin = root.path().join("Paseo RS.app/Contents/Resources/bin");
+        let installed = bin.join("paseo");
+        let running = stage.join("paseo");
+        std::fs::create_dir(&stage)?;
+        std::fs::write(&running, b"candidate")?;
+        let launch = super::holder_client::Launch::Exe {
+            running: running.clone(),
+            installed: Some(installed.clone()),
+        };
+        let terminal_env = || {
+            let mut env = std::collections::BTreeMap::from([("PATH".into(), "/usr/bin".into())]);
+            super::set_cli_env(&mut env, &launch);
+            env
+        };
+        let during_trial = terminal_env();
+        std::fs::create_dir_all(&bin)?;
+        std::fs::rename(&running, &installed)?;
+        std::fs::remove_dir(stage)?;
+        for env in [during_trial, terminal_env()] {
+            assert_eq!(Path::new(&env["PASEO_HOOK_CLI"]), installed);
+            assert_eq!(
+                std::env::split_paths(&env["PATH"]).next(),
+                Some(bin.clone())
+            );
+        }
+        Ok(())
     }
 
     #[test]

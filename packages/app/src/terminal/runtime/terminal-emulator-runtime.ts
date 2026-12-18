@@ -397,6 +397,8 @@ export class TerminalEmulatorRuntime {
 
       if (this.handleFindShortcut(event)) return false;
 
+      if (this.handleMacCopyShortcut(terminal, event)) return false;
+
       if (
         !this.options.isMac &&
         event.ctrlKey &&
@@ -451,6 +453,27 @@ export class TerminalEmulatorRuntime {
       event.stopPropagation();
       return false;
     });
+  }
+
+  private handleMacCopyShortcut(
+    terminal: Pick<Terminal, "hasSelection" | "getSelection">,
+    event: KeyboardEvent,
+  ): boolean {
+    if (
+      !this.options.isMac ||
+      !event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.key.toLowerCase() !== "c" ||
+      !terminal.hasSelection()
+    ) {
+      return false;
+    }
+    void this.clipboard.writeText(terminal.getSelection());
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
   }
 
   /** Returns true when a non-Mac Ctrl+C / Ctrl+V clipboard shortcut was handled. */
