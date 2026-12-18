@@ -9,20 +9,40 @@ import type { GitAction, GitActionId, GitActions } from "@/git/policy";
 import { runWithActionStatus, useCheckoutGitActionsStore } from "@/git/actions-store";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { useJjChangeActions, useJjGitActions, useJjStatus } from "../hooks";
-import { hasPushableWork, isBehindTrunk, primaryWorkspaceAction } from "../model";
+import { workspaceActionPolicy } from "../model";
 import { toRustCallError, useRustSource } from "../source";
-import { topicValue } from "../use-topic";
+import { jjStatusTopic } from "../topics";
+import { topicValue, useRustTopic } from "../use-topic";
 import { CommitSheet } from "./commit-sheet";
+
+function useWorkspaceActionStatus(serverId: string, workspaceId: string) {
+  const source = useRustSource(serverId);
+  const [menuOpen, onMenuOpenChange] = useState(false);
+  const header = useJjStatus(serverId, source, workspaceId);
+  // A distinct topic key gets a disk snapshot on open without restarting the header or changes panel.
+  const menuState = useRustTopic(
+    serverId,
+    source,
+    jjStatusTopic,
+    menuOpen ? { workspace_id: workspaceId, include_remotes: true } : null,
+  );
+  const state = menuOpen ? menuState : header;
+  const status = topicValue(state) ?? topicValue(header);
+  const ready = state.status === "live" && !state.value.stale;
+  return { source, status, ready, onMenuOpenChange };
+}
 
 export function useJjWorkspaceActions(
   serverId: string,
   workspaceId: string,
   archive: GitAction | null,
-): { actions: GitActions; sheet: ReactNode } {
+): { actions: GitActions; sheet: ReactNode; onMenuOpenChange: (open: boolean) => void } {
   const { t } = useTranslation();
   const toast = useToast();
-  const source = useRustSource(serverId);
-  const status = topicValue(useJjStatus(serverId, source, workspaceId));
+  const { source, status, ready, onMenuOpenChange } = useWorkspaceActionStatus(
+    serverId,
+    workspaceId,
+  );
   const git = useJjGitActions(source, workspaceId);
   const { rebase } = useJjChangeActions(source, workspaceId);
   const [committing, setCommitting] = useState(false);
@@ -59,9 +79,7 @@ export function useJjWorkspaceActions(
   });
   const openCommit = useCallback(() => setCommitting(true), []);
 
-  const hasFiles = (status?.files.length ?? 0) > 0;
-  const behind = status ? isBehindTrunk(status) : false;
-  const pushable = status ? hasPushableWork(status) : false;
+  const policy = workspaceActionPolicy(status);
 
   const action = (
     id: GitActionId,
@@ -70,7 +88,7 @@ export function useJjWorkspaceActions(
   const commit = action("commit", {
     label: t("rustV2.jj.actions.commit"),
     pendingLabel: t("rustV2.jj.commit.submitting"),
-    disabled: !status || !hasFiles,
+    disabled: !ready || !policy.commit,
     status: "idle",
     icon: GIT_ACTION_ICONS.commit,
     handler: openCommit,
@@ -81,27 +99,26 @@ export function useJjWorkspaceActions(
       ? t("rustV2.jj.actions.pushTo", { bookmark: destination })
       : t("rustV2.jj.actions.push"),
     pendingLabel: t("rustV2.jj.actions.pushing"),
-    disabled: !pushable || push.status === "pending",
+    disabled: !ready || !policy.push || push.status === "pending",
     ...push,
     icon: GIT_ACTION_ICONS.push,
   });
   const fetchAction = action("pull", {
     label: t("rustV2.jj.actions.fetch"),
     pendingLabel: t("rustV2.jj.actions.fetching"),
-    disabled: !status || fetch.status === "pending",
+    disabled: !ready || !policy.fetch || fetch.status === "pending",
     ...fetch,
     icon: GIT_ACTION_ICONS.pull,
   });
   const rebaseAction = action("merge-from-base", {
     label: t("rustV2.jj.actions.rebase"),
     pendingLabel: t("rustV2.jj.actions.rebasing"),
-    disabled: !behind || rebaseOntoTrunk.status === "pending",
+    disabled: !ready || !policy.rebase || rebaseOntoTrunk.status === "pending",
     ...rebaseOntoTrunk,
     icon: GIT_ACTION_ICONS.mergeFromBase,
   });
 
-  const primaryKind = status ? primaryWorkspaceAction(status) : "commit";
-  const primary = { commit, rebase: rebaseAction, push: pushAction }[primaryKind];
+  const primary = { commit, rebase: rebaseAction, push: pushAction }[policy.primary];
   const menu = [commit, pushAction, fetchAction, rebaseAction];
   if (archive) menu.push({ ...archive, startsGroup: true });
   const actions: GitActions = { primary, secondary: [], menu };
@@ -117,5 +134,5 @@ export function useJjWorkspaceActions(
         onClose={closeCommit}
       />
     ) : null;
-  return { actions, sheet };
+  return { actions, sheet, onMenuOpenChange };
 }

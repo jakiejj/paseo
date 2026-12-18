@@ -184,12 +184,56 @@ async fn status_of_a_workspace_jj_forgot_is_a_failed_precondition() -> anyhow::R
 }
 
 #[tokio::test]
+async fn status_topic_selects_configured_remotes_without_contacting_them() -> anyhow::Result<()> {
+    let (e, _, wid) = colocated().await?;
+    for name in ["origin", "fork"] {
+        jj(
+            &e.repo,
+            &[
+                "git",
+                "remote",
+                "add",
+                name,
+                &format!("https://example.invalid/{name}"),
+            ],
+        );
+    }
+    jj(&e.repo, &["config", "set", "--repo", "git.push", "fork"]);
+    jj(
+        &e.repo,
+        &[
+            "config",
+            "set",
+            "--repo",
+            "git.fetch",
+            r#"["origin", "fork"]"#,
+        ],
+    );
+    let params = json!({"workspace_id":wid,"include_remotes":true});
+    let sub = e
+        .ctx
+        .subscribe_local(client(), "jj.status", params, None)
+        .await?;
+    let snap = sub.snapshot.unwrap_or_default();
+    assert_eq!(
+        snap["action_remotes"],
+        json!({"fetch":true,"push":["fork"]})
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
     write(&e.repo.join("b.txt"), "new\n");
     let mut sub = e
         .ctx
-        .subscribe_local(client(), "jj.status", json!({"workspace_id": wid}), None)
+        .subscribe_local(
+            client(),
+            "jj.status",
+            json!({"workspace_id": wid, "include_remotes":true}),
+            None,
+        )
         .await?;
     let snap = sub.snapshot.clone().unwrap_or_default();
     assert_eq!(
@@ -198,6 +242,7 @@ async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Resul
         "{snap}"
     );
 
+    assert_eq!(snap["action_remotes"], json!({"fetch":false,"push":[]}));
     assert_eq!(snap["push_bookmark"], json!("main"));
     // Claims can change without changing files or advancing the operation log.
     paseo_jj::agents::write_agents(&e.repo, &["agt_a".into()])?;
@@ -206,6 +251,7 @@ async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Resul
     loop {
         let d = next_delta(&mut sub).await?;
         if d["files"][0]["claimed_by"] == json!(["agt_a"]) {
+            assert_eq!(d["action_remotes"], snap["action_remotes"]);
             assert_eq!(d["op_id"], snap["op_id"]);
             break;
         }

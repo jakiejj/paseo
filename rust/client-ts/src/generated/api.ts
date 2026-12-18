@@ -1158,7 +1158,7 @@ export interface Topics {
   };
   /** A workspace's jj status: snapshot first, then the full status after every operation that touches the repo */
   "jj.status": {
-    params: T.JjBookmarksParams;
+    params: T.JjStatusParams;
     snapshot: T.WorkspaceJj;
     delta: T.WorkspaceJj;
   };

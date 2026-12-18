@@ -434,20 +434,28 @@ export function otherWorkingCopies(
   return change.working_copies.filter((id) => id !== workspaceId);
 }
 
-/**
- * The workspace header's primary jj action: Commit while files changed, else Rebase when trunk
- * moved, else Push when there is work to publish; Commit (disabled) when there's nothing to do.
- */
-export function primaryWorkspaceAction(status: WorkspaceJj): "commit" | "rebase" | "push" {
-  if (status.files.length > 0) return "commit";
-  if (isBehindTrunk(status)) return "rebase";
-  return hasPushableWork(status) ? "push" : "commit";
+/** The split button promotes one of the same actions the menu offers. */
+export function workspaceActionPolicy(status: WorkspaceJj | null) {
+  const commit = Boolean(status?.files.length);
+  const push = status !== null && hasPushableWork(status);
+  const fetch = status !== null && (status.action_remotes?.fetch ?? true);
+  const rebase = status !== null && isBehindTrunk(status);
+  let primary: "commit" | "rebase" | "push" = "commit";
+  if (!commit && rebase) primary = "rebase";
+  else if (!commit && push) primary = "push";
+  return { commit, push, fetch, rebase, primary } as const;
 }
 
-/** Keep Push disabled while the changes panel shows unresolved conflicts. */
+/** Implicit jj.git.push moves the workspace bookmark to the first non-empty change below @. */
 export function hasPushableWork(status: WorkspaceJj): boolean {
-  if (status.conflicts.length > 0) return false;
-  return workingCopyHoldsWork(status.working_copy) || status.stack.some((change) => !change.empty);
+  const tip = status.stack.find((change) => !change.empty);
+  if (!tip || status.conflicts.length || status.bookmark?.conflict) return false;
+  const destinations = status.action_remotes?.push;
+  if (!destinations) return true;
+  return destinations.some((name) => {
+    const remote = status.bookmark?.remotes.find((entry) => entry.remote === name);
+    return remote?.commit_id !== tip.commit_id;
+  });
 }
 
 // ---------------------------------------------------------------- archive warning

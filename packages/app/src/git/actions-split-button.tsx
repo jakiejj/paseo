@@ -26,6 +26,7 @@ interface GitActionsSplitButtonProps {
   gitActions: GitActions;
   hideLabels?: boolean;
   menuOnly?: boolean;
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 interface GitActionMenuItemProps {
@@ -82,6 +83,7 @@ export function GitActionsSplitButton({
   gitActions,
   hideLabels,
   menuOnly = false,
+  onMenuOpenChange,
 }: GitActionsSplitButtonProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -146,7 +148,7 @@ export function GitActionsSplitButton({
     }
 
     return (
-      <DropdownMenu>
+      <DropdownMenu onOpenChange={onMenuOpenChange}>
         <DropdownMenuTrigger
           testID="changes-actions-menu-trigger"
           style={menuOnlyTriggerStyle}
@@ -217,7 +219,7 @@ export function GitActionsSplitButton({
             )}
           </Pressable>
           {gitActions.secondary.length > 0 ? (
-            <DropdownMenu>
+            <DropdownMenu onOpenChange={onMenuOpenChange}>
               <DropdownMenuTrigger
                 testID="changes-primary-cta-caret"
                 style={caretTriggerStyle}
@@ -249,7 +251,7 @@ export function GitActionsSplitButton({
         </View>
       ) : null}
       {gitActions.menu.length > 0 ? (
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={onMenuOpenChange}>
           <DropdownMenuTrigger
             testID="changes-overflow-menu"
             hitSlop={8}

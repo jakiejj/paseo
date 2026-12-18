@@ -3,7 +3,8 @@ import type { Root } from "react-dom/client";
 import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRegistriesRoot } from "@/core-actions/testing";
-import type { TopicSource } from "@/subscriptions/source";
+import { subscriptions } from "@/subscriptions/store";
+import type { TopicSource, TopicHandlers } from "@/subscriptions/source";
 import cleanFixture from "../fixtures/jj/status-clean.json";
 import statusFixture from "../fixtures/jj/status.json";
 import { workspaceJjSchema, type WorkspaceJj } from "../wire";
@@ -44,10 +45,11 @@ vi.mock("../hooks", () => ({
 vi.mock("@/components/adaptive-modal-sheet", () => ({
   AdaptiveModalSheet: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock("../use-topic", () => ({ topicValue: (value: unknown) => value }));
+
+vi.mock("@/subscriptions/host-key", () => ({ subscriptionHostKey: (id: string) => id }));
 vi.mock("../source", () => ({
   toRustCallError: (error: unknown) => error,
-  useRustSource: () => null,
+  useRustSource: () => conflictSource,
 }));
 vi.mock("@/contexts/toast-context", () => ({
   useToast: () => ({ show: vi.fn(), error: conflictHooks.error }),
@@ -276,18 +278,78 @@ describe("ConflictView", () => {
   });
 });
 
+it("snapshots on open, follows live status and releases the menu subscription on close", () => {
+  conflictHooks.actions.mockReturnValue({ rebase: {} });
+  conflictHooks.status.mockReturnValue({ status: "live", value: clean });
+  const close = vi.fn();
+  let stream!: TopicHandlers;
+  const subscribe = vi
+    .mocked(conflictSource.subscribe)
+    .mockImplementation((_name, _params, handlers) => {
+      stream = handlers;
+      return { close };
+    });
+  function Header() {
+    const { actions, onMenuOpenChange } = useJjWorkspaceActions("menu-server", "workspace", null);
+    const open = React.useCallback(() => onMenuOpenChange(true), [onMenuOpenChange]);
+    const dismiss = React.useCallback(() => onMenuOpenChange(false), [onMenuOpenChange]);
+    return (
+      <>
+        <button type="button" data-testid="open" onClick={open} />
+        <button type="button" data-testid="close" onClick={dismiss} />
+        {actions.menu
+          .filter((item) => !item.disabled)
+          .map((item) => item.id)
+          .join(",")}
+      </>
+    );
+  }
+  act(() => root?.render(<Header />));
+  expect(subscribe).not.toHaveBeenCalled();
+  act(() => byTestId("open")?.click());
+  expect(subscribe.mock.calls[0].slice(0, 2)).toEqual([
+    "jj.status",
+    { workspace_id: "workspace", include_remotes: true },
+  ]);
+  expect(document.body.textContent).toBe("");
+  act(() =>
+    stream.snapshot({ ...clean, action_remotes: { fetch: false, push: [] } }, { resumed: false }),
+  );
+  expect(document.body.textContent).toBe("commit");
+  const fetched = { ...clean, files: [], action_remotes: { fetch: true, push: ["fork"] } };
+  act(() => stream.delta(fetched));
+  expect(document.body.textContent).toBe("pull");
+  act(() => stream.delta({ ...fetched, stack: [{ ...clean.working_copy, parents: ["old"] }] }));
+  expect(document.body.textContent).toBe("push,pull,merge-from-base");
+  act(() => byTestId("close")?.click());
+  expect(close).toHaveBeenCalledTimes(1);
+  act(() => byTestId("open")?.click());
+  expect(subscribe).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toBe("");
+  act(() => stream.snapshot(fetched, { resumed: false }));
+  expect(document.body.textContent).toBe("pull");
+  act(() => subscriptions.setSource("menu-server", null));
+  expect(document.body.textContent).toBe("");
+});
+
 it("names the default push destination before the bookmark exists and keeps implicit push semantics", async () => {
   vi.useFakeTimers();
   conflictHooks.push.mockResolvedValue({ bookmark: "paseo" });
-  conflictHooks.status.mockReturnValue(
-    workspaceJjSchema.parse({ ...clean, bookmark: undefined, push_bookmark: "paseo" }),
-  );
+  conflictHooks.status.mockReturnValue({
+    status: "live",
+    value: workspaceJjSchema.parse({
+      ...clean,
+      stack: [clean.working_copy],
+      bookmark: undefined,
+      push_bookmark: "paseo",
+    }),
+  });
   conflictHooks.actions.mockReturnValue({ rebase: {} });
   function Header() {
     const { actions } = useJjWorkspaceActions("server", "workspace", null);
     const push = actions.menu.find((item) => item.id === "push");
     return (
-      <button type="button" data-testid="push" onClick={push?.handler}>
+      <button type="button" data-testid="push" disabled={push?.disabled} onClick={push?.handler}>
         {push?.label}
       </button>
     );
@@ -303,7 +365,7 @@ it("names the default push destination before the bookmark exists and keeps impl
 
 it("allows Fetch again after the shared success feedback and immediately after an error", async () => {
   vi.useFakeTimers();
-  conflictHooks.status.mockReturnValue(clean);
+  conflictHooks.status.mockReturnValue({ status: "live", value: clean });
   conflictHooks.actions.mockReturnValue({ rebase: {} });
   let finish!: () => void;
   const pending = new Promise<void>((resolve) => {

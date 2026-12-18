@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
-use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, internal};
+use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, SubEvent, internal};
 use paseo_jj::model::{Bookmark, Change, FileStatus};
 use paseo_jj::template::{DIFF_ENTRY, parse_diff_entries};
 use schemars::JsonSchema;
@@ -17,11 +17,77 @@ use serde_json::Value;
 use super::watch;
 use super::{Names, Vcs, WsParams, default_bookmark, jj_ws};
 
+#[derive(Deserialize, JsonSchema)]
+struct JjStatusParams {
+    workspace_id: String,
+    #[serde(default)]
+    include_remotes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+struct JjActionRemotes {
+    fetch: bool,
+    push: Vec<String>,
+}
+
+// Read local config once per menu opening. Never contact a remote or send URLs to the client.
+async fn action_remotes(ws: &paseo_jj::Workspace) -> ApiResult<JjActionRemotes> {
+    let remotes = crate::repo::remote_list(ws.jj(), ws.root()).await;
+    let names: Vec<_> = remotes.into_iter().map(|(name, _)| name).collect();
+    let default = if names.len() == 1 {
+        names.clone()
+    } else {
+        names.iter().filter(|n| *n == "origin").cloned().collect()
+    };
+    let mut result = JjActionRemotes {
+        fetch: !default.is_empty(),
+        push: default,
+    };
+    if names.is_empty() {
+        return Ok(result);
+    }
+    const GIT_CONFIG: &str = r#"if(name == "git.push" || name == "git.fetch", json({ "key" => name, "targets" => value }) ++ "\n")"#;
+    let config = ws
+        .read()
+        .run(&["config", "list", "git", "-T", GIT_CONFIG])
+        .await?;
+    for line in config.lines() {
+        let entry: Value = serde_json::from_str(line).map_err(internal)?;
+        let targets = &entry["targets"];
+        let patterns = targets
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_else(|| std::slice::from_ref(targets));
+        let selected: Vec<_> = names
+            .iter()
+            .filter(|name| {
+                patterns.iter().filter_map(Value::as_str).any(|pattern| {
+                    if let Some(exact) = pattern.strip_prefix("exact:") {
+                        return exact == name.as_str();
+                    }
+                    globset::Glob::new(pattern.strip_prefix("glob:").unwrap_or(pattern))
+                        .is_ok_and(|glob| glob.compile_matcher().is_match(name))
+                })
+            })
+            .cloned()
+            .collect();
+        if entry["key"] == "git.fetch" {
+            result.fetch = !selected.is_empty();
+        } else {
+            result.push = selected;
+        }
+    }
+    Ok(result)
+}
+
 /// Most changes `WorkspaceJj.stack` lists.
 pub const STACK_LIMIT: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceJj {
+    /// Local Git destinations at subscription time, only when include_remotes is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    action_remotes: Option<JjActionRemotes>,
     pub workspace_id: String,
     /// The repo's current operation.
     pub op_id: String,
@@ -103,6 +169,7 @@ pub async fn read_status(
     let push_bookmark = Some(bookmark.to_owned());
     let bookmark = bookmarks.into_iter().find(|b| b.name == bookmark);
     Ok(WorkspaceJj {
+        action_remotes: None,
         workspace_id: workspace_id.to_string(),
         op_id,
         working_copy,
@@ -249,7 +316,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         },
     );
     let v = vcs.clone();
-    reg.topic::<WsParams, _, _>(
+    reg.topic::<JjStatusParams, _, _>(
         watch::TOPIC,
         MethodOpts::client(
             "A workspace's jj status: snapshot first, then the full status after every operation that touches the repo",
@@ -257,11 +324,16 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         move |req| {
             let v = v.clone();
             async move {
-                let p: WsParams = serde_json::from_value(req.params)
+                let p: JjStatusParams = serde_json::from_value(req.params)
                     .map_err(|e| ApiError::bad_request(e.to_string()))?;
                 let jw = jj_ws(&req.ctx, &req.caller, &v, &p.workspace_id).await?;
                 let (w, ws) = (&jw.w, &jw.ws);
                 let bookmark = default_bookmark(w);
+                let remotes = if p.include_remotes {
+                    Some(serde_json::to_value(action_remotes(ws).await?).map_err(internal)?)
+                } else {
+                    None
+                };
                 let guard = v.watchers.acquire(&req.ctx, &p.workspace_id, ws.clone());
                 // Taken after the watch starts listening, so a change right after
                 // the snapshot still arrives as a delta.
@@ -283,10 +355,16 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                     .changes
                     .subscribe(watch::TOPIC, Some(&p.workspace_id), None, snap)
                     .await?;
+                if let (Some(status), Some(config)) = (&mut sub.snapshot, &remotes) {
+                    status["action_remotes"] = config.clone();
+                }
                 sub.events = sub
                     .events
-                    .map(move |e| {
+                    .map(move |mut e| {
                         let _keep = &guard;
+                        if let (SubEvent::Delta {delta, ..}, Some(config)) = (&mut e, &remotes) {
+                            delta["action_remotes"] = config.clone();
+                        }
                         e
                     })
                     .boxed();

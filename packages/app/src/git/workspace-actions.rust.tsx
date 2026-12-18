@@ -20,10 +20,14 @@ export function WorkspaceActions({ serverId, workspaceId, cwd }: WorkspaceAction
     () => gitActions.menu.find((action) => action.id === "archive-workspace") ?? null,
     [gitActions.menu],
   );
-  const { actions, sheet } = useJjWorkspaceActions(serverId, workspaceId, archive);
+  const { actions, sheet, onMenuOpenChange } = useJjWorkspaceActions(
+    serverId,
+    workspaceId,
+    archive,
+  );
   return (
     <>
-      <GitActionsSplitButton gitActions={actions} />
+      <GitActionsSplitButton gitActions={actions} onMenuOpenChange={onMenuOpenChange} />
       {sheet}
     </>
   );

@@ -14,7 +14,7 @@ import {
   firstConflictedChangeId,
   hasPushableWork,
   otherWorkingCopies,
-  primaryWorkspaceAction,
+  workspaceActionPolicy,
   groupOperations,
   isBehindTrunk,
   operationActor,
@@ -521,6 +521,10 @@ describe("changes", () => {
     expect(otherWorkingCopies({ working_copies: ["wsp_main"] }, "wsp_main")).toEqual([]);
   });
 
+  function primaryWorkspaceAction(status: WorkspaceJj) {
+    return workspaceActionPolicy(status).primary;
+  }
+
   it("leads the header with Commit, then Rebase, then Push", () => {
     const file = { path: "a.txt", status: "modified", conflict: false };
     const idle = change("o", { empty: true, parents: [trunk.change_id] });
@@ -553,11 +557,53 @@ describe("changes", () => {
     expect(primaryWorkspaceAction(status)).not.toBe("push");
   });
 
-  it("has something to push once any change holds work", () => {
+  it("only pushes non-empty committed changes", () => {
     const idle = change("o", { empty: true });
     expect(hasPushableWork(jjStatus({ working_copy: idle }))).toBe(false);
     expect(hasPushableWork(jjStatus({ working_copy: idle, stack: [change("u")] }))).toBe(true);
-    expect(hasPushableWork(jjStatus({ working_copy: change("o") }))).toBe(true);
+    expect(hasPushableWork(jjStatus({ working_copy: change("o") }))).toBe(false);
+  });
+
+  it("stops offering Push once the destination is synced at the committed tip", () => {
+    const tip = change("u", { parents: [trunk.change_id] });
+    const bookmark = {
+      name: "main",
+      change_id: tip.change_id,
+      conflict: false,
+      remotes: [
+        {
+          remote: "fork",
+          tracked: true,
+          synced: true,
+          change_id: tip.change_id,
+          commit_id: tip.commit_id,
+        },
+      ],
+    };
+    const status = jjStatus({
+      stack: [change("e", { empty: true }), tip],
+      bookmark,
+      action_remotes: { fetch: true, push: ["fork"] },
+    });
+    expect(hasPushableWork(status)).toBe(false);
+    expect(hasPushableWork({ ...status, stack: [change("v", { commit_id: "new" }), tip] })).toBe(
+      true,
+    );
+    expect(hasPushableWork({ ...status, action_remotes: { fetch: true, push: ["origin"] } })).toBe(
+      true,
+    );
+    expect(
+      workspaceActionPolicy({ ...status, action_remotes: { fetch: false, push: [] } }),
+    ).toMatchObject({ push: false, fetch: false });
+    expect(
+      hasPushableWork({
+        ...status,
+        bookmark: {
+          ...bookmark,
+          remotes: [{ ...bookmark.remotes[0], synced: false, commit_id: "before-rewrite" }],
+        },
+      }),
+    ).toBe(true);
   });
 });
 

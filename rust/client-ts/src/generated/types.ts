@@ -1398,6 +1398,11 @@ export interface IssueResult {
   token: string;
 }
 
+export interface JjActionRemotes {
+  fetch: boolean;
+  push: string[];
+}
+
 export interface JjBookmarksParams {
   workspace_id: string;
 }
@@ -1515,6 +1520,11 @@ export interface JjPushed {
   bookmark: string;
   commit_id: string;
   output: string;
+}
+
+export interface JjStatusParams {
+  include_remotes?: boolean;
+  workspace_id: string;
 }
 
 export interface JoinParams {
@@ -3741,6 +3751,8 @@ export interface WorkspaceCreateParams {
 }
 
 export interface WorkspaceJj {
+  /** Local Git destinations at subscription time, only when include_remotes is set. */
+  action_remotes?: JjActionRemotes;
   /** The workspace's own bookmark, once it exists. */
   bookmark?: Bookmark;
   /** Changes with conflicts: `@` first, then the stack. */

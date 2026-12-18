@@ -312,6 +312,7 @@ export const bookmarkSchema = parses<GeneratedBookmark>()(
       z.object({
         remote: z.string(),
         change_id: optionalString,
+        commit_id: optionalString,
         tracked: z.boolean(),
         synced: z.boolean(),
       }),
@@ -369,6 +370,7 @@ export const workspaceJjSchema = parses<GeneratedWorkspaceJj>()(
     divergent: z.boolean(),
     bookmark: bookmarkSchema.optional(),
     push_bookmark: optionalString,
+    action_remotes: z.object({ fetch: z.boolean(), push: z.array(z.string()) }).optional(),
   }),
 );
 export type WorkspaceJj = z.infer<typeof workspaceJjSchema>;
