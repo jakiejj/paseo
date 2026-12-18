@@ -167,6 +167,32 @@ pub enum AgentStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct SessionMetric {
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+}
+
+/// Provider session usage, independent of the account's rate limits.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_used_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_max_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct Agent {
     pub id: String,
     pub workspace_id: String,
@@ -209,6 +235,10 @@ pub struct Agent {
     /// turn that runs without a prompt never sets it. The "last prompt" sort reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_user_message_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_usage: Option<AgentUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_metrics: Vec<SessionMetric>,
     /// How many background tasks the agent's live session runs (`agent.tasks`); absent when
     /// none. Clients count them from here without listing them.
     #[serde(default, skip_serializing_if = "is_zero")]

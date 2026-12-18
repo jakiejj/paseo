@@ -45,6 +45,7 @@ import type {
   WorkspaceRecoveryState,
 } from "@getpaseo/protocol/messages";
 import type {
+  PermissionDecisionParams,
   PromptResult,
   WorkspaceRecoveryInspection,
 } from "../../client-ts/src/generated/types";
@@ -73,9 +74,6 @@ import {
   toHostDirectory,
   toPlacement,
   toPluginListItem,
-  toPermissionRequest,
-  pickPermissionOption,
-  questionAnswers,
   toProjectDescriptor,
   toUsageReportEntry,
   iso,
@@ -114,7 +112,6 @@ import type {
   NotifyConfig,
   NotifySubscribeUrl,
   ProjectTrust,
-  PermissionRow,
   SkillList,
   SkillSelection,
   CommandsList,
@@ -231,6 +228,7 @@ type Outbound<T extends SessionOutboundMessage["type"]> = Extract<
 
 /** Rust-only: one host's calls and subscriptions, for the app's subscription store. */
 export interface RustTopicSource {
+  hasCapability(name: string): boolean;
   subscribe(
     topic: string,
     params: unknown,
@@ -558,15 +556,6 @@ function tokenFrom(config: DaemonClientConfig): string | undefined {
 
 function normalizePath(p: string): string {
   return p.length > 1 ? p.replace(/[\\/]+$/, "") : p;
-}
-
-/** `p` or, after `ms`, undefined; the timer is cleared when `p` settles first. */
-function withDeadline<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), Math.max(0, ms));
-  });
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -1443,8 +1432,8 @@ class AdapterDaemonClient {
   // ---------------------------------------------------------------- agents
 
   /**
-   * An agent as the old snapshot. Pending permissions, session options, provider modes, the
-   * prompt time and attention are the app's agent feed's (agent-feed.rust.ts), so they are empty.
+   * An agent as the old snapshot. Pending permissions, session options, provider modes
+   * and attention are the app's agent feed's (agent-feed.rust.ts), so they are empty.
    */
   private async loadAgentSnapshot(agent: Agent): Promise<AgentSnapshotPayload> {
     return toAgentSnapshot(agent, { workspace: await this.workspaceById(agent.workspace_id) });
@@ -1457,6 +1446,7 @@ class AdapterDaemonClient {
    */
   rustTopicSource(): RustTopicSource {
     this.topicSource ??= {
+      hasCapability: (name) => this.hostInfo?.capabilities.includes(name) === true,
       subscribe: (topic, params, handlers, options) =>
         this.conn.subscribe(
           topic,
@@ -1553,32 +1543,6 @@ class AdapterDaemonClient {
       if (isCode(error, "not_found")) return null;
       throw error;
     }
-  }
-
-  /** `agent.permissions` of one agent, with the options to answer each. */
-  private async pendingPermissions(agentId: string): Promise<PermissionRow[]> {
-    const rows = await this.call<PermissionRow[]>("agent.permissions", { id: agentId });
-    return rows.filter((row) => row.agent_id === agentId);
-  }
-
-  /** A row as the app's request, for the question form's headers (see questionAnswers). */
-  private permissionRequest(row: PermissionRow): AgentPermissionRequest {
-    return toPermissionRequest(
-      {
-        data: {
-          request_id: row.request_id,
-          title: row.title,
-          options: row.options,
-          ...(row.questions
-            ? {
-                question: true,
-                detail: { type: "plain_text", label: row.title, questions: row.questions },
-              }
-            : {}),
-        },
-      } as never,
-      "unknown",
-    );
   }
 
   async fetchAgent(
@@ -1979,61 +1943,33 @@ class AdapterDaemonClient {
     response: AgentPermissionResponse,
     timeoutMs?: number,
   ): Promise<void> {
-    const row = (await this.pendingPermissions(agentId)).find((r) => r.request_id === requestId);
+    if (!this.hostInfo?.capabilities.includes("agent_directory_live"))
+      throw new Error("Update the host to answer permissions.");
     const answers = formAnswers(response);
-    if (answers) {
-      // A question form's answers: the daemon builds the elicitation reply from them.
-      const keyed = questionAnswers(row && this.permissionRequest(row), answers);
-      if (Object.keys(keyed).length === 0) {
-        throw new DaemonRpcError("bad_request", `No answers for question ${requestId}`);
-      }
-      await this.call(
-        "agent.permission.respond",
-        {
-          id: agentId,
-          request_id: requestId,
-          option_id: "submit",
-          answers: keyed,
-        },
-        timeoutMs,
-      );
-      return;
-    }
-    const optionId = row ? pickPermissionOption(row.options, response as never) : null;
-    if (optionId === null) {
-      throw new DaemonRpcError("not_found", `No matching option for permission ${requestId}`);
-    }
-    await this.call(
-      "agent.permission.respond",
-      { id: agentId, request_id: requestId, option_id: optionId },
-      timeoutMs,
-    );
+    const params: PermissionDecisionParams = {
+      id: agentId,
+      request_id: requestId,
+      behavior: response.behavior,
+      selected_action_id: response.selectedActionId,
+      answers: answers
+        ? Object.fromEntries(
+            Object.entries(answers).filter(
+              (entry): entry is [string, string] => typeof entry[1] === "string",
+            ),
+          )
+        : undefined,
+    };
+    await this.call("agent.permission.decide", params, timeoutMs);
   }
 
-  /**
-   * Like the old client, resolves once the request is no longer pending (`agent.permissions`);
-   * rejects after `timeout` ms. `agent.permission.respond` returns once the daemon has answered
-   * the item.
-   */
+  /** The owner removes the request and publishes the new row before acknowledging it. */
   async respondToPermissionAndWait(
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
     timeout = 15000,
   ): Promise<{ agentId: string; requestId: string; resolution: AgentPermissionResponse }> {
-    const deadline = Date.now() + timeout;
-    const timedOut = () => new Error(`Timed out waiting for permission ${requestId} to resolve`);
-    const pending = async (left: number) => {
-      const rows = await withDeadline(this.pendingPermissions(agentId), left);
-      return rows === undefined || rows.some((r) => r.request_id === requestId);
-    };
     await this.respondToPermission(agentId, requestId, response, timeout);
-    for (;;) {
-      const left = deadline - Date.now();
-      if (left <= 0 || this.disposed) throw timedOut();
-      if (!(await pending(left))) break;
-      await withDeadline(new Promise(() => {}), Math.min(100, deadline - Date.now()));
-    }
     return { agentId, requestId, resolution: response };
   }
 

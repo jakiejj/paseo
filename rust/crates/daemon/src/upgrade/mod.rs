@@ -191,6 +191,9 @@ pub struct UpgradeRecord {
     /// idle (`holder_bump`, a holder refresh). Cleared when it was not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holder_refresh: Option<HolderRefresh>,
+    /// Actual outcome of a holder handover. A busy holder can decline refresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_replaced: Option<bool>,
     /// A fail that says nothing about the build: the trial's canary found
     /// no provider that could run a turn (no quota, signed out, rate
     /// limited). Its sha256 is not skipped, and CI does not count it.
@@ -888,6 +891,7 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         db_restored: false,
         holder_bump: None,
         holder_refresh: None,
+        holder_replaced: None,
         agent_store_restored: false,
         inconclusive: false,
         peers_reachable_before: Vec::new(),
@@ -1484,6 +1488,7 @@ mod tests {
             db_restored: false,
             holder_bump: None,
             holder_refresh: None,
+            holder_replaced: None,
             agent_store_restored: false,
             inconclusive: false,
             peers_reachable_before: vec!["hst_online".into()],

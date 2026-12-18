@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
 import type { WireTerminal } from "@/subscriptions/wire";
-import type { TerminalDirectoryPayload } from "./directory";
-import { createHostTerminal } from "./commands";
+import { createWorkspaceLayoutStore, findPaneById } from "@/stores/workspace-layout-store";
+import { listTerminalDirectory as listTs, type TerminalDirectoryPayload } from "./directory";
+import { createHostTerminal, killHostTerminal } from "./commands";
 import { listTerminalDirectory, observeTerminalDirectory } from "./directory.rust";
 
 vi.mock("@/subscriptions/host-key", () => ({
@@ -83,6 +84,117 @@ afterEach(() => {
 const ids = (payload: TerminalDirectoryPayload) => payload.terminals.map((t) => t.id);
 
 describe("observeTerminalDirectory", () => {
+  it.each(["reply", "delta"])(
+    "shares two panels through rename, script exit and reconnect during close (%s first)",
+    async (first) => {
+      const serverId = hostForTest("close-" + first);
+      let resolveClose!: () => void;
+      const calls = vi.fn(
+        () =>
+          new Promise<null>((resolve) => {
+            resolveClose = () => resolve(null);
+          }),
+      );
+      const host = connect(serverId, calls);
+      const layout = createWorkspaceLayoutStore(undefined, {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      });
+      const panel = () => {
+        const seen: TerminalDirectoryPayload[] = [];
+        const release = observeTerminalDirectory(
+          {} as never,
+          { serverId, cwd: "/repo" },
+          {
+            terminals: (p) => {
+              seen.push(p);
+              layout.getState().reconcileTabs(serverId, {
+                agentsHydrated: true,
+                terminalsHydrated: true,
+                activeAgentIds: [],
+                autoOpenAgentIds: [],
+                knownTerminalIds: ids(p),
+                standaloneTerminalIds: p.terminals.filter((t) => !t.isScript).map((t) => t.id),
+                hasActivePendingDraftCreate: false,
+              });
+            },
+            error: vi.fn(),
+          },
+        );
+        return { release, rows: () => seen.at(-1)?.terminals };
+      };
+      const left = panel(),
+        right = panel();
+      expect(host.subs).toHaveLength(3);
+      host.snapshotAll();
+      const focused = layout.getState().openTab({
+        workspaceKey: serverId,
+        target: { kind: "terminal", terminalId: "t1" },
+        intent: "reveal",
+      });
+      expect(focused).toBe("terminal_t1");
+      const old = host.open("terminals")!.handlers;
+      old.delta({
+        op: "upsert",
+        item: { ...terminal("t1", "w1"), title: "renamed", activity: "running" },
+      });
+      const script = {
+        ...terminal("s", "w1"),
+        script: "build",
+        activity: "running",
+        created_at: 2,
+      };
+      old.delta({ op: "upsert", item: script });
+      await vi.waitFor(() =>
+        expect(left.rows()).toMatchObject([
+          { id: "t1", title: "renamed", activity: { state: "working" } },
+          { id: "s", isScript: true },
+        ]),
+      );
+      expect(right.rows()).toEqual(left.rows());
+      left.release();
+      old.delta({ op: "upsert", item: { ...script, running: false, activity: "idle" } });
+      await vi.waitFor(() =>
+        expect(right.rows()?.[1]).toMatchObject({ id: "s", activity: { state: "idle" } }),
+      );
+      const client = createClientCommands(
+        () => host.source,
+        () => "r",
+        () => true,
+      );
+      const closing = killHostTerminal(client, "s");
+      expect(calls).toHaveBeenCalledWith("terminal.remove", { id: "s" });
+      if (first === "reply") {
+        resolveClose();
+        await closing;
+      } else old.delta({ op: "remove", id: "s" });
+      const next = connect(serverId);
+      expect(allSubscriptionsClosed(host.subs)).toBe(true);
+      next
+        .open("terminals")!
+        .handlers.snapshot([{ ...terminal("t1", "w1"), title: "renamed", activity: "running" }], {
+          resumed: false,
+        });
+      next.open("workspaces")!.handlers.snapshot([workspace("w1", "/repo")], { resumed: false });
+      next.open("attention")!.handlers.snapshot([], { resumed: false });
+      old.delta({ op: "upsert", item: script });
+      if (first === "delta") {
+        resolveClose();
+        await closing;
+      }
+      await vi.waitFor(() =>
+        expect(right.rows()).toMatchObject([
+          { id: "t1", title: "renamed", activity: { state: "working" } },
+        ]),
+      );
+      const state = layout.getState().layoutByWorkspace[serverId];
+      expect(findPaneById(state.root, state.focusedPaneId)?.focusedTabId).toBe(focused);
+      right.release();
+      await vi.waitFor(() => expect(allSubscriptionsClosed(next.subs)).toBe(true));
+    },
+  );
+
   it("lists the scope's terminals once every topic loads, then on each change", async () => {
     const fake = connect(hostForTest("dir-1"));
     const seen: TerminalDirectoryPayload[] = [];
@@ -133,6 +245,21 @@ describe("observeTerminalDirectory", () => {
 });
 
 describe("listTerminalDirectory", () => {
+  it.each(["not_found", "forbidden"])(
+    "reports %s like the TS list instead of fabricating an empty directory",
+    async (code) => {
+      const serverId = hostForTest(code);
+      const scope = { serverId, cwd: "/repo" };
+      const error = Object.assign(new Error(code), { code });
+      const ts = listTs({ listTerminals: () => Promise.reject(error) }, scope);
+      const fake = connect(serverId);
+      const rs = listTerminalDirectory({} as never, scope);
+      fake.open("terminals")!.handlers.closed(error);
+      await expect(ts).rejects.toMatchObject({ code });
+      await expect(rs).rejects.toMatchObject({ code });
+    },
+  );
+
   it("waits for the topics, lists by workspace id, then lets them go", async () => {
     const fake = connect(hostForTest("dir-3"));
     const listed = listTerminalDirectory({} as never, { serverId: "dir-3", workspaceId: "w2" });

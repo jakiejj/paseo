@@ -74,6 +74,8 @@ pub struct WorkspaceSetup {
 /// An item of the [`SETUPS`] collection; `id` is the workspace id.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SetupSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
     pub id: String,
     pub status: SetupState,
 }
@@ -81,6 +83,7 @@ pub struct SetupSummary {
 impl WorkspaceSetup {
     fn summary(&self) -> SetupSummary {
         SetupSummary {
+            started_at: Some(self.started_at),
             id: self.workspace_id.clone(),
             status: self.status,
         }
@@ -136,7 +139,7 @@ fn setups(ctx: &Ctx) -> ApiResult<Arc<Setups>> {
 /// Start `commands` in `w`; `conflict` while a setup runs there.
 pub(crate) fn start(ctx: &Ctx, w: &Workspace, commands: Vec<String>) -> ApiResult<WorkspaceSetup> {
     let all = setups(ctx)?;
-    let state = WorkspaceSetup {
+    let mut state = WorkspaceSetup {
         workspace_id: w.id.clone(),
         status: SetupState::Running,
         commands: commands
@@ -166,6 +169,10 @@ pub(crate) fn start(ctx: &Ctx, w: &Workspace, commands: Vec<String>) -> ApiResul
             .is_some_and(|s| s.status == SetupState::Running)
         {
             return Err(ApiError::conflict("setup is already running"));
+        }
+        // A retry must sort after the previous run even on the same clock tick.
+        if let Some(previous) = e.tx.borrow().as_ref() {
+            state.started_at = state.started_at.max(previous.started_at.saturating_add(1));
         }
         e.cancel = CancellationToken::new();
         e.tx.send_replace(Some(state.clone()));

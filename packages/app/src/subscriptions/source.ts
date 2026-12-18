@@ -45,6 +45,7 @@ export interface TopicSubscribeOptions {
 }
 
 export interface TopicSource {
+  hasCapability?(name: string): boolean;
   subscribe(
     topic: string,
     params: unknown,
@@ -53,11 +54,6 @@ export interface TopicSource {
   ): TopicHandle;
   /** `timeoutMs` replaces the connection's default call timeout (`project.clone` runs long). */
   call(method: string, params: unknown, options?: TopicCallOptions): Promise<unknown>;
-  /**
-   * `listener(method, params)` after each call on this connection succeeds, the app's own and the
-   * adapter's: state read with calls (an agent's session options) refetches after a change.
-   */
-  onCalled?(listener: (method: string, params: unknown) => void): () => void;
   /**
    * `listener()` each time the connection (re)connects. Subscriptions waiting out a reopen
    * backoff reopen then, so an error from the outage does not outlast it.

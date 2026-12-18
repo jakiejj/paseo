@@ -5,6 +5,7 @@ interface UnconfirmedTerminalProcess {
   detail: string;
 }
 interface WorkerStatus {
+  instance?: string;
   pid: number;
   serverId: string;
   version: string | null;
@@ -101,7 +102,11 @@ async function observeReplacement(
   while (Date.now() < deadline) {
     try {
       const current = await readSelectedWorker(previous.serverId, deps);
-      if (current.pid !== previous.pid) return current;
+      if (
+        current.pid !== previous.pid ||
+        (previous.instance && current.instance && current.instance !== previous.instance)
+      )
+        return current;
     } catch (error) {
       if (!isReconnectFailure(error)) throw error;
     }

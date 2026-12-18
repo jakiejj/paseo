@@ -69,8 +69,9 @@ pub const PROVIDER_CLI_INSPECT: &str = "provider_cli_inspect";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
 const PROVIDER_SWITCHING: &str = "provider_switching";
 const PROVIDER_SUBAGENTS: &str = "provider_subagents";
+pub const TOPIC_CAPABILITIES: &[(&str, &str)] = &[("agent_directory_live", AGENTS_TOPIC)];
 
-/// Every capability [`register`] advertises, with the methods that serve it.
+/// Every method capability [`register`] advertises, with the methods that serve it.
 /// A daemon that forwards these methods to the agent holder advertises the
 /// capability when it registered all of them; the holder's method table
 /// carries no capabilities. `lifecycle.rs` fails when a capability is
@@ -1290,6 +1291,16 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
 
     let a = agents.clone();
     reg.method(
+        "agent.permission.decide",
+        MethodOpts::client("Answer a pending permission by action or behavior"),
+        move |req, p: crate::runtime::PermissionDecisionParams| {
+            let a = a.clone();
+            async move { a.decide(&p, req.caller.name()).await }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
         "agent.permission.respond",
         MethodOpts::client("Answer a permission request with one of its options"),
         move |req, p: RespondParams| {
@@ -1801,7 +1812,11 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move { a.subscribe_agents(req.from).await }
         },
     );
-    reg.topic_events::<Vec<Agent>, paseo_protocol::CollectionChange<Agent>>(AGENTS_TOPIC);
+    use crate::runtime::AgentDirectoryRow;
+    reg.topic_events::<Vec<AgentDirectoryRow>, paseo_protocol::CollectionChange<AgentDirectoryRow>>(AGENTS_TOPIC);
+    for (cap, _) in TOPIC_CAPABILITIES {
+        reg.capability(cap);
+    }
 
     let a = agents.clone();
     reg.topic::<IdParams, _, _>(

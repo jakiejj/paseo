@@ -8,6 +8,8 @@ export * from "./client";
 export { METHODS, TOPICS } from "./generated/api";
 export type { MethodMeta, Methods, Perm, Topics } from "./generated/api";
 export type * from "./generated/types";
+// Keep the original public name for consumers of the agents topic.
+export type { AgentDirectoryRowChange as AgentChange } from "./generated/types";
 // Hand-written until the daemon registers jj.*; see ./jj.ts.
 export type * from "./jj";
 

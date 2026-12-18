@@ -8,7 +8,7 @@
 
 import { z } from "zod";
 import type {
-  Agent,
+  AgentDirectoryRow,
   Attention,
   BackgroundTask,
   Choice,
@@ -21,7 +21,6 @@ import type {
   PermissionOption,
   Project,
   ProviderInfo,
-  ScriptInfo,
   SetupCommand,
   SetupSummary,
   Terminal,
@@ -108,31 +107,6 @@ export const wireAgentStatus = z.enum([
 ]);
 export type WireAgentStatus = z.infer<typeof wireAgentStatus>;
 
-export const wireAgent = parses<Agent>()(
-  z.object({
-    id: z.string(),
-    workspace_id: z.string(),
-    provider: z.string(),
-    title: z.string(),
-    status: wireAgentStatus,
-    model: z.string().optional(),
-    mode: z.string().optional(),
-    parent: z.string().optional(),
-    capabilities: z.array(z.string()),
-    session_id: z.string().optional(),
-    archived: z.boolean(),
-    created_at: z.number(),
-    updated_at: z.number(),
-    // Set only when a turn starts or ends; `updated_at` moves on every record change.
-    last_turn_at: z.number().optional(),
-    // Set only when the user sends a prompt; the "last prompt" sort reads it.
-    last_user_message_at: z.number().optional(),
-    // Background tasks the live session runs (agent.tasks); absent when none.
-    background_tasks: z.number().optional(),
-  }),
-);
-export type WireAgent = z.infer<typeof wireAgent>;
-
 export const wireAttention = parses<Attention>()(
   z.object({
     id: z.string(),
@@ -173,6 +147,7 @@ export const wireSetupState = z.enum(["pending", "running", "succeeded", "failed
 
 /** An item of the `workspace.setups` collection; `id` is the workspace id. */
 export const wireSetupSummary = z.object({
+  started_at: z.number().optional(),
   id: z.string(),
   status: wireSetupState,
 }) satisfies z.ZodType<SetupSummary>;
@@ -267,6 +242,8 @@ export const wireChoice: z.ZodType<WireChoice> = z.lazy(() =>
     is_default: z.boolean().optional(),
     thinking_options: z.array(wireChoice).optional(),
     default_thinking_option_id: z.string().optional(),
+    icon: z.string().optional(),
+    color_tier: z.string().optional(),
   }),
 );
 
@@ -301,18 +278,61 @@ export const wirePermissionOption = z.object({
 }) satisfies z.ZodType<PermissionOption>;
 
 /** One row of `agent.permissions`: a request still waiting for an answer. */
-export const wirePendingPermission = z.object({
-  agent_id: z.string(),
-  request_id: z.string(),
-  title: z.string(),
-  tool_call_id: z.string().optional(),
-  options: z.array(wirePermissionOption),
-  item_id: z.string(),
-  created_at: z.number(),
-  /** A question item's `detail.questions` (snake_case keys). */
-  questions: z.array(z.unknown()).optional(),
-}) satisfies z.ZodType<PendingPermission>;
+export const wirePendingPermission = parses<PendingPermission>()(
+  z.object({
+    agent_id: z.string(),
+    request_id: z.string(),
+    title: z.string(),
+    tool_call_id: z.string().optional(),
+    options: z.array(wirePermissionOption),
+    item_id: z.string(),
+    created_at: z.number(),
+    /** A question item's `detail.questions` (snake_case keys). */
+    questions: z.array(z.unknown()).optional(),
+    review: wireTimelineItem.optional(),
+  }),
+);
 export type WirePendingPermission = z.infer<typeof wirePendingPermission>;
+
+export const wireAgent = parses<AgentDirectoryRow>()(
+  z.object({
+    id: z.string(),
+    workspace_id: z.string(),
+    provider: z.string(),
+    title: z.string(),
+    status: wireAgentStatus,
+    model: z.string().optional(),
+    mode: z.string().optional(),
+    parent: z.string().optional(),
+    capabilities: z.array(z.string()),
+    session_id: z.string().optional(),
+    archived: z.boolean(),
+    created_at: z.number(),
+    updated_at: z.number(),
+    // Set only when a turn starts or ends; `updated_at` moves on every record change.
+    last_turn_at: z.number().optional(),
+    // Set only when the user sends a prompt; the "last prompt" sort reads it.
+    last_user_message_at: z.number().optional(),
+    pending_permissions: z.array(wirePendingPermission).optional(),
+    controls: wireOptionsList.shape.options.optional(),
+    session_metrics: z
+      .array(z.object({ label: z.string(), value: z.string(), tone: z.string().optional() }))
+      .optional(),
+    last_usage: z
+      .object({
+        contextWindowUsedTokens: z.number().optional(),
+        contextWindowMaxTokens: z.number().optional(),
+        inputTokens: z.number().optional(),
+        cachedInputTokens: z.number().optional(),
+        outputTokens: z.number().optional(),
+        totalCostUsd: z.number().optional(),
+      })
+      .optional(),
+    // Background tasks the live session runs (agent.tasks); absent when none.
+    background_tasks: z.number().optional(),
+  }),
+);
+export type WireAgent = z.infer<typeof wireAgent>;
 
 /** One agent's live background task inventory (`agent.tasks`). */
 export const wireBackgroundWork = z.array(
@@ -341,15 +361,9 @@ export const wireHostStatus = z.object({
   /** Runs an older version than the cluster's newest; it stays linked and needs an update. */
   update_required: z.boolean(),
   version: z.string().optional(),
-  /** The build revision, display only: shown after the version as `<version>-<revision>`. */
+  version_label: z.string().optional(),
+  upgrade_marker: z.string().optional(),
+  /** Build revision for display. */
   revision: z.string().optional(),
 }) satisfies z.ZodType<HostStatus>;
 export type WireHostStatus = z.infer<typeof wireHostStatus>;
-
-/** One `script.list` entry: a project config script and its running terminal, if any. */
-export const wireScriptInfo = z.object({
-  name: z.string(),
-  command: z.string(),
-  terminal_id: z.string().optional(),
-}) satisfies z.ZodType<ScriptInfo>;
-export type WireScriptInfo = z.infer<typeof wireScriptInfo>;

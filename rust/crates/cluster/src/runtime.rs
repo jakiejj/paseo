@@ -108,6 +108,9 @@ pub struct HostStatus {
     /// Absent from hosts that predate it; clients then format `version` and `revision`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_label: Option<String>,
+    /// Invalidate cached daemon.status even when a trial ends on the same build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_marker: Option<String>,
     /// The host runs an older version than the newest one in the cluster:
     /// it needs `daemon.update.apply` (or `cluster.update`). Such a host
     /// stays linked and routable; the app shows it as "update required".
@@ -137,6 +140,9 @@ pub struct LinkReport {
     /// The build label `host` runs (display only, see [`HostStatus::version_label`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_label: Option<String>,
+    /// Invalidate cached daemon.status even when a trial ends on the same build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade_marker: Option<String>,
 }
 
 /// One half of a link to a neighbour. The outbound half is this host's own
@@ -662,11 +668,20 @@ impl Cluster {
         self.publish_own_report(None);
     }
 
+    fn upgrade_marker(&self) -> Option<String> {
+        // The standby appends every transition to this journal, including a
+        // verdict while the trial server keeps serving the very same socket.
+        std::fs::metadata(self.ctx.config.home.join("upgrade/history.jsonl"))
+            .ok()
+            .map(|info| info.len().to_string())
+    }
+
     /// Publish when the links or their costs change, or
     /// when `seen` (a copy of it from elsewhere) is not older than the one it
     /// holds. The up-set is read under the reports lock, so two concurrent
     /// refreshes cannot publish an older set with a newer `at`.
     fn publish_own_report(&self, seen: Option<&LinkReport>) {
+        let upgrade_marker = self.upgrade_marker();
         let report = {
             let mut known = lock(&self.reports);
             let mut up: Vec<String> = self.connected().into_iter().collect();
@@ -689,7 +704,11 @@ impl Cluster {
             let refute = seen.is_some_and(|s| {
                 prev.is_none_or(|p| s.at > p.at || (s.at == p.at && s.up != p.up))
             });
-            if !refute && prev.is_some_and(|p| p.up == up && p.rtt_ms == rtt_ms) {
+            if !refute
+                && prev.is_some_and(|p| {
+                    p.up == up && p.rtt_ms == rtt_ms && p.upgrade_marker == upgrade_marker
+                })
+            {
                 return;
             }
             let floor = prev.map_or(0, |p| p.at).max(seen.map_or(0, |s| s.at));
@@ -701,6 +720,7 @@ impl Cluster {
                 version: Some(self.ctx.version.clone()),
                 revision: paseo_protocol::build_revision().map(String::from),
                 version_label: Some(self.ctx.version_label.clone()),
+                upgrade_marker,
             };
             known.insert(report.host.clone(), report.clone());
             report
@@ -889,13 +909,19 @@ impl Cluster {
             version: Some(self.ctx.version.clone()),
             revision: paseo_protocol::build_revision().map(String::from),
             version_label: Some(self.ctx.version_label.clone()),
+            upgrade_marker: self.upgrade_marker(),
             update_required: false,
         }];
         if state.cluster().is_none() {
             return out;
         }
         // Each member's gossiped build: (version, revision, label).
-        type Build = (Option<String>, Option<String>, Option<String>);
+        type Build = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
         let gossiped: HashMap<String, Build> = lock(&self.reports)
             .values()
             .map(|r| {
@@ -903,6 +929,7 @@ impl Cluster {
                     r.version.clone(),
                     r.revision.clone(),
                     r.version_label.clone(),
+                    r.upgrade_marker.clone(),
                 );
                 (r.host.clone(), build)
             })
@@ -923,7 +950,7 @@ impl Cluster {
                 .or_else(|| reverse.get(&m.host_id))
                 .filter(|_| route.is_none())
                 .and_then(|s| lock(&s.error).clone());
-            let (version, revision, version_label) =
+            let (version, revision, version_label, upgrade_marker) =
                 gossiped.get(&m.host_id).cloned().unwrap_or_default();
             out.push(HostStatus {
                 info: HostInfo {
@@ -937,6 +964,7 @@ impl Cluster {
                 version,
                 revision,
                 version_label,
+                upgrade_marker,
                 update_required: false,
             });
         }

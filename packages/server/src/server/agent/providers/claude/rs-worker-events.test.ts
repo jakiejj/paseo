@@ -225,3 +225,14 @@ it("reports Claude context usage during streaming and at turn completion", () =>
     },
   ]);
 });
+
+it("relays the full session metrics and their removal independently of usage", () => {
+  const { observe, updates } = capture();
+  const metrics = [{ label: "Cache", value: "80%" }];
+  observe({ type: "session_metrics_updated", provider: "claude", metrics });
+  observe({ type: "session_metrics_updated", provider: "claude", metrics: [] });
+  expect(updates).toEqual([
+    { sessionUpdate: "paseo_session_metrics", metrics },
+    { sessionUpdate: "paseo_session_metrics", metrics: [] },
+  ]);
+});

@@ -367,6 +367,25 @@ pub async fn save_options(ctx: &Ctx, id: &str, options: &Options) -> ApiResult<(
         .map_err(internal)
 }
 
+/// Read cold session options in the same query as the directory, without loading runtimes.
+pub async fn directory(ctx: &Ctx) -> ApiResult<Vec<(Agent, Value)>> {
+    ctx.db
+        .call(|c| {
+            let mut s = c.prepare("SELECT json,config_options FROM agents ORDER BY created_at")?;
+            let rows = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.map(|row| {
+                let (agent, config) = row?;
+                Ok((
+                    serde_json::from_str(&agent)?,
+                    serde_json::from_str(&config)?,
+                ))
+            })
+            .collect()
+        })
+        .await
+        .map_err(internal)
+}
+
 pub async fn list_agents(
     ctx: &Ctx,
     workspace_id: Option<String>,

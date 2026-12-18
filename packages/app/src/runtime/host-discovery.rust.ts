@@ -1,8 +1,9 @@
 // Rust builds: a cluster entry host's members from its `hosts` topic. The topic is held in a store
 // of its own, keyed by the connection's server id: the shared store keys a cluster member by
 // `<clusterId>/<hostId>`, which changes when the cluster that discovery is part of forming gets
-// recorded. A host outside a cluster refuses the topic; the store retries with backoff.
+// recorded. A standalone host reports just itself, including upgrade changes.
 
+import { hostUpdates } from "./host-updates";
 import type { Collection } from "@/subscriptions/collection";
 import { getTopicSource } from "@/subscriptions/source";
 import { SubscriptionStore } from "@/subscriptions/store";
@@ -34,7 +35,20 @@ export const observeHostDirectory: ObserveHostDirectory = (serverId, client, onH
   const project = () => {
     const state = discovery.read(serverId, hostsTopic, NO_PARAMS);
     if (state.status === "loading" || state.value === read) return;
+    const prior = read;
     read = state.value;
+    for (const host of read.values()) {
+      const old = prior?.get(host.id);
+      if (
+        host.reachable &&
+        (!old?.reachable ||
+          old.version !== host.version ||
+          old.revision !== host.revision ||
+          old.upgrade_marker !== host.upgrade_marker)
+      ) {
+        hostUpdates(host.id).invalidate();
+      }
+    }
     onHosts(toDiscoveredHosts(serverId, state.value.values()));
   };
   const unsubscribe = discovery.subscribe(project);

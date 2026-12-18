@@ -85,19 +85,55 @@ describe("SubscriptionStore", () => {
     expect(open()).toEqual([]);
   });
 
+  it("fans one live snapshot and each following delta out to all holders", () => {
+    const store = new SubscriptionStore();
+    const { source, subs, open } = createSource();
+    store.setSource("h1", source);
+    const releaseA = store.acquire("h1", items, { workspace: "w1" });
+    const releaseB = store.acquire("h1", items, { workspace: "w1" });
+    const seenA: string[][] = [];
+    const seenB: string[][] = [];
+    const stopA = store.subscribe(() => {
+      seenA.push([...(value(store.read("h1", items, { workspace: "w1" }))?.keys() ?? [])]);
+    });
+    const stopB = store.subscribe(() => {
+      seenB.push([...(value(store.read("h1", items, { workspace: "w1" }))?.keys() ?? [])]);
+    });
+
+    expect(subs).toHaveLength(1);
+    open()[0]!.handlers.snapshot([{ id: "a", name: "A" }], { resumed: false });
+    open()[0]!.handlers.delta({ op: "upsert", item: { id: "b", name: "B" } });
+    open()[0]!.handlers.delta({ op: "remove", id: "a" });
+
+    expect(seenA).toEqual([["a"], ["a", "b"], ["b"]]);
+    expect(seenB).toEqual(seenA);
+    stopA();
+    releaseA();
+    open()[0]!.handlers.delta({ op: "remove", id: "b" });
+    expect(seenA.at(-1)).toEqual(["b"]);
+    expect(seenB.at(-1)).toEqual([]);
+    stopB();
+    releaseB();
+    expect(open()).toHaveLength(0);
+  });
+
   it("keys entries by host, each on its own source", () => {
     const store = new SubscriptionStore();
     const one = createSource();
     const two = createSource();
     store.setSource("h1", one.source);
     store.setSource("h2", two.source);
-    store.acquire("h1", items, {});
+    const release = store.acquire("h1", items, {});
     store.acquire("h2", items, {});
 
     one.open()[0].handlers.snapshot([{ id: "a", name: "on h1" }], { resumed: false });
     two.open()[0].handlers.snapshot([{ id: "a", name: "on h2" }], { resumed: false });
 
     expect(value(store.read("h1", items, {}))?.get("a")?.name).toBe("on h1");
+    const late = one.open()[0].handlers;
+    release();
+    late.delta({ op: "remove", id: "a" });
+    late.snapshot([{ id: "a", name: "late" }], { resumed: false });
     expect(value(store.read("h2", items, {}))?.get("a")?.name).toBe("on h2");
   });
 

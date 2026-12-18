@@ -178,6 +178,8 @@ mod tests {
             updated_at: 0,
             last_turn_at: None,
             last_user_message_at: None,
+            last_usage: None,
+            session_metrics: Vec::new(),
             background_tasks: 0,
         }
     }

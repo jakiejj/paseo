@@ -677,6 +677,8 @@ pub async fn trust_reviewed(
             .map_err(internal)?;
     }
     attention::clear(ctx, None, Some(key), Some(AttentionKind::ProjectUntrusted)).await?;
+    ctx.events
+        .emit("project.config.changed", serde_json::json!(trust_key(path)));
     trust_status(ctx, path).await
 }
 
@@ -698,6 +700,8 @@ pub async fn revoke_trust(ctx: &Ctx, path: &Path) -> ApiResult<TrustStatus> {
         .await
         .map_err(internal)?;
     tracing::info!(project = %key, "project config trust revoked");
+    ctx.events
+        .emit("project.config.changed", serde_json::json!(trust_key(path)));
     trust_status(ctx, path).await
 }
 

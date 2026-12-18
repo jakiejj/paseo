@@ -38,6 +38,9 @@ import { ConnectedDevicesView } from "@/devices";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { useStore } from "zustand";
+import { type HostUpdate, applyRelease, hostUpdates, statusSchema } from "@/runtime/host-updates";
+import { getTopicSource } from "@/subscriptions/source";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   getHostRuntimeStore,
@@ -431,7 +434,9 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
       {isLocalDaemon ? <LocalDaemonSection /> : null}
 
-      {!isLocalDaemon ? <UpdateDaemonCard key={host.serverId} host={host} /> : null}
+      {!isLocalDaemon || isRustDaemonAdapterBuild ? (
+        <UpdateDaemonCard key={host.serverId} host={host} />
+      ) : null}
 
       <RustDaemonSection serverId={serverId} />
 
@@ -599,26 +604,48 @@ function RestartDaemonCard({ host }: { host: HostProfile }) {
   );
 }
 
-type DaemonUpdateState =
-  | { status: "idle" }
-  | { status: "complete"; workerVersion: string }
-  | { status: "updating"; phase: string }
-  | { status: "failed"; title: string; message: string };
+function updateRow(
+  t: TFunction,
+  { from, target, offer, external, state }: HostUpdate,
+  managed: boolean,
+) {
+  let label = t("settings.host.daemon.update.title");
+  if (offer) label = t("settings.host.daemon.update.notice.available");
+  else if (external && state.status === "updating")
+    label = t("settings.host.daemon.update.notice.updating");
+  let hint = t("settings.host.daemon.update.hint");
+  if (managed) hint = t("settings.host.daemon.update.desktopManagedHint");
+  else if (from && target) hint = from + " → " + target;
+  return { label, hint };
+}
 
-function UpdateDaemonCard({ host }: { host: HostProfile }) {
+export function UpdateDaemonCard({ host }: { host: HostProfile }) {
   const { t } = useTranslation();
   const daemonClient = useHostRuntimeClient(host.serverId);
   const isConnected = useHostRuntimeIsConnected(host.serverId);
   const runtime = getHostRuntimeStore();
-  const [updateState, setUpdateState] = useState<DaemonUpdateState>({ status: "idle" });
+  const updates = hostUpdates(host.serverId);
+  const update = useStore(updates.store);
+  const { state: updateState, offer, detail } = update;
+  const setUpdateState = updates.set;
+  const focused = useIsFocused();
+  useEffect(() => {
+    updates.visible = focused;
+    return () => {
+      updates.visible = false;
+    };
+  }, [updates, focused]);
   const isMountedRef = useRef(true);
-  const unsubscribeRef = useRef<(() => void) | null>(null);
 
   const daemonVersion = useSessionStore(
     (state) => state.sessions[host.serverId]?.serverInfo?.version ?? null,
   );
   const supportsSelfUpdate = useSessionStore(
     (state) => state.sessions[host.serverId]?.serverInfo?.features?.daemonSelfUpdate === true,
+  );
+  const canManage = useSessionStore(
+    (state) =>
+      state.sessions[host.serverId]?.serverInfo?.permissions?.includes("daemon.manage") ?? true,
   );
   const desktopManaged = useSessionStore(
     (state) => state.sessions[host.serverId]?.serverInfo?.desktopManaged === true,
@@ -630,9 +657,9 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
     !isRustDaemonAdapterBuild && isVersionMismatch(appVersion, daemonVersion);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      unsubscribeRef.current?.();
     };
   }, []);
 
@@ -666,7 +693,17 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
       destructive: false,
     })
       .then((confirmed) => {
-        if (!confirmed || !isMountedRef.current) return;
+        if (
+          !confirmed ||
+          !isMountedRef.current ||
+          updates.busy() ||
+          runtime.getClient(host.serverId) !== daemonClient ||
+          offer !== updates.store.getState().offer
+        )
+          return;
+        const source = getTopicSource(daemonClient);
+        if (source && !offer) return;
+        updates.store.setState({ from: daemonVersion ?? undefined, target: offer });
         setUpdateState({
           status: "updating",
           phase: t("settings.host.daemon.update.phaseStarting"),
@@ -675,7 +712,6 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
 
         const unsubscribe = daemonClient.on("daemon.update.progress", (message) => {
           if (message.payload.requestId !== requestId) return;
-          if (!isMountedRef.current) return;
           const { phase } = message.payload;
           if (phase === "starting")
             setUpdateState({
@@ -698,27 +734,38 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
               phase: t("settings.host.daemon.update.phaseComplete"),
             });
         });
-        unsubscribeRef.current = unsubscribe;
 
         void updateDaemonFromSettings(host.serverId, {
-          updateDaemon: () => daemonClient.updateDaemon(requestId),
-          getStatus: async () => ({
-            ...(await daemonClient.getDaemonStatus()),
-            serverId: daemonClient.getLastServerInfoMessage()?.serverId ?? "",
-            version: daemonClient.getLastServerInfoMessage()?.version ?? null,
-          }),
+          updateDaemon: async () => {
+            if (source && offer) return applyRelease(source, offer);
+            const result = await daemonClient.updateDaemon(requestId);
+            if (result.newVersion) updates.store.setState({ target: result.newVersion });
+            return result;
+          },
+          getStatus: async () => {
+            const selected = runtime.getClient(host.serverId);
+            if (!selected?.isConnected)
+              throw Object.assign(new Error("Reconnecting"), { code: "DAEMON_CONNECTION_LOST" });
+            const destination = getTopicSource(selected);
+            if (destination) {
+              const status = statusSchema.parse(await destination.call("daemon.status", {}));
+              return { ...status, serverId: status.host_id };
+            }
+            return {
+              ...(await selected.getDaemonStatus()),
+              serverId: selected.getLastServerInfoMessage()?.serverId ?? "",
+              version: selected.getLastServerInfoMessage()?.version ?? null,
+            };
+          },
         })
           .then(({ workerVersion }) => {
-            unsubscribeRef.current = null;
             unsubscribe();
-            if (isMountedRef.current) setUpdateState({ status: "complete", workerVersion });
+            setUpdateState({ status: "complete", workerVersion });
             return undefined;
           })
           .catch((error) => {
-            unsubscribeRef.current = null;
             unsubscribe();
             console.error(`[HostPage] Failed to update daemon ${host.label}`, error);
-            if (!isMountedRef.current) return;
             setUpdateState({
               status: "failed",
               title: t("settings.host.daemon.update.requestFailedTitle"),
@@ -738,10 +785,24 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
           message: t("settings.host.daemon.update.dialogFailedMessage"),
         });
       });
-  }, [daemonClient, host.label, host.serverId, isHostConnected, t]);
+  }, [
+    daemonClient,
+    host.label,
+    host.serverId,
+    isHostConnected,
+    t,
+    updates,
+    runtime,
+    offer,
+    daemonVersion,
+    setUpdateState,
+  ]);
 
-  const shouldShowUpdate = hasVersionMismatch && (supportsSelfUpdate || desktopManaged);
-  if (!shouldShowUpdate && updateState.status !== "complete") {
+  const shouldShowUpdate = isRustDaemonAdapterBuild
+    ? Boolean(offer)
+    : (hasVersionMismatch || Boolean(offer)) &&
+      ((supportsSelfUpdate && canManage) || desktopManaged);
+  if (!shouldShowUpdate && updateState.status === "idle") {
     return null;
   }
 
@@ -750,23 +811,18 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
 
   return (
     <SettingsCard testID="host-page-update-card">
-      <SettingsRow
-        label={t("settings.host.daemon.update.title")}
-        hint={
-          desktopManaged
-            ? t("settings.host.daemon.update.desktopManagedHint")
-            : t("settings.host.daemon.update.hint")
-        }
-      >
-        <Button
-          variant="outline"
-          leftIcon={updateIcon}
-          onPress={handleUpdate}
-          disabled={desktopManaged || isUpdating || !daemonClient || !isConnected}
-          testID="host-page-update-button"
-        >
-          {buttonLabel}
-        </Button>
+      <SettingsRow {...updateRow(t, update, desktopManaged)}>
+        {shouldShowUpdate ? (
+          <Button
+            variant="outline"
+            leftIcon={updateIcon}
+            onPress={handleUpdate}
+            disabled={desktopManaged || isUpdating || !daemonClient || !isConnected}
+            testID="host-page-update-button"
+          >
+            {buttonLabel}
+          </Button>
+        ) : null}
       </SettingsRow>
       {updateState.status === "complete" ? (
         <InlineAlert
@@ -775,7 +831,9 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
           title={t("desktop.daemon.lifecycle.workerUpdated", {
             version: updateState.workerVersion,
           })}
-          description={t("desktop.daemon.lifecycle.supervisorRefresh")}
+          description={
+            isRustDaemonAdapterBuild ? detail : t("desktop.daemon.lifecycle.supervisorRefresh")
+          }
         />
       ) : null}
       {updateState.status === "failed" ? (

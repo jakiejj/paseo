@@ -86,18 +86,14 @@ export interface Agent {
   projectPlacement?: ProjectPlacementPayload | null;
 }
 
-/**
- * What the Rust daemon keeps outside the `agents` topic: pending permissions, the prompt time,
- * provider modes and session options. The agent feed reads them with calls
- * (runtime/directory-sync/rust-agent-extras.ts).
- */
+/** Fields prepared by the directory feed for the shared view. */
 export interface AgentExtras {
   pendingPermissions: AgentPermissionRequest[];
   /** When the turn in progress began, else the last prompt; ms since the epoch. */
   lastUserMessageAt?: number;
   /** The provider's modes from `provider.list`, once loaded. */
   providerModes?: WireChoice[];
-  /** The session's select options from `agent.options.list`, once loaded. */
+  /** Session select controls supplied with this agent's row. */
   options?: WireAgentOption[];
 }
 
@@ -179,6 +175,8 @@ function availableModes(current: string | undefined, modes: WireChoice[] = []): 
     id: m.id,
     label: m.name,
     ...(m.description ? { description: m.description } : {}),
+    ...(m.icon ? { icon: m.icon } : {}),
+    ...(m.color_tier ? { colorTier: m.color_tier } : {}),
   }));
   if (current && !list.some((m) => m.id === current)) list.push({ id: current, label: current });
   return list;
@@ -282,6 +280,28 @@ function parentLabels(parent: AgentAddress | null, childServerId: string): Recor
   return parentAddressLabels(parent);
 }
 
+function agentTurn(agent: WireAgent, lastUserMessageAt: Date | null): TurnLiveness {
+  return isTurnOpen(agent.status)
+    ? {
+        phase: "open",
+        turnId: null,
+        startedAt:
+          agent.last_turn_at === undefined ? lastUserMessageAt : new Date(agent.last_turn_at),
+        cancellationRequestId: null,
+      }
+    : TURN_LIVENESS_IDLE;
+}
+
+function sessionMetrics(agent: WireAgent): Agent["sessionMetrics"] {
+  return agent.session_metrics?.map(({ label, value, tone }) => ({
+    label,
+    value,
+    ...(tone === "default" || tone === "ok" || tone === "warning" || tone === "danger"
+      ? { tone }
+      : {}),
+  }));
+}
+
 export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
   const caps = new Set(agent.capabilities);
   const parent = parseParentRef(agent.parent, ctx.serverId);
@@ -289,19 +309,18 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
   const updatedAt = new Date(agent.updated_at);
   const lastUserMessageAt =
     extras.lastUserMessageAt === undefined ? null : new Date(extras.lastUserMessageAt);
-  const turn: TurnLiveness = isTurnOpen(agent.status)
-    ? { phase: "open", turnId: null, startedAt: lastUserMessageAt, cancellationRequestId: null }
-    : TURN_LIVENESS_IDLE;
   return {
     serverId: ctx.serverId,
     id: agent.id,
     provider: agent.provider,
     status: agentStatus(agent.status),
-    turn,
+    turn: agentTurn(agent, lastUserMessageAt),
     createdAt: new Date(agent.created_at),
     updatedAt,
     lastUserMessageAt,
-    lastActivityAt: updatedAt,
+    lastActivityAt: new Date(agent.last_turn_at ?? agent.created_at),
+    lastUsage: agent.last_usage,
+    sessionMetrics: sessionMetrics(agent),
     // The daemon names what a session can do once it starts (`set_mode`, `set_model`,
     // `set_option`). It hands every session Paseo's MCP endpoint, so MCP is always on. Rewind is
     // unsupported in v1.

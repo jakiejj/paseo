@@ -68,6 +68,31 @@ describe("agent.timeline topic", () => {
     expect(after.items[1]?.data.text).toBe("text 1 more");
   });
 
+  it("keeps earlier snapshots immutable across appends and late checkpoints", () => {
+    const before = agentTimelineTopic.snapshot([item(0), item(1, { done: false })]);
+    const first = agentTimelineTopic.delta(before, {
+      op: "append",
+      id: "it_1",
+      offset: 6,
+      text: "a",
+      rev: 3,
+    });
+    const next = agentTimelineTopic.delta(first, {
+      op: "append",
+      id: "it_1",
+      offset: 7,
+      text: "b",
+      rev: 4,
+    });
+    const late = agentTimelineTopic.delta(next, { op: "upsert", item: item(1) });
+    expect(late.items[1]?.data.text).toBe("text 1ab");
+    expect(first.items[1]?.data.text).toBe("text 1a");
+    expect(before.items[1]?.data.text).toBe("text 1");
+    expect(
+      agentTimelineTopic.delta(next, { op: "append", id: "it_1", offset: 6, text: "late", rev: 3 }),
+    ).toBe(next);
+  });
+
   it("applies an append at its offset, replacing what follows", () => {
     const state = agentTimelineTopic.snapshot([item(0, { data: { text: "Hello wor" } })]);
     const next = agentTimelineTopic.delta(state, {

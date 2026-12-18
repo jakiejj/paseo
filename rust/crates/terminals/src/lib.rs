@@ -14,6 +14,7 @@ mod screen;
 mod shell;
 mod store;
 
+use futures::StreamExt;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -586,6 +587,67 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "terminal.output",
     );
 
+    // The terminal collection already carries each run and exit. Only the
+    // trusted script inventory changes on a project edit or trust decision.
+    reg.capability("workspace_scripts");
+    reg.topic::<WorkspaceParams, _, _>(
+        "workspace.scripts",
+        MethodOpts::client("Trusted script names in a workspace"),
+        |req| async move {
+            let p: WorkspaceParams = serde_json::from_value(req.params)
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            let id = p.workspace_id;
+            let ctx = req.ctx;
+            ctx.check_workspace(&req.caller, &id).await?;
+            let rx = ctx.events.subscribe();
+            let workspace = ctx.workspace(&id).await?;
+            let path = paseo_core::project_config::trust_key(Path::new(&workspace.path));
+            let names = move || {
+                let ctx = ctx.clone();
+                let id = id.clone();
+                async move {
+                    Ok::<_, ApiError>(serde_json::json!(
+                        ctx.project_config(&id)
+                            .await?
+                            .scripts
+                            .keys()
+                            .collect::<Vec<_>>()
+                    ))
+                }
+            };
+            let snapshot = names().await?;
+            let events = futures::stream::unfold(
+                (rx, 0u64, names, path),
+                |(mut rx, seq, names, path)| async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(ev) if ev.kind == "project.config.changed" && ev.data == path => {
+                                break;
+                            }
+                            Ok(_) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                            Err(_) => return None,
+                        }
+                    }
+                    let seq = seq + 1;
+                    let event = match names().await {
+                        Ok(delta) => paseo_core::SubEvent::Delta { seq, delta },
+                        Err(_) => paseo_core::SubEvent::Resync,
+                    };
+                    Some((event, (rx, seq, names, path)))
+                },
+            )
+            .boxed();
+            Ok(paseo_core::Subscription {
+                snapshot: Some(snapshot),
+                seq: 0,
+                binary: false,
+                watch: None,
+                events,
+            })
+        },
+    );
+    reg.topic_events::<Vec<String>, Vec<String>>("workspace.scripts");
     let mm = m.clone();
     reg.method(
         "script.list",

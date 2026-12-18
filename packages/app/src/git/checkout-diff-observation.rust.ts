@@ -50,13 +50,10 @@ export function observeCheckoutDiff(
   const want = trimSlash(compare.cwd);
   const releaseWorkspaces = subscriptions.acquire(host, workspacesTopic, NO_PARAMS);
   let status: { params: { workspace_id: string }; release: () => void } | null = null;
-  let lastStatus: unknown;
-  /** The newest status; a diff that runs again after one in flight reads it. */
   let latest: WorkspaceJj | null = null;
   let stopped = false;
   let revision = 0;
   let inFlight = false;
-  let again = false;
 
   const stop = () => {
     if (stopped) return;
@@ -71,35 +68,38 @@ export function observeCheckoutDiff(
     observer.error(error);
   };
 
-  const refresh = async (workspaceId: string, jj: WorkspaceJj) => {
-    latest = jj;
-    if (inFlight) {
-      again = true;
-      return;
-    }
+  // One active read and at most one replacement. A replaced workspace may occupy
+  // the same path, so the operation and workspace must travel together.
+  const refresh = async () => {
+    if (inFlight) return;
     inFlight = true;
     try {
-      do {
-        again = false;
-        const params = jjDiffParams(compare, latest);
-        const answer = await source.call("jj.diff", { workspace_id: workspaceId, ...params });
-        if (stopped) return;
-        const parsed = jjDiffSchema.safeParse(answer);
-        if (!parsed.success) throw new Error(`jj.diff: ${parsed.error.message}`);
-        revision += 1;
-        const state: DiffState = {
-          phase: "ready",
-          revision,
-          resolved: NO_SHAS,
-          diffTooLarge: false,
-          files: parsed.data.files.map(toParsedDiffFile),
-        };
-        observer.diff(state);
-        // The observer may stop the observation from its callback.
-        if (stopped) return;
-      } while (again);
-    } catch (error) {
-      fail(error);
+      for (;;) {
+        if (stopped || !latest) return;
+        const requested: WorkspaceJj = latest;
+        try {
+          const active = subscriptions.getSource(host);
+          if (!active) return;
+          const answer = await active.call("jj.diff", {
+            workspace_id: requested.workspace_id,
+            ...jjDiffParams(compare, requested),
+          });
+          if (stopped || latest !== requested) continue;
+          const parsed = jjDiffSchema.safeParse(answer);
+          if (!parsed.success) throw new Error(`jj.diff: ${parsed.error.message}`);
+          const state: DiffState = {
+            phase: "ready",
+            revision: ++revision,
+            resolved: NO_SHAS,
+            diffTooLarge: false,
+            files: parsed.data.files.map(toParsedDiffFile),
+          };
+          observer.diff(state);
+        } catch (error) {
+          if (latest === requested) fail(error);
+        }
+        if (latest === requested) return;
+      }
     } finally {
       inFlight = false;
     }
@@ -124,18 +124,25 @@ export function observeCheckoutDiff(
         params: statusParams,
         release: subscriptions.acquire(host, jjStatusTopic, statusParams),
       };
-      lastStatus = undefined;
+      latest = null;
     }
     const state = subscriptions.read(host, jjStatusTopic, status.params);
     if (state.status !== "live") {
+      latest = null;
       // `bad_request` / `not_found`: not a jj repo, so there is no diff.
       const code = state.error ? Reflect.get(state.error, "code") : undefined;
-      if (code === "bad_request" || code === "not_found") fail(state.error);
+      if (
+        code === "bad_request" ||
+        code === "not_found" ||
+        code === "failed_precondition" ||
+        code === "forbidden"
+      )
+        fail(state.error);
       return;
     }
-    if (state.value === lastStatus) return;
-    lastStatus = state.value;
-    void refresh(workspace.id, state.value);
+    if (state.value.workspace_id !== workspace.id || state.value.op_id === latest?.op_id) return;
+    latest = state.value;
+    void refresh();
   };
 
   const unsubscribe = subscriptions.subscribe(project);

@@ -208,3 +208,28 @@ test("forced holder restart skips the wait and verifies a new holder", async () 
   expect(restart).toHaveBeenCalledWith(10, 0, true);
   expect(getStatus).toHaveBeenCalledTimes(1);
 });
+
+test("a Rust exec must replace the instance even if its PID is unchanged", async () => {
+  let instance = "old";
+  await expect(
+    updateDaemonFromSettings("peer", {
+      getStatus: async () => ({ serverId: "peer", pid: 42, instance, version: instance }),
+      updateDaemon: async () => {
+        instance = "new";
+        return { success: true, error: null, newVersion: "new" };
+      },
+    }),
+  ).resolves.toEqual({ workerVersion: "new" });
+});
+test("a different destination cannot confirm an update", async () => {
+  let serverId = "peer";
+  await expect(
+    updateDaemonFromSettings(serverId, {
+      getStatus: async () => ({ serverId, pid: 1, version: "new" }),
+      updateDaemon: async () => {
+        serverId = "origin";
+        return { success: true, error: null, newVersion: "new" };
+      },
+    }),
+  ).rejects.toThrow("identity changed");
+});

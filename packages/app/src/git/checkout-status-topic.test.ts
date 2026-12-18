@@ -115,6 +115,14 @@ describe("watchCheckoutStatus", () => {
       remoteUrl: "https://github.com/acme/repo",
     });
 
+    const colocated = seen.at(-1);
+    fake
+      .open("projects")
+      .handlers.delta({ op: "upsert", item: { ...project, jj: undefined, git: true } });
+    expect(seen.at(-1)).toEqual(colocated);
+    jj.handlers.delta({ ...status, op_id: "op-no-branch-change", files: [] });
+    expect(seen.at(-1)).toMatchObject({ currentBranch: null, isDirty: false });
+
     jj.handlers.delta({
       ...status,
       op_id: "op2",

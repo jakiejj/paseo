@@ -3,6 +3,9 @@
 // the app subscription store's (packages/app/src/subscriptions/store.ts).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { SubscriptionStore } from "../../../packages/app/src/subscriptions/store";
+import { collectionTopic } from "../../../packages/app/src/subscriptions/collection";
 import { Connection } from "../src/connection";
 import type { DaemonTransport, DaemonTransportFactory } from "../src/transport-types";
 import {
@@ -179,6 +182,60 @@ describe("calls during reconnect", () => {
 });
 
 describe("subscription delta ordering", () => {
+  it("keeps the shared view through resume and never resurrects a deleted item on late delivery", async () => {
+    const item = { id: "a1", name: "first" };
+    let snapshot = [item];
+    daemon.topics.set("agents", { snapshot: () => snapshot });
+    const conn = connection();
+    await conn.connect();
+    const store = new SubscriptionStore();
+    const topic = collectionTopic("agents", z.object({ id: z.string(), name: z.string() }));
+    store.setSource("host", {
+      subscribe: (name, params, handlers) => conn.subscribe(name, params, handlers),
+      call: () => Promise.resolve(null),
+    });
+    const read = () => store.read("host", topic, {});
+    const changes: string[] = [];
+    const stop = store.subscribe(() => {
+      const state = read();
+      if (state.status !== "loading")
+        changes.push(state.status + ":" + (state.value.get("a1")?.name ?? "empty"));
+    });
+    const release = store.acquire("host", topic, {});
+    expect(read().status).toBe("loading");
+    await store.whenLive("host", topic, {});
+    daemon.dropClients();
+    await until(() => changes.includes("stale:first"));
+    daemon.publish("agents", {}, { op: "upsert", item: { ...item, name: "new" } });
+    await until(() => changes.includes("live:new"));
+    expect(daemon.received.some((m) => m.sub === "agents" && m.from === 0)).toBe(true);
+    const after = changes.length;
+    // Other topics advance the global log too. The next seq need not be consecutive.
+    snapshot = [];
+    daemon.publishAt("agents", {}, 7, { op: "remove", id: "a1" });
+    daemon.publishAt("agents", {}, 7, { op: "upsert", item });
+    daemon.publishAt("agents", {}, 6, { op: "upsert", item });
+    await until(() => changes.length >= after + 2);
+    expect(changes.slice(after)).toEqual(["live:empty", "live:empty"]);
+    expect(daemon.received.findLast((m) => m.sub === "agents")?.from).toBeUndefined();
+    stop();
+
+    // Once the host refuses reconnection, reads awaiting the next snapshot must settle.
+    const waiting = new Promise<void>((resolve, reject) => {
+      const unsubscribe = store.subscribe(() => {
+        if (read().status !== "stale") return;
+        unsubscribe();
+        store.whenLive("host", topic, {}).then(resolve, reject);
+      });
+    });
+    conn.setReconnect(false);
+    daemon.dropClients();
+    await expect(waiting).rejects.toBeInstanceOf(Error);
+    expect(read()).toMatchObject({ status: "stale", error: expect.any(Error) });
+    release();
+    await until(() => daemon.subscribers("agents") === 0);
+  });
+
   it("takes a lower fresh snapshot seq as the new baseline after a reset", async () => {
     daemon.topics.set("agents", { snapshot: () => [{ id: "a1" }] });
     const conn = connection();

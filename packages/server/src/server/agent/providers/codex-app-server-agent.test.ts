@@ -4441,6 +4441,20 @@ describe("Codex app-server provider", () => {
 
   const logger = createTestLogger();
 
+  test("tracks the last turn across Codex compaction independently of session totals", () => {
+    const fixture = new URL(
+      "../../../../../../rust/crates/agents/tests/fixtures/codex-context.json",
+      import.meta.url,
+    );
+    const updates: unknown[] = JSON.parse(readFileSync(fixture, "utf8"));
+    expect(updates.map(toAgentUsage)).toMatchObject(
+      [6000, 8000, 2500].map((contextWindowUsedTokens) => ({
+        contextWindowUsedTokens,
+        contextWindowMaxTokens: 10000,
+      })),
+    );
+  });
+
   test("extracts context window usage from snake_case token payloads", () => {
     expect(
       toAgentUsage({

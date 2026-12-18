@@ -35,6 +35,10 @@ export interface AgentTimeline {
   positions: ReadonlyMap<string, number>;
   /** The largest `rev` held; the subscription resumes past it. */
   maxRev: number;
+  /** A rewind invalidates outstanding page reads, even for rows outside the window. */
+  generation?: number;
+  /** Consecutive appends share one immutable base until a structural change. */
+  streaming?: { base: readonly WireTimelineItem[]; item: WireTimelineItem };
   /** Older items exist: page them with `before` = `items[0].index`. */
   hasOlder: boolean;
 }
@@ -121,6 +125,10 @@ function arrayOfStrings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
 }
 
+function isOlderRevision(item: WireTimelineItem | undefined, rev?: number | null): boolean {
+  return item?.rev != null && rev != null && rev < item.rev;
+}
+
 function mergeItems(
   state: AgentTimeline,
   incoming: readonly WireTimelineItem[],
@@ -136,6 +144,7 @@ function mergeItems(
     if (at === undefined && state.hasOlder && oldest !== undefined && item.index < oldest) continue;
     items ??= [...state.items];
     if (at !== undefined) {
+      if (isOlderRevision(items[at], item.rev)) continue;
       items[at] = item;
       continue;
     }
@@ -143,6 +152,7 @@ function mergeItems(
   }
   if (!items && maxRev === state.maxRev && hasOlder === state.hasOlder) return state;
   return {
+    generation: state.generation,
     items: items ?? state.items,
     positions: positions ?? state.positions,
     maxRev,
@@ -163,9 +173,20 @@ export function removeTimelineItem(state: AgentTimeline, id: string): AgentTimel
 }
 
 function removeTimelineItems(state: AgentTimeline, ids: ReadonlySet<string>): AgentTimeline {
-  if (!state.items.some((item) => ids.has(item.id))) return state;
+  if (!state.hasOlder && !Array.from(ids).some((id) => state.positions.has(id))) return state;
   const items = state.items.filter((item) => !ids.has(item.id));
-  return { ...state, items, positions: positionsOf(items) };
+  return {
+    ...state,
+    generation: (state.generation ?? 0) + 1,
+    streaming: undefined,
+    items,
+    positions: positionsOf(items),
+  };
+}
+
+function timelineItemAt(state: AgentTimeline, id: string, at: number | undefined) {
+  if (state.streaming?.item.id === id) return state.streaming.item;
+  return at === undefined ? undefined : state.items[at];
 }
 
 function applyAppend(
@@ -173,7 +194,8 @@ function applyAppend(
   delta: { id: string; offset: number; text: string; rev?: number | null },
 ): AgentTimeline {
   const at = state.positions.get(delta.id);
-  const item = at === undefined ? undefined : state.items[at];
+  const item = timelineItemAt(state, delta.id, at);
+  if (isOlderRevision(item, delta.rev)) return state;
   const text = item?.data.text;
   if (!item || at === undefined || typeof text !== "string" || text.length < delta.offset) {
     throw new TopicParseError(TOPIC, `append to ${delta.id} does not match the text held`);
@@ -181,13 +203,29 @@ function applyAppend(
   const nextText = text.slice(0, delta.offset) + delta.text;
   const rev = delta.rev ?? item.rev;
   if (nextText === text && rev === item.rev) return state;
+  const next = { ...item, data: { ...item.data, text: nextText }, rev };
+  const maxRev = Math.max(state.maxRev, rev ?? 0);
+  if (
+    at === state.positions.size - 1 &&
+    !item.done &&
+    (item.kind === "assistant_message" || item.kind === "thought")
+  ) {
+    const base = state.streaming?.base ?? state.items;
+    let materialized: WireTimelineItem[] | undefined;
+    return {
+      positions: state.positions,
+      hasOlder: state.hasOlder,
+      generation: state.generation,
+      maxRev,
+      streaming: { base, item: next },
+      get items() {
+        return (materialized ??= [...base.slice(0, -1), next]);
+      },
+    };
+  }
   const items = [...state.items];
-  items[at] = { ...item, data: { ...item.data, text: nextText }, rev };
-  return {
-    ...state,
-    items,
-    maxRev: rev != null && rev > state.maxRev ? rev : state.maxRev,
-  };
+  items[at] = next;
+  return { ...state, streaming: undefined, items, maxRev };
 }
 
 /** The latest page, as the value the subscription starts from. */

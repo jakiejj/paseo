@@ -440,6 +440,13 @@ async fn every_runtime_capability_reaches_a_holder_front() -> anyhow::Result<()>
     let reg = env.ctx.registry();
     let table: HashMap<&str, &[&str]> = paseo_agents::METHOD_CAPABILITIES.iter().copied().collect();
     for cap in &reg.capabilities {
+        if let Some((_, topic)) = paseo_agents::TOPIC_CAPABILITIES
+            .iter()
+            .find(|(name, _)| *name == cap)
+        {
+            assert!(reg.topics.contains_key(*topic));
+            continue;
+        }
         if base.capabilities.contains(cap) {
             continue;
         }
@@ -1285,17 +1292,48 @@ async fn permission_round_trip() -> anyhow::Result<()> {
         workspace_id: "wsp_other".into(),
         host: e.ctx.host_id.clone(),
     };
+    assert!(one[0].get("review").is_none());
+    assert!(
+        e.ctx
+            .subscribe_local(other_ws.clone(), "agents", Value::Null, None)
+            .await
+            .is_err()
+    );
+    let directory = e
+        .ctx
+        .subscribe_local(phone(), "agents", Value::Null, None)
+        .await?;
+    let snapshot = directory.snapshot.unwrap_or_default();
+    let request = &snapshot[0]["pending_permissions"][0];
+    assert_eq!(request["request_id"], request_id);
+    assert_eq!(request["review"]["data"]["detail"], perm.data["detail"]);
     let hidden = call_as(&e.ctx, &other_ws, "agent.permissions", json!({})).await?;
     assert_eq!(hidden, json!([]));
 
     let answered: TimelineItem = serde_json::from_value(
         e.call(
-            "agent.permission.respond",
-            json!({"id": a.id, "request_id": request_id, "option_id": "allow"}),
+            "agent.permission.decide",
+            json!({"id": a.id, "request_id": request_id, "behavior": "allow"}),
         )
         .await?,
     )?;
     assert!(answered.done);
+    let duplicate = e
+        .call(
+            "agent.permission.respond",
+            json!({"id":a.id,"request_id":request_id,"option_id":"allow"}),
+        )
+        .await;
+    assert!(duplicate.is_err());
+    let mut resumed = e
+        .ctx
+        .subscribe_local(phone(), "agents", Value::Null, Some(directory.seq))
+        .await?;
+    assert!(resumed.snapshot.is_none());
+    let event = tokio::time::timeout(Duration::from_secs(5), resumed.events.next()).await?;
+    assert!(
+        matches!(event,Some(SubEvent::Delta{delta,..}) if delta["item"]["id"]==a.id && delta["item"].get("pending_permissions").is_none())
+    );
     assert_eq!(answered.data["answered_by"], "phone");
     let done = e.wait(&a.id).await?;
     assert_eq!(done.status, AgentStatus::Idle);
@@ -4017,6 +4055,15 @@ async fn thinking_level_from_config_options() -> anyhow::Result<()> {
     assert_eq!(opt["current"], "high");
     assert_eq!(opt["choices"].as_array().map(Vec::len), Some(3));
 
+    let mut directory = e
+        .ctx
+        .subscribe_local(phone(), "agents", Value::Null, None)
+        .await?;
+    let initial = directory.snapshot.take().unwrap_or_default();
+    assert_eq!(
+        effort(json!({"options":initial[0]["controls"]}))["current"],
+        "high"
+    );
     // Changed later, by id.
     e.call(
         "agent.set_option",
@@ -4025,6 +4072,10 @@ async fn thinking_level_from_config_options() -> anyhow::Result<()> {
     .await?;
     let opt = effort(e.call("agent.options.list", json!({"id": a.id})).await?);
     assert_eq!(opt["current"], "low");
+    let updated = tokio::time::timeout(Duration::from_secs(5), directory.events.next()).await?;
+    assert!(
+        matches!(updated,Some(SubEvent::Delta{delta,..}) if effort(json!({"options":delta["item"]["controls"]}))["current"]=="low")
+    );
     for (key, value) in [("effort", "extreme"), ("nope", "low")] {
         let r = e
             .call(
@@ -5787,7 +5838,8 @@ async fn force_cleanup_protects_a_working_grandchild_through_a_dormant_parent() 
     agents.stop_idle().await;
     // The process row can outlive its connection. A prompt must reuse the
     // original adapter without loading the session again.
-    e.call("agent.prompt", json!({"id":root.id,"text":"again"})).await?;
+    e.call("agent.prompt", json!({"id":root.id,"text":"again"}))
+        .await?;
     e.wait(&root.id).await?;
     assert!(!e.log().iter().any(|m| m["method"] == "session/load"));
     e.call("agent.cancel", json!({"id": busy["id"]})).await?;
@@ -6893,9 +6945,9 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
     // single select (keyed by header, as the app's form does).
     let answered: TimelineItem = serde_json::from_value(
         e.call(
-            "agent.permission.respond",
-            json!({"id": a.id, "request_id": request_id, "option_id": "submit", "answers": {
-                "Which path should we take?": "Wide",
+            "agent.permission.decide",
+            json!({"id": a.id, "request_id": request_id, "behavior":"allow", "answers": {
+                "Path": "Wide",
                 "Which languages?": "Rust, Zig, Haskell",
                 "DB": "DuckDB",
             }}),
@@ -6904,7 +6956,7 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
     )?;
     assert!(answered.done);
     assert_eq!(answered.data["answer"], "submit");
-    assert_eq!(answered.data["answers"]["DB"], "DuckDB");
+    assert_eq!(answered.data["answers"]["question_2"], "DuckDB");
     assert_eq!(
         echoed_answer(&e, &a.id).await?,
         json!({"action": "accept", "content": {
@@ -8188,7 +8240,10 @@ async fn deps_guidance_follows_host_selection_once_without_build_shims() -> anyh
         (json!({"mode": "custom", "skills": ["paseo-build"]}), false),
     ] {
         let e = env().await?;
-        e.ctx.db.kv_set("skills.selection", selection.to_string()).await?;
+        e.ctx
+            .db
+            .kv_set("skills.selection", selection.to_string())
+            .await?;
         let a = e.create(Some("one")).await?;
         e.wait(&a.id).await?;
         let prompts = prompt_nth(&e, &a.id, "two", 2).await?;
@@ -8558,5 +8613,59 @@ async fn a_prompt_through_the_holder_keeps_its_origin() -> anyhow::Result<()> {
     assert_eq!(got["client_id"], "cid_phone");
     assert!(got.get("via_host").is_none(), "{got}");
     serving.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn overlapping_reviews_keep_the_agent_blocked_until_both_are_answered() -> anyhow::Result<()>
+{
+    let e = env().await?;
+    let mut directory = e
+        .ctx
+        .subscribe_local(phone(), "agents", Value::Null, None)
+        .await?;
+    let a = e.create(Some("parallel permission")).await?;
+    let rows = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = directory.events.next().await {
+            if let SubEvent::Delta { delta, .. } = event
+                && let Some(rows) = delta["item"]["pending_permissions"].as_array()
+                && rows.len() == 2
+            {
+                return Ok(rows.clone());
+            }
+        }
+        Err(anyhow::anyhow!("agents ended before both requests arrived"))
+    })
+    .await??;
+    let request = |call: &str| {
+        rows.iter()
+            .find(|p| p["tool_call_id"] == call)
+            .map(|p| p["request_id"].clone())
+            .unwrap_or_default()
+    };
+    let first = json!({"id":a.id,"request_id":request("p1"),"behavior":"allow","selected_action_id":"allow"});
+    e.call("agent.permission.decide", first.clone()).await?;
+    assert!(e.call("agent.permission.decide", first).await.is_err());
+    let second = e
+        .ctx
+        .subscribe_local(phone(), "agents", Value::Null, None)
+        .await?
+        .snapshot
+        .unwrap_or_default();
+    assert_eq!(second[0]["status"], "blocked");
+    assert_eq!(
+        second[0]["pending_permissions"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        second[0]["pending_permissions"][0]["request_id"],
+        request("p2")
+    );
+    e.call(
+        "agent.permission.decide",
+        json!({"id":a.id,"request_id":request("p2"),"behavior":"deny"}),
+    )
+    .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
     Ok(())
 }

@@ -780,6 +780,21 @@ impl Handler for AppSide {
         }
         let may_change_tasks = may_change_tasks(method, &params);
         match method {
+            "thread/tokenUsage/updated" => {
+                let usage = &params["tokenUsage"];
+                let last = &usage["last"];
+                let positive = |v: &Value| v.as_u64().filter(|n| *n > 0);
+                let used =
+                    positive(&last["total_tokens"]).or_else(|| positive(&last["totalTokens"]));
+                let size = positive(&usage["model_context_window"])
+                    .or_else(|| positive(&usage["modelContextWindow"]));
+                if used.is_some() || size.is_some() {
+                    i.update(json!({"sessionUpdate":"paseo_codex_usage","usage":paseo_protocol::types::AgentUsage {
+                        context_window_used_tokens:used, context_window_max_tokens:size,
+                        input_tokens:last["inputTokens"].as_u64(),cached_input_tokens:last["cachedInputTokens"].as_u64(),output_tokens:last["outputTokens"].as_u64(),total_cost_usd:None,
+                    }})).await;
+                }
+            }
             "turn/started" => {
                 if let Some(id) = params["turn"]["id"].as_str() {
                     let thread = params["threadId"].as_str().unwrap_or_default();

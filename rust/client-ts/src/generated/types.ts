@@ -51,6 +51,7 @@ export interface Agent {
    * mode switches, favorites). Null until the agent has run a turn.
    */
   last_turn_at?: number;
+  last_usage?: AgentUsage;
   /**
    * When the user last sent a prompt, unix ms; null until one is sent. Unlike `last_turn_at`, a
    * turn that runs without a prompt never sets it. The "last prompt" sort reads it.
@@ -69,27 +70,12 @@ export interface Agent {
   provider: string;
   /** Provider's own session id, used to resume. */
   session_id?: string;
+  session_metrics?: SessionMetric[];
   status: AgentStatus;
   title: string;
   updated_at: number;
   workspace_id: string;
 }
-
-/**
- * [`CollectionDelta`] with a typed item: the schema of a collection topic's
- * delta (`Registry::topic_events`). Serializes the same.
- */
-export type AgentChange =
-  /** Insert or replace the item with this `id`. */
-  | {
-    item: Agent;
-    op: "upsert";
-  }
-  /** Drop the item with this `id`. */
-  | {
-    id: string;
-    op: "remove";
-  };
 
 export interface AgentCreateParams {
   /** Images sent with the first prompt; with no `prompt` text they make the first prompt alone. */
@@ -128,6 +114,77 @@ export interface AgentCreateParams {
   workspace_id?: string | null;
 }
 
+/** Client-only projection. Keep tool arguments off the agent-facing list and get methods. */
+export interface AgentDirectoryRow {
+  archived: boolean;
+  /**
+   * How many background tasks the agent's live session runs (`agent.tasks`); absent when
+   * none. Clients count them from here without listing them.
+   */
+  background_tasks?: number;
+  /**
+   * Capabilities the session supports: `set_option`, `set_mode`, `set_model`,
+   * and `rewind` (every agent). (`steer` and `background_tasks` are reserved.)
+   */
+  capabilities: string[];
+  controls?: ConfigOption[];
+  created_at: number;
+  /**
+   * The folder the agent runs in, inside its workspace. Absent: the
+   * workspace path. Set on import from a subfolder, so the session
+   * resumes where it ran (Claude keys its transcripts by folder).
+   */
+  cwd?: string;
+  id: string;
+  /**
+   * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
+   * turns set it, so clients can tell real activity from record changes (renames, model and
+   * mode switches, favorites). Null until the agent has run a turn.
+   */
+  last_turn_at?: number;
+  last_usage?: AgentUsage;
+  /**
+   * When the user last sent a prompt, unix ms; null until one is sent. Unlike `last_turn_at`, a
+   * turn that runs without a prompt never sets it. The "last prompt" sort reads it.
+   */
+  last_user_message_at?: number;
+  mode?: string;
+  model?: string;
+  /**
+   * Clients that have this agent open in a tab (`agent.tab.set`). A child
+   * open in a tab is detached, not archived, with its parent.
+   */
+  open_tabs?: string[];
+  /** Parent agent for child agents (may live on another host: `host/id`). */
+  parent?: string;
+  pending_permissions?: PendingPermission[];
+  /** Provider id (`claude`, `codex`, or a configured ACP agent). */
+  provider: string;
+  /** Provider's own session id, used to resume. */
+  session_id?: string;
+  session_metrics?: SessionMetric[];
+  status: AgentStatus;
+  title: string;
+  updated_at: number;
+  workspace_id: string;
+}
+
+/**
+ * [`CollectionDelta`] with a typed item: the schema of a collection topic's
+ * delta (`Registry::topic_events`). Serializes the same.
+ */
+export type AgentDirectoryRowChange =
+  /** Insert or replace the item with this `id`. */
+  | {
+    item: AgentDirectoryRow;
+    op: "upsert";
+  }
+  /** Drop the item with this `id`. */
+  | {
+    id: string;
+    op: "remove";
+  };
+
 export interface AgentListParams {
   archived?: boolean | null;
   workspace_id?: string | null;
@@ -157,6 +214,16 @@ export type AgentStatus =
   | "starting" | "idle" | "running" | "error" | "closed"
   /** Waiting for a permission answer. */
   | "blocked";
+
+/** Provider session usage, independent of the account's rate limits. */
+export interface AgentUsage {
+  cachedInputTokens?: number;
+  contextWindowMaxTokens?: number;
+  contextWindowUsedTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  totalCostUsd?: number;
+}
 
 export interface AgentWaitParams {
   id: string;
@@ -490,6 +557,10 @@ export interface Check {
 export interface CheckResult {
   /** `latest` is newer than `current`. */
   available: boolean;
+  /** Holder-managed homes require the trial and handback path. */
+  can_apply?: boolean;
+  /** The automatic Mac deploy is already asking for confirmation. */
+  countdown_active?: boolean;
   /** The version this host runs. */
   current: string;
   /** `[update] feed` is set. */
@@ -773,6 +844,8 @@ export interface DaemonStatus {
   home: string;
   host_id: string;
   host_name: string;
+  /** An exec into an updated binary can preserve the PID. */
+  instance?: string;
   /**
    * The newest upgrade attempt: in progress (`preflight`, `draining`,
    * `trial`) or finished (`pass`, `fail`, `preflight_failed`, `aborted`).
@@ -1302,6 +1375,8 @@ export interface HostStatus {
    * stays linked and routable; the app shows it as "update required".
    */
   update_required: boolean;
+  /** Invalidate cached daemon.status even when a trial ends on the same build. */
+  upgrade_marker?: string;
   /** The version the host runs, when known (it gossips it with its links). */
   version?: string;
   /**
@@ -1936,8 +2011,21 @@ export interface PendingPermission {
   questions?: unknown[];
   /** Answer with `agent.permission.respond {id: agent_id, request_id, option_id}`. */
   request_id: string;
+  /** Full request on the client-only agents topic. Scoped method callers retain the summary. */
+  review?: TimelineItem;
   title: string;
   tool_call_id?: string;
+}
+
+export type PermissionDecision = "allow" | "deny";
+
+export interface PermissionDecisionParams {
+  /** Question form values keyed by the displayed header. */
+  answers?: Record<string, string> | null;
+  behavior: PermissionDecision;
+  id: string;
+  request_id: string;
+  selected_action_id?: string | null;
 }
 
 export interface PermissionOption {
@@ -2754,6 +2842,12 @@ export type Selection =
     skills: string[];
   };
 
+export interface SessionMetric {
+  label: string;
+  tone?: string;
+  value: string;
+}
+
 export interface SessionParams {
   session: string;
 }
@@ -2784,6 +2878,7 @@ export type SetupState = "pending" | "running" | "succeeded" | "failed";
 /** An item of the [`SETUPS`] collection; `id` is the workspace id. */
 export interface SetupSummary {
   id: string;
+  started_at?: number;
   status: SetupState;
 }
 
@@ -3542,6 +3637,8 @@ export interface UpgradeRecord {
    * idle (`holder_bump`, a holder refresh). Cleared when it was not.
    */
   holder_refresh?: HolderRefresh;
+  /** Actual outcome of a holder handover. A busy holder can decline refresh. */
+  holder_replaced?: boolean;
   /**
    * A fail that says nothing about the build: the trial's canary found
    * no provider that could run a turn (no quota, signed out, rate

@@ -133,6 +133,22 @@ impl Fake {
             "turn/started",
             json!({"threadId": th, "turn": {"id": turn, "status": "inProgress", "items": []}}),
         );
+        if let Some(index) = text
+            .strip_prefix("usage:")
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            let updates: Value = serde_json::from_str(include_str!("codex-context.json")).unwrap();
+            for (thread, usage) in [
+                (th.clone(), updates[index].clone()),
+                ("child".into(), updates[0].clone()),
+                (th.clone(), json!({"total":{"totalTokens":123}})),
+            ] {
+                notify(
+                    "thread/tokenUsage/updated",
+                    json!({"threadId":thread,"tokenUsage":usage}),
+                );
+            }
+        }
         for line in include_str!("codex-plan-compaction.jsonl").lines() {
             let case: Value = serde_json::from_str(line).unwrap();
             if !text.contains(&format!("replay:{}", case["name"].as_str().unwrap())) {

@@ -20,6 +20,8 @@ interface UseCheckoutStatusQueryOptions {
 }
 
 interface Observed {
+  serverId: string;
+  cwd: string;
   status: CheckoutStatusPayload | null;
   error: Error | null;
 }
@@ -28,7 +30,9 @@ export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQuery
   const queryClient = useQueryClient();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const watching = isConnected && Boolean(cwd);
-  const [observed, setObserved] = useState<Observed>(() => ({
+  const [current, setObserved] = useState<Observed>(() => ({
+    serverId,
+    cwd,
     status:
       queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, cwd)) ??
       null,
@@ -38,6 +42,8 @@ export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQuery
   useEffect(() => {
     if (!watching) return undefined;
     setObserved({
+      serverId,
+      cwd,
       status:
         queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, cwd)) ??
         null,
@@ -45,17 +51,28 @@ export function useCheckoutStatusQuery({ serverId, cwd }: UseCheckoutStatusQuery
     });
     return watchCheckoutStatus(serverId, cwd, {
       status: (payload) => {
-        setObserved({ status: payload, error: null });
+        setObserved({ serverId, cwd, status: payload, error: null });
         applyCheckoutStatusUpdateFromEvent({
           queryClient,
           serverId,
           message: { type: "checkout_status_update", payload },
         });
       },
-      missing: () => setObserved({ status: null, error: new Error(`No workspace at ${cwd}`) }),
+      missing: () =>
+        setObserved({ serverId, cwd, status: null, error: new Error(`No workspace at ${cwd}`) }),
     });
   }, [cwd, queryClient, serverId, watching]);
 
+  const observed =
+    current.serverId === serverId && current.cwd === cwd
+      ? current
+      : {
+          status:
+            queryClient.getQueryData<CheckoutStatusPayload>(
+              checkoutStatusQueryKey(serverId, cwd),
+            ) ?? null,
+          error: null,
+        };
   return {
     status: observed.status,
     isLoading: watching && !observed.status && !observed.error,

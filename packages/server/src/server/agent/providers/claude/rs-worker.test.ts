@@ -220,6 +220,12 @@ test("Claude worker reserves the native ID, carries MCP config and routes approv
   await finish();
   expect(frames.at(-1)).toMatchObject({ id: 3, result: { stopReason: "end_turn" } });
   expect(frames.at(-2)).toMatchObject({
+    params: {
+      sessionId,
+      update: { sessionUpdate: "paseo_session_metrics", metrics: expect.any(Array) },
+    },
+  });
+  expect(frames.at(-3)).toMatchObject({
     params: { update: { sessionUpdate: "paseo_background_tasks", canStopRuntime: true } },
   });
   await worker.close();
@@ -384,6 +390,12 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
     });
     expect(JSON.stringify(shadow())).not.toContain("private");
     expect(frames.at(-2)).toMatchObject({
+      params: {
+        sessionId,
+        update: { sessionUpdate: "paseo_session_metrics", metrics: expect.any(Array) },
+      },
+    });
+    expect(frames.at(-3)).toMatchObject({
       params: {
         update: {
           sessionUpdate: "paseo_background_tasks",

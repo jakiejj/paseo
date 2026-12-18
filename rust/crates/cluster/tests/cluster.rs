@@ -1036,6 +1036,7 @@ fn stale_report(host: &str) -> LinkReport {
         version: None,
         revision: None,
         version_label: None,
+        upgrade_marker: None,
         rtt_ms: Default::default(),
     }
 }
@@ -1081,6 +1082,7 @@ async fn anti_entropy_swaps_reports() -> anyhow::Result<()> {
             version: None,
             revision: None,
             version_label: None,
+            upgrade_marker: None,
             rtt_ms: Default::default(),
         }],
         &c.id(),
@@ -1306,6 +1308,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             version: None,
             revision: None,
             version_label: None,
+            upgrade_marker: None,
             rtt_ms: Default::default(),
         }],
         "hst_0000000000000000",
@@ -1320,6 +1323,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             version: None,
             revision: None,
             version_label: None,
+            upgrade_marker: None,
             rtt_ms: Default::default(),
         }],
         "hst_0000000000000000",
@@ -1414,6 +1418,7 @@ async fn link_state_rpc_merges_and_answers() -> anyhow::Result<()> {
         version: None,
         revision: None,
         version_label: None,
+        upgrade_marker: None,
         rtt_ms: Default::default(),
     };
     let params = json!({"reports": [report], "full": false});
@@ -1503,6 +1508,25 @@ async fn another_version_links_and_shows_update_required() -> anyhow::Result<()>
     )
     .await?;
     assert_eq!(old.ctx.version, "0.0.1");
+    let mut sub = old
+        .ctx
+        .subscribe_local(client(), "hosts", Value::Null, None)
+        .await?;
+    let journal = old.ctx.config.home.join("upgrade/history.jsonl");
+    std::fs::create_dir_all(old.ctx.config.home.join("upgrade"))?;
+    std::fs::write(&journal, "start")?;
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while let Some(event) = sub.events.next().await {
+            if let SubEvent::Delta { delta, .. } = event
+                && delta["item"]["upgrade_marker"] == json!("5")
+            {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("standalone host feed closed")
+    })
+    .await??;
+    drop(sub);
     let (a, b, c) = chain().await?;
     let _ = &b;
     join(&old, &c).await?;
@@ -1519,6 +1543,18 @@ async fn another_version_links_and_shows_update_required() -> anyhow::Result<()>
     let a_entry = host_entry(&old, &a.id()).await;
     assert_eq!(a_entry["version"], json!(BUILD_VERSION));
     assert_eq!(a_entry["update_required"], json!(false));
+    let journal = old.ctx.config.home.join("upgrade/history.jsonl");
+    std::fs::create_dir_all(old.ctx.config.home.join("upgrade"))?;
+    for state in ["start\ntrial", "start\ntrial\npass"] {
+        std::fs::write(&journal, state)?;
+        eventually(
+            "same build, new upgrade state reaches the entry",
+            || async {
+                host_entry(&a, &old_id).await["upgrade_marker"] == json!(state.len().to_string())
+            },
+        )
+        .await?;
+    }
     // Three hops from A, still routable.
     let info = a
         .ctx

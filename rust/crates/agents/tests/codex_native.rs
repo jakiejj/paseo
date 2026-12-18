@@ -74,7 +74,12 @@ async fn env_with(agents: &str) -> anyhow::Result<Env> {
             home.join("codex.log").to_string_lossy()
         ),
     )?;
-    let ctx = Ctx::with_db(Config::load(home)?, Db::open_in_memory()?)?;
+    boot(dir, Db::open_in_memory()?).await
+}
+
+async fn boot(dir: tempfile::TempDir, db: Db) -> anyhow::Result<Env> {
+    let home = dir.path();
+    let ctx = Ctx::with_db(Config::load(home)?, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
     let mut reg = ctx.new_registry();
@@ -1068,5 +1073,49 @@ async fn codex_provider_parity_plan_compaction() -> anyhow::Result<()> {
             .collect();
         assert_eq!(notices, vec!["Context compacted"; expected], "{name}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn context_usage_tracks_last_turn_across_compaction() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("usage:0").await?;
+    for (n, count) in [6000, 8000, 2500].into_iter().enumerate() {
+        if n > 0 {
+            e.call(
+                "agent.prompt",
+                json!({"id":a.id,"text":format!("usage:{n}")}),
+            )
+            .await?;
+        }
+        let done = e.wait(&a.id).await?;
+        let usage = json!(done)["last_usage"].clone();
+        assert_eq!(usage["contextWindowUsedTokens"], count);
+        assert_eq!(usage["contextWindowMaxTokens"], 10000);
+        if n == 0 {
+            assert_eq!(usage["cachedInputTokens"], 3000);
+        }
+        assert_eq!(
+            e.call("agent.list", json!({})).await?[0]["last_usage"],
+            usage
+        );
+    }
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    let db = e.ctx.db.clone();
+    drop(e.ctx);
+    let restarted = boot(e.dir, db).await?;
+    let directory = restarted
+        .ctx
+        .subscribe_local(
+            Caller::Client { name: "web".into() },
+            "agents",
+            Value::Null,
+            None,
+        )
+        .await?;
+    let snapshot = directory.snapshot.unwrap_or_default();
+    assert_eq!(snapshot[0]["last_usage"]["contextWindowUsedTokens"], 2500);
+    assert_eq!(snapshot[0]["last_usage"]["contextWindowMaxTokens"], 10000);
     Ok(())
 }

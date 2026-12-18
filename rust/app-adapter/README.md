@@ -169,13 +169,7 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
 ## Known differences from the old daemon
 
 - **The app reads agent timelines from its subscription store** (`packages/app/src/subscriptions/timeline.ts`, `packages/app/src/timeline/store-timeline-owner.rust.ts`). `observeTimeline` and `fetchAgentTimeline` are not supported, and no `agent_stream` is sent.
-- **Permission cards take the daemon's tool `detail`** (the app's `packages/app/src/view-models/permission.ts`). A new pending permission's item, and the tool call it names, come from the agent's latest `agent.timeline.page`; one raised further back shows only its title and options. A permission uses its own `detail`, else the tool call's; items without `detail` (older daemons) map by ACP `kind`: `edit`, `read`, `execute`, `search` and `fetch` become typed details, other kinds `unknown`. A `plan` detail makes it a plan request (`kind: "plan"`, `input.plan`) so the app shows the plan card. Question permissions stay `kind: "tool"` and show their text through the `plain_text` detail.
-- **Pending permissions come from `agent.permissions`**, which the app
-  (`packages/app/src/runtime/directory-sync/rust-agent-extras.ts`) refetches when an agent becomes
-  or stops being blocked. The adapter sends no `agent_permission_request`/`resolved` events, and
-  its agent snapshots (`fetchAgent`, `fetchAgentHistory`) carry no permissions, options or modes.
-  `respondToPermission` reads the row with `agent.permissions {id}`; question answers are keyed by
-  the row's question `field`.
+- **Permission cards come from the client-only directory.** A tool call can be older than the latest timeline page. Use the review on the pending request even when the user has never opened the chat. Acknowledge an answer when `agent.permission.decide` returns. The owner validates the action against the pending request and publishes the remaining requests before replying.
 - **Lists return one page.** Every `fetch*` returns the whole list with `hasMore: false`.
   `fetchAgentHistory` is `agent.list` (archived included) with `workspace.list` and `project.list`,
   filtered by `search` locally.
@@ -183,7 +177,7 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   unarchives an archived agent and does nothing to a live one.
 - **A worktree with no upstream compares against the workspace's `base`** (the ref it branched
   from, recorded by `workspace.create`). Workspaces without one fall back to `main`.
-- **The app reads agents and attention from its subscription store** (`packages/app/src/runtime/directory-sync/agent-feed.rust.ts`), through `rustTopicSource()`. `observeAgents` and `fetchAgents` are not supported, and no `agent_update` or `agent_attention_required` is sent; the Rust daemon sends its own push notifications. The app's `rust-agent-extras.ts` reads what the topics lack with calls: pending permissions, the prompt time, provider modes and session options. The adapter holds no topic subscriptions for agents; `rustTopicSource().onCalled` tells the app about each successful call, so it refetches options after `agent.set_option`.
+- **The app reads agents and attention from its subscription store** (`packages/app/src/runtime/directory-sync/agent-feed.rust.ts`), through `rustTopicSource()`. `observeAgents` and `fetchAgents` are not supported, and no `agent_update` or `agent_attention_required` is sent; the Rust daemon sends its own push notifications. The client-only `agents` topic carries session controls, usage and pending reviews. The directory reads modes once per connection from `provider.list`. See [the inventory](INVENTORY.md).
 - **`observeEvents` ignores its filter.** It delivers every adapter event, and the app's handlers filter by `type`.
 - **Most `server_info.features` flags are off**, so the app hides the features they gate.
   `refreshServerInfo` in `src/daemon-client.ts` lists the ones that are on, each with the RPC behind it.
@@ -206,14 +200,14 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   bytes while the daemon still keeps them. The pane keeps the offset with its emulator and passes it
   as `from` when it attaches again; otherwise a fresh snapshot replays the screen. Restore is always
   that snapshot (`terminal-restore-modes` is on); the size claim arrives as `terminal.resize`.
-- **The app reads scripts and hosts itself.** Script status is `script.list` joined with the store's
-  `terminals` topic (`packages/app/src/runtime/directory-sync/script-status-source.rust.ts`); a script
-  is `running` while it has a terminal and has no ports, health or proxy URLs. The host directory is
-  the `hosts` topic (`packages/app/src/runtime/host-discovery.rust.ts`), and untrusted projects are
-  `project_untrusted` items of the store's `attention` topic
-  (`packages/app/src/rust-host/use-untrusted-projects.ts`). `listWorkspaceScripts`,
-  `startWorkspaceScriptWithStatus`, `stopWorkspaceScript` and `observeHosts` are not supported, and no
-  `script_status_update` is sent. `startWorkspaceScript` is `script.start`.
+- **Script status follows workspace demand.** On hosts with `workspace_scripts`, the app joins
+  each open workspace's `workspace.scripts` inventory with the shared `terminals` topic.
+  Project config writes and trust decisions refresh the inventory. Terminal changes update
+  running status without a config read. Untrusted projects appear in `attention` as
+  `project_untrusted`. Start a script with `script.start`.
+- **Host discovery uses the entry host's `hosts` topic.** A reachable destination's
+  `upgrade_marker` can change even when its version and revision stay the same. Refresh
+  that destination's status to check the verdict.
 - **Terminal activity comes from shell integration** (mapped in `packages/app/src/view-models/terminal.ts`). `Terminal.activity` `running` is `working`,
   `needs_input` is `attention`/`needs_input`; at a prompt, `terminal_waiting` attention shows as
   `attention`/`finished`. Without integration (no `activity`) only that attention shows. The old
@@ -285,11 +279,7 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   `needs_input`, and `terminal_waiting` is `attention`. `project_untrusted` does not light the row.
 - **Marking an agent as read clears finished and error attention.** Marking a workspace as
   read also clears terminal-waiting attention. Both preserve pending permissions and project trust requests.
-- **Agent options are the session's ACP select options** (`agent.options.list`, fetched by the app
-  once an agent has `set_option`, and again after each set). Mode, model and thinking (`thought_level`) options are left to their
-  own pickers; the rest become select `controls`, with `current` as `options`. The agent's
-  `thinkingOptionId` is the `thought_level` option's `current`. `setAgentOptions` and
-  `setAgentThinkingOption` call `agent.set_option`; ACP has no reset, so `null` is unsupported.
+- **Agent options follow the directory.** An option can change on another client. Use the session's select controls on each row and the provider catalog for mode and model choices. ACP has no reset, so `null` is unsupported.
 - **Models carry their thinking levels.** `provider.list`'s `Choice` fields (`description`,
   `is_default`, `thinking_options`, `default_thinking_option_id`) fill the model and mode pickers.
   codex-acp lists one model per effort (`gpt-5[high]`); the adapter shows one model with the

@@ -2,7 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
 import { createDaemonFileSession } from "./daemon-session.rust";
-import type { FileObservation } from "./handle";
+import { FileHandle, type FileObservation } from "./handle";
+import { PluginFileConflictError } from "@getpaseo/plugin/client";
 
 vi.mock("@/subscriptions/host-key", () => ({
   subscriptionHostKey: (serverId: string) => `key:${serverId}`,
@@ -135,4 +136,57 @@ it("classifies binary files by extension", async () => {
   const { initial, unsubscribe } = await pending;
   expect(initial).toMatchObject({ status: "ready", kind: "image", mimeType: "image/png" });
   unsubscribe();
+});
+
+it("shares a file across panels and preserves the original write base through reconnect", async () => {
+  const host = createHost();
+  const target = { cwd: "/repo", path: "a.ts" };
+  const version = {
+    status: "ready" as const,
+    ...target,
+    size: 4,
+    modifiedAt: new Date(20).toISOString(),
+  };
+  const writeFile = vi.fn(async () => ({ status: "conflict" as const, version }));
+  const files = createDaemonFileSession(
+    { ...host.client, writeFile },
+    { workspaceFileEditing: true, fileByteWrites: true },
+    { serverId: "srv" },
+  );
+  const panels = [0, 1].map(() => new FileHandle(files, target, "/repo/a.ts"));
+  for (const panel of panels) panel.setObserving(true);
+  const sub = host.open()!;
+  expect(host.subs).toHaveLength(1);
+  sub.handlers.snapshot({ text: "one", binary: false, size: 3, mtime: 10 }, { resumed: false });
+  await vi.waitFor(() => expect(panels[1].file.size).toBe(3));
+  sub.handlers.interrupted?.(new Error("offline"));
+  sub.handlers.snapshot({ text: "two!", binary: false, size: 4, mtime: 20 }, { resumed: false });
+  expect(panels.map((panel) => panel.file.size)).toEqual([4, 4]);
+  await expect(panels[0].file.writeText("my draft")).rejects.toBeInstanceOf(
+    PluginFileConflictError,
+  );
+  expect(writeFile).toHaveBeenCalledWith(
+    expect.objectContaining({
+      content: "my draft",
+      expectedModifiedAt: new Date(10).toISOString(),
+    }),
+  );
+  panels[0].dispose();
+  expect(sub.closed).toBe(false);
+  panels[1].dispose();
+  expect(sub.closed).toBe(true);
+});
+
+it("reports access denied separately from deletion even with a cached value", async () => {
+  const host = createHost();
+  const seen: FileObservation[] = [];
+  const pending = session(host.client).observe({ cwd: "/repo", path: "private" }, (next) =>
+    seen.push(next),
+  );
+  const sub = host.open()!;
+  sub.handlers.snapshot({ text: "one", binary: false, size: 3, mtime: 10 }, { resumed: false });
+  const handle = await pending;
+  sub.handlers.closed(new RpcError("forbidden", "denied"));
+  expect(seen).toEqual([expect.objectContaining({ status: "error", error: "denied" })]);
+  handle.unsubscribe();
 });

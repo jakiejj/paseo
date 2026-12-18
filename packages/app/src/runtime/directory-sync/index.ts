@@ -336,8 +336,13 @@ export class DirectorySync {
    * script_status_update subscription, plus one scripts fetch to cover what changed before it.
    */
   setScriptStatusDemand(source: object, workspaceId: string | null): void {
-    if (!workspaceId) {
+    const previous = this.scriptStatusDemand.get(source);
+    if (previous && previous !== workspaceId) {
       this.scriptStatusDemand.delete(source);
+      if (!Array.from(this.scriptStatusDemand.values()).includes(previous))
+        this.scriptStatusSubscription?.watch.releaseWorkspace?.(previous);
+    }
+    if (!workspaceId) {
       if (!this.wantsScriptStatus()) this.releaseScriptStatusEvents();
       return;
     }
@@ -347,7 +352,11 @@ export class DirectorySync {
     if (!this.scriptStatusSubscription) this.observeScriptStatusEvents();
     else
       void this.scriptStatusSubscription.watch.ready
-        .then(() => this.fetchScriptStatus(workspaceId))
+        .then(() =>
+          this.scriptStatusDemand.get(source) === workspaceId
+            ? this.fetchScriptStatus(workspaceId)
+            : undefined,
+        )
         .catch(() => undefined);
   }
 

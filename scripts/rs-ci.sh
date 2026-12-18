@@ -276,6 +276,8 @@ confirm_mac_update() {
     range="${BASH_REMATCH[1]}..$TARGET"
   fi
   notes=$(git -C "$REPO" log --first-parent -6 --format='• %s' "$range" 2>/dev/null | cut -c1-110)
+  local marker="${PASEO_RS_HOME:-$HOME/.paseo-rs}/update-countdown"
+  touch "$marker"
   choice=$(osascript -l JavaScript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" "$(mac_update_impact)" <<'JXA'
 ObjC.import("AppKit");
 function run(args) {
@@ -308,7 +310,8 @@ function run(args) {
   }
 }
 JXA
-  ) || return 1
+  ) || choice=
+  rm -f "$marker"
   [ "$choice" = "Update now" ]
 }
 

@@ -341,6 +341,18 @@ export class SubscriptionStore {
           if (previous === undefined) return;
           if (this.apply(entry, () => entry.definition.delta(previous, value))) this.notify();
         },
+        interrupted: () => {
+          if (!current()) return;
+          // The connection owns resubscription. Keep the view and wait for its next answer.
+          this.markNotLive(entry, null);
+          this.notify();
+        },
+        stalled: (error) => {
+          if (!current()) return;
+          this.markNotLive(entry, error);
+          this.rejectWaiters(entry, error);
+          this.notify();
+        },
         closed: (error) => {
           if (!current()) return;
           entry.handle = null;

@@ -214,6 +214,9 @@ export class ClaudeWorkerEvents {
   observe(event: AgentStreamEvent, replay = false): void {
     if (replay) return this.replay(event);
     if (event.type === "usage_updated") this.publishUsage(event.usage);
+    if (event.type === "session_metrics_updated") {
+      this.update({ sessionUpdate: "paseo_session_metrics", metrics: event.metrics });
+    }
     switch (event.type) {
       case "background_work":
         this.replaceTasks(event);

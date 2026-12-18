@@ -130,6 +130,12 @@ impl Updater {
 
 #[derive(Serialize, JsonSchema)]
 struct CheckResult {
+    /// Holder-managed homes require the trial and handback path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    can_apply: Option<bool>,
+    /// The automatic Mac deploy is already asking for confirmation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    countdown_active: Option<bool>,
     /// `[update] feed` is set.
     enabled: bool,
     /// The version this host runs.
@@ -265,6 +271,19 @@ async fn check(ctx: &Ctx) -> ApiResult<CheckResult> {
     let cfg = config(ctx)?;
     let target = target();
     let mut out = CheckResult {
+        countdown_active: Some(
+            cfg!(target_os = "macos")
+                && std::fs::metadata(ctx.config.home.join("update-countdown"))
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|elapsed| elapsed.as_secs() < 15),
+        ),
+        can_apply: Some(
+            !crate::agent_store_marked(&ctx.config.home).map_err(internal)?
+                && public_key(&cfg).is_ok()
+                && binary_path(&cfg).is_ok(),
+        ),
         enabled: cfg.feed.is_some(),
         current: ctx.version.clone(),
         target: target.clone(),

@@ -27,17 +27,20 @@ function terminal(running: boolean): WireTerminal {
 }
 
 function fakeHost() {
-  let running = false;
+  const inventories = new Map<string, TopicHandlers>();
   let terminals: TopicHandlers | null = null;
   const calls: unknown[] = [];
   const source: TopicSource = {
-    subscribe(topic, _params, handlers) {
+    hasCapability: (name) => name === "workspace_scripts",
+    subscribe(topic, params, handlers) {
+      if (topic === "workspace.scripts")
+        inventories.set((params as { workspace_id: string }).workspace_id, handlers);
       if (topic === "terminals") terminals = handlers;
       return { close: () => {} };
     },
     call: async (method, params) => {
       calls.push({ method, params });
-      return [{ name: "dev", command: "npm run dev", ...(running ? { terminal_id: "t1" } : {}) }];
+      throw new Error("unexpected call");
     },
   };
   subscriptions.setSource(HOST, source);
@@ -45,14 +48,14 @@ function fakeHost() {
     client: { rustTopicSource: () => source } as unknown as DaemonClient,
     calls,
     terminals: () => terminals!,
-    setRunning: (value: boolean) => (running = value),
+    inventories,
   };
 }
 
 afterEach(() => subscriptions.setSource(HOST, null));
 
 describe("Rust script status source", () => {
-  it("re-lists a workspace's scripts when its script terminal starts or exits", async () => {
+  it("tracks trusted edits and runs in only the affected workspace without RPCs", async () => {
     const host = fakeHost();
     const scripts = createScriptStatusSource(HOST, host.client);
     const updates: ScriptStatusUpdate[] = [];
@@ -62,11 +65,15 @@ describe("Rust script status source", () => {
     host.terminals().snapshot([], { resumed: false });
     await watch.ready;
     expect(ready).toBe(1);
-    expect(await scripts.fetch("w1")).toEqual([
+    const initial = scripts.fetch("w1");
+    host.inventories.get("w1")!.snapshot(["dev"], { resumed: false });
+    const other = scripts.fetch("w2");
+    host.inventories.get("w2")!.snapshot(["lint"], { resumed: false });
+    await other;
+    expect(await initial).toEqual([
       expect.objectContaining({ scriptName: "dev", lifecycle: "stopped", exitCode: null }),
     ]);
 
-    host.setRunning(true);
     host.terminals().delta({ op: "upsert", item: terminal(true) });
     await vi.waitFor(() => expect(updates).toHaveLength(1));
     expect(updates[0]).toMatchObject({
@@ -76,14 +83,23 @@ describe("Rust script status source", () => {
 
     // A change that leaves `running` alone does not re-list.
     host.terminals().delta({ op: "upsert", item: { ...terminal(true), title: "renamed" } });
-    host.setRunning(false);
+
     host.terminals().delta({ op: "upsert", item: terminal(false) });
     await vi.waitFor(() => expect(updates).toHaveLength(2));
     expect(updates[1].scripts).toEqual([
       expect.objectContaining({ lifecycle: "stopped", exitCode: 1, terminalId: null }),
     ]);
-    expect(host.calls).toHaveLength(3);
-    expect(host.calls[0]).toEqual({ method: "script.list", params: { workspace_id: "w1" } });
+    host.terminals().delta({ op: "upsert", item: { ...terminal(true), id: "t2", created_at: 2 } });
+    expect(updates.at(-1)?.scripts[0].terminalId).toBe("t2");
+    host.terminals().delta({ op: "remove", id: "t2" });
+    expect(updates.at(-1)?.scripts[0].exitCode).toBe(1);
+    host.inventories.get("w1")!.delta(["build"]);
+    expect(updates.at(-1)?.scripts[0].scriptName).toBe("build");
+    host
+      .terminals()
+      .delta({ op: "upsert", item: { ...terminal(true), script: undefined, id: "shell" } });
+    expect(updates.map((update) => update.workspaceId)).toEqual(Array(5).fill("w1"));
+    expect(host.calls).toEqual([]);
     watch.release();
   });
 });

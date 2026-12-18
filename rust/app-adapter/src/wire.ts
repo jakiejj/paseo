@@ -158,27 +158,12 @@ export interface SetupSummary {
   status: WorkspaceSetup["status"];
 }
 
-export type AgentStatus = "starting" | "idle" | "running" | "blocked" | "error" | "closed";
-
-export interface Agent {
-  id: string;
-  workspace_id: string;
-  provider: string;
-  title: string;
-  status: AgentStatus;
-  model?: string;
-  mode?: string;
-  parent?: string;
-  /** Clients with the agent open in a tab (`agent.tab.set`). */
-  open_tabs?: string[];
-  capabilities: string[];
-  session_id?: string;
-  archived: boolean;
-  created_at: number;
-  updated_at: number;
-  /** How many background tasks the live session runs; absent when none. */
-  background_tasks?: number;
-}
+export type {
+  Agent,
+  AgentStatus,
+  PermissionOption,
+  PendingPermission as PermissionRow,
+} from "../../client-ts/src/generated/types";
 
 /** One of `agent.tasks`' tasks: what an agent's session left running outside its turn. */
 export interface BackgroundTask {
@@ -217,13 +202,6 @@ export interface TimelineItem {
   created_at: number;
   /** The agent's write counter at this item's last saved write; resume with `since_rev`. */
   rev?: number;
-}
-
-export interface PermissionOption {
-  id: string;
-  name: string;
-  /** ACP option kind: allow_once, allow_always, reject_once, reject_always. */
-  kind: string;
 }
 
 export interface Terminal {
@@ -479,19 +457,6 @@ export interface NotifySubscribeUrl {
 export interface TimelinePage {
   items: TimelineItem[];
   has_more: boolean;
-}
-
-/** One row of `agent.permissions`: a request still waiting for an answer. */
-export interface PermissionRow {
-  agent_id: string;
-  request_id: string;
-  title: string;
-  tool_call_id?: string;
-  options: PermissionOption[];
-  item_id: string;
-  created_at: number;
-  /** A question item's `detail.questions` (snake_case keys). */
-  questions?: unknown[];
 }
 
 /** `project.trust` / `project.trust.status`. `hash` is null when the repo file has no gated sections. */

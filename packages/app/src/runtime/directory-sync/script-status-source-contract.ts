@@ -13,11 +13,12 @@ export interface ScriptStatusWatch {
   /** Resolves once live; rejects when released or offline before that. */
   ready: Promise<unknown>;
   release(): void;
+  releaseWorkspace?(workspaceId: string): void;
 }
 
 /**
  * One connection's workspace script status. Rust builds resolve `script-status-source.rust.ts`
- * (`script.list` plus the `terminals` topic in the subscription store); others use the
+ * (`workspace.scripts` plus the `terminals` topic in the subscription store); others use the
  * TypeScript daemon's `script_status_update` events and `listWorkspaceScripts`.
  */
 export interface ScriptStatusSource {

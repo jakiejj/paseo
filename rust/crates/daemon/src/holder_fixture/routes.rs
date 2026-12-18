@@ -69,6 +69,9 @@ impl Front {
         for remote in &self.methods {
             if remote.topic {
                 if !reg.topics.contains_key(&remote.name) {
+                    for cap in &remote.topic_capabilities {
+                        reg.capability(cap);
+                    }
                     let topic = self.forwarded_topic(remote);
                     reg.topics.insert(remote.name.clone(), topic);
                 }

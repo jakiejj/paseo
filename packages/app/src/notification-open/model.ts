@@ -1,6 +1,6 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginNotificationOpenTarget } from "@getpaseo/protocol/messages";
-import { buildHostRootRoute } from "@/utils/host-routes";
+import { buildSettingsHostSectionRoute, buildHostRootRoute } from "@/utils/host-routes";
 import type { NotificationOpenSource, NotificationTap } from "./source";
 
 export const WEB_NOTIFICATION_CLICK_EVENT = "paseo:web-notification-click";
@@ -16,6 +16,7 @@ export type NotificationOpenTarget =
       open?: PluginNotificationOpenTarget;
       data?: Record<string, JsonValue>;
     }
+  | { kind: "host-update"; serverId: string }
   | { kind: "host"; serverId: string };
 
 function readId(data: object, key: string): string {
@@ -60,6 +61,7 @@ export function parseNotificationOpenTarget(data: unknown): NotificationOpenTarg
   if (!isPlainRecord(data)) return null;
   const serverId = readId(data, "serverId");
   if (!serverId) return null;
+  if (readId(data, "kind") === "host-update") return { kind: "host-update", serverId };
   if (readId(data, "kind") === "plugin") {
     const pluginId = readId(data, "pluginId");
     const notificationId = readId(data, "notificationId");
@@ -113,6 +115,8 @@ export function createNotificationOpenRouter(deps: NotificationOpenRouterDeps) {
       } else {
         deps.openRoute(buildHostRootRoute(target.serverId));
       }
+    } else if (target?.kind === "host-update") {
+      deps.openRoute(buildSettingsHostSectionRoute(target.serverId, "daemon"));
     } else if (target?.kind === "host") {
       deps.openRoute(buildHostRootRoute(target.serverId));
     }

@@ -1,0 +1,22 @@
+[
+  {
+    "modelContextWindow": 10000,
+    "last": {
+      "totalTokens": 6000,
+      "inputTokens": 5000,
+      "cachedInputTokens": 3000,
+      "outputTokens": 1000
+    },
+    "total": { "totalTokens": 33000 }
+  },
+  {
+    "model_context_window": 10000,
+    "last": { "total_tokens": 8000 },
+    "total": { "totalTokens": 41000 }
+  },
+  {
+    "modelContextWindow": 10000,
+    "last": { "totalTokens": 2500 },
+    "total": { "totalTokens": 43500 }
+  }
+]

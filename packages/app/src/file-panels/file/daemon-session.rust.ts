@@ -33,7 +33,11 @@ export function fileObservation(
 ): FileObservation | null {
   const error = state.status === "live" ? null : state.error;
   if (errorCode(error) === "not_found") return { status: "missing", ...target };
-  if (state.status === "loading") {
+  if (
+    state.status === "loading" ||
+    errorCode(error) === "forbidden" ||
+    errorCode(error) === "permission_denied"
+  ) {
     return error ? { status: "error", ...target, error: error.message } : null;
   }
   return toFileStat(target.path, state.value);

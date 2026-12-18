@@ -10,13 +10,37 @@ import { parseServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import type { HostProfile } from "@/types/host-connection";
 import { ClientHostDetailPage, ClientHostsSection } from "./client-hosts-page";
-import { HostStatusBadges } from "./host-page";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { HostUpdateNotices } from "@/runtime/host-update-notices";
+import { ToastApiProvider } from "@/contexts/toast-context";
+import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
+import { hostUpdates } from "@/runtime/host-updates";
+import { HostStatusBadges, UpdateDaemonCard } from "./host-page";
 
 const noop = () => undefined;
+function testToast(show: (content: React.ReactNode) => typeof noop) {
+  return { show, copied: noop, error: noop };
+}
+function updateHost(serverId: string): HostProfile {
+  return {
+    serverId,
+    label: "Peer",
+    appearance: defaultHostAppearance(),
+    lifecycle: {},
+    connections: [],
+    preferredConnectionId: null,
+    createdAt: "",
+    updatedAt: "",
+  };
+}
 const hiddenEnableDaemonOption = { visible: false, onPress: noop };
 
 const hostState = vi.hoisted(() => ({
   connected: false,
+  active: true,
+  client: null as object | null,
+  notify: vi.fn(async () => true),
+  open: vi.fn(),
   profiles: [] as HostProfile[],
   clusterHosts: [] as Array<{ serverId: string; label: string }>,
 }));
@@ -53,6 +77,7 @@ const { theme } = vi.hoisted(() => {
         statusDotSuccess: "#0f0",
         statusDotWarning: "#ff0",
         statusDotDanger: "#f00",
+        destructive: "#f00",
         statusDotMuted: "#888",
         palette: { red: { 300: "#f87171" } },
       },
@@ -80,9 +105,14 @@ vi.mock("react-i18next", () => ({
   Trans: () => null,
 }));
 
+vi.mock("@/utils/app-version", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/app-version")>()),
+  resolveAppVersion: () => "1.0.0",
+}));
 vi.mock("@/rust-v2/hooks", () => ({ useClusterHosts: () => ({ data: hostState.clusterHosts }) }));
 vi.mock("@/hooks/use-is-local-daemon", () => ({
   useIsLocalDaemon: () => true,
+  useLocalDaemonServerIdState: () => ({ status: "resolved", serverId: "direct-ts" }),
   useLocalDaemonServerId: () => "srv_1",
 }));
 
@@ -102,9 +132,25 @@ vi.mock(import("@/desktop/settings/desktop-settings"), async (importOriginal) =>
 });
 vi.mock("./host-appearance-section", () => ({ HostAppearanceSection: () => null }));
 
+vi.mock("@/utils/app-visibility", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/utils/app-visibility")>()),
+  getIsAppActivelyVisible: () => hostState.active,
+}));
+vi.mock("@/utils/os-notifications", () => ({ sendOsNotification: hostState.notify }));
+vi.mock("@/navigation/settings-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/navigation/settings-navigation")>()),
+  openHostOverview: hostState.open,
+}));
+
 // Settings reads the saved profile separately from the cluster's current name.
 vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeSnapshot: () => null,
+  useHostRuntimeSnapshot: () =>
+    hostState.client && {
+      client: hostState.client,
+      connectionStatus: "online",
+      connectionEpoch: 1,
+    },
+  useHostRuntimeClient: () => null,
   useHostRuntimeConnectionStatus: () => "offline",
   useHostRuntimeIsConnected: () => hostState.connected,
   useHostMutations: () => ({}),
@@ -130,8 +176,141 @@ describe("Host settings labels", () => {
     container.remove();
     useSessionStore.setState({ sessions: {} });
     hostState.connected = false;
+    hostState.active = true;
+    hostState.client = null;
+    vi.unstubAllGlobals();
     hostState.profiles = [];
     hostState.clusterHosts = [];
+  });
+
+  it.each(["direct-ts", "standalone-rs"])(
+    "offers a verified newer release for %s once per target",
+    async (serverId) => {
+      const host = updateHost(serverId);
+      const query = new QueryClient();
+      const show = vi.fn(() => noop);
+      const api = testToast(show);
+      const info = toDaemonServerInfo(
+        parseServerInfoStatusPayload({
+          status: "server_info",
+          serverId,
+          hostname: "host",
+          version: "1.0.0",
+          features: { daemonSelfUpdate: true },
+        })!,
+      );
+      useSessionStore.getState().initializeSession(serverId, null);
+      useSessionStore.getState().updateSessionServerInfo(serverId, info);
+      const release = vi.fn(async () => ({ ok: true, json: async () => ({ version: "1.0.1" }) }));
+      vi.stubGlobal("fetch", release);
+      const call = vi.fn(async (method: string) =>
+        method === "daemon.status"
+          ? { host_id: serverId, pid: 10, version: "1.0.0" }
+          : { current: "1.0.0", latest: "1.0.1", available: true, can_apply: true },
+      );
+      hostState.client = serverId === "direct-ts" ? {} : { rustTopicSource: () => ({ call }) };
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={query}>
+            <ToastApiProvider api={api}>
+              <HostUpdateNotices host={host} />
+            </ToastApiProvider>
+          </QueryClientProvider>,
+        ),
+      );
+      const updates = hostUpdates(serverId);
+      await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+      expect(updates.store.getState().offer).toBe("1.0.1");
+      updates.invalidate();
+      await vi.waitFor(() => {
+        if (serverId === "direct-ts") expect(release).toHaveBeenCalledTimes(2);
+        else
+          expect(call.mock.calls).toEqual([
+            ["daemon.status", {}],
+            ["daemon.update.check", {}],
+            ["daemon.status", {}],
+            ["daemon.update.check", {}],
+          ]);
+      });
+      expect(show).toHaveBeenCalledTimes(1);
+      query.clear();
+    },
+  );
+
+  it("updates one notice in place and routes background results to the same destination", async () => {
+    const host = updateHost("notice-peer");
+    const updates = hostUpdates(host.serverId);
+    const query = new QueryClient();
+    const show = vi.fn((_content: React.ReactNode) => noop);
+    const api = testToast(show);
+    const render = (content?: React.ReactNode) =>
+      act(async () =>
+        root.render(
+          <QueryClientProvider client={query}>
+            <ToastApiProvider api={api}>
+              <HostUpdateNotices host={host} />
+              {content}
+            </ToastApiProvider>
+          </QueryClientProvider>,
+        ),
+      );
+    await render();
+    updates.store.setState({ from: "1", target: "2" });
+    updates.set({ status: "updating", phase: "Starting" });
+    expect(show).toHaveBeenCalledTimes(1);
+    await render(show.mock.calls[0][0]);
+    await act(async () => updates.set({ status: "updating", phase: "Installing" }));
+    expect(container.textContent).toContain("Installing");
+    expect(container.textContent).toContain("Peer");
+    expect(container.textContent).toContain("1 → 2");
+    expect(show).toHaveBeenCalledTimes(1);
+    const viewHost = Array.from(container.querySelectorAll("*")).find(
+      (element) => element.childElementCount === 0 && element.textContent === "View host",
+    );
+    expect(viewHost).toBeTruthy();
+    await act(async () => {
+      viewHost?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(hostState.open).toHaveBeenCalledWith(host.serverId);
+    hostState.active = false;
+    await act(async () => updates.set({ status: "complete", workerVersion: "2" }));
+    expect(hostState.notify).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { kind: "host-update", serverId: "notice-peer" } }),
+    );
+    query.setQueryData(APP_SETTINGS_QUERY_KEY, { notifications: { enabled: false } });
+    await act(async () => updates.set({ status: "updating", phase: "Restarting" }));
+    await act(async () =>
+      updates.set({ status: "failed", title: "Offline", message: "Reconnect failed" }),
+    );
+    expect(hostState.notify).toHaveBeenCalledTimes(1);
+    expect(updates.store.getState().state.status).toBe("failed");
+    query.clear();
+  });
+
+  it("retains the update card across navigation and keeps desktop management separate", async () => {
+    const host = updateHost("remote-update");
+    const info = toDaemonServerInfo(
+      parseServerInfoStatusPayload({
+        status: "server_info",
+        serverId: host.serverId,
+        hostname: "host",
+        version: "0.0.1",
+        desktopManaged: true,
+      })!,
+    );
+    useSessionStore.getState().initializeSession(host.serverId, null);
+    useSessionStore.getState().updateSessionServerInfo(host.serverId, info);
+    await act(async () => root.render(<UpdateDaemonCard host={host} />));
+    expect(container.textContent).toContain("settings.host.daemon.update.desktopManagedHint");
+    await act(async () => root.render(null));
+    const updates = hostUpdates(host.serverId);
+    updates.set({ status: "updating", phase: "Downloading" });
+    await act(async () => root.render(<UpdateDaemonCard host={host} />));
+    expect(container.textContent).toContain("Downloading");
+    await act(async () => root.render(null));
+    updates.set({ status: "failed", title: "Update failed", message: "Host disconnected" });
+    await act(async () => root.render(<UpdateDaemonCard host={host} />));
+    expect(container.textContent).toContain("Host disconnected");
   });
 
   it("shows the label the daemon reported in host.info, not the plain version", async () => {

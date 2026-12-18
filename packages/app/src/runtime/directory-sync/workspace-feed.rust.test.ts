@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import type { WireWorkspace } from "@/subscriptions/wire";
 import type { WorkspaceDirectoryView } from "@/view-models/workspace";
+import { workspaceSetupTopic } from "@/subscriptions/topics";
+import { toSetupSnapshot } from "@/view-models/workspace-setup";
 import { createWorkspaceFeed } from "./workspace-feed.rust";
 import type { WorkspaceFeed } from "./workspace-feed-contract";
 
@@ -111,4 +113,86 @@ describe("StoreWorkspaceFeed", () => {
     feed.release();
     expect(fake.subs.every((s) => s.closed)).toBe(true);
   });
+});
+
+it("preserves workspace identity across late project, agent, attention, archive and restore events", async () => {
+  const commits: WorkspaceDirectoryView[] = [];
+  feed = createWorkspaceFeed("h-order", (d) => commits.push(d))!;
+  const fake = createClient();
+  feed.connect(fake.client);
+  const ready = feed.refresh();
+  fake.snapshotAll([]);
+  await ready;
+  const upsert = (topic: string, item: unknown) =>
+    fake.open(topic).handlers.delta({ op: "upsert", item });
+  upsert("agents", {
+    id: "a",
+    workspace_id: "w",
+    provider: "claude",
+    title: "A",
+    status: "running",
+    capabilities: [],
+    archived: false,
+    created_at: 1,
+    updated_at: 1,
+  });
+  const w = wireWorkspace("w", { project_id: "late", title: "Feature" });
+  upsert("workspaces", w);
+  expect(commits.at(-1)?.workspaces.get("w")).toMatchObject({
+    title: "Feature",
+    status: "running",
+    latestTab: { id: "a" },
+  });
+  upsert("projects", {
+    id: "late",
+    path: "/repo",
+    name: "Repo",
+    root_commit: "abc",
+    created_at: 1,
+  });
+  expect(commits.at(-1)?.projects.get("late")?.projectKey).toBe("root:abc");
+  upsert("attention", {
+    id: "p",
+    kind: "permission_pending",
+    target: "a",
+    workspace_id: "w",
+    title: "Allow",
+    created_at: 1,
+  });
+  expect(commits.at(-1)?.workspaces.get("w")?.latestTab).toMatchObject({
+    id: "a",
+    status: "needs_input",
+  });
+  upsert("workspaces", { ...w, archived: true });
+  expect(commits.at(-1)?.workspaces.size).toBe(0);
+  upsert("workspaces", w);
+  upsert("workspaces", w);
+  expect([...commits.at(-1)!.workspaces.keys()]).toEqual(["w"]);
+});
+
+it("keeps the panel and directory on the retry when the prior run arrives late", async () => {
+  const commits: WorkspaceDirectoryView[] = [];
+  feed = createWorkspaceFeed("h-setup", (d) => commits.push(d))!;
+  const fake = createClient();
+  feed.connect(fake.client);
+  const ready = feed.refresh();
+  const ws = wireWorkspace("w");
+  fake.snapshotAll([ws]);
+  await ready;
+  let run = workspaceSetupTopic.snapshot(null);
+  for (const [started_at, status, expected] of [
+    [1, "running", "running"],
+    [1, "failed", "failed"],
+    [2, "running", "running"],
+    [1, "failed", "running"],
+    [2, "succeeded", "completed"],
+  ] as const) {
+    fake
+      .open("workspace.setups")
+      .handlers.delta({ op: "upsert", item: { id: "w", started_at, status } });
+    run = workspaceSetupTopic.delta(run, { workspace_id: "w", started_at, status, commands: [] });
+    expect(commits.at(-1)?.workspaces.get("w")?.setupStatus).toBe(expected);
+    expect(toSetupSnapshot(run!, ws).status).toBe(expected);
+  }
+  expect(workspaceSetupTopic.snapshot(run)?.started_at).toBe(2);
 });

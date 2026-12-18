@@ -486,11 +486,22 @@ async fn scripts_start_stop() -> anyhow::Result<()> {
         dir.path().join(".paseo/config.toml"),
         "[scripts]\nserve = 'echo serving; sleep 30'\n[scripts.where]\ncommand = 'echo \"$X\"; pwd'\ncwd = 'sub'\nenv = { X = 'from-env' }\n",
     )?;
+    let mut scripts = ctx
+        .subscribe_local(
+            client(),
+            "workspace.scripts",
+            json!({"workspace_id":"wks_1"}),
+            None,
+        )
+        .await?;
+    assert_eq!(scripts.snapshot, Some(json!([])));
     // Repo-file scripts are hidden until the project is trusted.
     let list = call(&ctx, "script.list", json!({"workspace_id": "wks_1"})).await?;
     assert_eq!(list, json!([]));
     paseo_core::project_config::set_trust(&ctx, dir.path(), false).await?;
 
+    let event = tokio::time::timeout(Duration::from_secs(3), scripts.events.next()).await?;
+    assert!(matches!(event,Some(SubEvent::Delta{delta,..}) if delta==json!(["serve","where"])));
     let list = call(&ctx, "script.list", json!({"workspace_id": "wks_1"})).await?;
     assert_eq!(list.as_array().map(Vec::len), Some(2));
 

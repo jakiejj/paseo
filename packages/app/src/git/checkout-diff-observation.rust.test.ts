@@ -133,6 +133,55 @@ describe("observeCheckoutDiff (Rust)", () => {
     expect(fake.client.observeDiff).not.toHaveBeenCalled();
   });
 
+  it("drops a replaced checkout's in-flight diff and coalesces duplicate operations", async () => {
+    const host = "diff-replaced";
+    hosts.push(host);
+    const fake = connect(host);
+    const source = fake.client.rustTopicSource();
+    let release: () => void = () => {};
+    const first = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const call = vi.spyOn(source, "call").mockImplementationOnce(async () => {
+      await first;
+      throw new Error("removed");
+    });
+    const seen: DiffState[] = [];
+    const stop = observeCheckoutDiff(
+      fake.client,
+      host,
+      {
+        cwd: worktree.path,
+        base: { kind: "rev", rev: "HEAD" },
+        head: { kind: "worktree" },
+        mergeBase: false,
+      },
+      { diff: (s) => seen.push(s), error: (e) => expect.fail(String(e)) },
+    );
+    const directory = fake.open("workspaces").handlers;
+    directory.snapshot([worktree], { resumed: false });
+    const old = fake.open("jj.status").handlers;
+    old.snapshot(status(1), { resumed: false });
+    const replacement = { ...worktree, id: "w3" };
+    directory.snapshot([replacement], { resumed: false });
+    const next = fake.open("jj.status").handlers;
+    next.snapshot({ ...status(1), workspace_id: "w3" }, { resumed: false });
+    next.delta({ ...status(2), workspace_id: "w3" });
+    release();
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(call.mock.calls).toEqual([
+      ["jj.diff", { workspace_id: "w2" }],
+      ["jj.diff", { workspace_id: "w3" }],
+    ]);
+    next.delta({ ...status(2), workspace_id: "w3" });
+    directory.delta({ op: "upsert", item: { ...worktree, path: "/elsewhere" } });
+    old.delta(status(3));
+    expect(call).toHaveBeenCalledTimes(2);
+    next.delta({ ...status(2), workspace_id: "w3", op_id: "next-op" });
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    stop();
+  });
+
   it("ends with an error outside a jj repo", () => {
     hosts.push("diff-host-2");
     const fake = connect("diff-host-2");

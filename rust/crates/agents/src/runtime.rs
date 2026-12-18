@@ -545,6 +545,88 @@ pub struct RespondParams {
     pub answers: Option<BTreeMap<String, String>>,
 }
 
+enum PermissionAnswer<'a> {
+    Option(&'a str, Option<&'a BTreeMap<String, String>>),
+    Decision(&'a PermissionDecisionParams),
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PermissionDecision {
+    Allow,
+    Deny,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct PermissionDecisionParams {
+    pub id: String,
+    pub request_id: String,
+    pub behavior: PermissionDecision,
+    pub selected_action_id: Option<String>,
+    /// Question form values keyed by the displayed header.
+    pub answers: Option<BTreeMap<String, String>>,
+}
+
+impl PermissionDecisionParams {
+    fn resolve(&self, data: &Value) -> ApiResult<(String, Option<BTreeMap<String, String>>)> {
+        let allow = matches!(self.behavior, PermissionDecision::Allow);
+        if let Some(answers) = &self.answers {
+            if !allow || answers.is_empty() || data["question"] != true {
+                return Err(ApiError::bad_request(
+                    "No answers for question or invalid decision",
+                ));
+            }
+            // Match the form's unique headers, including repeated question titles.
+            let mut headers = HashSet::new();
+            let mut keyed = answers.clone();
+            let mut mapped = BTreeMap::new();
+            for q in data["detail"]["questions"].as_array().into_iter().flatten() {
+                let Some(text) = q["question"].as_str() else {
+                    continue;
+                };
+                let base = q["header"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(text);
+                let mut header = base.to_owned();
+                let mut n = 2;
+                while !headers.insert(header.clone()) {
+                    header = format!("{base} ({n})");
+                    n += 1;
+                }
+                if let Some(v) = keyed.remove(&header) {
+                    mapped.insert(q["field"].as_str().unwrap_or(text).to_string(), v);
+                }
+            }
+            mapped.extend(keyed);
+            return Ok((elicitation::SUBMIT.into(), Some(mapped)));
+        }
+        let choices = data["options"]
+            .as_array()
+            .ok_or_else(|| ApiError::bad_request("missing permission choices"))?;
+        let kinds = if allow {
+            ["allow_once", "allow_always"]
+        } else {
+            ["reject_once", "reject_always"]
+        };
+        let selected = match &self.selected_action_id {
+            Some(id) => choices.iter().find(|o| {
+                o["id"] == *id
+                    && o["kind"]
+                        .as_str()
+                        .is_some_and(|k| k.starts_with("allow") == allow)
+            }),
+            None => kinds
+                .iter()
+                .find_map(|kind| choices.iter().find(|o| o["kind"] == *kind)),
+        };
+        let id = selected
+            .and_then(|o| o["id"].as_str())
+            .ok_or_else(|| ApiError::bad_request("No matching option for permission"))?;
+        Ok((id.to_owned(), None))
+    }
+}
+
 /// A permission request waiting for an answer (`agent.permissions`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct PendingPermission {
@@ -562,6 +644,9 @@ pub struct PendingPermission {
     /// Answer it with `option_id: "submit"` and `answers`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub questions: Option<Vec<Value>>,
+    /// Full request on the client-only agents topic. Scoped method callers retain the summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<TimelineItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -1085,7 +1170,12 @@ impl AgentRt {
             return;
         }
         let was = st.agent.status;
+        let session = st.agent.session_id.clone();
         f(&mut st.agent);
+        if session != st.agent.session_id {
+            st.agent.last_usage = None;
+            st.agent.session_metrics.clear();
+        }
         if st.agent.status != was {
             // A last tool result can leave a scheduled wakeup immediately before
             // the turn ends. Publish its count with idle, ahead of the watch task.
@@ -1095,7 +1185,7 @@ impl AgentRt {
             tracing::info!(agent = %a.id, provider = %a.provider, from = ?was, to = ?a.status, "agent status");
         }
         st.agent.updated_at = now_ms();
-        if let Err(e) = save_agent(&self.ctx, &st.agent, st.auto_title).await {
+        if let Err(e) = save_agent(&self.ctx, st).await {
             tracing::warn!("saving agent {}: {e}", st.agent.id);
         }
         self.watch.send_replace(st.agent.clone());
@@ -1128,7 +1218,11 @@ impl AgentRt {
             // Text from before the turn is not part of it.
             let effects = st.tl.finish_open();
             self.apply(st, effects).await;
-            self.update(st, |a| a.status = AgentStatus::Running).await;
+            self.update(st, |a| {
+                a.status = AgentStatus::Running;
+                a.last_turn_at = Some(now_ms());
+            })
+            .await;
             return;
         }
         if !crate::acp::async_task_ended(&update["state"])
@@ -1331,14 +1425,14 @@ impl AgentRt {
             .map(|(key, r)| Ok::<_, serde_json::Error>((key.to_owned(), serde_json::to_string(r)?)))
             .transpose()
             .map_err(internal)?;
-        let (row, auto_title) = (agent.clone(), st.auto_title);
+        let (row, auto_title) = (AgentDirectoryRow::live(st, agent.clone()), st.auto_title);
         self.ctx
             .changes
             .write(move |tx| {
-                store::save_agent(tx, &row, auto_title)?;
-                store::set_queue(tx, &row.id, &queue)?;
+                store::save_agent(tx, &row.agent, auto_title)?;
+                store::set_queue(tx, &row.agent.id, &queue)?;
                 if let Some((key, receipt)) = &receipt {
-                    store::write_prompt_op(tx, &row.id, key, receipt)?;
+                    store::write_prompt_op(tx, &row.agent.id, key, receipt)?;
                 }
                 tx.upsert(AGENTS_TOPIC, &row)?;
                 Ok(())
@@ -2494,7 +2588,12 @@ impl AgentRt {
                  Reuse compatible workspace dependencies and package caches. Keep multiple versions only when required for compatibility. \
                  Limit changes to the task unless asked for project-wide consolidation.".to_owned()
             });
-            let parts: Vec<String> = profile.into_iter().chain(jj).chain(build).chain(deps).collect();
+            let parts: Vec<String> = profile
+                .into_iter()
+                .chain(jj)
+                .chain(build)
+                .chain(deps)
+                .collect();
             (!parts.is_empty()).then(|| parts.join("\n\n"))
         };
         let shared = ws.as_ref().is_some_and(crate::jj::shared);
@@ -3257,11 +3356,10 @@ impl AgentRt {
 
     /// Answer a permission request. A question item (`data.question`) takes
     /// `submit` with `answers` keyed by question text, or `dismiss`.
-    pub async fn respond(
+    async fn respond(
         self: &Arc<Self>,
         request_id: &str,
-        option_id: &str,
-        answers: Option<&BTreeMap<String, String>>,
+        decision: PermissionAnswer<'_>,
         by: &str,
     ) -> ApiResult<TimelineItem> {
         let mut st = self.st.lock().await;
@@ -3269,6 +3367,14 @@ impl AgentRt {
             st.perm_items.get(request_id).cloned().ok_or_else(|| {
                 ApiError::not_found(format!("no pending permission {request_id}"))
             })?;
+        let resolved;
+        let (option_id, answers) = match decision {
+            PermissionAnswer::Option(id, answers) => (id, answers),
+            PermissionAnswer::Decision(p) => {
+                resolved = p.resolve(&item.data)?;
+                (resolved.0.as_str(), resolved.1.as_ref())
+            }
+        };
         let valid = item.data["options"]
             .as_array()
             .is_some_and(|o| o.iter().any(|o| o["id"] == option_id));
@@ -3704,10 +3810,13 @@ impl AgentRt {
             };
             (st.live.clone(), cfg)
         };
-        if let (Some(live), Some(cfg)) = (live, &cfg) {
-            let r = set_value(&live.conn, &live.session_id, Some(cfg), "option", value)
-                .await
-                .map_err(internal)?;
+        if let Some(cfg) = &cfg {
+            let r = match live {
+                Some(live) => set_value(&live.conn, &live.session_id, Some(cfg), "option", value)
+                    .await
+                    .map_err(internal)?,
+                None => Value::Null,
+            };
             let mut st = self.st.lock().await;
             let mut opts = st.config_options.clone();
             after_set(&mut opts, &r, Some(cfg), value);
@@ -3731,8 +3840,11 @@ impl AgentRt {
 
     /// The session's select config options with their choices.
     pub async fn options(&self) -> Vec<ConfigOption> {
-        let st = self.st.lock().await;
-        st.config_options
+        Self::select_options(&self.st.lock().await.config_options)
+    }
+
+    fn select_options(config: &Value) -> Vec<ConfigOption> {
+        config
             .as_array()
             .into_iter()
             .flatten()
@@ -3823,10 +3935,11 @@ impl AgentRt {
                 tracing::warn!(agent = %st.agent.id, "saving thinking levels: {e}");
             }
         }
+        let changed = st.config_options != opts;
         st.config_options = opts;
         let auto = self.auto_accept(&st.agent.provider);
         let mode = mode.map(|m| shown_mode(auto.as_ref(), st.agent.mode.as_deref(), m));
-        if mode.is_some() || model.is_some() {
+        if changed || mode.is_some() || model.is_some() {
             self.update(st, |a| {
                 if mode.is_some() {
                     a.mode = mode;
@@ -4074,6 +4187,10 @@ impl AgentRt {
     /// Permission requests waiting for an answer, oldest first.
     pub async fn pending_permissions(&self) -> Vec<PendingPermission> {
         let st = self.st.lock().await;
+        Self::permission_rows(&st, false)
+    }
+
+    fn permission_rows(st: &State, review: bool) -> Vec<PendingPermission> {
         let mut items: Vec<&TimelineItem> = st.perm_items.values().collect();
         items.sort_by_key(|i| i.index);
         items
@@ -4100,6 +4217,7 @@ impl AgentRt {
                     })
                     .collect(),
                 item_id: i.id.clone(),
+                review: review.then(|| i.clone()),
                 created_at: i.created_at,
                 questions: (i.data["question"] == true)
                     .then(|| i.data["detail"]["questions"].as_array().cloned())
@@ -4374,6 +4492,8 @@ fn is_state_update(kind: &str) -> bool {
             | "config_option_update"
             | "current_mode_update"
             | "usage_update"
+            | "paseo_codex_usage"
+            | "paseo_session_metrics"
     )
 }
 
@@ -4495,7 +4615,49 @@ impl Handler for AgentRt {
             self.provider_turn_update(&mut st, conn, update).await;
             return;
         }
-        if update["sessionUpdate"] == "usage_update" {
+        if kind == "paseo_session_metrics" {
+            if st.agent.session_id.is_some()
+                && st.agent.session_id.as_deref() == params["sessionId"].as_str()
+                && let Ok(metrics) = serde_json::from_value::<
+                    Vec<paseo_protocol::types::SessionMetric>,
+                >(update["metrics"].clone())
+                && metrics != st.agent.session_metrics
+            {
+                self.update(&mut st, |a| a.session_metrics = metrics).await;
+            }
+            return;
+        }
+        if matches!(kind, "usage_update" | "paseo_codex_usage") {
+            if st.agent.session_id.as_deref() != params["sessionId"].as_str()
+                || st.agent.session_id.is_none()
+            {
+                return;
+            }
+            let next = if kind == "paseo_codex_usage" {
+                serde_json::from_value::<paseo_protocol::types::AgentUsage>(update["usage"].clone())
+                    .ok()
+            } else if let (Some(used), Some(size)) = (
+                update["used"].as_u64(),
+                update["size"].as_u64().filter(|s| *s > 0),
+            ) {
+                let mut usage = st.agent.last_usage.clone().unwrap_or_default();
+                usage.context_window_used_tokens = Some(used);
+                usage.context_window_max_tokens = Some(size);
+                if update["cost"]["currency"] == "USD" {
+                    usage.total_cost_usd = update["cost"]["amount"].as_f64();
+                }
+                Some(usage)
+            } else {
+                None
+            };
+            if next.is_some() && next != st.agent.last_usage {
+                self.update(&mut st, |a| a.last_usage = next).await;
+            }
+            // Codex reports occupancy mid-turn. Only ACP's usage_update ends a deferred reply.
+            if kind == "paseo_codex_usage" {
+                return;
+            }
+
             if st.deferring && !st.tl.keeps_turn_open() {
                 st.deferred_reply_done = true;
             }
@@ -4881,6 +5043,8 @@ impl Agents {
             updated_at: now,
             last_turn_at: None,
             last_user_message_at: None,
+            last_usage: None,
+            session_metrics: Vec::new(),
             background_tasks: 0,
         };
         // Token and map entry first: once the row is visible (and the upsert
@@ -5583,12 +5747,45 @@ async fn probe(
         .map_err(|error| error.to_string())
 }
 
+/// Client-only projection. Keep tool arguments off the agent-facing list and get methods.
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct AgentDirectoryRow {
+    #[serde(flatten)]
+    agent: Agent,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    controls: Vec<ConfigOption>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending_permissions: Vec<PendingPermission>,
+}
+
+impl AgentDirectoryRow {
+    fn new(agent: Agent, config: &Value, pending_permissions: Vec<PendingPermission>) -> Self {
+        // Provider catalogs can contain hundreds of models. Only per-session selectors
+        // are needed here. Modes and models come from the shared provider catalog.
+        let mut controls = AgentRt::select_options(config);
+        controls.retain(|o| !matches!(o.category.as_deref(), Some("mode" | "model")));
+        Self {
+            agent,
+            controls,
+            pending_permissions,
+        }
+    }
+    fn live(st: &State, agent: Agent) -> Self {
+        Self::new(
+            agent,
+            &st.config_options,
+            AgentRt::permission_rows(st, true),
+        )
+    }
+}
+
 /// Write an agent row and its `agents` upsert in one transaction.
-async fn save_agent(ctx: &Ctx, a: &Agent, auto_title: bool) -> anyhow::Result<()> {
-    let a = a.clone();
+async fn save_agent(ctx: &Ctx, st: &State) -> anyhow::Result<()> {
+    let a = AgentDirectoryRow::live(st, st.agent.clone());
+    let auto_title = st.auto_title;
     ctx.changes
         .write(move |tx| {
-            store::save_agent(tx, &a, auto_title)?;
+            store::save_agent(tx, &a.agent, auto_title)?;
             tx.upsert(AGENTS_TOPIC, &a)?;
             Ok(())
         })
@@ -6169,6 +6366,8 @@ mod tests {
             updated_at: 0,
             last_turn_at: None,
             last_user_message_at: None,
+            last_usage: None,
+            session_metrics: Vec::new(),
             background_tasks: 0,
         };
         let rt = AgentRt::new(

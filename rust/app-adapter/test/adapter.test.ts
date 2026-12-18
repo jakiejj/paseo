@@ -92,6 +92,7 @@ beforeEach(async () => {
       "dictation",
       "native_file_targets",
       "attention_mark_read",
+      "agent_directory_live",
       "project_config_edit",
       "terminal_create_cwd",
       "project_clone_github",
@@ -811,92 +812,36 @@ describe("subscriptions", () => {
     expect(after.seen).toEqual(["stalled"]);
   });
 
-  it("answers permissions by option from agent.permissions, then waits for them to clear", async () => {
-    const options = [
-      { id: "o-allow", name: "Allow", kind: "allow_once" },
-      { id: "o-deny", name: "Deny", kind: "reject_once" },
-    ];
-    const pending: Json[] = [
-      { agent_id: "a1", request_id: "r1", title: "Run ls", options, item_id: "p1", created_at: 5 },
-    ];
-    daemon.methods.set("agent.permissions", () => pending);
-    const clearLater = () => setTimeout(() => (pending.length = 0), 20);
-    daemon.methods.set("agent.permission.respond", () => {
-      clearLater();
+  it("answers permissions and questions once without reading or polling the pending list", async () => {
+    daemon.methods.set("agent.permission.decide", (p) => {
+      if (p.request_id === "gone") throw new FakeError("not_found", "No pending permission");
       return null;
     });
     const c = client();
     await c.connect();
-
-    await c.respondToPermission("a1", "r1", { behavior: "allow" });
-    expect(calls("agent.permissions")[0].params).toEqual({ id: "a1" });
-    expect(calls("agent.permission.respond")[0].params).toEqual({
-      id: "a1",
-      request_id: "r1",
-      option_id: "o-allow",
-    });
-    await until(() => pending.length === 0);
-    pending.push({
-      agent_id: "a1",
-      request_id: "r2",
-      title: "x",
-      options,
-      item_id: "p2",
-      created_at: 6,
-    });
+    await c.respondToPermission("a1", "r1", { behavior: "allow", selectedActionId: "allow-once" });
     await expect(
       c.respondToPermissionAndWait("a1", "r2", { behavior: "deny" }, 2000),
     ).resolves.toMatchObject({ requestId: "r2" });
-    expect(calls("agent.permission.respond")[1].params).toMatchObject({ option_id: "o-deny" });
-    await expect(c.respondToPermission("a1", "gone", { behavior: "allow" })).rejects.toThrow(
-      /No matching option/,
-    );
-  });
-
-  it("answers a question form with answers keyed by question text, and dismisses it", async () => {
-    const pending: Json[] = [];
-    daemon.methods.set("agent.permissions", () => pending);
-    daemon.methods.set("agent.permission.respond", () => null);
-    const c = client();
-    await c.connect();
-    for (const request_id of ["r1", "r2"]) {
-      pending.push({
-        agent_id: "a1",
-        request_id,
-        title: "AskUserQuestion",
-        options: [
-          { id: "submit", name: "Submit", kind: "allow_once" },
-          { id: "dismiss", name: "Dismiss", kind: "reject_once" },
-        ],
-        item_id: `p-${request_id}`,
-        created_at: 5,
-        questions: [
-          { question: "Which path?", header: "Path", field: "path", options: [] },
-          { question: "Which languages?", header: "Langs", options: [] },
-        ],
-      });
-    }
-
-    // The form keys its answers by header and spreads the request input in.
-    await c.respondToPermission("a1", "r1", {
+    await c.respondToPermission("a1", "r3", {
       behavior: "allow",
-      updatedInput: { questions: [], answers: { Path: "Wide", Langs: "Rust, Zig" } },
+      updatedInput: { answers: { Path: "Wide", Langs: "Rust, Zig" } },
     });
-    expect(calls("agent.permission.respond")[0].params).toEqual({
-      id: "a1",
-      request_id: "r1",
-      option_id: "submit",
-      answers: { path: "Wide", "Which languages?": "Rust, Zig" },
-    });
-    await c.respondToPermission("a1", "r2", { behavior: "deny", message: "Dismissed by user" });
-    expect(calls("agent.permission.respond")[1].params).toEqual({
-      id: "a1",
-      request_id: "r2",
-      option_id: "dismiss",
-    });
-    await expect(
-      c.respondToPermission("a1", "r2", { behavior: "allow", updatedInput: { answers: {} } }),
-    ).rejects.toThrow(/No answers/);
+    await expect(c.respondToPermission("a1", "gone", { behavior: "allow" })).rejects.toThrow(
+      /No pending permission/,
+    );
+    expect(calls("agent.permissions")).toHaveLength(0);
+    expect(calls("agent.permission.decide").map((call) => call.params)).toEqual([
+      { id: "a1", request_id: "r1", behavior: "allow", selected_action_id: "allow-once" },
+      { id: "a1", request_id: "r2", behavior: "deny" },
+      {
+        id: "a1",
+        request_id: "r3",
+        behavior: "allow",
+        answers: { Path: "Wide", Langs: "Rust, Zig" },
+      },
+      { id: "a1", request_id: "gone", behavior: "allow" },
+    ]);
   });
 });
 

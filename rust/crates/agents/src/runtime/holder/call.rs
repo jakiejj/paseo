@@ -59,6 +59,9 @@ const DRAIN_OPEN: &[&str] = &[
 pub struct RemoteMethod {
     pub name: String,
     pub topic: bool,
+    /// A busy holder can predate the daemon forwarding its topics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topic_capabilities: Vec<String>,
     pub perm: Perm,
     pub doc: String,
     pub mcp: bool,
@@ -74,6 +77,7 @@ pub(super) fn methods(ctx: &Ctx) -> Vec<RemoteMethod> {
     let methods = reg.methods.values().map(|m| RemoteMethod {
         name: m.name.clone(),
         topic: false,
+        topic_capabilities: Vec::new(),
         perm: m.opts.perm,
         doc: m.opts.doc.into(),
         mcp: m.opts.mcp,
@@ -86,6 +90,11 @@ pub(super) fn methods(ctx: &Ctx) -> Vec<RemoteMethod> {
     let topics = reg.topics.values().map(|t| RemoteMethod {
         name: t.name.clone(),
         topic: true,
+        topic_capabilities: crate::TOPIC_CAPABILITIES
+            .iter()
+            .filter(|(_, topic)| *topic == t.name)
+            .map(|(cap, _)| cap.to_string())
+            .collect(),
         perm: t.opts.perm,
         doc: t.opts.doc.into(),
         mcp: t.opts.mcp,

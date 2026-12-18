@@ -188,11 +188,15 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
         )
         .await
         {
-            Ok(HandOver::Replaced(note)) => cut_over = Some(note),
+            Ok(HandOver::Replaced(note)) => {
+                rec.holder_replaced = Some(true);
+                cut_over = Some(note);
+            }
             Ok(HandOver::Kept(note)) => {
                 // The candidate attaches to the running holder, as without a refresh.
                 tracing::info!("upgrade: {note}");
                 rec.holder_refresh = None;
+                rec.holder_replaced = Some(false);
                 cut_over = Some(note);
             }
             Err(e) => {
@@ -871,6 +875,7 @@ mod tests {
             db_restored: false,
             holder_bump: None,
             holder_refresh: None,
+            holder_replaced: None,
             agent_store_restored: false,
             inconclusive: false,
             peers_reachable_before: Vec::new(),

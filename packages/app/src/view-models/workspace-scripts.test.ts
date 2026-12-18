@@ -23,11 +23,7 @@ describe("toWorkspaceScripts", () => {
   it("maps a running script to its terminal and a stopped one to its newest run's exit code", () => {
     const scripts = toWorkspaceScripts(
       "w1",
-      [
-        { name: "dev", command: "npm run dev", terminal_id: "t3" },
-        { name: "test", command: "npm test" },
-        { name: "lint", command: "npm run lint" },
-      ],
+      ["dev", "test", "lint"],
       [
         terminal("t1", { workspace_id: "w1", script: "test", exit_code: 1, created_at: 1 }),
         terminal("t2", { workspace_id: "w1", script: "test", exit_code: 0, created_at: 2 }),

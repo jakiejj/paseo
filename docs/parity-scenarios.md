@@ -61,6 +61,17 @@ Without the fake, RS scenarios skip.
   the first run. TS uses `schedule/run-once`.
 - A failed run keeps its message in `error` on TS and `detail` on RS. The adapter maps both to `error`.
 
+### Host updates
+
+On both daemons, confirm an update against the same destination, a replacement worker and the
+requested version. RS can exec in place, keeping the PID. See
+`packages/app/src/screens/settings/daemon-lifecycle.test.ts`.
+
+For RS, replay a trial, handback and offline pass through two entry hosts. Verify one result per
+destination and attempt even when builds repeat. A peer version mismatch gives no trial verdict.
+The app cases live in `runtime/host-updates.test.ts` and `runtime/host-discovery.rust.test.ts`.
+The cluster case in `rust/crates/cluster/tests/cluster.rs` follows changes across three hops.
+
 ## Provider recordings
 
 When you port provider logic, record the TS result before changing RS. For a new unit use

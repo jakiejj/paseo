@@ -31,7 +31,6 @@ import type {
   Attention,
   Choice,
   HostInfo,
-  PermissionOption,
   PluginInfo,
   Project,
   ProviderInfo,
@@ -144,16 +143,6 @@ function toSelectOption(c: Choice): AgentSelectOption {
   };
 }
 
-/**
- * `provider.list` models as the app's model picker entries, thinking levels included. codex-acp's
- * `model[effort]` variants become one model whose thinking options are the efforts, so the app
- * shows a model picker and a thinking picker; `agentModelId` turns the pair back into the id.
- */
-function permissionKind(question: boolean, plan: boolean): "question" | "plan" | "tool" {
-  if (question) return "question";
-  return plan ? "plan" : "tool";
-}
-
 /** A model without effort variants, as the app's model picker entry. */
 function plainModel(provider: string, c: Choice): AgentModelDefinition {
   const thinking = c.thinking_options ?? [];
@@ -192,6 +181,11 @@ function effortGroup(
   };
 }
 
+/**
+ * `provider.list` models as the app's model picker entries, thinking levels included. codex-acp's
+ * `model[effort]` variants become one model whose thinking options are the efforts, so the app
+ * shows a model picker and a thinking picker; `agentModelId` turns the pair back into the id.
+ */
 export function toModelDefinitions(provider: string, models: Choice[]): AgentModelDefinition[] {
   const out: AgentModelDefinition[] = [];
   const grouped = new Map<string, AgentModelDefinition>();
@@ -289,6 +283,7 @@ function agentLabels(agent: Agent): Record<string, string> {
 
 export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnapshotPayload {
   const caps = new Set(agent.capabilities);
+  const promptAt = agent.last_user_message_at ?? ctx.lastUserMessageAt;
   const reason = ctx.attention ? attentionReason(ctx.attention.kind) : null;
   return {
     id: agent.id,
@@ -300,7 +295,9 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
     ...optionControls(ctx.options),
     createdAt: iso(agent.created_at),
     updatedAt: iso(agent.updated_at),
-    lastUserMessageAt: ctx.lastUserMessageAt ? iso(ctx.lastUserMessageAt) : null,
+    lastUserMessageAt: promptAt === undefined ? null : iso(promptAt),
+    lastUsage: agent.last_usage,
+    sessionMetrics: agent.session_metrics,
     status: toAgentStatus(agent.status),
     // The daemon names what a session can do once it starts (`set_mode`, `set_model`,
     // `set_option`; see `Agent.capabilities`). It hands every session Paseo's MCP endpoint
@@ -485,117 +482,6 @@ export function toHostDirectory(
 }
 
 // ---------------------------------------------------------------- timeline
-
-/** ACP option kinds: allow_once, allow_always, reject_once, reject_always. */
-function isAllowKind(kind: string): boolean {
-  return kind.startsWith("allow");
-}
-
-/** `tool` is the timeline's tool call the permission is for, when it has one. */
-export function toPermissionRequest(
-  item: TimelineItem,
-  provider: string,
-  tool?: TimelineItem,
-): AgentPermissionRequest {
-  const d = item.data as {
-    request_id: string;
-    title?: string;
-    options?: PermissionOption[];
-  };
-  // The permission item carries the ACP tool call (`kind`, `input`, `content`, `detail`); older
-  // daemons only name it, so the earlier tool item stands in.
-  const source = item.data.kind !== undefined || item.data.detail ? item : tool;
-  const detail = source ? toToolDetail(source) : undefined;
-  let input = source?.data.input as Record<string, unknown> | undefined;
-  if (input !== undefined && (typeof input !== "object" || input === null)) input = undefined;
-  // The card shows a plan from `input.plan`, and a plan request as a plan card.
-  const plan = detail?.type === "plan" ? detail.text : undefined;
-  if (plan !== undefined) input = { ...input, plan };
-  // A question (an ACP form elicitation, such as AskUserQuestion) is the app's question form.
-  const questions = item.data.question === true ? questionFormInput(detail) : undefined;
-  if (questions) input = { questions };
-  return {
-    id: d.request_id,
-    provider,
-    name: d.title ?? "permission",
-    kind: permissionKind(questions !== undefined, plan !== undefined),
-    title: d.title,
-    ...(detail ? { detail } : {}),
-    ...(input ? { input } : {}),
-    actions: (d.options ?? []).map((o) => ({
-      id: o.id,
-      label: o.name,
-      behavior: isAllowKind(o.kind) ? ("allow" as const) : ("deny" as const),
-    })),
-  };
-}
-
-/**
- * The question form's `input.questions` from the item's `detail.questions`. The form needs a
- * `header` on each question and keys its answers by it, so headers are made unique (`Path (2)`).
- * `field` is the daemon's name for the question, which its answers are keyed by.
- */
-function questionFormInput(detail: ToolCallDetail | undefined): Table[] | undefined {
-  const raw = (detail as { questions?: unknown } | undefined)?.questions;
-  if (!Array.isArray(raw) || raw.length === 0) return undefined;
-  const headers = new Set<string>();
-  return raw.map((q: Table) => {
-    const base = str(q.header) ?? String(q.question ?? "");
-    let header = base;
-    for (let n = 2; headers.has(header); n++) header = `${base} (${n})`;
-    headers.add(header);
-    const out: Table = {
-      question: q.question,
-      header,
-      options: Array.isArray(q.options) ? q.options : [],
-      multiSelect: q.multiSelect === true,
-      allowOther: q.allowOther !== false,
-    };
-    const field = str(q.field);
-    if (field) out.field = field;
-    return out;
-  });
-}
-
-/**
- * The daemon's `answers` for a question form's answers: the form keys them by header, the daemon
- * by the question's `field` (older daemons: by question text). Unknown keys pass through (the
- * daemon also matches question texts and headers).
- */
-export function questionAnswers(
-  request: AgentPermissionRequest | undefined,
-  answers: Record<string, unknown>,
-): Record<string, string> {
-  const questions = (request?.input as { questions?: unknown } | undefined)?.questions;
-  const list = Array.isArray(questions) ? (questions as Table[]) : [];
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(answers)) {
-    if (typeof value !== "string") continue;
-    const q = list.find((x) => x.header === key) ?? list.find((x) => x.question === key);
-    out[str(q?.field) ?? str(q?.question) ?? key] = value;
-  }
-  return out;
-}
-
-/** Pick the ACP option for an old-style allow/deny answer. */
-export function pickPermissionOption(
-  options: PermissionOption[],
-  response: { behavior: "allow" | "deny"; selectedActionId?: string },
-): string | null {
-  if (response.selectedActionId && options.some((o) => o.id === response.selectedActionId)) {
-    return response.selectedActionId;
-  }
-  const want =
-    response.behavior === "allow"
-      ? ["allow_once", "allow_always"]
-      : ["reject_once", "reject_always"];
-  for (const kind of want) {
-    const hit = options.find((o) => o.kind === kind);
-    if (hit) return hit.id;
-  }
-  const loose = options.find((o) => isAllowKind(o.kind) === (response.behavior === "allow"));
-  return loose?.id ?? null;
-}
 
 /** ACP tool call content: text blocks, file diffs, embedded terminals. */
 type ToolContent =

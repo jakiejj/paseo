@@ -378,7 +378,22 @@ impl Agents {
     ) -> ApiResult<TimelineItem> {
         self.runtime(id)
             .await?
-            .respond(request_id, option_id, answers, actor)
+            .respond(
+                request_id,
+                PermissionAnswer::Option(option_id, answers),
+                actor,
+            )
+            .await
+    }
+
+    pub(crate) async fn decide(
+        &self,
+        p: &PermissionDecisionParams,
+        actor: &str,
+    ) -> ApiResult<TimelineItem> {
+        self.runtime(&p.id)
+            .await?
+            .respond(&p.request_id, PermissionAnswer::Decision(p), actor)
             .await
     }
 
@@ -573,7 +588,22 @@ impl Agents {
     ) -> ApiResult<paseo_core::Subscription> {
         let agents = self.clone();
         let snapshot = Box::pin(async move {
-            serde_json::to_value(agents.list(None, None).await?).map_err(internal)
+            let mut pending = HashMap::new();
+            for rt in agents.all() {
+                let st = rt.st.lock().await;
+                if !st.perm_items.is_empty() {
+                    pending.insert(st.agent.id.clone(), AgentRt::permission_rows(&st, true));
+                }
+            }
+            let rows = store::directory(&agents.ctx)
+                .await?
+                .into_iter()
+                .map(|(agent, config)| {
+                    let permissions = pending.remove(&agent.id).unwrap_or_default();
+                    AgentDirectoryRow::new(agent, &config, permissions)
+                })
+                .collect::<Vec<_>>();
+            serde_json::to_value(rows).map_err(internal)
         });
         self.ctx
             .changes

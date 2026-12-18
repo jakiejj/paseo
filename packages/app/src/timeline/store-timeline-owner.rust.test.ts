@@ -247,6 +247,151 @@ describe("store timeline owner", () => {
     expect(session().agentTimelineCursor.get("a1")).toMatchObject({ startSeq: 100 });
   });
 
+  it("keeps older-page reads ordered with text that streams while the page is in flight", async () => {
+    const host = createSource((params) =>
+      params.before === undefined
+        ? {
+            items: [item(4, "assistant_message", { text: "Hel" }, { done: false })],
+            has_more: true,
+          }
+        : { items: [user(2), assistant(3)], has_more: true },
+    );
+    subscriptions.setSource(serverId, host.source);
+    owner?.replaceVisibleAgentIds("pane", ["a1"]);
+    await vi.waitFor(() => expect(host.subs).toHaveLength(1));
+    host.open().handlers.snapshot([], { resumed: false });
+    frame();
+
+    host.call.mockClear();
+    let resolvePage!: (value: Page) => void;
+    host.call.mockImplementation(
+      async () =>
+        new Promise<Page>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+    const page = owner?.fetchTimeline("a1", {
+      direction: "before",
+      cursor: { epoch: RUST_TIMELINE_EPOCH, seq: 4 },
+      limit: 2,
+    });
+    await vi.waitFor(() => expect(host.call).toHaveBeenCalledOnce());
+    // The older page is delayed while the live assistant item continues to grow.
+    host.open().handlers.delta({ op: "append", id: "it_4", offset: 3, text: "lo" });
+    frame();
+    resolvePage({ items: [user(2), assistant(3)], has_more: true });
+    await page;
+
+    expect(ids(tail())).toEqual(["it_2", "it_3"]);
+    expect(head()[0]).toMatchObject({ id: "it_4", text: "Hello" });
+    expect(host.call.mock.calls.map(([, params]) => params)).toEqual([
+      { id: "a1", before: 4, limit: 200 },
+    ]);
+  });
+
+  it("retries a page overtaken by rewind without publishing retired rows", async () => {
+    const host = await start({ items: [user(3), assistant(4)], has_more: true });
+    let finish!: (page: Page) => void;
+    host.call
+      .mockClear()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Page>((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ items: [user(0)], has_more: false });
+    const pending = owner?.fetchTimeline("a1", {
+      direction: "before",
+      cursor: { epoch: RUST_TIMELINE_EPOCH, seq: 3 },
+      limit: 3,
+    });
+    await vi.waitFor(() => expect(host.call).toHaveBeenCalledOnce());
+    host.open().handlers.delta({
+      op: "upsert",
+      item: item(5, "system", { rewind: { retired: ["it_1", "it_2", "it_3", "it_4"] } }),
+    });
+    host.open().handlers.delta({ op: "upsert", item: user(6, "replacement") });
+    frame();
+    finish({ items: [user(0), assistant(1), user(2)], has_more: false });
+    await pending;
+    expect(host.call).toHaveBeenCalledTimes(2);
+    expect(
+      ids(tail().filter((row) => row.kind === "user_message" || row.kind === "assistant_message")),
+    ).toEqual(["it_0", "it_6"]);
+  });
+
+  it("invalidates prompt search pages after a rewind outside the visible range", async () => {
+    const host = await start({ items: [user(3)], has_more: true });
+    host.call.mockResolvedValueOnce({ items: [user(1, "retired")], has_more: false });
+    expect((await owner?.listPrompts("a1"))?.prompts.map((row) => row.seq)).toEqual([1, 3]);
+    host.open().handlers.delta({ op: "remove", id: "it_1" });
+    host.call.mockResolvedValueOnce(NO_PAGE);
+    expect((await owner?.listPrompts("a1"))?.prompts.map((row) => row.seq)).toEqual([3]);
+  });
+
+  it("resumes mid-tool with one completed result between prompts", async () => {
+    const tool = { tool_call_id: "tc", kind: "execute", title: "ls" };
+    const host = await start({
+      items: [user(0), item(1, "tool_call", { ...tool, status: "in_progress" }, { done: false })],
+      has_more: false,
+    });
+    const late = host.open().handlers;
+    subscriptions.setSource(serverId, null);
+    frame();
+    expect(ids(tail())).toEqual(["it_0", "it_1"]);
+    const next = createSource(() => NO_PAGE);
+    subscriptions.setSource(serverId, next.source);
+    expect(next.open().params()).toEqual({ id: "a1", since_rev: 2 });
+    next.open().handlers.snapshot(
+      [
+        item(
+          1,
+          "tool_call",
+          {
+            ...tool,
+            status: "completed",
+            detail: { type: "shell", command: "ls", output: "file" },
+          },
+          { rev: 3 },
+        ),
+        assistant(2),
+        user(3),
+      ],
+      { resumed: false },
+    );
+    late.delta({ op: "remove", id: "it_1" });
+    frame();
+    expect(ids(tail())).toEqual(["it_0", "it_1", "it_2", "it_3"]);
+    expect(tail()[1]).toMatchObject({
+      payload: { data: { status: "completed", detail: { output: "file" } } },
+    });
+    expect(next.call).not.toHaveBeenCalled();
+  });
+
+  it("projects only the streaming row across 50 frames with 5000 settled rows", async () => {
+    const host = await start(
+      { items: Array.from({ length: 5000 }, (_, i) => user(i)), has_more: false },
+      [item(5000, "assistant_message", { text: "" }, { done: false })],
+    );
+    const before = tail();
+    const projection = vi.spyOn(await import("@/view-models/timeline"), "toTimelineRows");
+    try {
+      for (let offset = 0; offset < 50; offset++) {
+        host.open().handlers.delta({ op: "append", id: "it_5000", offset, text: "x" });
+        frame();
+      }
+      expect(head()[0]).toMatchObject({ text: "x".repeat(50) });
+      expect(tail()).toBe(before);
+      expect(projection.mock.calls.reduce((n, [items]) => n + items.length, 0)).toBeLessThanOrEqual(
+        100,
+      );
+      expect(host.call).toHaveBeenCalledOnce();
+    } finally {
+      projection.mockRestore();
+    }
+  });
+
   it("resumes after a reconnect from the last rev it holds", async () => {
     const first = await start({ items: [user(0), assistant(1)], has_more: false }, [user(2)]);
     expect(owner?.getAgentTimelineStatus("a1")).toBe("ready");

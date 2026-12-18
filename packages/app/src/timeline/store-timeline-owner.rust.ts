@@ -65,6 +65,7 @@ interface MatchedMessage {
 
 /** The text items below the oldest one the store held when they were read, for index and find. */
 interface TimelineArchive {
+  generation: number | undefined;
   /** Every item with a smaller index is in `items`. */
   below: number;
   items: TimelineTextItem[];
@@ -233,6 +234,34 @@ function timelineRangeChanged(previous: AgentTimeline | null, value: AgentTimeli
   );
 }
 
+/** For successive text appends, leave the settled rows and earlier live rows in place. */
+function streamingHead(
+  held: HeldTimeline,
+  value: AgentTimeline,
+  provider: string,
+  synchronized: boolean,
+  currentTail: StreamItem[],
+  currentHead: StreamItem[],
+): StreamItem[] | null {
+  const stream = value.streaming;
+  if (
+    stream &&
+    held.committed &&
+    stream.base === (held.committed.streaming?.base ?? held.committed.items) &&
+    currentTail === held.tail &&
+    currentHead === held.head &&
+    held.locals.size === 0 &&
+    synchronized === held.synchronized
+  ) {
+    const callerName = subscriptions.getSource(held.host)?.callerName?.() ?? null;
+    const { head } = toTimelineRows([stream.item], provider, { callerName });
+    const previous = held.committed.streaming?.item ?? stream.base.at(-1);
+    const oldHead = previous ? toTimelineRows([previous], provider, { callerName }).head : [];
+    return [...currentHead.slice(0, currentHead.length - oldHead.length), ...head];
+  }
+  return null;
+}
+
 class StoreTimelineOwnerImpl implements StoreTimelineOwner {
   private readonly held = new Map<string, HeldTimeline>();
   private readonly visibleBySource = new Map<string, readonly string[]>();
@@ -394,9 +423,10 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
       const oldest = value?.items[0]?.index;
       if (!source || !value || !value.hasOlder || oldest === undefined || oldest <= index) return;
       const page = await loadOlderTimelinePage(source, agentId, value);
-      if (!page) return;
+      if (!page || this.held.get(agentId) !== held || subscriptions.getSource(held.host) !== source)
+        return;
       subscriptions.update(held.host, agentTimelineTopic, held.params, (current) =>
-        prependTimelinePage(current, page),
+        current.generation === value.generation ? prependTimelinePage(current, page) : current,
       );
       if (page.items.length === 0) return;
     }
@@ -435,7 +465,15 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
     const value = state.status === "loading" ? null : state.value;
     if (!value) return [];
     const oldest = value.items[0]?.index ?? 0;
-    const archive = value.hasOlder ? await this.loadArchive(agentId, held, oldest) : null;
+    const archive = value.hasOlder
+      ? await this.loadArchive(agentId, held, oldest, value.generation)
+      : null;
+    if (archive) {
+      if (this.held.get(agentId) !== held) return [];
+      const latest = subscriptions.read(held.host, agentTimelineTopic, held.params);
+      if (latest.status !== "loading" && latest.value.generation !== value.generation)
+        return this.textItems(agentId);
+    }
     const items: TimelineTextItem[] = archive
       ? archive.items.filter((item) => item.index < oldest)
       : [];
@@ -454,11 +492,12 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
     agentId: string,
     held: HeldTimeline,
     oldest: number,
+    generation: number | undefined,
   ): Promise<TimelineArchive> {
-    const current = held.archive;
+    const current = held.archive?.generation === generation ? held.archive : null;
     if (current && current.below >= oldest) return Promise.resolve(current);
     if (held.archiveLoad)
-      return held.archiveLoad.then(() => this.loadArchive(agentId, held, oldest));
+      return held.archiveLoad.then(() => this.loadArchive(agentId, held, oldest, generation));
     const source = subscriptions.getSource(held.host);
     if (!source) return Promise.reject(new Error("Host disconnected"));
     const floor = current?.below ?? Number.NEGATIVE_INFINITY;
@@ -484,6 +523,7 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
         before = first.index;
       }
       const archive: TimelineArchive = {
+        generation,
         below: oldest,
         items: [...(current?.items ?? []), ...pages.flat()],
       };
@@ -564,6 +604,13 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
     currentHead: StreamItem[],
   ): void {
     const store = useSessionStore.getState();
+    const streamed = streamingHead(held, value, provider, synchronized, currentTail, currentHead);
+    if (streamed) {
+      held.head = streamed;
+      held.committed = value;
+      store.setAgentStreamState(this.input.serverId, agentId, { head: held.head });
+      return;
+    }
     const present = trackLocals(held, [...currentTail, ...currentHead]);
     const acknowledged = this.reconcile(held, value, present);
     const { tail, head } = buildRows(held, value, provider, present);

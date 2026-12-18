@@ -61,6 +61,7 @@ import { WorktreeSetupCalloutSource } from "@/components/worktree-setup-callout-
 import { ProjectTrustCalloutSource } from "@/rust-host/project-trust-callout-source";
 import { ClusterRoot } from "@/clusters/cluster-boot";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import { HostUpdateNotices } from "@/runtime/host-update-notices";
 import { DownloadToast } from "@/components/download-toast";
 import { QuittingOverlay } from "@/components/quitting-overlay";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
@@ -211,6 +212,7 @@ function ManagedDaemonSession({ daemon }: { daemon: HostProfile }) {
 
   return (
     <SessionProvider key={daemon.serverId} serverId={daemon.serverId} client={client}>
+      <HostUpdateNotices host={daemon} />
       <LegacyFavoriteProfileMigrationBootstrap serverId={daemon.serverId} client={client} />
     </SessionProvider>
   );

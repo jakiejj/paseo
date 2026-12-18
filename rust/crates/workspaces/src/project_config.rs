@@ -159,9 +159,19 @@ async fn handle(
     .await
     {
         Ok((workspace, rel)) => {
-            tokio::task::spawn_blocking(move || access(Path::new(&workspace.path), &rel, edit))
-                .await
-                .map_err(internal)?
+            let updated = edit.is_some();
+            let path = workspace.path.clone();
+            let result =
+                tokio::task::spawn_blocking(move || access(Path::new(&workspace.path), &rel, edit))
+                    .await
+                    .map_err(internal)?;
+            if updated && result.is_ok() {
+                req.ctx.events.emit(
+                    "project.config.changed",
+                    serde_json::json!(paseo_core::project_config::trust_key(Path::new(&path))),
+                );
+            }
+            result
         }
         Err(_) => Err(ProjectConfigError::ProjectNotFound),
     };

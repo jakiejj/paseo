@@ -22,6 +22,9 @@ pub struct DaemonStatus {
     /// Seconds since the daemon was built (`paseo_daemon::build`).
     pub uptime_secs: u64,
     pub pid: u32,
+    /// An exec into an updated binary can preserve the PID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
     /// `PASEO_RS_HOME`: the home dir holding config, database and log.
     pub home: String,
     /// `[server] listen` (comma-separated when several).
@@ -224,7 +227,10 @@ async fn status(ctx: &Ctx, started: Instant, last: &Last) -> DaemonStatus {
             .get(COUNT_WAIT, len_of(ctx.clone(), "workspace.list", json!({}))),
     );
     let (build, previous_build, last_upgrade) = crate::upgrade::status(ctx);
+    static INSTANCE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| paseo_core::ids::new_id("worker"));
     DaemonStatus {
+        instance: Some(INSTANCE.clone()),
         host_id: ctx.host_id.clone(),
         host_name: ctx.host_name.clone(),
         version: ctx.version.clone(),

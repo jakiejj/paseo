@@ -100,6 +100,11 @@ export interface Methods {
     params: T.OriginParams;
     result: T.OriginResult;
   };
+  /** Answer a pending permission by action or behavior */
+  "agent.permission.decide": {
+    params: T.PermissionDecisionParams;
+    result: T.TimelineItem;
+  };
   /** Answer a permission request with one of its options */
   "agent.permission.respond": {
     params: T.RespondParams;
@@ -1111,8 +1116,8 @@ export interface Topics {
   /** Agents: snapshot then upsert deltas */
   "agents": {
     params: T.Empty;
-    snapshot: T.Agent[];
-    delta: T.AgentChange;
+    snapshot: T.AgentDirectoryRow[];
+    delta: T.AgentDirectoryRowChange;
   };
   /** Attention items: snapshot then upsert/remove deltas */
   "attention": {
@@ -1198,6 +1203,12 @@ export interface Topics {
     snapshot: unknown;
     delta: unknown;
   };
+  /** Trusted script names in a workspace */
+  "workspace.scripts": {
+    params: T.WorkspaceParams;
+    snapshot: string[];
+    delta: string[];
+  };
   /** A workspace's setup with output: snapshot (null before any run), delta = full status */
   "workspace.setup": {
     params: T.JjBookmarksParams;
@@ -1248,6 +1259,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.list": { perm: "agent", mcp: true, doc: "List agents, optionally by workspace and archived state" },
   "agent.options.list": { perm: "client", mcp: false, doc: "The session config options the agent's adapter offers" },
   "agent.origin": { perm: "agent", mcp: true, doc: "Who sent a user message: the device (name, kind, platform, app version), or the schedule or agent. Default: the calling agent's latest user message" },
+  "agent.permission.decide": { perm: "client", mcp: false, doc: "Answer a pending permission by action or behavior" },
   "agent.permission.respond": { perm: "client", mcp: false, doc: "Answer a permission request with one of its options" },
   "agent.permissions": { perm: "agent", mcp: true, doc: "Permission requests waiting for an answer, oldest first: of one agent, or of all" },
   "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt; queued while a turn runs" },
@@ -1466,6 +1478,7 @@ export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "thread": { perm: "client", mcp: false, doc: "One thread's posts: snapshot (after `after_seq`) then upsert deltas" },
   "threads": { perm: "client", mcp: false, doc: "Threads on this host: snapshot then upsert deltas" },
   "usage.report": { perm: "client", mcp: false, doc: "Usage reports: snapshot = cached reports, delta = {op:\"upsert\", item: report} for every report usage.list produces" },
+  "workspace.scripts": { perm: "client", mcp: false, doc: "Trusted script names in a workspace" },
   "workspace.setup": { perm: "client", mcp: false, doc: "A workspace's setup with output: snapshot (null before any run), delta = full status" },
   "workspace.setups": { perm: "client", mcp: false, doc: "Setup status per workspace: snapshot then upsert/remove deltas" },
   "workspaces": { perm: "client", mcp: false, doc: "Workspaces: snapshot then upsert/remove deltas" },

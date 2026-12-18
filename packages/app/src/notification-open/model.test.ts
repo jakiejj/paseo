@@ -97,6 +97,15 @@ describe("notification open", () => {
     return { source, agents, routes, terminals, router };
   }
 
+  it("opens the destination settings from a host update", async () => {
+    const { source, router, routes } = setup();
+    const stop = router.start();
+    source.tap({ id: "update", data: { kind: "host-update", serverId: "peer" } });
+    await flush();
+    expect(routes).toEqual(["/settings/hosts/peer/daemon"]);
+    stop();
+  });
+
   it("takes the launch tap once across remounts", async () => {
     const { source, agents, router } = setup();
     router.start()();
