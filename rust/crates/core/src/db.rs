@@ -268,6 +268,22 @@ pub fn connect(path: impl AsRef<Path>, flags: OpenFlags) -> rusqlite::Result<Con
     Ok(c)
 }
 
+// A holder reads the daemon's file from many blocking tasks. On macOS we
+// observed sqlite3WalClose waiting in unixLock while concurrent unixOpen
+// calls blocked even the separate agent store's unixShmBarrier. Keep the
+// guard through close. Reopen each time because handback can replace the file.
+static HOST_READ: Mutex<()> = Mutex::new(());
+
+/// Run a synchronous, non-nested lookup against the daemon's database.
+pub fn read_host<T, E: From<rusqlite::Error>>(
+    path: &Path,
+    read: impl FnOnce(&Connection) -> Result<T, E>,
+) -> Result<T, E> {
+    let _guard = crate::lock(&HOST_READ);
+    let conn = connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    read(&conn)
+}
+
 /// Orders the opens of one database file across processes until it is set
 /// up: setting aside an old file, creating it, switching it to WAL and
 /// stamping it. Unordered, the CLI minting its bootstrap token and the
@@ -391,6 +407,28 @@ fn kv_get(c: &Connection, key: &str) -> anyhow::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_reads_are_serialized_and_follow_replacement() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("host.db");
+        for value in [1, 2] {
+            let db = Db::open(&path)?;
+            db.with(|c| {
+                c.execute("INSERT INTO kv VALUES ('version', ?1)", [value])?;
+                Ok(())
+            })?;
+            drop(db);
+            let version: String = read_host(&path, |c| {
+                assert!(HOST_READ.try_lock().is_err());
+                assert!(c.is_readonly(rusqlite::MAIN_DB)?);
+                c.query_row("SELECT v FROM kv WHERE k='version'", [], |r| r.get(0))
+            })?;
+            assert_eq!(version, value.to_string());
+            std::fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn kv_roundtrip() -> anyhow::Result<()> {

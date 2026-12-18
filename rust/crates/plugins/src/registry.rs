@@ -71,21 +71,22 @@ fn read_kv(path: &Path, key: &str) -> anyhow::Result<Option<String>> {
     if !path.exists() {
         return Ok(None);
     }
-    let c = paseo_core::db::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let table: Option<String> = c
-        .query_row(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name='kv'",
-            [],
-            |r| r.get(0),
+    paseo_core::db::read_host(path, |c| {
+        let table: Option<String> = c
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='kv'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if table.is_none() {
+            return Ok(None);
+        }
+        Ok(
+            c.query_row("SELECT v FROM kv WHERE k=?1", [key], |r| r.get(0))
+                .optional()?,
         )
-        .optional()?;
-    if table.is_none() {
-        return Ok(None);
-    }
-    Ok(
-        c.query_row("SELECT v FROM kv WHERE k=?1", [key], |r| r.get(0))
-            .optional()?,
-    )
+    })
 }
 
 fn parse_overrides(saved: Option<String>) -> BTreeMap<String, bool> {

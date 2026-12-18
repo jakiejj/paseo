@@ -130,21 +130,22 @@ impl ProfileReader for DbFile {
             if !path.exists() {
                 return Ok(None);
             }
-            let c = paseo_core::db::connect(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let table: bool = c.query_row(
-                "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='provider_profiles'",
-                [],
-                |r| r.get(0),
-            )?;
-            if !table {
-                return Ok(None);
-            }
-            Ok(c.query_row(
-                "SELECT json FROM provider_profiles WHERE provider=?1 AND name=?2",
-                [provider, name],
-                |r| r.get(0),
-            )
-            .optional()?)
+            paseo_core::db::read_host(&path, |c| {
+                let table: bool = c.query_row(
+                    "SELECT count(*) > 0 FROM sqlite_master WHERE type='table' AND name='provider_profiles'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if !table {
+                    return Ok(None);
+                }
+                Ok(c.query_row(
+                    "SELECT json FROM provider_profiles WHERE provider=?1 AND name=?2",
+                    [provider, name],
+                    |r| r.get(0),
+                )
+                .optional()?)
+            })
         })
         .await
         .map_err(internal)?

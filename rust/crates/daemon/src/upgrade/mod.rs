@@ -968,24 +968,8 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     // serves again on a fail, must attach to the running holder, unless the
     // candidate runs holder mode with another protocol (a holder protocol
     // bump: the standby replaces the holder).
-    let checked = if crate::holder_attached(ctx) {
-        Some(check_holder(ctx, &plan.install.candidate_exe()).await)
-    } else {
-        None
-    };
-    if let Some(Ok(running)) = &checked {
-        plan.record.holder_refresh = holder_refresh(
-            ctx,
-            &plan.install.candidate_exe(),
-            running.as_deref(),
-            Duration::from_secs(plan.refresh_wait_secs),
-        )
-        .await;
-    }
-    if let Some(Err(e)) = checked
-        && let Err(e) = holder_bump(ctx, &plan.install.candidate_exe(), e)
-            .await
-            .map(|bump| plan.record.holder_bump = Some(bump))
+    if crate::holder_attached(ctx)
+        && let Err(e) = prepare_holder(ctx, &mut plan).await
     {
         let reason = format!("agent holder: {e:#}");
         plan.install.discard();
@@ -1189,17 +1173,41 @@ async fn check_cutover(_: &Ctx, _: &Path) -> anyhow::Result<()> {
     anyhow::bail!("the agent session holder needs a Unix host")
 }
 
-/// The passive holder check before a drain: this daemon (the standby on a
-/// fail) and the candidate binary must each authenticate to the running
-/// holder and speak its protocol. Neither takes the controller lease.
+/// Probe the serving holder once. If this daemon cannot reach it, another
+/// full handshake timeout cannot tell us anything about the candidate.
 #[cfg(unix)]
-async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<Option<String>> {
+async fn prepare_holder(ctx: &Ctx, plan: &mut Plan) -> anyhow::Result<()> {
     use anyhow::Context as _;
     let home = &ctx.config.home;
     let probe = crate::holder_fixture::probe_holder(home)
         .await
         .context("this daemon")?;
-    let protocol = probe.protocol;
+    let candidate = plan.install.candidate_exe();
+    match check_candidate(home, &candidate, probe.protocol).await {
+        Ok(()) => {
+            plan.record.holder_refresh = holder_refresh(
+                ctx,
+                &candidate,
+                probe.build.as_deref(),
+                Duration::from_secs(plan.refresh_wait_secs),
+            )
+            .await;
+        }
+        Err(attach) => {
+            plan.record.holder_bump =
+                Some(holder_bump(ctx, &candidate, probe.protocol, attach).await?);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn prepare_holder(_: &Ctx, _: &mut Plan) -> anyhow::Result<()> {
+    anyhow::bail!("this build cannot attach to an agent session holder")
+}
+
+#[cfg(unix)]
+async fn check_candidate(home: &Path, candidate: &Path, protocol: u32) -> anyhow::Result<()> {
     let output = run_candidate(home, candidate, "holder-probe").await?;
     let expect = format!("{HOLDER_PROBE_OK}{protocol}");
     anyhow::ensure!(
@@ -1208,15 +1216,10 @@ async fn check_holder(ctx: &Ctx, candidate: &Path) -> anyhow::Result<Option<Stri
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    Ok(probe.build)
+    Ok(())
 }
 
-#[cfg(not(unix))]
-async fn check_holder(_: &Ctx, _: &Path) -> anyhow::Result<Option<String>> {
-    anyhow::bail!("this build cannot attach to an agent session holder")
-}
-
-/// After the candidate passed [`check_holder`]: a holder refresh when the
+/// After the candidate passed [`check_candidate`]: a holder refresh when the
 /// candidate is another build than the running holder (`running`; `None`
 /// when it does not say) and no agent is busy, waiting up to `wait` for busy
 /// agents to go idle. The standby replaces the holder only if it is still
@@ -1309,20 +1312,16 @@ async fn refresh_gate(home: &Path) {
     }
 }
 
-#[cfg(not(unix))]
-async fn holder_refresh(_: &Ctx, _: &Path, _: Option<&str>, _: Duration) -> Option<HolderRefresh> {
-    None
-}
-
-/// After the candidate failed [`check_holder`] (`attach`): the bump when it
+/// After the candidate failed [`check_candidate`] (`attach`): the bump when it
 /// is one ([`holder_bump::detect`]), else that failure.
 #[cfg(unix)]
 async fn holder_bump(
     ctx: &Ctx,
     candidate: &Path,
+    protocol: u32,
     attach: anyhow::Error,
 ) -> anyhow::Result<HolderBump> {
-    match holder_bump::detect(&ctx.config.home, candidate).await {
+    match holder_bump::detect(&ctx.config.home, candidate, protocol).await {
         Ok(Some(bump)) => {
             tracing::info!(
                 from = bump.from,
@@ -1334,11 +1333,6 @@ async fn holder_bump(
         Ok(None) => Err(attach),
         Err(e) => Err(attach.context(format!("holder protocol bump check: {e:#}"))),
     }
-}
-
-#[cfg(not(unix))]
-async fn holder_bump(_: &Ctx, _: &Path, attach: anyhow::Error) -> anyhow::Result<HolderBump> {
-    Err(attach)
 }
 
 /// What `paseo daemon holder-probe` prints, followed by the protocol.

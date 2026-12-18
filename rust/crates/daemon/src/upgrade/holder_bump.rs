@@ -62,8 +62,11 @@ fn snapshot_path(home: &Path, attempt: &str) -> PathBuf {
 /// Before the drain, after the candidate's `holder-probe` failed: whether
 /// the candidate runs holder mode with another protocol than the holder
 /// this daemon attaches to.
-pub(super) async fn detect(home: &Path, candidate: &Path) -> anyhow::Result<Option<HolderBump>> {
-    let ours = crate::holder_probe(home).await.context("this daemon")?;
+pub(super) async fn detect(
+    home: &Path,
+    candidate: &Path,
+    ours: u32,
+) -> anyhow::Result<Option<HolderBump>> {
     let output = super::run_candidate(home, candidate, "holder-capable").await?;
     if !output.status.success() {
         return Ok(None);
@@ -421,6 +424,22 @@ fn restore(home: &Path, attempt: &str) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn detects_bump_from_existing_probe_without_reopening_the_holder() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        let candidate = dir.path().join("candidate");
+        std::fs::write(
+            &candidate,
+            "#!/bin/sh\necho 'holder-capable protocol 9 enabled true'\n",
+        )?;
+        std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o700))?;
+        let bump = detect(dir.path(), &candidate, 8).await?.unwrap();
+        assert_eq!((bump.from, bump.to), (8, 9));
+        assert!(detect(dir.path(), &candidate, 9).await?.is_none());
+        Ok(())
+    }
 
     #[test]
     fn reads_the_capable_line() {
