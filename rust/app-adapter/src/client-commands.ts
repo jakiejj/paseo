@@ -8,6 +8,8 @@ import type {
   ProjectGithubCloneRequest,
   ProjectGithubCloneResponse,
 } from "@getpaseo/protocol/messages";
+import { z } from "zod";
+import { DaemonConnectionError, DaemonRpcError } from "./errors";
 import type { Methods } from "../../client-ts/src/generated/api";
 
 type Terminal = Methods["terminal.create"]["result"];
@@ -18,29 +20,44 @@ type Created = CreateTerminalResponse["payload"] & { createdTerminal?: Terminal 
 type RenameInput = Pick<RenameTerminalRequest, "title" | "terminalId"> & { requestId?: string };
 type CloneInput = Omit<ProjectGithubCloneRequest, "type" | "requestId">;
 
-interface Source {
+export interface CommandSource {
   call<M extends Command>(
     method: M,
     params: Methods[M]["params"],
     options?: { timeoutMs?: number },
-  ): Promise<unknown>;
+  ): Promise<Methods[M]["result"]>;
 }
-/**
- * `client` for `terminal.resize`, stable for this app's life: an `update` resize applies only
- * while this client holds the last `claim`, so a layout change here never takes the size from
- * another device that claimed it.
- */
-const RESIZE_CLIENT_ID = `app-${Math.random().toString(36).slice(2, 12)}`;
+const cloneFailure = z.object({
+  cloneFailure: z.object({
+    requestId: z.string(),
+    repo: z.string(),
+    checkoutPath: z.string().nullable(),
+    project: z.null(),
+    error: z.string(),
+  }),
+});
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
 export function createClientCommands(
-  source: () => Source,
+  source: () => CommandSource,
   requestId: (given?: string) => string,
-  supports: (capability: "terminal_create_cwd" | "project_clone_github") => boolean,
+  supports: (capability: string) => boolean,
 ) {
+  // A reconnect keeps ownership. Two clients in one app must still make separate claims.
+  const resizeClientId = `app-${Math.random().toString(36).slice(2, 12)}`;
+  const warned = new Set<string>();
+  function optionalInput(capability: string) {
+    if (supports(capability)) return true;
+    if (!warned.has(capability)) {
+      warned.add(capability);
+      console.warn("[terminal] Update the host to enable this input.", { capability });
+    }
+    return false;
+  }
+  const update = "Update the host to manage terminal sessions.";
   return {
     async createTerminal(
       cwd: string,
@@ -49,36 +66,17 @@ export function createClientCommands(
       options: CreateOptions = {},
     ): Promise<Created> {
       const rid = requestId(given);
-      try {
-        if (!supports("terminal_create_cwd")) {
-          throw new Error("Update the host to create terminals by working directory.");
-        }
-        const terminal = (await source().call("terminal.create", {
-          cwd,
-          ...(options.workspaceId ? { workspace_id: options.workspaceId } : {}),
-          ...(name ? { title: name } : {}),
-          ...(options.command ? { command: options.command } : {}),
-          ...(options.args ? { args: options.args } : {}),
-          ...options.size,
-        })) as Terminal;
-        return {
-          createdTerminal: terminal,
-          terminal: {
-            id: terminal.id,
-            name: terminal.script ?? terminal.title,
-            title: terminal.title,
-            cwd,
-            workspaceId: terminal.workspace_id,
-            createdAt: new Date(terminal.created_at).toISOString(),
-            isScript: terminal.script != null,
-            activity: null,
-          },
-          error: null,
-          requestId: rid,
-        };
-      } catch (error) {
-        return { terminal: null, error: errorMessage(error), requestId: rid };
-      }
+      if (!supports("terminal_create_cwd") || !supports("terminal_session_commands"))
+        return { terminal: null, error: update, requestId: rid };
+      if (options.defaultColors && !supports("terminal_palette"))
+        return { terminal: null, error: "Update the host to set terminal colors.", requestId: rid };
+      return source().call("terminal.session.create", {
+        cwd,
+        ...(name !== undefined ? { name } : {}),
+        ...options,
+        ...(options.defaultColors ? { client: resizeClientId } : {}),
+        requestId: rid,
+      });
     },
     sendTerminalInput(terminalId: string, message: TerminalInput["message"]) {
       const host = source();
@@ -91,8 +89,19 @@ export function createClientCommands(
           cols: message.cols,
           rows: message.rows,
           intent: message.intent ?? "claim",
-          client: RESIZE_CLIENT_ID,
+          client: resizeClientId,
         });
+      } else if (message.type === "palette" && optionalInput("terminal_palette")) {
+        sent = host.call("terminal.palette", {
+          id: terminalId,
+          defaultColors: message.defaultColors,
+          intent: message.intent ?? "claim",
+          client: resizeClientId,
+        });
+      } else if (message.type === "mouse" && !warned.has("mouse")) {
+        // The TS PTY ignores raw mouse events too. Encoded escape sequences use input.
+        warned.add("mouse");
+        console.warn("[terminal] Mouse messages are unsupported.");
       }
       sent?.catch((error: unknown) => {
         console.warn("[terminal] input failed", { terminalId, error });
@@ -102,18 +111,20 @@ export function createClientCommands(
       terminalId: string,
       given?: string,
     ): Promise<KillTerminalResponse["payload"]> {
-      // terminal.kill alone would leave the exited terminal in the directory.
-      await source().call("terminal.remove", { id: terminalId });
-      return { terminalId, success: true, requestId: requestId(given) };
+      if (!supports("terminal_session_commands")) throw new Error(update);
+      return source().call("terminal.session.close", {
+        terminalId,
+        requestId: requestId(given),
+      });
     },
     async renameTerminal(input: RenameInput): Promise<RenameTerminalResponse["payload"]> {
       const rid = requestId(input.requestId);
-      try {
-        await source().call("terminal.rename", { id: input.terminalId, title: input.title.trim() });
-        return { requestId: rid, success: true, error: null };
-      } catch (error) {
-        return { requestId: rid, success: false, error: errorMessage(error) };
-      }
+      if (!supports("terminal_session_commands"))
+        return { requestId: rid, success: false, error: update };
+      return source().call("terminal.session.rename", {
+        ...input,
+        requestId: rid,
+      });
     },
     async cloneGithubProject(
       input: CloneInput,
@@ -124,16 +135,21 @@ export function createClientCommands(
         if (!supports("project_clone_github")) {
           throw new Error("Update the host to clone projects.");
         }
-        const result = (await source().call(
+        return await source().call(
           "project.clone.github",
           { ...input, requestId: rid },
           { timeoutMs: 5 * 60 * 1000 },
-        )) as Methods["project.clone.github"]["result"];
-        return result;
+        );
       } catch (error) {
+        if (error instanceof DaemonConnectionError) throw error;
+        if (error instanceof DaemonRpcError) {
+          const failure = cloneFailure.safeParse(error.data);
+          if (failure.success && failure.data.cloneFailure.requestId === rid)
+            return failure.data.cloneFailure;
+        }
         return {
           requestId: rid,
-          repo: input.repo.trim(),
+          repo: input.repo.trim().replace(/(\w+:\/\/)[^/\s]*@/g, "$1***@"),
           checkoutPath: null,
           project: null,
           error: errorMessage(error),

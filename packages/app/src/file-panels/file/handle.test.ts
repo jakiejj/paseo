@@ -60,6 +60,22 @@ describe("FileHandle", () => {
     expect(events).toEqual(["changed"]);
   });
 
+  it("retries only after the user forces a conflicted draft against the observed revision", async () => {
+    const { session, handle, file } = await openFile();
+    await file.readText();
+    handle.setObserving(false);
+    session.put("notes.md", "external\n");
+
+    await expect(file.writeText("my draft\n")).rejects.toBeInstanceOf(PluginFileConflictError);
+    expect(session.text("notes.md")).toBe("external\n");
+    expect(session.writes).toEqual([]);
+
+    await file.writeText("my draft\n", { force: true });
+
+    expect(session.text("notes.md")).toBe("my draft\n");
+    expect(session.writes).toEqual(["my draft\n"]);
+  });
+
   it("rejects a write over a deleted file it has not observed yet", async () => {
     const { session, handle, file } = await openFile();
     await file.readText();

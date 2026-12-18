@@ -12,7 +12,7 @@
 // configured URL) fails `afterAttempts` reconnects in a row, attempts rotate
 // through those members and back to the entry. Client tokens are cluster-wide
 // (D6), so the same token works everywhere. On a fallback member, messages
-// without `host` still mean the entry host and are routed through the member,
+// without `host` still mean the entry host except for cluster discovery,
 // and a probe keeps dialing the entry host to move back once it answers.
 
 import { DaemonAuthenticationError, DaemonConnectionError, DaemonRpcError } from "./errors";
@@ -969,7 +969,10 @@ export class Connection {
     sub.wireId = id;
     this.subsByWireId.set(id, sub);
     const from = sub.opts.resume !== false && sub.lastSeq !== null ? sub.lastSeq : undefined;
-    const host = this.routeHost(sub.opts.host);
+    // Discovery must describe paths from the current socket. Routing it back to an
+    // offline entry would also freeze reachability for every other destination.
+    const host =
+      sub.topic === "hosts" && !sub.opts.host ? this.socketHost() : this.routeHost(sub.opts.host);
     this.trySend({
       id,
       sub: sub.topic,

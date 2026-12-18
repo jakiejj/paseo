@@ -1,7 +1,9 @@
 import { createClientCommands } from "../../../../rust/app-adapter/src/client-commands";
 import { cloneProject } from "@/hooks/clone-project";
 import { describe, expect, it, vi } from "vitest";
-import type { TopicSource } from "@/subscriptions/source";
+import { DaemonConnectionError } from "../../../../rust/app-adapter/src/errors";
+import type { CommandSource } from "../../../../rust/app-adapter/src/client-commands";
+import type { Methods } from "../../../../rust/client-ts/src/generated/api";
 import {
   createHostTerminal,
   killHostTerminal,
@@ -35,26 +37,30 @@ it("uses plain TS clients without loading the RS runtime", async () => {
 
 type Params = Record<string, unknown>;
 type Handler = (params: Params) => unknown;
+type Command = Extract<keyof Methods, `terminal.${string}` | "project.clone.github">;
 
-function createHost(methods: Record<string, Handler> = {}, supported = true) {
-  const calls: Array<{ method: string; params: Params }> = [];
+function createHost(methods: Record<string, Handler> = {}, supported: boolean | string[] = true) {
+  const calls: Array<{ method: string; params: Params; timeoutMs?: number }> = [];
   const handlers: Record<string, Handler> = {
     ...methods,
   };
-  const source: TopicSource = {
-    subscribe: () => ({ close() {} }),
-    async call(method, params) {
+  const source: CommandSource = {
+    async call<M extends Command>(
+      method: M,
+      params: Methods[M]["params"],
+      options?: { timeoutMs?: number },
+    ): Promise<Methods[M]["result"]> {
       const record: Params = typeof params === "object" && params !== null ? { ...params } : {};
-      calls.push({ method, params: record });
+      calls.push({ method, params: record, timeoutMs: options?.timeoutMs });
       const handler = handlers[method];
       if (!handler) throw new Error(`no method ${method}`);
-      return handler(record);
+      return handler(record) as Methods[M]["result"];
     },
   };
   const client = createClientCommands(
     () => source,
     () => "r",
-    () => supported,
+    (capability) => (Array.isArray(supported) ? supported.includes(capability) : supported),
   );
   const callsTo = (method: string) =>
     calls.filter((call) => call.method === method).map((call) => call.params);
@@ -73,7 +79,23 @@ const terminal = {
 
 describe("createHostTerminal", () => {
   it("sends cwd without a workspace lookup and passes command, title and size", async () => {
-    const host = createHost({ "terminal.create": () => terminal });
+    const host = createHost({
+      "terminal.session.create": () => ({
+        terminal: {
+          id: terminal.id,
+          name: terminal.title,
+          title: terminal.title,
+          cwd: "/repo",
+          workspaceId: terminal.workspace_id,
+          createdAt: new Date(terminal.created_at).toISOString(),
+          isScript: false,
+          activity: null,
+        },
+        createdTerminal: terminal,
+        requestId: "r",
+        error: null,
+      }),
+    });
     const created = await createHostTerminal(host.client, {
       cwd: "/repo",
       name: "build",
@@ -82,14 +104,14 @@ describe("createHostTerminal", () => {
       size: { rows: 24, cols: 80 },
     });
     expect(host.calls).toHaveLength(1);
-    expect(host.callsTo("terminal.create")).toEqual([
+    expect(host.callsTo("terminal.session.create")).toEqual([
       {
         cwd: "/repo",
-        title: "build",
+        name: "build",
         command: "npm",
         args: ["run", "build"],
-        cols: 80,
-        rows: 24,
+        size: { rows: 24, cols: 80 },
+        requestId: "r",
       },
     ]);
     expect(created).toMatchObject({
@@ -106,37 +128,108 @@ describe("createHostTerminal", () => {
   });
 
   it("asks for an update before sending cwd to an older host", async () => {
-    const host = createHost({}, false);
+    const host = createHost({}, ["terminal_session_commands"]);
     const result = await createHostTerminal(host.client, { cwd: "/repo" });
     expect(result.error).toMatch(/update/i);
     expect(host.calls).toEqual([]);
   });
 
+  it("requires both terminal capabilities and rejects unsupported initial colors before a call", async () => {
+    const noCwd = createHost({}, ["terminal_session_commands"]);
+    expect((await createHostTerminal(noCwd.client, { cwd: "/repo" })).error).toMatch(/update/i);
+    expect(noCwd.calls).toEqual([]);
+
+    const noSessions = createHost({}, ["terminal_create_cwd"]);
+    expect((await createHostTerminal(noSessions.client, { cwd: "/repo" })).error).toMatch(
+      /update/i,
+    );
+    expect(noSessions.calls).toEqual([]);
+
+    const noPalette = createHost({}, ["terminal_create_cwd", "terminal_session_commands"]);
+    expect(
+      (
+        await createHostTerminal(noPalette.client, {
+          cwd: "/repo",
+          defaultColors: { foreground: "#111111", background: "#ffffff" },
+        })
+      ).error,
+    ).toMatch(/colors/i);
+    expect(noPalette.calls).toEqual([]);
+  });
+
   it("retries a rejected creation without an extra lookup", async () => {
     let attempt = 0;
     const host = createHost({
-      "terminal.create": () => {
-        if (++attempt === 1) throw new Error("outside workspace");
-        return terminal;
+      "terminal.session.create": () => {
+        if (++attempt === 1) return { terminal: null, error: "outside workspace", requestId: "r" };
+        return {
+          terminal: { id: terminal.id, cwd: "/repo" },
+          createdTerminal: terminal,
+          error: null,
+          requestId: "r",
+        };
       },
     });
     expect((await createHostTerminal(host.client, { cwd: "/bad" })).error).toBe(
       "outside workspace",
     );
     expect((await createHostTerminal(host.client, { cwd: "/repo" })).terminal?.id).toBe("t1");
-    expect(host.calls.map((c) => c.method)).toEqual(["terminal.create", "terminal.create"]);
+    expect(host.calls.map((c) => c.method)).toEqual([
+      "terminal.session.create",
+      "terminal.session.create",
+    ]);
   });
 
   it("uses a given workspace id and reports a refused spawn as an error", async () => {
     const host = createHost({
-      "terminal.create": () => {
-        throw new Error("spawn failed");
+      "terminal.session.create": () => {
+        return { terminal: null, error: "spawn failed", requestId: "r" };
       },
     });
     const created = await createHostTerminal(host.client, { cwd: "/elsewhere", workspaceId: "w9" });
     expect(host.callsTo("workspace.list")).toEqual([]);
-    expect(host.callsTo("terminal.create")).toEqual([{ workspace_id: "w9", cwd: "/elsewhere" }]);
+    expect(host.callsTo("terminal.session.create")).toEqual([
+      { workspaceId: "w9", cwd: "/elsewhere", requestId: "r" },
+    ]);
     expect(created).toMatchObject({ terminal: null, error: "spawn failed" });
+  });
+
+  it("rejects a terminal create when the host disconnects", async () => {
+    const host = createHost({
+      "terminal.session.create": () => {
+        throw new DaemonConnectionError("offline");
+      },
+    });
+    await expect(createHostTerminal(host.client, { cwd: "/repo" })).rejects.toMatchObject({
+      code: "DAEMON_CONNECTION_LOST",
+    });
+  });
+
+  it("shares the stable client ID between initial colors, palette and resize", async () => {
+    const host = createHost({
+      "terminal.session.create": () => ({
+        terminal: { id: terminal.id, cwd: "/repo" },
+        createdTerminal: terminal,
+        requestId: "create-1",
+        error: null,
+      }),
+      "terminal.palette": () => null,
+      "terminal.resize": () => null,
+    });
+    const colors = { foreground: "#111111", background: "#ffffff" };
+    await host.client.createTerminal("/repo", undefined, "create-1", { defaultColors: colors });
+    sendHostTerminalInput(host.client, "t1", { type: "palette", defaultColors: colors });
+    sendHostTerminalInput(host.client, "t1", { type: "resize", rows: 25, cols: 90 });
+    await vi.waitFor(() => expect(host.callsTo("terminal.resize")).toHaveLength(1));
+
+    const create = host.callsTo("terminal.session.create")[0];
+    const palette = host.callsTo("terminal.palette")[0];
+    const resize = host.callsTo("terminal.resize")[0];
+    expect(create).toMatchObject({ requestId: "r", cwd: "/repo", defaultColors: colors });
+    expect(typeof create.client).toBe("string");
+    expect(palette).toMatchObject({ id: "t1", defaultColors: colors, intent: "claim" });
+    expect(palette.client).toBe(create.client);
+    expect(resize.client).toBe(create.client);
   });
 });
 
@@ -166,30 +259,67 @@ describe("sendHostTerminalInput", () => {
 
 describe("killHostTerminal", () => {
   it("removes the terminal so it leaves the list", async () => {
-    const host = createHost({ "terminal.remove": () => null });
+    const host = createHost({
+      "terminal.session.close": () => ({ terminalId: "t1", success: true, requestId: "r" }),
+    });
     expect(await killHostTerminal(host.client, "t1")).toMatchObject({
       terminalId: "t1",
       success: true,
     });
-    expect(host.callsTo("terminal.remove")).toEqual([{ id: "t1" }]);
+    expect(host.callsTo("terminal.session.close")).toEqual([{ terminalId: "t1", requestId: "r" }]);
+  });
+
+  it("returns a close refusal without inventing success", async () => {
+    const host = createHost({
+      "terminal.session.close": () => ({ terminalId: "t1", success: false, requestId: "r" }),
+    });
+    await expect(killHostTerminal(host.client, "t1")).resolves.toEqual({
+      terminalId: "t1",
+      success: false,
+      requestId: "r",
+    });
+    expect(host.callsTo("terminal.session.close")).toEqual([{ terminalId: "t1", requestId: "r" }]);
+  });
+
+  it("rejects close if the host lacks terminal session commands", async () => {
+    const host = createHost({}, ["terminal_create_cwd"]);
+    await expect(killHostTerminal(host.client, "t1")).rejects.toThrow(/update/i);
+    expect(host.calls).toEqual([]);
   });
 });
 
 describe("renameHostTerminal", () => {
-  it("sends the trimmed title and reports a refusal", async () => {
-    const host = createHost({ "terminal.rename": () => null });
+  it("sends the shared title and reports a refusal", async () => {
+    const host = createHost({
+      "terminal.session.rename": () => ({ requestId: "r", success: true, error: null }),
+    });
     expect(
       await renameHostTerminal(host.client, { terminalId: "t1", title: "  logs " }),
     ).toMatchObject({ success: true, error: null });
-    expect(host.callsTo("terminal.rename")).toEqual([{ id: "t1", title: "logs" }]);
+    expect(host.callsTo("terminal.session.rename")).toEqual([
+      { terminalId: "t1", title: "  logs ", requestId: "r" },
+    ]);
 
     const refusing = createHost({
-      "terminal.rename": () => {
-        throw new Error("title is empty");
-      },
+      "terminal.session.rename": () => ({
+        requestId: "r",
+        success: false,
+        error: "title is empty",
+      }),
     });
     expect(
       await renameHostTerminal(refusing.client, { terminalId: "t1", title: " " }),
     ).toMatchObject({ success: false, error: "title is empty" });
+  });
+
+  it("returns an update error without calling an older host", async () => {
+    const host = createHost({}, ["terminal_create_cwd"]);
+    expect(
+      await renameHostTerminal(host.client, { terminalId: "t1", title: "logs" }),
+    ).toMatchObject({
+      success: false,
+      error: expect.stringMatching(/update/i),
+    });
+    expect(host.calls).toEqual([]);
   });
 });

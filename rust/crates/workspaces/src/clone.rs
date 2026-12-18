@@ -108,6 +108,30 @@ pub struct GithubCloneResult {
     pub error: Option<String>,
 }
 
+// Keep the existing RPC error code and git diagnostics for older callers. The app
+// can recover the resolved destination without parsing git's localized stderr.
+fn github_clone_failure(
+    mut error: ApiError,
+    request_id: &str,
+    repo: &str,
+    path: Option<&str>,
+) -> ApiError {
+    let data = error.data.get_or_insert_with(|| serde_json::json!({}));
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert(
+            "cloneFailure".into(),
+            serde_json::json!({
+                "requestId": request_id,
+                "repo": redact_userinfo(repo),
+                "checkoutPath": path,
+                "project": null,
+                "error": redact_userinfo(&error.message),
+            }),
+        );
+    }
+    error
+}
+
 struct NormalizedCloneRepo {
     url: String,
     display: String,
@@ -218,6 +242,13 @@ fn valid_remote_host(host: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+fn validate_clone_id(id: &str) -> ApiResult<()> {
+    if id.trim().is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("requestId is required"));
+    }
+    Ok(())
+}
+
 fn github_clone_dir(target_directory: &str, name: &str) -> ApiResult<String> {
     let parent = target_directory.trim();
     if parent.is_empty() {
@@ -234,6 +265,8 @@ fn github_clone_dir(target_directory: &str, name: &str) -> ApiResult<String> {
             "Repository name contains invalid characters",
         ));
     }
+    let parent =
+        std::path::absolute(crate::expand_home(parent)).map_err(|e| ApiError::from_io(&e))?;
     Ok(parent.join(name).to_string_lossy().into_owned())
 }
 
@@ -680,19 +713,23 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: A
         move |req, p: GithubCloneParams| {
             let (cfg, clones) = (github_cfg.clone(), github_clones.clone());
             async move {
-                let normalized = normalize_github_clone_repo(&p.repo, p.clone_protocol)?;
-                if p.request_id.trim().is_empty()
-                    || p.request_id.len() > 128
-                    || p.request_id.chars().any(char::is_control)
-                {
-                    return Err(ApiError::bad_request("requestId is required"));
-                }
+                validate_clone_id(&p.request_id)?;
+                let normalized = normalize_github_clone_repo(&p.repo, p.clone_protocol)
+                    .map_err(|e| github_clone_failure(e, &p.request_id, p.repo.trim(), None))?;
+                let checkout =
+                    github_clone_dir(&p.target_directory, &normalized.name).map_err(|e| {
+                        github_clone_failure(e, &p.request_id, &normalized.display, None)
+                    })?;
                 let params = CloneParams {
                     url: normalized.url,
-                    dir: Some(github_clone_dir(&p.target_directory, &normalized.name)?),
+                    dir: Some(checkout.clone()),
                     clone_id: Some(p.request_id.clone()),
                 };
-                let opened = clone_project(&req.ctx, &cfg, &clones, params, true).await?;
+                let opened = clone_project(&req.ctx, &cfg, &clones, params, true)
+                    .await
+                    .map_err(|e| {
+                        github_clone_failure(e, &p.request_id, &normalized.display, Some(&checkout))
+                    })?;
                 let project = opened.project;
                 let name = repo_name(&project.path).unwrap_or_else(|| project.name.clone());
                 let project_id = project.id.clone();
@@ -960,6 +997,16 @@ mod tests {
             "/repo"
         );
         assert!(github_clone_dir("/tmp", "..").is_err());
+        assert!(github_clone_dir("/tmp", "../escape").is_err());
+        assert!(github_clone_dir(" ", "repo").is_err());
+        assert_eq!(
+            github_clone_dir("~/repos/", "repo")?,
+            crate::expand_home(Path::new("~/repos/repo")).to_string_lossy()
+        );
+        assert!(normalize_github_clone_repo("https://git.example/o/bad%20name", None).is_err());
+        for id in ["", "   ", "bad\nrequest", &"x".repeat(129)] {
+            assert!(validate_clone_id(id).is_err());
+        }
         Ok(())
     }
 
@@ -1045,8 +1092,24 @@ mod tests {
         let error = first.expect_err("existing empty target must be rejected");
         assert_eq!(error.code, paseo_protocol::code::CONFLICT);
         assert!(target.is_dir());
+        let failure = &error.data.expect("clone failure")["cloneFailure"];
+        assert_eq!(failure["requestId"], "retry-1");
+        assert_eq!(failure["repo"], "owner/repo");
+        assert_eq!(failure["checkoutPath"], target.to_string_lossy().as_ref());
+        assert_eq!(failure["project"], serde_json::Value::Null);
+        assert_eq!(failure["error"], error.message);
 
         std::fs::remove_dir(&target)?;
+        let mut missing = params.clone();
+        missing["repo"] =
+            serde_json::json!(format!("http://user:secret@{address}/missing/repo.git"));
+        let rejected = ctx
+            .call_local(caller.clone(), "project.clone.github", missing, None, None)
+            .await
+            .expect_err("missing repository");
+        assert!(!serde_json::to_string(&rejected)?.contains("secret"));
+        assert!(!target.exists());
+        assert!(std::fs::read_dir(&parent)?.next().is_none());
         let retry = ctx
             .call_local(caller, "project.clone.github", params, None, None)
             .await?;

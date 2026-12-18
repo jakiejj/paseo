@@ -995,7 +995,7 @@ class AdapterDaemonClient {
         fsEntryDuplicate: nativeFiles,
         // project.remove / project.clone.github (a pasted URL or owner/repo; no repository search).
         projectRemove: true,
-        projectGithubClone: true,
+        projectGithubClone: info.capabilities.includes("project_clone_github"),
         // skill.list / skill.select / skill.uninstall.
         skillManagement: true,
         // Rust-only surfaces the app gates on: notify.* (ntfy instead of Expo push) and
@@ -1793,9 +1793,7 @@ class AdapterDaemonClient {
   ): Promise<Outbound<"close_items_response">["payload"]> {
     const [agents, terminals] = await Promise.all([
       Promise.allSettled((input.agentIds ?? []).map((id) => this.archiveAgent(id))),
-      Promise.allSettled(
-        (input.terminalIds ?? []).map((id) => this.call("terminal.remove", { id })),
-      ),
+      Promise.allSettled((input.terminalIds ?? []).map((id) => this.killTerminal(id))),
     ]);
     return {
       agents: agents.flatMap((r, i) =>
@@ -1805,7 +1803,7 @@ class AdapterDaemonClient {
       ),
       terminals: terminals.map((r, i) => ({
         terminalId: (input.terminalIds ?? [])[i],
-        success: r.status === "fulfilled",
+        success: r.status === "fulfilled" && r.value.success,
       })),
       requestId: this.requestId(requestId),
     };
@@ -3129,7 +3127,10 @@ class AdapterDaemonClient {
   readonly getDirectorySuggestions = this.fileMethods.getDirectorySuggestions;
 
   private readonly clientCommands = createClientCommands(
-    () => this.rustTopicSource(),
+    () => ({
+      call: (method, params, options) =>
+        this.call<Methods[typeof method]["result"]>(method, params, options?.timeoutMs),
+    }),
     (given) => this.requestId(given),
     (capability) => this.hostInfo?.capabilities.includes(capability) === true,
   );

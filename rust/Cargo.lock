@@ -2625,6 +2625,7 @@ dependencies = [
  "bytes",
  "filedescriptor",
  "futures",
+ "jiff",
  "nix 0.32.0",
  "paseo-core",
  "portable-pty",

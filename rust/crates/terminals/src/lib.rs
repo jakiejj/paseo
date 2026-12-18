@@ -11,8 +11,10 @@ mod output;
 mod procs;
 mod reader;
 mod screen;
+mod session;
 mod shell;
 mod store;
+mod workspace;
 
 use futures::StreamExt;
 use std::collections::BTreeMap;
@@ -84,16 +86,19 @@ struct RenameParams {
     title: String,
 }
 
-/// Longest terminal title accepted, in characters.
+/// Longest terminal title accepted in UTF-16 code units.
 const MAX_TITLE: usize = 200;
 
 /// A title trimmed, 1 to [`MAX_TITLE`] characters.
 fn check_title(title: &str) -> ApiResult<String> {
-    let title = title.trim();
-    if title.is_empty() || title.chars().count() > MAX_TITLE {
-        return Err(ApiError::bad_request(format!(
-            "title must be 1 to {MAX_TITLE} characters"
-        )));
+    // ECMAScript trim includes the BOM and excludes NEXT LINE.
+    let title =
+        title.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}');
+    if title.is_empty() {
+        return Err(ApiError::bad_request("Title is required"));
+    }
+    if title.encode_utf16().count() > MAX_TITLE {
+        return Err(ApiError::bad_request("Title is too long"));
     }
     Ok(title.to_string())
 }
@@ -258,59 +263,20 @@ fn title_of(program: &str, args: &[String]) -> String {
 async fn create(
     m: &Arc<Manager>,
     caller: &paseo_core::Caller,
-    mut p: CreateParams,
-) -> ApiResult<Terminal> {
-    if p.workspace_id.is_none() {
-        p.cwd = p.cwd.map(|cwd| {
-            paseo_core::services::expand_home(Path::new(cwd.trim()))
-                .to_string_lossy()
-                .into_owned()
-        });
-    }
-    let ws = match p.workspace_id.as_deref() {
-        Some(id) => {
-            m.ctx().check_workspace(caller, id).await?;
-            m.ctx().workspace(id).await?
-        }
-        None => {
-            let cwd = p
-                .cwd
-                .as_deref()
-                .ok_or_else(|| ApiError::bad_request("workspace_id or cwd is required"))?;
-            if !Path::new(cwd).is_absolute() {
-                return Err(ApiError::bad_request(
-                    "cwd must be absolute without workspace_id",
-                ));
-            }
-            let service = m
-                .ctx()
-                .services
-                .get::<dyn paseo_core::services::WorkspaceService>()
-                .ok_or_else(|| ApiError::unavailable("no workspace service"))?;
-            let ws = service.find_for_dir(cwd).await?;
-            m.ctx().check_workspace(caller, &ws.id).await?;
-            ws
-        }
-    };
+    p: CreateParams,
+    palette: Option<(String, screen::Palette)>,
+) -> ApiResult<(Terminal, String)> {
+    let (workspace_id, cwd) =
+        workspace::resolve(m, caller, p.workspace_id.as_deref(), p.cwd.as_deref()).await?;
     let cols = p.cols.unwrap_or(DEFAULT_COLS);
     let rows = p.rows.unwrap_or(DEFAULT_ROWS);
     manager::check_size(cols, rows)?;
-    if ws.archived {
-        return Err(ApiError::conflict("workspace is archived"));
+    if caller.is_agent() && (p.command.is_some() || p.args.is_some() || p.env.is_some()) {
+        tracing::warn!(caller = caller.name(), %workspace_id, "terminal.create: agent passed command, args or env");
+        return Err(ApiError::forbidden(
+            "command, args and env are for clients only; agents get the login shell",
+        ));
     }
-    // An agent's provider mode or sandbox bounds what it runs; a terminal
-    // runs as the daemon user, so agents get a plain shell in their workspace.
-    let cwd = if caller.is_agent() {
-        if p.command.is_some() || p.args.is_some() || p.env.is_some() {
-            tracing::warn!(caller = caller.name(), workspace_id = %ws.id, "terminal.create: agent passed command, args or env");
-            return Err(ApiError::forbidden(
-                "command, args and env are for clients only; agents get the login shell",
-            ));
-        }
-        manager::resolve_cwd_inside(&ws.path, p.cwd.as_deref())?
-    } else {
-        manager::resolve_cwd(&ws.path, p.cwd.as_deref())
-    };
     let (program, args) = match p.command {
         Some(c) => (c, p.args.unwrap_or_default()),
         None => default_shell(),
@@ -326,20 +292,24 @@ async fn create(
         .and_then(|dir| shell::wrap(dir, &program, &args, &mut env));
     let integrated = wrapped.is_some();
     let args = wrapped.unwrap_or(args);
-    m.spawn(Spec {
-        workspace_id: ws.id,
-        cwd,
-        program,
-        args,
-        env,
-        cols,
-        rows,
-        title,
-        auto_title,
-        script: None,
-        integrated,
-    })
-    .await
+    let launch_dir = cwd.to_string_lossy().into_owned();
+    let term = m
+        .spawn(Spec {
+            workspace_id,
+            palette,
+            cwd,
+            program,
+            args,
+            env,
+            cols,
+            rows,
+            title,
+            auto_title,
+            script: None,
+            integrated,
+        })
+        .await?;
+    Ok((term, launch_dir))
 }
 
 async fn script_start(m: &Arc<Manager>, p: ScriptParams) -> ApiResult<Terminal> {
@@ -373,6 +343,7 @@ async fn script_start(m: &Arc<Manager>, p: ScriptParams) -> ApiResult<Terminal> 
             auto_title: false,
             script: Some(p.name),
             integrated: false,
+            palette: None,
         })
         .await?;
     tracing::info!(script = %name, terminal_id = %t.id, workspace_id = %workspace_id, "script started");
@@ -396,6 +367,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let hooks_on = cfg.agent_hooks;
     let m = Arc::new(Manager::new(ctx.clone(), cfg, shell_dir, holder));
     ctx.services.put(m.clone());
+    session::register(reg, &m);
     reg.http(activity_route::router(m.clone()));
     if hooks_on {
         reg.capability("terminal_agent_hooks");
@@ -416,7 +388,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         .mcp(),
         move |req, p: CreateParams| {
             let m = mm.clone();
-            async move { create(&m, &req.caller, p).await }
+            async move { create(&m, &req.caller, p, None).await.map(|(t,_)| t) }
         },
     );
     let mm = m.clone();

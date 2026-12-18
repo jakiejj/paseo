@@ -138,6 +138,73 @@ describe("no reconnect coming", () => {
   });
 });
 
+it("rotates discovery to the live socket while the entry is down and back when it returns", async () => {
+  const fallback = new FakeDaemon();
+  fallback.hostId = "host-b";
+  await fallback.start();
+  const real = createWebSocketTransportFactory(defaultWebSocketFactory);
+  const attempts: string[] = [];
+  const conn = new Connection({
+    url: daemon.url,
+    token: daemon.token,
+    transportFactory: (request) => {
+      attempts.push(new URL(request.url).host);
+      return real(request);
+    },
+    reconnect: { baseDelayMs: 5, maxDelayMs: 10 },
+    failover: { returnProbeMs: 50 },
+    liveness: false,
+  });
+  try {
+    const members = [daemon, fallback];
+    for (const member of members) {
+      member.cluster = "team";
+      member.methods.set("host.list", () =>
+        members.map(({ hostId, url, down }) => ({ id: hostId, address: url, reachable: !down })),
+      );
+      member.topics.set("hosts", { snapshot: (_, host) => host ?? member.hostId });
+      member.topics.set("agents", { snapshot: (_, host) => host ?? member.hostId });
+    }
+    fallback.methods.set("host.info", (_, request) => ({
+      id: request.host,
+      capabilities: ["agent_directory_live"],
+    }));
+    await conn.connect();
+    await until(() => conn.failoverUrls.includes(fallback.url));
+    const watch = (topic: string, host?: string) => {
+      const snapshots: unknown[] = [];
+      conn.subscribe(topic, {}, { snapshot: (value) => snapshots.push(value) }, { host });
+      return snapshots;
+    };
+    const discovery = watch("hosts");
+    const explicit = watch("hosts", "host-c");
+    const agents = watch("agents");
+    await until(() => agents.length === 1);
+    daemon.down = true;
+    daemon.dropClients();
+    await until(() => agents.length === 2);
+    const entry = new URL(daemon.url).host;
+    expect(attempts.slice(1, 5)).toEqual([entry, entry, entry, new URL(fallback.url).host]);
+    expect(discovery).toEqual(["host-a", "host-b"]);
+    expect(explicit).toEqual(["host-c", "host-c"]);
+    expect(agents).toEqual(["host-a", "host-a"]);
+    await expect(conn.call("host.info", {}, { host: "host-c" })).resolves.toEqual({
+      id: "host-c",
+      capabilities: ["agent_directory_live"],
+    });
+    daemon.down = false;
+    await until(() => agents.length === 3);
+    expect(discovery).toEqual(["host-a", "host-b", "host-a"]);
+    expect(explicit).toEqual(["host-c", "host-c", "host-c"]);
+    expect(agents).toEqual(["host-a", "host-a", "host-a"]);
+    expect(daemon.received.some((frame) => frame.sub && frame.from !== undefined)).toBe(false);
+    expect(fallback.received.some((frame) => frame.sub && frame.from !== undefined)).toBe(false);
+  } finally {
+    conn.close();
+    await fallback.stop();
+  }
+});
+
 describe("calls during reconnect", () => {
   it("keeps a call waiting through failed reconnect attempts", async () => {
     const real = createWebSocketTransportFactory(defaultWebSocketFactory);

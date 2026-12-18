@@ -163,6 +163,48 @@ async fn create_by_cwd_preserves_subdirectory_and_checks_scope() -> anyhow::Resu
 }
 
 #[tokio::test]
+async fn explicit_workspace_id_keeps_client_cwd_and_confines_agents() -> anyhow::Result<()> {
+    let (dir, ctx) = setup().await?;
+    let outside = tempfile::tempdir()?;
+    let t = call(
+        &ctx,
+        "terminal.create",
+        json!({"workspace_id":"wks_1", "cwd":outside.path(), "command":"sh", "args":["-c","pwd"]}),
+    )
+    .await?;
+    let id = t["id"].as_str().unwrap_or_default();
+    wait_exit(&ctx, id).await?;
+    let capture = call(&ctx, "terminal.capture", json!({"id": id})).await?;
+    assert!(
+        capture["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(outside.path().to_str().unwrap_or_default())
+    );
+    call(&ctx, "terminal.remove", json!({"id": id})).await?;
+
+    let agent = Caller::Agent {
+        name: "agent".into(),
+        agent_id: "agent".into(),
+        workspace_id: "wks_1".into(),
+        host: ctx.host_id.clone(),
+    };
+    let denied = ctx
+        .call_local(
+            agent,
+            "terminal.create",
+            json!({"workspace_id":"wks_1", "cwd":outside.path()}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(denied.err().map(|e| e.code), Some("forbidden".into()));
+    ctx.cancel.cancel();
+    drop(dir);
+    Ok(())
+}
+
+#[tokio::test]
 async fn no_scalar_results() -> anyhow::Result<()> {
     let (_dir, ctx) = setup().await?;
     let reg = ctx.registry();
@@ -1134,6 +1176,13 @@ async fn size_follows_the_last_claim() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(r["cols"], 70);
+    let anonymous = call(
+        &ctx,
+        "terminal.resize",
+        json!({"id":id,"cols":50,"rows":20,"intent":"update"}),
+    )
+    .await?;
+    assert_eq!(anonymous["cols"], 70);
     call(&ctx, "terminal.remove", json!({"id": id})).await?;
     ctx.cancel.cancel();
     Ok(())
@@ -2212,4 +2261,187 @@ async fn raw_post(url: &str, body: &str, headers: &str) -> anyhow::Result<u16> {
     let mut out = String::new();
     s.read_to_string(&mut out).await?;
     Ok(out.split(' ').nth(1).unwrap_or_default().parse()?)
+}
+
+#[tokio::test]
+async fn shared_terminal_session_launch_and_close() -> anyhow::Result<()> {
+    let (dir, ctx) = setup().await?;
+    let cwd = dir.path().join("nested");
+    std::fs::create_dir(&cwd)?;
+    for invalid in [
+        json!({"agentId":"old"}),
+        json!({"command":"/nonexistent-paseo-test-executable"}),
+        json!({"workspaceId":"wks_archived"}),
+        json!({"workspaceId":"missing"}),
+    ] {
+        let mut params = invalid;
+        params["requestId"] = json!("failed");
+        params["cwd"] = json!(cwd);
+        let result = call(&ctx, "terminal.session.create", params).await?;
+        assert_eq!(result["requestId"], "failed");
+        assert!(
+            result["terminal"].is_null() && result["error"].is_string(),
+            "{result}"
+        );
+    }
+    assert_eq!(call(&ctx, "terminal.list", json!({})).await?, json!([]));
+    let mut terms = ctx
+        .subscribe_local(client(), "terminals", json!({}), None)
+        .await?;
+    let result = call(
+        &ctx,
+        "terminal.session.create",
+        json!({
+            "workspaceId":"wks_1", "cwd":cwd,"name":"build","requestId":"make",
+            "size":{"rows":31,"cols":151},"command":"sh",
+            "args":["-c",r#"pwd; echo "$COLORFGBG"; stty size; exec cat"#],
+            "client":"one","defaultColors":{"foreground":"#111","background":"#fff"},
+        }),
+    )
+    .await?;
+    let id = result["terminal"]["id"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("{result}"))?;
+    assert_eq!(result["createdTerminal"]["id"], id);
+    assert_eq!(result["terminal"]["cwd"], json!(cwd));
+    assert_eq!(result["terminal"]["name"], "build");
+    assert_eq!(result["requestId"], "make");
+    let mut stream = ctx
+        .subscribe_local(client(), "terminal.output", json!({"id":id}), None)
+        .await?;
+    call(
+        &ctx,
+        "terminal.input",
+        json!({"id":id,"data":"héllo 世界\r"}),
+    )
+    .await?;
+    let text: String = eventually("typed input", || async {
+        let text = capture(&ctx, id).await?;
+        Ok((text.contains("héllo 世界") && text.contains("31 151")).then_some(text))
+    })
+    .await?;
+    assert!(
+        text.contains(&*std::fs::canonicalize(cwd)?.to_string_lossy()) && text.contains("0;15"),
+        "{text}"
+    );
+    let good = "🌍".repeat(100);
+    for (title, error) in [
+        (" \u{feff}".to_string(), Some("Title is required")),
+        (format!("{good}x"), Some("Title is too long")),
+        (format!(" {good} "), None),
+    ] {
+        let renamed = call(
+            &ctx,
+            "terminal.session.rename",
+            json!({"terminalId":id,"title":title,"requestId":"rename"}),
+        )
+        .await?;
+        assert_eq!(
+            renamed,
+            json!({"requestId":"rename","success":error.is_none(),"error":error})
+        );
+    }
+    assert_eq!(
+        call(&ctx, "terminal.list", json!({})).await?[0]["title"],
+        good
+    );
+    for request in ["close", "repeat"] {
+        let closed = call(
+            &ctx,
+            "terminal.session.close",
+            json!({"terminalId":id,"requestId":request}),
+        )
+        .await?;
+        assert_eq!(
+            closed,
+            json!({"terminalId":id,"requestId":request,"success":true})
+        );
+    }
+    assert_eq!(call(&ctx, "terminal.list", json!({})).await?, json!([]));
+    let missing = call(
+        &ctx,
+        "terminal.session.rename",
+        json!({"terminalId":id,"title":"lost","requestId":"missing"}),
+    )
+    .await?;
+    assert_eq!(missing["error"], "Terminal not found");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut exited = false;
+        while let Some(event) = terms.events.next().await {
+            if let SubEvent::Delta { delta, .. } = event {
+                if delta["op"] == "remove" && delta["id"] == id {
+                    break;
+                }
+                if delta["item"]["id"] == id && delta["item"]["running"] == false {
+                    exited = true;
+                }
+            }
+        }
+        assert!(exited);
+        while stream.events.next().await.is_some() {}
+    })
+    .await?;
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_terminal_session_legacy_kill_retains_exited_row() -> anyhow::Result<()> {
+    let (_dir, ctx) = setup().await?;
+    let id = create(
+        &ctx,
+        json!({"workspace_id":"wks_1","command":"sleep","args":["60"]}),
+    )
+    .await?;
+    call(&ctx, "terminal.kill", json!({"id":id})).await?;
+    assert_eq!(wait_exit(&ctx, &id).await?["running"], false);
+    let result = call(
+        &ctx,
+        "terminal.session.close",
+        json!({"terminalId":id,"requestId":"after"}),
+    )
+    .await?;
+    assert_eq!(result["success"], true);
+    assert_eq!(call(&ctx, "terminal.list", json!({})).await?, json!([]));
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_terminal_close_reports_manager_failure_and_allows_retry() -> anyhow::Result<()> {
+    let (_dir, ctx) = setup().await?;
+    let id = create(
+        &ctx,
+        json!({"workspace_id":"wks_1","command":"sleep","args":["60"]}),
+    )
+    .await?;
+    ctx.db.call(|db| {
+        db.execute_batch("CREATE TRIGGER refuse_close BEFORE DELETE ON terminals BEGIN SELECT RAISE(ABORT, 'cannot delete'); END;")?;
+        Ok(())
+    }).await?;
+    let params = json!({"terminalId":id,"requestId":"close"});
+    let failed = call(&ctx, "terminal.session.close", params.clone()).await?;
+    assert_eq!(
+        failed,
+        json!({"terminalId":id,"requestId":"close","success":false})
+    );
+    let list = call(&ctx, "terminal.list", json!({})).await?;
+    assert_eq!(list[0]["id"], id);
+    assert_eq!(list[0]["running"], false);
+    ctx.db
+        .call(|db| {
+            db.execute_batch("DROP TRIGGER refuse_close")?;
+            Ok(())
+        })
+        .await?;
+    let closed = call(&ctx, "terminal.session.close", params).await?;
+    assert_eq!(closed["success"], true);
+    assert_eq!(call(&ctx, "terminal.list", json!({})).await?, json!([]));
+    let count: i64 = ctx
+        .db
+        .call(|db| Ok(db.query_row("SELECT COUNT(*) FROM terminals", [], |row| row.get(0))?))
+        .await?;
+    assert_eq!(count, 0);
+    ctx.cancel.cancel();
+    Ok(())
 }

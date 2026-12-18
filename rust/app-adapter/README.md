@@ -127,16 +127,20 @@ cover:
 
 ### Smoke test against a real daemon
 
-`test/real-daemon.smoke.test.ts` runs when these are set. Use a throwaway home and a random port,
-never 6767:
+Use a disposable Git repository with a committed `README.md` containing `hi` and a newline.
+Give the test a fresh checkout parent each time. Start the isolated daemon with a URL rewrite
+so the clone stays local and exercises the app's HTTPS input. Use a random port, never 6767.
 
 ```bash
 export PASEO_RS_HOME=$(mktemp -d) PORT=$((20000 + RANDOM % 20000))
 printf '[server]\nlisten = "127.0.0.1:%s"\n' $PORT > $PASEO_RS_HOME/config.toml
 PASEO_RS_SMOKE_TOKEN=$(paseo token issue --name smoke | tail -1)
-paseo daemon run &
+export PASEO_RS_SMOKE_REPO=/absolute/path/to/disposable/repo
+export PASEO_RS_SMOKE_CLONE_DIR="$(mktemp -d)"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$PASEO_RS_SMOKE_REPO.insteadOf" \
+  GIT_CONFIG_VALUE_0=https://smoke.invalid/team/sample.git paseo daemon run &
 PASEO_RS_SMOKE_URL=ws://127.0.0.1:$PORT/ws PASEO_RS_SMOKE_TOKEN=$PASEO_RS_SMOKE_TOKEN \
-  PASEO_RS_SMOKE_REPO=/path/to/a/git/repo ./node_modules/.bin/vitest run test/real-daemon.smoke.test.ts
+  npx vitest run test/real-daemon.smoke.test.ts --bail=1
 ```
 
 ## Liveness
@@ -157,9 +161,11 @@ The configured URL is the entry host. When its welcome names a cluster, the adap
 reachable. After 3 failed reconnects to the entry host, attempts rotate through those members and
 back to the entry host, with the same token: client tokens are replicated to every member (D6, D11).
 
-On a member, messages without `host` still go to the entry host, routed through the member, so the
+On a member, ordinary requests without `host` still go to the entry host, so the
 origin client keeps its identity (`server_info.serverId`) and its data while the entry host is
-reachable from the member. Subscriptions start over with a fresh snapshot, since seqs are per host.
+reachable from the member. Unqualified `hosts` subscriptions follow the socket so discovery and
+route changes keep working when the entry host goes offline. Explicit destinations stay fixed.
+Subscriptions start over with a fresh snapshot, since seqs are per host.
 Every 30s the adapter dials the entry host on the side; when it answers with a welcome, the socket
 moves back once no call is in flight. It waits up to 15s for calls to settle, then tries again on
 the next probe, so a switch back drops no call. The `connected`
@@ -205,7 +211,7 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
   Project config writes and trust decisions refresh the inventory. Terminal changes update
   running status without a config read. Untrusted projects appear in `attention` as
   `project_untrusted`. Start a script with `script.start`.
-- **Host discovery uses the entry host's `hosts` topic.** A reachable destination's
+- **Host discovery uses the connected member's `hosts` topic.** A reachable destination's
   `upgrade_marker` can change even when its version and revision stay the same. Refresh
   that destination's status to check the verdict.
 - **Terminal activity comes from shell integration** (mapped in `packages/app/src/view-models/terminal.ts`). `Terminal.activity` `running` is `working`,
@@ -231,8 +237,8 @@ status carries `host` (the host on the socket) and `entryHost`; they differ whil
 - **The Groq key is per host** (`groq.key.*`). `getGroqKeyStatus` and `setGroqKey` wrap it; a key
   in config.toml answers `conflict`. `setGroqKey` re-reads `host.info` so the app's dictation
   availability follows the key.
-- **Killing a terminal removes it** (`terminal.remove`). `terminal.kill` keeps the exited
-  terminal listed, and the old kill dropped it.
+- **Closing an app tab removes the terminal** through `terminal.session.close`. CLI and
+  agent calls to `terminal.kill` keep the exited terminal listed.
 - **Project settings stay in `.paseo/config.toml`.** The daemon edits setup, teardown and
   scripts, preserving unrelated TOML sections. It checks both modification time and size before
   overwriting. Script `type` and `port` are dropped. See the [native commands](INVENTORY.md#native-commands).

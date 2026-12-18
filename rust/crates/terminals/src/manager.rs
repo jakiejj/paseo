@@ -24,7 +24,7 @@ use crate::agent_hooks::{self, HookState};
 use crate::holder_client::{self, HolderClient, HolderSettings, HolderWriter, StreamEv};
 use crate::holder_proto::{Size, TermEntry};
 use crate::output::{self, Output};
-use crate::screen::{Effects, Screen, ShellMark};
+use crate::screen::{Effects, Palette, Screen, ShellMark};
 use crate::store;
 
 pub const TOPIC: &str = "terminals";
@@ -108,6 +108,7 @@ pub enum ResizeIntent {
 
 /// What to run in a new terminal.
 pub struct Spec {
+    pub(crate) palette: Option<(String, Palette)>,
     pub workspace_id: String,
     pub program: String,
     pub args: Vec<String>,
@@ -302,7 +303,7 @@ pub struct Term {
     /// The pty slave path, to see whether the program reads its input.
     tty: Option<PathBuf>,
     /// The client that owns the size (last `claim`); `None` is a client that sent no id.
-    size_owner: Mutex<Option<String>>,
+    size_owner: tokio::sync::Mutex<Option<String>>,
     activity: Mutex<Activity>,
     /// `Some` until an integrated shell draws its first prompt (see [`Held`]).
     held: Mutex<Option<Held>>,
@@ -801,7 +802,7 @@ impl Manager {
             writes: writes.clone(),
             holder: holder.clone(),
             tty,
-            size_owner: Mutex::new(None),
+            size_owner: tokio::sync::Mutex::new(None),
             activity: Mutex::new(Activity::default()),
             held: Mutex::new(None),
             attention: tokio::sync::Mutex::new(()),
@@ -959,6 +960,11 @@ impl Manager {
         env.insert("TERM_PROGRAM".into(), "kitty".into());
         env.insert("PASEO_TERMINAL_ID".into(), id.clone());
         env.insert("PASEO_WORKSPACE_ID".into(), spec.workspace_id.clone());
+        let mut screen = Screen::new(spec.cols, spec.rows, self.cfg.scrollback);
+        if let Some((client, palette)) = spec.palette {
+            env.insert("COLORFGBG".into(), palette.colorfgbg().into());
+            screen.palette(client, true, palette);
+        }
         env.extend(spec.env.clone());
         // Agent hooks report here (see `agent_hooks`). Set after the
         // caller's env. The holder starts without these variables (see
@@ -1025,13 +1031,13 @@ impl Manager {
             workspace_id: spec.workspace_id,
             activity_token,
             info: Mutex::new(info.clone()),
-            screen: Mutex::new(Screen::new(spec.cols, spec.rows, self.cfg.scrollback)),
+            screen: Mutex::new(screen),
             output: Mutex::new(Output::new(self.cfg.output_buffer)),
             mirror_wake: Condvar::new(),
             writes: writes.clone(),
             holder,
             tty,
-            size_owner: Mutex::new(None),
+            size_owner: tokio::sync::Mutex::new(None),
             activity: Mutex::new(Activity::default()),
             held: Mutex::new(spec.integrated.then(Held::default)),
             attention: tokio::sync::Mutex::new(()),
@@ -1294,6 +1300,24 @@ impl Manager {
         Ok(())
     }
 
+    pub(crate) fn palette(
+        &self,
+        term: Arc<Term>,
+        client: String,
+        intent: ResizeIntent,
+        palette: Palette,
+    ) -> ApiResult<()> {
+        if client.is_empty() {
+            return Err(ApiError::bad_request("a palette requires a client"));
+        }
+        if let Some(report) =
+            lock(&term.screen).palette(client, intent == ResizeIntent::Claim, palette)
+        {
+            term.writes.reply(report.as_bytes());
+        }
+        Ok(())
+    }
+
     /// Resize, if the caller may: a `claim` takes the size (last active
     /// client wins), an `update` applies only from the owner. An ignored
     /// update returns the terminal unchanged.
@@ -1306,13 +1330,15 @@ impl Manager {
         client: Option<String>,
     ) -> ApiResult<Terminal> {
         check_size(cols, rows)?;
-        {
-            let mut owner = lock(&term.size_owner);
-            match intent {
-                ResizeIntent::Claim => *owner = client,
-                ResizeIntent::Update if *owner != client => return Ok(term.info()),
-                ResizeIntent::Update => {}
+        // Connections order their own messages. Serialize the holder write and
+        // mirror update too so another client's claim cannot overtake either.
+        let mut owner = term.size_owner.lock().await;
+        match intent {
+            ResizeIntent::Claim => *owner = client,
+            ResizeIntent::Update if client.is_none() || *owner != client => {
+                return Ok(term.info());
             }
+            ResizeIntent::Update => {}
         }
         {
             let i = term.info();
@@ -1374,7 +1400,10 @@ impl Manager {
     /// Kill the terminal and everything it started, and forget it.
     pub async fn remove(&self, term: Arc<Term>) -> ApiResult<()> {
         tracing::info!(id = %term.id, workspace = %term.workspace_id, "terminal remove");
-        self.kill(&term).await?;
+        if self.kill(&term).await?.running {
+            // Keep the terminal addressable so a failed close can be retried.
+            return Err(ApiError::unavailable("terminal did not exit"));
+        }
         self.forget(&term).await
     }
 
@@ -1393,17 +1422,20 @@ impl Manager {
 
     /// Drop a terminal from the table: Remove delta, subscribers closed, attention cleared.
     async fn forget(&self, term: &Term) -> ApiResult<()> {
-        if lock(&self.terms).remove(&term.id).is_none() {
-            return Ok(());
-        }
         {
             let _order = term.upsert.lock().await;
-            term.removed.cancel();
-            lock(&term.output).closed = true;
-            term.mirror_wake.notify_all();
+            if term.removed.is_cancelled() {
+                return Ok(());
+            }
+            // Leave the exited row addressable on a storage failure. A retry
+            // must delete it before the directory can acknowledge removal.
             store::delete(&self.ctx, term.id.clone())
                 .await
                 .map_err(internal)?;
+            lock(&self.terms).remove(&term.id);
+            term.removed.cancel();
+            lock(&term.output).closed = true;
+            term.mirror_wake.notify_all();
             self.ctx
                 .changes
                 .remove(TOPIC, &term.id)

@@ -704,6 +704,11 @@ export interface CloneTopicParams {
   clone_id: string;
 }
 
+export interface CloseTerminal {
+  requestId: string;
+  terminalId: string;
+}
+
 export interface ClusterCreateParams {
   /**
    * Address other members dial to reach this host (`host:port` or `ws://…`),
@@ -807,6 +812,19 @@ export interface CreateDirParams {
   name: string;
   /** Existing directory under the home directory; a leading `~` is `$HOME`. */
   parent: string;
+}
+
+export interface CreateTerminal {
+  agentId?: string | null;
+  args?: string[] | null;
+  client?: string | null;
+  command?: string | null;
+  cwd: string;
+  defaultColors?: TerminalDefaultColors | null;
+  name?: string | null;
+  requestId: string;
+  size?: TerminalSize | null;
+  workspaceId?: string | null;
 }
 
 export interface Created {
@@ -2602,6 +2620,12 @@ export interface RenameResult {
   name: string;
 }
 
+export interface RenameTerminal {
+  requestId: string;
+  terminalId: string;
+  title: string;
+}
+
 /** One report as clients see it (`usage.list` results and `usage.report` deltas). */
 export interface ReportEntry {
   account: AccountLabel;
@@ -3216,6 +3240,12 @@ export type TerminalChange =
     op: "remove";
   };
 
+export interface TerminalClosed {
+  requestId: string;
+  success: boolean;
+  terminalId: string;
+}
+
 export interface TerminalCreateParams {
   /** Clients only. */
   args?: string[] | null;
@@ -3241,14 +3271,56 @@ export interface TerminalCreateParams {
   workspace_id?: string | null;
 }
 
+export interface TerminalCreated {
+  createdTerminal?: Terminal;
+  error: string | null;
+  requestId: string;
+  terminal: TerminalDescriptor | null;
+}
+
+export interface TerminalDefaultColors {
+  background: string;
+  cursor?: string | null;
+  foreground: string;
+}
+
+export interface TerminalDescriptor {
+  activity: null;
+  createdAt: string | null;
+  cwd: string;
+  id: string;
+  isScript: boolean;
+  name: string;
+  title: string;
+  workspaceId: string;
+}
+
 export interface TerminalListParams {
   workspace_id?: string | null;
+}
+
+export interface TerminalPalette {
+  client: string;
+  defaultColors: TerminalDefaultColors;
+  id: string;
+  intent?: ResizeIntent;
 }
 
 export interface TerminalRenameParams {
   id: string;
   /** New title; surrounding whitespace is trimmed. */
   title: string;
+}
+
+export interface TerminalRenamed {
+  error: string | null;
+  requestId: string;
+  success: boolean;
+}
+
+export interface TerminalSize {
+  cols: number;
+  rows: number;
 }
 
 export interface TestResult {

@@ -890,6 +890,11 @@ export interface Methods {
     params: T.TerminalListParams;
     result: T.Terminal[];
   };
+  /** Claim or update a terminal palette */
+  "terminal.palette": {
+    params: T.TerminalPalette;
+    result: T.Done;
+  };
   /** Kill a terminal if running and forget it */
   "terminal.remove": {
     params: T.IdParams;
@@ -904,6 +909,21 @@ export interface Methods {
   "terminal.resize": {
     params: T.ResizeParams;
     result: T.Terminal;
+  };
+  /** Stop and forget a terminal tab */
+  "terminal.session.close": {
+    params: T.CloseTerminal;
+    result: T.TerminalClosed;
+  };
+  /** Create a terminal and return its launch directory and directory row */
+  "terminal.session.create": {
+    params: T.CreateTerminal;
+    result: T.TerminalCreated;
+  };
+  /** Rename a terminal tab */
+  "terminal.session.rename": {
+    params: T.RenameTerminal;
+    result: T.TerminalRenamed;
   };
   /** Archive a thread; it takes no more posts */
   "thread.archive": {
@@ -1417,9 +1437,13 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "terminal.input": { perm: "agent", mcp: true, doc: "Send keys to a terminal (text with escapes, `\\r` is Enter)" },
   "terminal.kill": { perm: "agent", mcp: true, doc: "Stop a terminal's process (kept in the list)" },
   "terminal.list": { perm: "agent", mcp: true, doc: "List terminals, optionally for one workspace" },
+  "terminal.palette": { perm: "client", mcp: false, doc: "Claim or update a terminal palette" },
   "terminal.remove": { perm: "client", mcp: false, doc: "Kill a terminal if running and forget it" },
   "terminal.rename": { perm: "client", mcp: false, doc: "Rename a terminal (its tab title)" },
   "terminal.resize": { perm: "client", mcp: false, doc: "Resize a terminal" },
+  "terminal.session.close": { perm: "client", mcp: false, doc: "Stop and forget a terminal tab" },
+  "terminal.session.create": { perm: "client", mcp: false, doc: "Create a terminal and return its launch directory and directory row" },
+  "terminal.session.rename": { perm: "client", mcp: false, doc: "Rename a terminal tab" },
   "thread.archive": { perm: "agent", mcp: true, doc: "Archive a thread; it takes no more posts" },
   "thread.create": { perm: "agent", mcp: true, doc: "Create a shared thread; agents may add only themselves and their descendants as members" },
   "thread.get": { perm: "agent", mcp: true, doc: "A thread and its posts: the latest `limit`, or those after `after_seq`" },

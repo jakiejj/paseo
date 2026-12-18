@@ -61,6 +61,18 @@ Without the fake, RS scenarios skip.
   the first run. TS uses `schedule/run-once`.
 - A failed run keeps its message in `error` on TS and `detail` on RS. The adapter maps both to `error`.
 
+### Project clone and terminal commands
+
+Compare the shared request and response payloads on the destination host. On RS a clone
+failure retains its RPC code and the adapter reads the shared result from `err.data.cloneFailure`.
+The RS `clone` progress topic and the optional `createdTerminal` directory row have no TS
+equivalent. Verify the checkout and tab once even if the live change arrives before the reply.
+
+The shared app closes a terminal by removing it. The RS CLI can also kill a process and
+keep its tab. Both PTY owners ignore raw mouse messages. RS warns once per client and
+advertises no mouse capability. Send terminal escape sequences through normal input.
+See [native commands](../rust/app-adapter/INVENTORY.md#native-commands) for capability gates.
+
 ### Host updates
 
 On both daemons, confirm an update against the same destination, a replacement worker and the

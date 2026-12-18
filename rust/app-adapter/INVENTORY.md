@@ -14,107 +14,144 @@ Paths are relative to `packages/app/src`.
 Follow [D10](../DESIGN.md#migration-and-acceptance) for the migration order. The client checks
 the destination host's capabilities before sending these operations.
 
-| Capability             | Previous client work                                                                 | Native operation                                                                                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `native_file_targets`  | List workspaces, select a root, convert paths and fetch metadata after writes        | Send `cwd` to file and entry commands. The host selects the workspace and returns write metadata. Large transfers retain the binary upload and chunked download protocols. |
-| `project_config_edit`  | Resolve a workspace, read TOML, merge settings, write and read back                  | `project.config.read` or `project.config.write` returns the editor payload including the revision.                                                                         |
-| `attention_mark_read`  | Clear two kinds per agent or list all attention and clear each matching item         | `attention.mark_read` accepts the entire selection.                                                                                                                        |
-| `terminal_create_cwd`  | Resolve the workspace in the client before creating a terminal                       | `terminal.create` accepts a working directory. The host finds the deepest active workspace when the caller omits its ID.                                                   |
-| `project_clone_github` | Expand repository shorthand, construct the checkout path and derive project identity | `project.clone.github` takes the shared clone inputs and returns the project descriptor and checkout path.                                                                 |
-| `agent_directory_live` | Read options and permission details per agent, then poll for resolution              | The `agents` topic carries `AgentDirectoryRow`. Send one `agent.permission.decide` for the selected request.                                                               |
-| `workspace_scripts`    | Repeat `script.list` on script terminal changes                                      | Subscribe to `workspace.scripts {workspace_id}` for trusted names. Join with the shared `terminals` collection for running IDs and exit codes.                             |
+| Capability                  | Previous client work                                                                 | Native operation                                                                                                                                                                  |
+| --------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native_file_targets`       | List workspaces, select a root, convert paths and fetch metadata after writes        | Send `cwd` to file and entry commands. The host selects the workspace and returns write metadata. Large transfers retain the binary upload and chunked download protocols.        |
+| `project_config_edit`       | Resolve a workspace, read TOML, merge settings, write and read back                  | `project.config.read` or `project.config.write` returns the editor payload including the revision.                                                                                |
+| `attention_mark_read`       | Clear two kinds per agent or list all attention and clear each matching item         | `attention.mark_read` accepts the entire selection.                                                                                                                               |
+| `terminal_session_commands` | Construct descriptors, trim titles and infer close success                           | `terminal.session.create`, `terminal.session.rename` and `terminal.session.close` return shared responses. The create result can include `createdTerminal` to seed the directory. |
+| `terminal_palette`          | Ignore initial and live colors                                                       | Pass `defaultColors` and `client` on create. `terminal.palette` uses the same client for palette ownership.                                                                       |
+| `terminal_create_cwd`       | Resolve the workspace in the client before creating a terminal                       | `terminal.session.create` also requires this capability. The host finds the deepest active workspace when the caller omits its ID.                                                |
+| `project_clone_github`      | Expand repository shorthand, construct the checkout path and derive project identity | `project.clone.github` takes the shared clone inputs and returns the project descriptor and checkout path.                                                                        |
+| `agent_directory_live`      | Read options and permission details per agent, then poll for resolution              | The `agents` topic carries `AgentDirectoryRow`. Send one `agent.permission.decide` for the selected request.                                                                      |
+| `workspace_scripts`         | Repeat `script.list` on script terminal changes                                      | Subscribe to `workspace.scripts {workspace_id}` for trusted names. Join with the shared `terminals` collection for running IDs and exit codes.                                    |
 
 Open files subscribe to `fs.file` with `cwd` and `path`. Conditional reads still return fresh content
 because RS uses modification times. Terminal creation seeds the directory from the response
 so a new tab stays visible until the topic catches up. The app keeps its resize client ID and sends
-`terminal.remove` to close a tab. Cloning uses the request ID for the optional `clone` progress
+`terminal.session.close` to close a tab. Cloning uses the request ID for the optional `clone` progress
 subscription. The CLI can still pass a full destination to `project.clone`.
 
 ## Phase 2 tasks
 
-Partially implemented. The [native command table](#native-commands) lists the shipped
-interfaces. Checked items identify delivered work. Open items include acceptance checks
-that still need confirmation. Finish 2.1 before splitting clone and terminal work between
-owners. Run 2.6 after integration. Live subscription changes belong to [Phase 3](#phase-3-tasks).
+See the [native command table](#native-commands) for shipped interfaces and
+[parity scenarios](../../docs/parity-scenarios.md#project-clone-and-terminal-commands) for
+intentional differences. Live subscription changes belong to [Phase 3](#phase-3-tasks).
 
 ### 2.1 Pin the shared behavior
 
-- [ ] Add cases to the existing suites for `hooks/clone-project.ts` and `terminal/commands.ts`.
+`adapter.test.ts` exercises both mixed-version directions over the same WebSocket. The
+destination's `host.info` determines the supported calls. The tests check request counts,
+unsupported mutations, domain errors and disconnects. The helper fixtures in
+`hooks/clone-project.rust.test.ts` and `terminal/commands.rust.test.ts` exercise caller-supplied
+and generated IDs, explicit retries and responses shaped like the shared TS messages.
+
+- [x] Add cases to the existing suites for `hooks/clone-project.ts` and `terminal/commands.ts`.
       Use the request and response schemas in `packages/protocol/src/messages.ts` and the
       behavior in `packages/server/src/server/session.ts` and
       `packages/server/src/terminal/terminal-session-controller.ts`. Capture success,
       domain failure, disconnect and retry separately. Check supplied and generated request IDs.
-- [ ] Define additive RS inputs and result types alongside the owning handlers. Keep existing
+- [x] Define additive RS inputs and result types alongside the owning handlers. Keep existing
       RS CLI, agent and app calls valid. Use a distinct method when a result would break an
       existing caller. Both forms must call the same underlying service directly.
-- [ ] Check `project_clone_github` and `terminal_create_cwd` on the destination host.
+- [x] Check `project_clone_github` and `terminal_create_cwd` on the destination host.
       Gate optional input features
       independently. Test direct and routed hosts, including a mixed-version pair. An old
       host must prompt an update before any unsupported mutation.
 
 ### 2.2 Clone a project
 
+The Rust `github_clone` tests serve a local HTTP repository and verify a conflict, a failed
+transfer, redacted credentials, cleanup and a successful retry into the same destination.
+`adapter.test.ts` rejects mismatched failure IDs and preserves the resolved checkout path.
+The app fixture keeps two clones active on one host, finishes them in reverse order and
+checks each progress stream closes independently. It also exercises refusal and timeout of
+the optional progress subscription.
+
 - [x] Accept the shared clone request in `project.clone.github` and return a project descriptor.
-- [ ] In `rust/crates/workspaces/src/clone.rs`, verify `repo`, `cloneProtocol`, the parent
+- [x] In `rust/crates/workspaces/src/clone.rs`, verify `repo`, `cloneProtocol`, the parent
       `targetDirectory` and a correlation ID. Resolve the repository and final directory once.
       Preserve the existing RS `project.clone` form where `dir` is the final destination.
       Test HTTPS and SSH shorthand, full URLs, scp-style addresses, trailing separators,
       `~`, filesystem root, invalid names, path escape and an occupied destination.
-- [ ] Reuse staging, cleanup, credential redaction and project registration. Return normalized
+- [x] Reuse staging, cleanup, credential redaction and project registration. Return normalized
       repo, checkout path, project descriptor and error in the shared result. Use the same
       [project identity](../../docs/project-identity.md) as project open. Keep RS workspace
       details additive. On failure return a null project and retain the checkout path if
       already resolved. Verify a failed clone leaves no partial checkout and retry succeeds.
-- [ ] Keep the bounded wait for the progress subscription. Use the same ID for progress
+- [x] Keep the bounded wait for the progress subscription. Use the same ID for progress
       and completion. Test concurrent clones, progress unavailable, timeout and unsubscribe
       on every exit. Assert one clone request and zero discovery or descriptor lookups.
 
 ### 2.3 Create a terminal
 
+`shared_terminal_session_launch_and_close` runs a PTY in a subdirectory, checks `pwd`,
+`stty size` and `COLORFGBG`, and rejects a failed spawn and agent-backed launch. A second
+check uses a cloned checkout in the [isolated smoke test](README.md#smoke-test-against-a-real-daemon).
+The workspace service test follows a symlink past an archived root to the deepest active
+workspace. Ties at that path prefer the oldest row, then its insertion order.
+`terminal/directory.rust.test.ts` holds focus through an immediate refresh and preserves the
+newer title when the directory changes before the create reply.
+
 - [x] Let `terminal.create` resolve `cwd` on the host and remove the client workspace lookup.
-- [ ] In `rust/crates/terminals`, honor an explicit active workspace ID. Otherwise use the
+- [x] In `rust/crates/terminals`, honor an explicit active workspace ID. Otherwise use the
       workspace service to resolve the owning active workspace from `cwd`. Verify caller
       scope before spawn. Test nested roots, archived and missing workspaces, denied paths,
       symlinks and ambiguous ownership. Keep existing agent restrictions.
-- [ ] Pass the requested working directory through to the PTY. Check the actual directory
+- [x] Pass the requested working directory through to the PTY. Check the actual directory
       and returned directory agree, including a subdirectory with an explicit workspace ID.
       Cover name, command, arguments, initial dimensions and default colors. Reject
       agent-backed creation as TS does. A failed spawn returns a null terminal and error.
-- [ ] Return the shared terminal descriptor and enough RS data for the held directory to
+- [x] Return the shared terminal descriptor and enough RS data for the held directory to
       show it before the promise resolves. Test both orders of response and topic delta.
       An immediate refresh must keep the tab focused without duplicating it or overwriting
       newer state. Assert one create and no workspace, home-directory or terminal lookup.
 
 ### 2.4 Rename and close a terminal
 
-- [ ] Validate titles in the terminal owner. Match TS trimming, empty titles, the 200 UTF-16
+The native launch test checks blank, 200- and 201-unit titles, unknown IDs, exit before
+removal and output stream closure. The legacy kill case closes an already exited process.
+A failed database deletion reports `success: false` and retains the exited tab for a retry.
+
+- [x] Validate titles in the terminal owner. Match TS trimming, empty titles, the 200 UTF-16
       code unit boundary and missing IDs. Verify the response and directory agree.
-- [ ] Use the remove lifecycle for app close. Preserve RS kill-and-retain for existing callers.
+- [x] Use the remove lifecycle for app close. Preserve RS kill-and-retain for existing callers.
       Check exit delivery, stream teardown, directory removal and completion ordering for
       running, exited, missing and repeated closes. Match the TS success flag on manager
       failure. Each rename or close takes one request without a refresh.
 
 ### 2.5 Send input and resize
 
-- [ ] Keep ordered, fire-and-forget input and stable client identity. Test Unicode, escapes,
+The adapter test holds back the input reply, then verifies a second send, an ordered resize
+and independent claims across a reconnect. The native size and palette tests check competing
+owners. Raw mouse messages remain unsupported. A future implementation needs PTY and emulator
+support before advertising that capability.
+
+- [x] Keep ordered, fire-and-forget input and stable client identity. Test Unicode, escapes,
       disconnects and two clients competing for size. Only the current owner's layout update
       may resize the PTY. Keep one send per input with no state lookup or acknowledgement wait.
-- [ ] The client currently drops mouse and palette messages and ignores initial colors.
+- [x] Check initial and live palette changes separately from mouse messages.
       Check support in the PTY and emulator before advertising it. Test mouse events,
       first-byte colors and palette ownership across focus changes where supported. Gate
       missing features explicitly and record follow-up work. Do not claim parity for them.
 
 ### 2.6 Integrate and verify
 
+Code generation and check mode agreed. The smoke test cloned a disposable repository, saw
+progress from pending to done, rejected a second clone into the same directory and checked
+the file contents. The PTY launched there, received Unicode input and resize, and closed twice.
+Integrated Rust checks, lint and typecheck passed. The final clone fixture passed its focused
+tests, lint and app typecheck.
+
 - [x] Remove client URL construction, project identity derivation and `file-target.ts`.
-- [ ] Finish moving terminal descriptor construction and title validation out of
+- [x] Finish moving terminal descriptor construction and title validation out of
       `rust/app-adapter/src/client-commands.ts`. Regenerate `rust/client-ts` bindings
       and run the generator's check mode.
-- [ ] Run focused Rust handler tests, shared helper tests and adapter request-count tests.
+- [x] Run focused Rust handler tests, shared helper tests and adapter request-count tests.
       Extend `rust/app-adapter/test/real-daemon.smoke.test.ts` against an isolated daemon
       with a disposable repository and a real PTY. Verify progress cleanup, the actual
       checkout and terminal lifecycle. Run lint and typecheck on the integrated snapshot.
-- [ ] Update the [native command table](#native-commands) and [API](../API.md) with shipped
+- [x] Update the [native command table](#native-commands) and [API](../API.md) with shipped
       capabilities and limits. Record intentional differences under the
       [parity rules](../../docs/parity-scenarios.md) before closing each task.
 
@@ -354,8 +391,9 @@ directory and workspace script topics require destination capabilities.
 
 The integrated run passed Rust checks, lint, typecheck and all 38 shared TS/RS parity cases.
 The socket tests cover interrupted and resumed delivery through the app store. The host
-discovery fixture replaces the source explicitly. Automatic rotation to a fallback socket
-while the original host stays offline still needs a separate check.
+discovery fixture replaces the source explicitly. The two-server `resilience.test.ts` case follows
+three failed reconnects, automatic rotation to another member and the return probe. Discovery
+follows the socket, while explicit destinations and entry-scoped requests keep their identity.
 
 - [x] Test `runtime/host-discovery.rust.ts` with a standalone host, a routed member and
       entry-host failover. Check destination capabilities and subscription identity after
@@ -440,7 +478,7 @@ boundary. Remove the override once both builds share the listed contract.
 | `importAgent`, `fetchRecentProviderSessions`                              | `components/import-session-sheet.tsx`                                                 | `agent.import`; `agent.sessions.list` per non-archived workspace from `workspace.list`                                                                                                          |
 | `refreshAgent`                                                            | `hooks/use-unarchive-agent.ts`, workspace screen                                      | `agent.unarchive` when archived, else `agent.get`                                                                                                                                               |
 | `updateAgent` (rename), `deleteAgent`                                     | tab menu, agent history                                                               | `agent.rename` (labels dropped), `agent.delete`                                                                                                                                                 |
-| `closeItems`                                                              | `screens/workspace/workspace-bulk-close.ts`                                           | `agent.archive` and `terminal.remove` per id                                                                                                                                                    |
+| `closeItems`                                                              | `screens/workspace/workspace-bulk-close.ts`                                           | `agent.archive` and `terminal.session.close` per id                                                                                                                                             |
 | `fetchAgentHistory`                                                       | `hooks/use-agent-history.ts`                                                          | `agent.list`, `workspace.list`, `project.list`, archived included, one page; `search` filtered locally                                                                                          |
 | `clearAgentAttention`                                                     | `hooks/clear-agent-attention.ts`                                                      | `attention.mark_read` with agent IDs or, for `clearWorkspaceAttention`, workspace IDs                                                                                                           |
 | Background work                                                           | `background-work/host.rust.ts`, `plugins/server-channel.ts`                           | The app shares `agent.tasks {id}` snapshots and replacement deltas through the store. Stop uses `agent.task.stop` only with `can_stop: true`. Plugins retain the adapter list and observe APIs. |
@@ -450,7 +488,7 @@ boundary. Remove the override once both builds share the listed contract.
 | What                                                                    | Where                                                                                                                     | Adapter                                                                                                                                              |
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Terminal list (was `observeTerminals`, `listTerminals`)                 | `terminal/directory.rust.ts`, used by `data/push-router.ts`, `plugins/client-state/terminals.ts`, terminal tabs and panel | App: `terminals`, `workspaces`, `attention` topics through `view-models/terminal.ts`; not in the adapter                                             |
-| `createTerminal`, `killTerminal`, `sendTerminalInput`, `renameTerminal` | `terminal/commands.ts`                                                                                                    | `terminal.create`, `terminal.remove`, `terminal.input`, `terminal.resize`, `terminal.rename`                                                         |
+| `createTerminal`, `killTerminal`, `sendTerminalInput`, `renameTerminal` | `terminal/commands.ts`                                                                                                    | `terminal.session.create`, `terminal.session.close`, `terminal.input`, `terminal.resize`, `terminal.palette`, `terminal.session.rename`              |
 | Terminal stream (was `observeTerminal`)                                 | `terminal/runtime/terminal-stream-controller.rust.ts`                                                                     | App: `terminal.output` through `rustTopicSource()`, resumed with `from` at the emulator's byte offset; not in the adapter                            |
 | Terminal `activity`                                                     | terminal tabs                                                                                                             | App: `view-models/terminal.ts` maps `Terminal.activity` (`running`, `needs_input`); `terminal_waiting` attention at an idle prompt shows as finished |
 | `captureTerminal`                                                       | no app call site                                                                                                          | Not supported                                                                                                                                        |

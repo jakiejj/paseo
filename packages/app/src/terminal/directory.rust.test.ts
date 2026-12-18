@@ -1,4 +1,6 @@
+import type { Methods } from "../../../../rust/client-ts/src/generated/api";
 import { createClientCommands } from "../../../../rust/app-adapter/src/client-commands";
+import type { CommandSource } from "../../../../rust/app-adapter/src/client-commands";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import { subscriptions } from "@/subscriptions/store";
@@ -18,7 +20,7 @@ interface OpenSub {
   closed: boolean;
 }
 
-function terminal(id: string, workspaceId: string): WireTerminal {
+function terminal(id: string, workspaceId: string) {
   return {
     id,
     workspace_id: workspaceId,
@@ -27,7 +29,7 @@ function terminal(id: string, workspaceId: string): WireTerminal {
     rows: 24,
     running: true,
     created_at: 1,
-  };
+  } satisfies WireTerminal;
 }
 
 function workspace(id: string, path: string) {
@@ -41,6 +43,21 @@ function workspace(id: string, path: string) {
     created_by_daemon: false,
     created_at: 1,
   };
+}
+
+function commands(source: TopicSource) {
+  function call<M extends Parameters<CommandSource["call"]>[0]>(
+    method: M,
+    params: Methods[M]["params"],
+  ): Promise<Methods[M]["result"]>;
+  function call(method: string, params: unknown) {
+    return source.call(method, params);
+  }
+  return createClientCommands(
+    () => ({ call }),
+    () => "r",
+    () => true,
+  );
 }
 
 function connect(hostId: string, call: TopicSource["call"] = () => Promise.resolve(null)) {
@@ -83,24 +100,55 @@ afterEach(() => {
 
 const ids = (payload: TerminalDirectoryPayload) => payload.terminals.map((t) => t.id);
 
+function directoryLayout(serverId: string) {
+  const layout = createWorkspaceLayoutStore(undefined, {
+    getItem: () => null,
+    setItem: () => {},
+    removeItem: () => {},
+  });
+  const reconcile = (p: TerminalDirectoryPayload) => {
+    layout.getState().reconcileTabs(serverId, {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: [],
+      autoOpenAgentIds: [],
+      knownTerminalIds: ids(p),
+      standaloneTerminalIds: p.terminals.filter((t) => !t.isScript).map((t) => t.id),
+      hasActivePendingDraftCreate: false,
+    });
+  };
+  const focus = (terminalId: string) =>
+    layout.getState().openTab({
+      workspaceKey: serverId,
+      target: { kind: "terminal", terminalId },
+      intent: "reveal",
+    });
+  const focusedTab = () => {
+    const state = layout.getState().layoutByWorkspace[serverId];
+    return findPaneById(state.root, state.focusedPaneId)?.focusedTabId;
+  };
+  return { reconcile, focus, focusedTab };
+}
+
 describe("observeTerminalDirectory", () => {
   it.each(["reply", "delta"])(
     "shares two panels through rename, script exit and reconnect during close (%s first)",
     async (first) => {
       const serverId = hostForTest("close-" + first);
       let resolveClose!: () => void;
+      const closed = {
+        requestId: "r",
+        terminalId: "s",
+        success: true,
+      } satisfies Methods["terminal.session.close"]["result"];
       const calls = vi.fn(
         () =>
-          new Promise<null>((resolve) => {
-            resolveClose = () => resolve(null);
+          new Promise<typeof closed>((resolve) => {
+            resolveClose = () => resolve(closed);
           }),
       );
       const host = connect(serverId, calls);
-      const layout = createWorkspaceLayoutStore(undefined, {
-        getItem: () => null,
-        setItem: () => {},
-        removeItem: () => {},
-      });
+      const layout = directoryLayout(serverId);
       const panel = () => {
         const seen: TerminalDirectoryPayload[] = [];
         const release = observeTerminalDirectory(
@@ -109,15 +157,7 @@ describe("observeTerminalDirectory", () => {
           {
             terminals: (p) => {
               seen.push(p);
-              layout.getState().reconcileTabs(serverId, {
-                agentsHydrated: true,
-                terminalsHydrated: true,
-                activeAgentIds: [],
-                autoOpenAgentIds: [],
-                knownTerminalIds: ids(p),
-                standaloneTerminalIds: p.terminals.filter((t) => !t.isScript).map((t) => t.id),
-                hasActivePendingDraftCreate: false,
-              });
+              layout.reconcile(p);
             },
             error: vi.fn(),
           },
@@ -128,11 +168,7 @@ describe("observeTerminalDirectory", () => {
         right = panel();
       expect(host.subs).toHaveLength(3);
       host.snapshotAll();
-      const focused = layout.getState().openTab({
-        workspaceKey: serverId,
-        target: { kind: "terminal", terminalId: "t1" },
-        intent: "reveal",
-      });
+      const focused = layout.focus("t1");
       expect(focused).toBe("terminal_t1");
       const old = host.open("terminals")!.handlers;
       old.delta({
@@ -158,16 +194,15 @@ describe("observeTerminalDirectory", () => {
       await vi.waitFor(() =>
         expect(right.rows()?.[1]).toMatchObject({ id: "s", activity: { state: "idle" } }),
       );
-      const client = createClientCommands(
-        () => host.source,
-        () => "r",
-        () => true,
-      );
+      const client = commands(host.source);
       const closing = killHostTerminal(client, "s");
-      expect(calls).toHaveBeenCalledWith("terminal.remove", { id: "s" });
+      expect(calls).toHaveBeenCalledWith("terminal.session.close", {
+        terminalId: "s",
+        requestId: "r",
+      });
       if (first === "reply") {
         resolveClose();
-        await closing;
+        await expect(closing).resolves.toEqual(closed);
       } else old.delta({ op: "remove", id: "s" });
       const next = connect(serverId);
       expect(allSubscriptionsClosed(host.subs)).toBe(true);
@@ -181,15 +216,14 @@ describe("observeTerminalDirectory", () => {
       old.delta({ op: "upsert", item: script });
       if (first === "delta") {
         resolveClose();
-        await closing;
+        await expect(closing).resolves.toEqual(closed);
       }
       await vi.waitFor(() =>
         expect(right.rows()).toMatchObject([
           { id: "t1", title: "renamed", activity: { state: "working" } },
         ]),
       );
-      const state = layout.getState().layoutByWorkspace[serverId];
-      expect(findPaneById(state.root, state.focusedPaneId)?.focusedTabId).toBe(focused);
+      expect(layout.focusedTab()).toBe(focused);
       right.release();
       await vi.waitFor(() => expect(allSubscriptionsClosed(next.subs)).toBe(true));
     },
@@ -274,29 +308,64 @@ describe("listTerminalDirectory", () => {
 describe("createHostTerminal", () => {
   // The workspace screen refetches the list as soon as the create resolves. When the list lacked
   // the new terminal, its focused tab closed and came back unfocused once the topic caught up.
-  it("lists the new terminal before the create resolves, ahead of the topic's own delta", async () => {
-    const fake = connect(hostForTest("dir-4"), (method) =>
-      Promise.resolve(method === "terminal.create" ? terminal("t3", "w1") : null),
-    );
-    const release = observeTerminalDirectory(
-      {} as never,
-      { serverId: "dir-4", cwd: "/repo" },
-      { terminals: () => {}, error: () => {} },
-    );
-    fake.snapshotAll();
-    const client = createClientCommands(
-      () => fake.source,
-      () => "r",
-      () => true,
-    );
-    const created = await createHostTerminal(client, {
-      serverId: "dir-4",
-      cwd: "/repo",
-      workspaceId: "w1",
-    });
-    expect(created.terminal?.id).toBe("t3");
-    const payload = await listTerminalDirectory({} as never, { serverId: "dir-4", cwd: "/repo" });
-    expect(ids(payload)).toEqual(["t1", "t3"]);
-    release();
-  });
+  it.each(["reply", "delta"] as const)(
+    "seeds the created terminal exactly once when the %s arrives first",
+    async (first) => {
+      const serverId = hostForTest(`dir-create-${first}`);
+      let fake: ReturnType<typeof connect>;
+      const callMethods: string[] = [];
+      fake = connect(serverId, async (method, params) => {
+        callMethods.push(method);
+        if (method !== "terminal.session.create") return null;
+        const row = terminal("t3", "w1");
+        if (first === "delta")
+          fake
+            .open("terminals")!
+            .handlers.delta({ op: "upsert", item: { ...row, title: "newer" } });
+        return {
+          requestId: (params as { requestId: string }).requestId,
+          terminal: {
+            id: row.id,
+            name: row.title,
+            title: row.title,
+            cwd: "/repo",
+            workspaceId: row.workspace_id,
+            createdAt: new Date(row.created_at).toISOString(),
+            isScript: false,
+            activity: null,
+          },
+          createdTerminal: row,
+          error: null,
+        } satisfies Methods["terminal.session.create"]["result"];
+      });
+      const release = observeTerminalDirectory(
+        {} as never,
+        { serverId, cwd: "/repo" },
+        { terminals: () => {}, error: () => {} },
+      );
+      fake.snapshotAll();
+      const client = commands(fake.source);
+      const created = await createHostTerminal(client, {
+        serverId,
+        cwd: "/repo",
+        workspaceId: "w1",
+      });
+      expect(created.terminal?.id).toBe("t3");
+      const layout = directoryLayout(serverId);
+      layout.focus("t3");
+      const immediate = await listTerminalDirectory({} as never, { serverId, cwd: "/repo" });
+      layout.reconcile(immediate);
+      expect(layout.focusedTab()).toBe("terminal_t3");
+      expect(ids(immediate)).toEqual(["t1", "t3"]);
+      expect(immediate.terminals[1].title).toBe(first === "delta" ? "newer" : "t3");
+      if (first === "reply")
+        fake.open("terminals")!.handlers.delta({ op: "upsert", item: terminal("t3", "w1") });
+      const payload = await listTerminalDirectory({} as never, { serverId, cwd: "/repo" });
+      layout.reconcile(payload);
+      expect(layout.focusedTab()).toBe("terminal_t3");
+      expect(ids(payload)).toEqual(["t1", "t3"]);
+      expect(callMethods).toEqual(["terminal.session.create"]);
+      release();
+    },
+  );
 });

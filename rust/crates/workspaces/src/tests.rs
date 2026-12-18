@@ -1441,6 +1441,53 @@ async fn file_ops_and_escape() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn terminal_cwd_selects_the_deepest_active_workspace_with_stable_ties() -> anyhow::Result<()>
+{
+    let e = env().await?;
+    let service = e
+        .ctx
+        .services
+        .get::<dyn WorkspaceService>()
+        .ok_or_else(|| anyhow::anyhow!("no workspace service"))?;
+    let root = service.ensure_for_dir(&e.repo.to_string_lossy()).await?;
+    let nested = e.repo.join("nested");
+    let cwd = nested.join("inner");
+    std::fs::create_dir_all(&cwd)?;
+    for (id, path, archived, created_at) in [
+        ("archived", &cwd, true, 0),
+        ("later", &nested, false, 2),
+        ("first", &nested, false, 1),
+        ("tie", &nested, false, 1),
+    ] {
+        let mut row = root.clone();
+        row.id = id.into();
+        row.path = path.to_string_lossy().into_owned();
+        row.archived = archived;
+        row.created_at = created_at;
+        store::insert_workspace(&e.ctx, &row, store::Insert::default()).await?;
+    }
+    assert_eq!(
+        service.find_for_dir(&cwd.to_string_lossy()).await?.id,
+        "first"
+    );
+    #[cfg(unix)]
+    {
+        let alias = e.repo.join("alias");
+        std::os::unix::fs::symlink(&cwd, &alias)?;
+        assert_eq!(
+            service.find_for_dir(&alias.to_string_lossy()).await?.id,
+            "first"
+        );
+    }
+    let outside = tempfile::tempdir()?;
+    let denied = service
+        .find_for_dir(&outside.path().to_string_lossy())
+        .await;
+    assert_eq!(denied.err().map(|e| e.code).as_deref(), Some("forbidden"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn service_and_autoname() -> anyhow::Result<()> {
     let e = env().await?;
     let svc = e

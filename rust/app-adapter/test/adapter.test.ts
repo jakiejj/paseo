@@ -95,6 +95,8 @@ beforeEach(async () => {
       "agent_directory_live",
       "project_config_edit",
       "terminal_create_cwd",
+      "terminal_session_commands",
+      "terminal_palette",
       "project_clone_github",
     ],
   }));
@@ -2048,15 +2050,35 @@ describe("agent actions", () => {
   });
 
   it("creates a terminal and clones a project directly on the destination host", async () => {
-    daemon.methods.set("terminal.create", () => ({
-      id: "term-1",
-      title: "build",
-      workspace_id: "w1",
-      created_at: 1,
-      running: true,
-      rows: 24,
-      cols: 80,
+    daemon.methods.set("terminal.session.create", (p) => ({
+      terminal: {
+        id: "term-1",
+        name: p.name,
+        title: p.name,
+        cwd: p.cwd,
+        workspaceId: "w1",
+        createdAt: "2026-12-18T00:00:00Z",
+        isScript: false,
+        activity: null,
+      },
+      createdTerminal: {
+        id: "term-1",
+        title: p.name,
+        workspace_id: "w1",
+        created_at: 1,
+        running: true,
+        rows: 24,
+        cols: 80,
+      },
+      requestId: p.requestId,
+      error: null,
     }));
+    daemon.methods.set("terminal.session.rename", (p) => ({
+      requestId: p.requestId,
+      success: true,
+      error: null,
+    }));
+    daemon.methods.set("terminal.session.close", (p) => ({ ...p, success: true }));
     const input = { repo: "org/repo", targetDirectory: "/projects", cloneProtocol: "ssh" as const };
     const clonedProject = {
       projectId: "p",
@@ -2074,16 +2096,274 @@ describe("agent actions", () => {
     }));
     const c = client();
     await c.connect();
-    expect((await c.createTerminal("/repo/sub", "build")).terminal?.workspaceId).toBe("w1");
+    const created = await c.createTerminal("/repo/sub", "build");
+    expect(created.requestId).toBeTruthy();
+    expect(created.terminal?.workspaceId).toBe("w1");
+    expect(created.createdTerminal?.id).toBe(created.terminal?.id);
+    const rename = { terminalId: "term-1", title: "  logs  ", requestId: "rename" };
+    expect(await c.renameTerminal(rename)).toEqual({
+      requestId: "rename",
+      success: true,
+      error: null,
+    });
+    expect(await c.killTerminal("term-1", "close")).toEqual({
+      terminalId: "term-1",
+      success: true,
+      requestId: "close",
+    });
     expect((await c.cloneGithubProject(input, "clone-1")).project).toEqual(clonedProject);
-    expect(calls("terminal.create").map((m) => m.params)).toEqual([
-      { cwd: "/repo/sub", title: "build" },
+    expect(calls("terminal.session.create").map((m) => m.params)).toEqual([
+      { cwd: "/repo/sub", name: "build", requestId: created.requestId },
+    ]);
+    expect(calls("terminal.session.rename").map((m) => m.params)).toEqual([rename]);
+    expect(calls("terminal.session.close").map((m) => m.params)).toEqual([
+      { terminalId: "term-1", requestId: "close" },
     ]);
     expect(calls("project.clone.github").map((m) => m.params)).toEqual([
       { ...input, requestId: "clone-1" },
     ]);
-    for (const name of ["workspace.list", "project.clone", "project.list"])
+    for (const name of [
+      "workspace.list",
+      "workspace.get",
+      "project.clone",
+      "project.list",
+      "terminal.list",
+      "system.home",
+      "terminal.create",
+      "terminal.rename",
+      "terminal.remove",
+    ])
       expect(calls(name)).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "gates clone and terminal requests on the destination (modern entry: %s)",
+    async (modernEntry) => {
+      const capabilities = [
+        "project_clone_github",
+        "terminal_session_commands",
+        "terminal_create_cwd",
+      ];
+      daemon.methods.set("host.info", (_, msg) => ({
+        id: msg.host ?? "host-a",
+        name: "peer",
+        version: "1",
+        protocol: 1,
+        capabilities: (msg.host === "host-b") !== modernEntry ? capabilities : [],
+      }));
+      daemon.topics.set("hosts", { snapshot: () => [{ id: "host-b", reachable: true }] });
+      const origin = client();
+      await origin.connect();
+      const routed = client({
+        transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+      });
+      await routed.connect();
+      const [modern, old] = modernEntry ? [origin, routed] : [routed, origin];
+      expect(modern.getLastServerInfoMessage()?.features?.projectGithubClone).toBe(true);
+      expect(old.getLastServerInfoMessage()?.features?.projectGithubClone).toBe(false);
+      const input = {
+        repo: "org/repo",
+        targetDirectory: "/projects",
+        cloneProtocol: "https" as const,
+      };
+      const defaultColors = { foreground: "#ffffff", background: "#000000" };
+      expect((await old.cloneGithubProject(input)).error).toMatch(/Update the host/);
+      expect((await old.createTerminal("/repo")).error).toMatch(/Update the host/);
+      expect((await old.renameTerminal({ terminalId: "t", title: "hello" })).error).toMatch(
+        /Update the host/,
+      );
+      await expect(old.killTerminal("t")).rejects.toThrow("Update the host");
+      expect(
+        (await modern.createTerminal("/repo", "build", "color", { defaultColors })).error,
+      ).toMatch(/Update the host/);
+      daemon.methods.set("project.clone.github", (p) => ({
+        requestId: p.requestId,
+        repo: p.repo,
+        checkoutPath: "/projects/repo",
+        project: null,
+        error: "occupied",
+      }));
+      daemon.methods.set("terminal.session.create", (p) => ({
+        requestId: p.requestId,
+        terminal: null,
+        error: "spawn",
+      }));
+      const clone = await modern.cloneGithubProject(input);
+      expect(clone.error).toBe("occupied");
+      expect(clone.requestId).toBeTruthy();
+      expect(await modern.createTerminal("/repo", undefined, "new")).toEqual({
+        requestId: "new",
+        terminal: null,
+        error: "spawn",
+      });
+      const target = modernEntry ? undefined : "host-b";
+      expect(calls("project.clone.github").map((m) => [m.host, m.params])).toEqual([
+        [target, { ...input, requestId: clone.requestId }],
+      ]);
+      expect(calls("terminal.session.create").map((m) => [m.host, m.params])).toEqual([
+        [target, { cwd: "/repo", requestId: "new" }],
+      ]);
+      for (const method of [
+        "terminal.session.rename",
+        "terminal.session.close",
+        "terminal.create",
+        "terminal.remove",
+        "workspace.list",
+        "project.list",
+        "project.clone",
+      ])
+        expect(calls(method)).toEqual([]);
+    },
+  );
+
+  it("keeps terminal claims per client across reconnect and enqueues input without waiting", async () => {
+    const colors = { foreground: "#ffffff", background: "#121212" };
+    daemon.methods.set("terminal.session.create", (p) => ({
+      terminal: null,
+      error: "refused",
+      requestId: p.requestId,
+    }));
+    daemon.methods.set("terminal.palette", () => ({ ok: true }));
+    daemon.methods.set("terminal.resize", () => ({}));
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    daemon.methods.set("terminal.input", () => blocked);
+    const a = client();
+    const b = client();
+    await Promise.all([a.connect(), b.connect()]);
+    await a.createTerminal("/repo", "test", "launch", { defaultColors: colors });
+    a.sendTerminalInput("t", { type: "input", data: "[A" });
+    a.sendTerminalInput("t", { type: "input", data: "🌲漢字" });
+    a.sendTerminalInput("t", { type: "resize", cols: 90, rows: 30 });
+    await until(() => calls("terminal.resize").length === 1);
+    expect(calls("terminal.input").map((m) => m.params)).toEqual([
+      { id: "t", data: "[A" },
+      { id: "t", data: "🌲漢字" },
+    ]);
+    release();
+    b.sendTerminalInput("t", { type: "resize", cols: 60, rows: 20 });
+    await until(() => calls("terminal.resize").length === 2);
+    const launch = calls("terminal.session.create")[0].params as Json;
+    expect(launch.defaultColors).toEqual(colors);
+    const firstClaim = calls("terminal.resize")[0].params as Json;
+    const secondClaim = calls("terminal.resize")[1].params as Json;
+    expect(firstClaim.client).toBeTruthy();
+    expect(launch.client).toBe(firstClaim.client);
+    expect(secondClaim.client).not.toBe(firstClaim.client);
+    daemon.dropClients();
+    await until(() => calls("host.info").length >= 4 && a.isConnected && b.isConnected);
+    a.sendTerminalInput("t", { type: "resize", cols: 91, rows: 31, intent: "update" });
+    a.sendTerminalInput("t", { type: "palette", defaultColors: colors, intent: "update" });
+    await until(() => calls("terminal.palette").length === 1);
+    expect(calls("terminal.resize")[2].params).toMatchObject({
+      client: firstClaim.client,
+      intent: "update",
+    });
+    expect(calls("terminal.palette")[0].params).toMatchObject({
+      client: firstClaim.client,
+      intent: "update",
+    });
+  });
+
+  it("gates terminal colors and mouse independently from keyboard and resize", async () => {
+    const defaultColors = { foreground: "#ffffff", background: "#000000" };
+    const mouse = { type: "mouse" as const, row: 2, col: 4, action: "down" as const, button: 1 };
+    daemon.methods.set("host.info", (_, msg) => ({
+      id: msg.host ?? "host-a",
+      name: "peer",
+      version: "1",
+      protocol: 1,
+      capabilities: msg.host
+        ? ["terminal_create_cwd"]
+        : ["terminal_palette", "terminal_session_commands"],
+    }));
+    daemon.topics.set("hosts", { snapshot: () => [{ id: "host-b", reachable: true }] });
+    for (const method of [
+      "terminal.palette",
+      "terminal.mouse",
+      "terminal.input",
+      "terminal.resize",
+    ])
+      daemon.methods.set(method, () => ({}));
+    const origin = client();
+    await origin.connect();
+    const routed = client({
+      transportFactory: createHostChannelTransport(origin, "host-b", "test", null),
+    });
+    await routed.connect();
+    for (const c of [origin, routed]) {
+      expect((await c.createTerminal("/repo")).error).toMatch(/Update the host/);
+      c.sendTerminalInput("t", { type: "palette", defaultColors, intent: "update" });
+      c.sendTerminalInput("t", mouse);
+      c.sendTerminalInput("t", { type: "input", data: "ok" });
+      c.sendTerminalInput("t", { type: "resize", cols: 80, rows: 24 });
+    }
+    await until(() => calls("terminal.resize").length === 2);
+    expect(calls("terminal.session.create")).toEqual([]);
+    expect(calls("terminal.input").map((m) => m.host)).toEqual([undefined, "host-b"]);
+    expect(calls("terminal.mouse")).toEqual([]);
+    const resize = calls("terminal.resize")[0].params as Json;
+    expect(resize.client).toBeTruthy();
+    expect(calls("terminal.palette").map((m) => [m.host, m.params])).toEqual([
+      [undefined, { id: "t", defaultColors, intent: "update", client: resize.client }],
+    ]);
+  });
+
+  it("preserves a matching clone failure, rejects a disconnect and retries only on request", async () => {
+    const input = {
+      repo: "https://alice:private@git.example/org/repo.git",
+      targetDirectory: "/projects",
+    };
+    const failure = {
+      requestId: "first",
+      repo: "org/repo",
+      checkoutPath: "/projects/repo",
+      project: null,
+      error: "occupied",
+    };
+    daemon.methods.set("project.clone.github", (p) => {
+      if (p.requestId === "lost") {
+        daemon.dropClients();
+        return;
+      }
+      if (p.requestId === "again")
+        return {
+          ...failure,
+          requestId: "again",
+          project: {
+            projectId: "p",
+            projectKey: "root:id",
+            projectRootPath: "/projects/repo",
+            projectKind: "git",
+            projectDisplayName: "repo",
+          },
+          error: null,
+        };
+      throw new FakeError("conflict", "unavailable", { cloneFailure: failure });
+    });
+    const c = client();
+    await c.connect();
+    expect(await c.cloneGithubProject(input, "first")).toEqual(failure);
+    expect(await c.cloneGithubProject(input, "other")).toEqual({
+      requestId: "other",
+      repo: "https://***@git.example/org/repo.git",
+      checkoutPath: null,
+      project: null,
+      error: "unavailable",
+    });
+    await expect(c.cloneGithubProject(input, "lost")).rejects.toThrow();
+    await until(() => c.isConnected);
+    expect((await c.cloneGithubProject(input, "again")).project?.projectId).toBe("p");
+    expect(calls("project.clone.github").map((m) => (m.params as Json).requestId)).toEqual([
+      "first",
+      "other",
+      "lost",
+      "again",
+    ]);
+    expect(calls("project.list")).toEqual([]);
+    expect(calls("workspace.list")).toEqual([]);
   });
 
   it("requires a host update for missing native operations", async () => {
@@ -2126,10 +2406,10 @@ describe("agent actions", () => {
       "agent.archive",
     ])
       daemon.methods.set(m, (p) => ({ ...agent(p.id as string), updated_at: 50 }));
-    daemon.methods.set("terminal.remove", (p) => {
-      if (p.id === "gone") throw new FakeError("not_found", "no terminal");
-      return { ok: true };
-    });
+    daemon.methods.set("terminal.session.close", (p) => ({
+      ...p,
+      success: p.terminalId !== "gone",
+    }));
     const c = client();
     await c.connect();
 

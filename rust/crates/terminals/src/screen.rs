@@ -5,13 +5,77 @@ use std::num::NonZeroU16;
 
 use vt100::capture::BasicFormattedCaptureRange;
 
-/// Colours reported for OSC 10/11/12 queries (foreground, background, cursor);
-/// the same values the TS daemon reports.
-const OSC_COLORS: [(&[u8], &str); 3] = [
-    (b"10", "rgb:e6e6/e6e6/e6e6"),
-    (b"11", "rgb:0b0b/0b0b/0b0b"),
-    (b"12", "rgb:e6e6/e6e6/e6e6"),
-];
+use paseo_core::{ApiError, ApiResult};
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[schemars(rename = "TerminalDefaultColors")]
+pub(crate) struct Colors {
+    foreground: String,
+    background: String,
+    cursor: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Palette([[u8; 3]; 3]);
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self([[0xe6; 3], [0x0b; 3], [0xe6; 3]])
+    }
+}
+
+impl Palette {
+    pub(crate) fn resolve(colors: Colors) -> ApiResult<Self> {
+        // OSC replies have no alpha. Match terminal-palette.ts by compositing
+        // the background over the dark default, then both inks over it.
+        fn blend(value: &str, base: [u8; 3]) -> ApiResult<[u8; 3]> {
+            let invalid = || ApiError::bad_request("Must be a hex color");
+            let hex = value
+                .strip_prefix('#')
+                .filter(|v| {
+                    matches!(v.len(), 3 | 6 | 8) && v.bytes().all(|b| b.is_ascii_hexdigit())
+                })
+                .ok_or_else(invalid)?;
+            let width = if hex.len() == 3 { 1 } else { 2 };
+            let alpha = if hex.len() == 8 {
+                u16::from_str_radix(&hex[6..], 16).map_err(|_| invalid())?
+            } else {
+                255
+            };
+            let mut result = base;
+            for (i, c) in result.iter_mut().enumerate() {
+                let n = u16::from_str_radix(&hex[i * width..(i + 1) * width], 16)
+                    .map_err(|_| invalid())?;
+                let n = if width == 1 { 17 * n } else { n };
+                *c = ((n * alpha + u16::from(*c) * (255 - alpha) + 127) / 255) as u8;
+            }
+            Ok(result)
+        }
+        let bg = blend(&colors.background, Self::default().0[1])?;
+        let fg = blend(&colors.foreground, bg)?;
+        let cursor = colors
+            .cursor
+            .as_deref()
+            .map(|c| blend(c, bg))
+            .transpose()?
+            .unwrap_or(fg);
+        Ok(Self([fg, bg, cursor]))
+    }
+    fn light(self) -> bool {
+        let [r, g, b] = self.0[1].map(u32::from);
+        2126 * r + 7152 * g + 722 * b >= 1_275_000
+    }
+    pub(crate) fn colorfgbg(self) -> &'static str {
+        if self.light() { "0;15" } else { "15;0" }
+    }
+    fn report(self) -> &'static str {
+        if self.light() {
+            "\x1b[?997;2n"
+        } else {
+            "\x1b[?997;1n"
+        }
+    }
+}
 
 /// OSC 633 (VS Code shell integration) marks we act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +125,9 @@ pub fn clean_title(raw: &[u8]) -> String {
 #[derive(Default)]
 struct Hooks {
     out: Effects,
+    palette: Palette,
+    palette_owner: Option<String>,
+    report_scheme: bool,
     /// Kitty keyboard protocol flags and their push stack, so `CSI ? u`
     /// reports the current flags.
     kitty_flags: u16,
@@ -143,6 +210,13 @@ impl vt100::Callbacks for Hooks {
         params: &[&[u16]],
         c: char,
     ) {
+        if i1 == Some(b'?') && i2 == Some(b'$') && c == 'p' && first_params(params) == [2031] {
+            let state = if self.report_scheme { 1 } else { 2 };
+            self.out
+                .reply
+                .extend_from_slice(format!("\x1b[?2031;{state}$y").as_bytes());
+            return;
+        }
         if i2.is_some() {
             return;
         }
@@ -158,6 +232,11 @@ impl vt100::Callbacks for Hooks {
         let p = first_params(params);
         let none = p.is_empty() || p == [0];
         let reply = match (i1, c) {
+            (Some(b'?'), 'n') if p == [996] => self.palette.report().into(),
+            (Some(b'?'), 'h' | 'l') if p.contains(&2031) => {
+                self.report_scheme = c == 'h';
+                return;
+            }
             // DA1: VT220 with ANSI colour, as xterm.js answers.
             (None, 'c') if none => "\x1b[?62;4;22c".to_string(),
             // DA2
@@ -190,15 +269,19 @@ impl vt100::Callbacks for Hooks {
             }
             [first, rest @ ..] => {
                 // `OSC 10;?;? ST` asks for 10 and 11: each `?` queries the next colour.
-                let Some(start) = OSC_COLORS.iter().position(|(c, _)| c == first) else {
+                let Some(start) = [b"10", b"11", b"12"]
+                    .iter()
+                    .position(|code| code.as_slice() == *first)
+                else {
                     return;
                 };
                 for (i, q) in rest.iter().enumerate() {
-                    let Some((code, rgb)) = OSC_COLORS.get(start + i) else {
+                    let Some([r, g, b]) = self.palette.0.get(start + i) else {
                         break;
                     };
                     if *q == b"?" {
-                        let code = std::str::from_utf8(code).unwrap_or_default();
+                        let code = 10 + start + i;
+                        let rgb = format!("rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}");
                         let r = format!("\x1b]{code};{rgb}\x1b\\");
                         self.out.reply.extend_from_slice(r.as_bytes());
                     }
@@ -325,6 +408,22 @@ impl Screen {
             ),
             main: None,
         }
+    }
+
+    pub(crate) fn palette(
+        &mut self,
+        client: String,
+        claim: bool,
+        palette: Palette,
+    ) -> Option<&'static str> {
+        let hooks = self.parser.callbacks_mut();
+        if !claim && hooks.palette_owner.as_ref() != Some(&client) {
+            return None;
+        }
+        hooks.palette_owner = Some(client);
+        let changed = hooks.palette.light() != palette.light();
+        hooks.palette = palette;
+        (changed && hooks.report_scheme).then(|| palette.report())
     }
 
     /// Parse output. Terminal queries (DSR, DA1/DA2, OSC 10/11/12, kitty
@@ -469,6 +568,31 @@ mod tests {
 
     fn reply(s: &mut Screen, text: &str) -> String {
         String::from_utf8_lossy(&s.process(text.as_bytes()).reply).into_owned()
+    }
+
+    #[test]
+    fn palette_tracks_focus_and_answers_queries_from_the_first_byte() -> ApiResult<()> {
+        let mut s = Screen::new(80, 24, 0);
+        let light = Palette::resolve(Colors {
+            background: "#fff".into(),
+            foreground: "#00000080".into(),
+            cursor: Some("#123".into()),
+        })?;
+        assert_eq!(light.colorfgbg(), "0;15");
+        assert_eq!(s.palette("one".into(), true, light), None);
+        assert_eq!(
+            reply(&mut s, "\x1b]10;?;?;?\x07\x1b[?996n"),
+            "\x1b]10;rgb:7f7f/7f7f/7f7f\x1b\\\x1b]11;rgb:ffff/ffff/ffff\x1b\\\x1b]12;rgb:1111/2222/3333\x1b\\\x1b[?997;2n"
+        );
+        assert_eq!(reply(&mut s, "\x1b[?2031h\x1b[?2031$p"), "\x1b[?2031;1$y");
+        assert_eq!(
+            s.palette("two".into(), true, Palette::default()),
+            Some("\x1b[?997;1n")
+        );
+        assert_eq!(s.palette("one".into(), false, light), None);
+        assert_eq!(reply(&mut s, "\x1b[?996n"), "\x1b[?997;1n");
+        assert_eq!(s.palette("two".into(), false, light), Some("\x1b[?997;2n"));
+        Ok(())
     }
 
     #[test]

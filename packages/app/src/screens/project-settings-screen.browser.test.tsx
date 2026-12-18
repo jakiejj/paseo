@@ -54,13 +54,28 @@ const SEEDED_PROJECT = {
 
 function createFakeClient(options?: {
   removeProjectImpl?: (projectId: string) => Promise<{ removedWorkspaceIds: string[] }>;
+  readProjectConfigImpl?: () => Promise<unknown>;
+  writeProjectConfigImpl?: (input: unknown) => Promise<unknown>;
 }): {
   client: DaemonClient;
   removeProject: ReturnType<typeof vi.fn>;
+  readProjectConfig: ReturnType<typeof vi.fn>;
+  writeProjectConfig: ReturnType<typeof vi.fn>;
 } {
   const removeProject = vi.fn(
     options?.removeProjectImpl ?? (async () => ({ removedWorkspaceIds: [] })),
   );
+  const readProjectConfig = vi.fn(
+    options?.readProjectConfigImpl ??
+      (async () => ({
+        ok: true,
+        requestId: "req-1",
+        repoRoot: REPO_ROOT,
+        config: {},
+        revision: { mtimeMs: 1, size: 2 },
+      })),
+  );
+  const writeProjectConfig = vi.fn(options?.writeProjectConfigImpl);
   const client = {
     isConnected: true,
     getLastServerInfoMessage: () => null,
@@ -73,17 +88,11 @@ function createFakeClient(options?: {
     listWorkspaces: async () => ({ workspaces: [] }),
     fetchWorkspaces: async () => ({ workspaces: [] }),
     fetchAgents: async () => ({ agents: [] }),
-    readProjectConfig: vi.fn(async () => ({
-      ok: true,
-      requestId: "req-1",
-      repoRoot: REPO_ROOT,
-      config: {},
-      revision: { mtimeMs: 1, size: 2 },
-    })),
-    writeProjectConfig: vi.fn(),
+    readProjectConfig,
+    writeProjectConfig,
     removeProject,
   } as unknown as DaemonClient;
-  return { client, removeProject };
+  return { client, removeProject, readProjectConfig, writeProjectConfig };
 }
 
 function seedProjectSession(input: {
@@ -174,10 +183,14 @@ afterEach(() => {
 async function mountProjectSettings(options?: {
   removeProjectImpl?: (projectId: string) => Promise<{ removedWorkspaceIds: string[] }>;
   projectRemoveSupported?: boolean;
+  readProjectConfigImpl?: () => Promise<unknown>;
+  writeProjectConfigImpl?: (input: unknown) => Promise<unknown>;
 }) {
   await page.viewport(390, 844);
   const { client, removeProject } = createFakeClient({
     removeProjectImpl: options?.removeProjectImpl,
+    readProjectConfigImpl: options?.readProjectConfigImpl,
+    writeProjectConfigImpl: options?.writeProjectConfigImpl,
   });
   seedProjectSession({ client, projectRemoveSupported: options?.projectRemoveSupported });
   const onBackToProjects = vi.fn();
@@ -203,6 +216,7 @@ async function mountProjectSettings(options?: {
   return {
     container,
     removeProject,
+    client,
     onBackToProjects,
     unmount: () => {
       act(() => root.unmount());
@@ -224,6 +238,70 @@ async function mountProjectSettings(options?: {
 }
 
 describe("ProjectSettingsScreen remove project", () => {
+  it("keeps the draft on a stale config conflict until the user reloads and retries", async () => {
+    let reads = 0;
+    const readProjectConfigImpl = async () => {
+      reads += 1;
+      return {
+        ok: true,
+        requestId: `req-${reads}`,
+        repoRoot: REPO_ROOT,
+        config: reads > 1 ? { worktree: { setup: "external setup" } } : {},
+        revision: { mtimeMs: reads, size: 2 },
+      };
+    };
+    const writeProjectConfigImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        requestId: "write-1",
+        repoRoot: REPO_ROOT,
+        error: { code: "stale_project_config", currentRevision: { mtimeMs: 2, size: 2 } },
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        requestId: "write-2",
+        repoRoot: REPO_ROOT,
+        config: { worktree: { setup: "my setup" } },
+        revision: { mtimeMs: 3, size: 2 },
+      });
+    const { container, client } = await mountProjectSettings({
+      readProjectConfigImpl,
+      writeProjectConfigImpl,
+    });
+    const setup = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="worktree-setup-input"]',
+    )!;
+    await page.getByTestId("worktree-setup-input").fill("my setup");
+    await page.getByTestId("save-button").click();
+
+    await expect
+      .poll(() => container.querySelector('[data-testid="stale-callout"]'))
+      .not.toBeNull();
+    expect(writeProjectConfigImpl).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector<HTMLButtonElement>('[data-testid="save-button"]')?.disabled,
+    ).toBe(true);
+    expect(setup.value).toBe("my setup");
+
+    await page.getByTestId("stale-callout-action-0").click();
+    await expect.poll(() => reads).toBe(2);
+    const refreshedSetup = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="worktree-setup-input"]',
+    )!;
+    await expect.poll(() => refreshedSetup.value).toBe("external setup");
+    expect(writeProjectConfigImpl).toHaveBeenCalledTimes(1);
+
+    await page.getByTestId("worktree-setup-input").fill("my setup");
+    await page.getByTestId("save-button").click();
+    await expect.poll(() => writeProjectConfigImpl).toHaveBeenCalledTimes(2);
+    expect(writeProjectConfigImpl.mock.calls[1]?.[0]).toMatchObject({
+      expectedRevision: { mtimeMs: 2, size: 2 },
+      config: { worktree: { setup: "my setup" } },
+    });
+    expect(client).toBeDefined();
+  });
+
   it("asks for confirmation and leaves project intact when canceled", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
     const { container, removeProject, onBackToProjects } = await mountProjectSettings();

@@ -7,7 +7,7 @@ import {
   readHostProjectConfig,
   writeHostProjectConfig,
 } from "../../../packages/app/src/project-config/operations";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Connection } from "../src/connection";
 import { DaemonClient } from "../src/daemon-client";
 import { getDaemonAuthFailureReason } from "../src/errors";
@@ -58,6 +58,117 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
       await c.close();
     }
   }, 30_000);
+
+  // The isolated daemon rewrites this fixture URL to the smoke repo via
+  // git url.<file-url>.insteadOf. Keep the checkout under a disposable parent.
+  it.skipIf(!process.env.PASEO_RS_SMOKE_CLONE_DIR)(
+    "clones a local fixture and drives a real terminal session",
+    async () => {
+      const c = new DaemonClient({ url: url!, clientId: "smoke-session", password: token! });
+      const targetDirectory = process.env.PASEO_RS_SMOKE_CLONE_DIR!;
+      const input = { repo: "https://smoke.invalid/team/sample.git", targetDirectory };
+      const checkoutPath = targetDirectory + "/sample";
+      const requestId = "clone-" + randomUUID();
+      try {
+        await c.connect();
+        const source = c.rustTopicSource();
+        const progress: unknown[] = [];
+        const onProgress = (value: unknown) => {
+          progress.push(value);
+        };
+        const subscription = source.subscribe(
+          "clone",
+          { clone_id: requestId },
+          {
+            snapshot: onProgress,
+            delta: onProgress,
+            closed: () => {},
+          },
+        );
+        const calls: string[] = [];
+        const stop = source.onCalled((method) => {
+          calls.push(method);
+        });
+        try {
+          await vi.waitFor(() => expect(progress[0]).toMatchObject({ state: "pending" }));
+          const cloned = await c.cloneGithubProject(input, requestId);
+          expect(cloned).toMatchObject({
+            requestId,
+            checkoutPath,
+            error: null,
+            project: { projectRootPath: checkoutPath },
+          });
+          await vi.waitFor(() => expect(progress.at(-1)).toMatchObject({ state: "done" }));
+          expect(calls).toEqual(["project.clone.github"]);
+        } finally {
+          subscription.close();
+          stop();
+        }
+        const occupied = await c.cloneGithubProject(input, "occupied");
+        expect(occupied).toMatchObject({
+          requestId: "occupied",
+          checkoutPath,
+          project: null,
+          error: expect.any(String),
+        });
+        const file = await c.readFile(checkoutPath, "README.md");
+        expect(new TextDecoder().decode(file.bytes)).toBe("hi\n");
+        const created = await c.createTerminal(checkoutPath, "smoke", "launch", {
+          command: "sh",
+          args: ["-c", 'printf "cwd=%s palette=%s\\n" "$PWD" "$COLORFGBG"; cat'],
+          size: { rows: 21, cols: 140 },
+          defaultColors: { foreground: "#000", background: "#fff" },
+        });
+        expect(created).toMatchObject({
+          requestId: "launch",
+          error: null,
+          terminal: { cwd: checkoutPath, name: "smoke" },
+        });
+        const id = created.terminal!.id;
+        const cap = () => source.call("terminal.capture", { id });
+        try {
+          await vi.waitFor(async () =>
+            expect(await cap()).toMatchObject({
+              rows: 21,
+              cols: 140,
+              text: expect.stringContaining("cwd=" + checkoutPath + " palette=0;15"),
+            }),
+          );
+          expect(
+            await c.renameTerminal({ terminalId: id, title: "  Shell  ", requestId: "name" }),
+          ).toEqual({ success: true, error: null, requestId: "name" });
+          c.sendTerminalInput(id, { type: "resize", intent: "claim", rows: 25, cols: 122 });
+          c.sendTerminalInput(id, { type: "input", data: "hello 世界\r" });
+          await vi.waitFor(async () =>
+            expect(await cap()).toMatchObject({
+              rows: 25,
+              cols: 122,
+              text: expect.stringContaining("hello 世界"),
+            }),
+          );
+          expect(await source.call("terminal.list", {})).toEqual(
+            expect.arrayContaining([expect.objectContaining({ id, title: "Shell" })]),
+          );
+        } finally {
+          expect(await c.killTerminal(id, "close")).toEqual({
+            requestId: "close",
+            terminalId: id,
+            success: true,
+          });
+        }
+        expect(await source.call("terminal.list", {})).not.toEqual(
+          expect.arrayContaining([expect.objectContaining({ id })]),
+        );
+        expect(await c.killTerminal(id, "again")).toMatchObject({
+          success: true,
+          requestId: "again",
+        });
+      } finally {
+        await c.close();
+      }
+    },
+    30000,
+  );
 
   it("runs native app commands without workspace discovery or follow-up reads", async () => {
     const c = new DaemonClient({ url: url!, clientId: "smoke-commands", password: token! });
