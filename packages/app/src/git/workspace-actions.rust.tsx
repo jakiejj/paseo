@@ -5,6 +5,8 @@
 import { useMemo } from "react";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
 import { GitActionsSplitButton } from "@/git/actions-split-button";
+import { selectGitActionsWorkspace } from "@/git/actions-workspace";
+import { useSessionStore } from "@/stores/session-store";
 import { useGitActions } from "@/git/use-actions";
 import { useJjWorkspaceActions } from "@/rust-v2/jj/workspace-actions";
 
@@ -15,6 +17,11 @@ interface WorkspaceActionsProps {
 }
 
 export function WorkspaceActions({ serverId, workspaceId, cwd }: WorkspaceActionsProps) {
+  const projectId = useSessionStore(
+    (state) =>
+      selectGitActionsWorkspace(state, { serverId, workspaceId, workspaceDirectory: cwd })
+        ?.projectId,
+  );
   const { gitActions } = useGitActions({ serverId, workspaceId, cwd, icons: GIT_ACTION_ICONS });
   const archive = useMemo(
     () => gitActions.menu.find((action) => action.id === "archive-workspace") ?? null,
@@ -24,6 +31,7 @@ export function WorkspaceActions({ serverId, workspaceId, cwd }: WorkspaceAction
     serverId,
     workspaceId,
     archive,
+    projectId,
   );
   return (
     <>

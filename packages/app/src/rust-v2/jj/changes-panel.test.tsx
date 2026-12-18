@@ -278,7 +278,9 @@ describe("ConflictView", () => {
   });
 });
 
-it("snapshots on open, follows live status and releases the menu subscription on close", () => {
+it("snapshots on open, follows live status and releases the menu subscription on close", async () => {
+  vi.useFakeTimers();
+  conflictHooks.fetch.mockResolvedValue({});
   conflictHooks.actions.mockReturnValue({ rebase: {} });
   conflictHooks.status.mockReturnValue({ status: "live", value: clean });
   const close = vi.fn();
@@ -316,8 +318,10 @@ it("snapshots on open, follows live status and releases the menu subscription on
     stream.snapshot({ ...clean, action_remotes: { fetch: false, push: [] } }, { resumed: false }),
   );
   expect(document.body.textContent).toBe("commit");
+  expect(conflictHooks.fetch).not.toHaveBeenCalled();
   const fetched = { ...clean, files: [], action_remotes: { fetch: true, push: ["fork"] } };
-  act(() => stream.delta(fetched));
+  await act(async () => stream.delta(fetched));
+  expect(conflictHooks.fetch).toHaveBeenCalledTimes(1);
   expect(document.body.textContent).toBe("pull");
   act(() => stream.delta({ ...fetched, stack: [{ ...clean.working_copy, parents: ["old"] }] }));
   expect(document.body.textContent).toBe("push,pull,merge-from-base");
@@ -328,6 +332,15 @@ it("snapshots on open, follows live status and releases the menu subscription on
   expect(document.body.textContent).toBe("");
   act(() => stream.snapshot(fetched, { resumed: false }));
   expect(document.body.textContent).toBe("pull");
+  expect(conflictHooks.fetch).toHaveBeenCalledTimes(1);
+  act(() => {
+    vi.advanceTimersByTime(60_000);
+  });
+  expect(conflictHooks.fetch).toHaveBeenCalledTimes(1);
+  act(() => byTestId("close")?.click());
+  act(() => byTestId("open")?.click());
+  await act(async () => stream.snapshot(fetched, { resumed: false }));
+  expect(conflictHooks.fetch).toHaveBeenCalledTimes(2);
   act(() => subscriptions.setSource("menu-server", null));
   expect(document.body.textContent).toBe("");
 });
@@ -372,11 +385,12 @@ it("allows Fetch again after the shared success feedback and immediately after a
     finish = resolve;
   });
   conflictHooks.fetch
+    .mockReset()
     .mockResolvedValueOnce(pending)
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce({});
-  function Header({ workspaceId }: { workspaceId: string }) {
-    const { actions } = useJjWorkspaceActions("server", workspaceId, null);
+  function Header({ workspaceId, projectId }: { workspaceId: string; projectId: string }) {
+    const { actions } = useJjWorkspaceActions("server", workspaceId, null, projectId);
     const fetch = actions.menu.find((item) => item.id === "pull")!;
     return (
       <button
@@ -392,14 +406,16 @@ it("allows Fetch again after the shared success feedback and immediately after a
   act(() =>
     root?.render(
       <>
-        <Header workspaceId="fetch" />
-        <Header workspaceId="other" />
+        <Header workspaceId="fetch" projectId="repo" />
+        <Header workspaceId="sibling" projectId="repo" />
+        <Header workspaceId="other" projectId="other-repo" />
       </>,
     ),
   );
   const button = byTestId("fetch")!;
   act(() => button.click());
   expect(button.textContent).toBe("pending");
+  expect(byTestId("sibling")?.textContent).toBe("pending");
   expect(byTestId("other")?.textContent).toBe("idle");
   await act(async () => finish());
   expect(button.textContent).toBe("success");

@@ -277,7 +277,7 @@ Replaces the diff panel and the commits section, in the same right-panel slot. I
 
 An explicit workspace bookmark takes precedence. Otherwise Main pushes to `main` and an added workspace uses its directory name. Use a separate bookmark for pull requests.
 
-Opening the workspace action menu subscribes to `jj.status` with `include_remotes` until close. Its first snapshot includes edits that the file watcher may still be debouncing. The ordinary status call skips those edits. Keep the menu subscription separate so other panels stay live. Remote names come from local configuration at open. Fetch is the explicit network refresh.
+Opening the workspace action menu subscribes to `jj.status` with `include_remotes` until close. Its first snapshot includes edits that the file watcher may still be debouncing. The ordinary status call skips those edits. Keep the menu subscription separate so other panels stay live. When the snapshot confirms a fetch remote, the app fetches in the background. Workspaces in the same project on that host share the in-flight fetch and a 60-second cooldown after success. Manual Fetch bypasses the cooldown. Leaving the menu open never starts a polling loop.
 
 The workspace header’s Push action names the default bookmark from `jj.status`, even before the first push. Keep the request implicit so the daemon advances that bookmark to the top non-empty committed change. A rebase can leave conflicts below a clean working copy. If `jj.change.rebase` reports a conflict after applying the rebase, resolve the named change before pushing. The implicit push checks the full ancestry above trunk before moving the bookmark.
 
