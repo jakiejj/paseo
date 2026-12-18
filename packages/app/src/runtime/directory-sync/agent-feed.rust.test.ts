@@ -417,13 +417,25 @@ describe("StoreAgentFeed", () => {
     expect(call.mock.calls).toEqual([["provider.list", { probe: false }]]);
   });
 
-  it("requires a host update before opening a legacy directory", async () => {
-    feed = createAgentFeed("h-legacy", (agents) => agents)!;
+  it("keeps tabs and turn activity live when an older holder serves basic agent rows", async () => {
+    let latest = new Map<string, Agent>();
+    feed = createAgentFeed("h-legacy", (agents) => {
+      latest = agents;
+      return agents;
+    })!;
     const fake = createClient();
     fake.source.hasCapability = () => false;
     feed.connect(fake.client);
-    await expect(feed.refresh()).rejects.toThrow("Update the host");
-    expect(fake.subs).toHaveLength(0);
+    const refreshed = feed.refresh();
+    fake.snapshotAll([wireAgent("a1", { status: "running" })]);
+    const agents = await refreshed;
+    expect(agents.get("a1")).toMatchObject({
+      workspaceId: "w1",
+      status: "running",
+      turn: { phase: "open" },
+    });
+    fake.open("agents").handlers.delta({ op: "upsert", item: wireAgent("a1") });
+    expect(latest.get("a1")?.status).toBe("idle");
   });
 
   it("keeps its store key when the host's cluster becomes known later", async () => {

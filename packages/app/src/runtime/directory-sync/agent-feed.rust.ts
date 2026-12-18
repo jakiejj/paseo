@@ -54,8 +54,8 @@ class StoreAgentFeed implements AgentFeed {
   }
 
   async refresh(): Promise<Map<string, Agent>> {
-    if (this.source?.hasCapability?.("agent_directory_live") === false)
-      throw new Error("Update the host to show live agent controls and permissions.");
+    // An older session holder still publishes agent identity and turn changes.
+    // agent_directory_live gates inline controls and permission decisions only.
     this.hold();
     await Promise.all(
       TOPICS.map((topic) => subscriptions.whenLive(this.hostKey, topic, NO_PARAMS)),
