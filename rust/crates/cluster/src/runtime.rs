@@ -58,6 +58,8 @@ const STABLE_UP: Duration = Duration::from_secs(30);
 /// the generic 45s. A large message in flight counts as traffic.
 const LINK_PING: Duration = Duration::from_secs(5);
 const LINK_IDLE: Duration = Duration::from_secs(15);
+/// Provisional per-hop estimate until either end reports a keepalive RTT.
+const UNMEASURED_RTT_MS: u32 = 50;
 /// Floor for `[cluster] sync_timeout_ms` and `anti_entropy_ms`.
 const MIN_TIMER: Duration = Duration::from_millis(100);
 /// Longest a `cluster.sync` call may take (`[cluster] sync_timeout_ms`). A
@@ -123,6 +125,9 @@ pub struct LinkReport {
     /// Unix millis, increasing per host; the newer report wins.
     pub at: i64,
     pub up: Vec<String>,
+    /// Per-neighbour keepalive RTT. Older hosts and new links may have no samples.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtt_ms: BTreeMap<String, u32>,
     /// The version `host` runs, so every member learns every other's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -578,16 +583,32 @@ impl Cluster {
             .collect()
     }
 
-    fn routes(&self, state: &ClusterState) -> HashMap<String, (u32, String)> {
-        let reported = lock(&self.reports)
+    fn routes(&self, state: &ClusterState, max_hops: u32) -> HashMap<String, (u32, String)> {
+        let reports = lock(&self.reports);
+        let reported = reports
             .values()
             .map(|r| (r.host.clone(), r.up.iter().cloned().collect()))
             .collect();
-        let mut routes = state.routes(self.me(), &self.connected(), &reported);
-        // Only an explicit LAN-only policy excludes indirect routes. A saved
-        // LAN dial is preferred by the shortest-path search while connected.
-        routes.retain(|peer, (hops, _)| *hops == 1 || !self.lan_peers.contains_key(peer));
-        routes
+        let measured = |from: &str, to: &str| reports.get(from)?.rtt_ms.get(to).copied();
+        state.routes(
+            self.me(),
+            &self.connected(),
+            &reported,
+            max_hops,
+            |from, to| {
+                if from != self.me() && self.lan_peers.contains_key(to) {
+                    return None;
+                }
+                // A reverse measurement covers mixed-version links. Give unknown
+                // links equal provisional cost so an unmeasured path still works.
+                Some(
+                    measured(from, to)
+                        .or_else(|| measured(to, from))
+                        .unwrap_or(UNMEASURED_RTT_MS)
+                        .max(1),
+                )
+            },
+        )
     }
 
     /// Every link report this host knows, its own included.
@@ -629,12 +650,12 @@ impl Cluster {
         }
     }
 
-    /// Publish this host's own report when its set of up links changed.
+    /// Publish topology and material latency changes.
     fn refresh_own_report(&self) {
         self.publish_own_report(None);
     }
 
-    /// Publish this host's own report when its set of up links changed, or
+    /// Publish when the links or their costs change, or
     /// when `seen` (a copy of it from elsewhere) is not older than the one it
     /// holds. The up-set is read under the reports lock, so two concurrent
     /// refreshes cannot publish an older set with a newer `at`.
@@ -644,10 +665,24 @@ impl Cluster {
             let mut up: Vec<String> = self.connected().into_iter().collect();
             up.sort();
             let prev = known.get(self.me());
+            let mut rtt_ms = BTreeMap::new();
+            for peer in &up {
+                if let Ok(conn) = self.conn(peer)
+                    && let Some(mut sample) = conn.rtt_ms()
+                {
+                    // Keep jitter out of gossip and route selection.
+                    if let Some(&old) = prev.and_then(|p| p.rtt_ms.get(peer))
+                        && old.abs_diff(sample) < (old / 10).max(2)
+                    {
+                        sample = old;
+                    }
+                    rtt_ms.insert(peer.clone(), sample);
+                }
+            }
             let refute = seen.is_some_and(|s| {
                 prev.is_none_or(|p| s.at > p.at || (s.at == p.at && s.up != p.up))
             });
-            if !refute && prev.is_some_and(|p| p.up == up) {
+            if !refute && prev.is_some_and(|p| p.up == up && p.rtt_ms == rtt_ms) {
                 return;
             }
             let floor = prev.map_or(0, |p| p.at).max(seen.map_or(0, |s| s.at));
@@ -655,6 +690,7 @@ impl Cluster {
                 host: self.me().into(),
                 at: now_ms().max(floor.saturating_add(1)),
                 up,
+                rtt_ms,
                 version: Some(self.ctx.version.clone()),
                 revision: paseo_protocol::build_revision().map(String::from),
                 version_label: Some(self.ctx.version_label.clone()),
@@ -715,8 +751,7 @@ impl Cluster {
         }
     }
 
-    /// The connection to send `peer` calls on: this host's own dial when it
-    /// is up, else the reverse half, else whichever is still connecting.
+    /// Prefer the fastest live half, using the outbound dial to break ties.
     fn conn(&self, peer: &str) -> ApiResult<Client> {
         let halves: Vec<Arc<LinkSlot>> = [
             lock(&self.links).get(peer).cloned(),
@@ -727,9 +762,9 @@ impl Cluster {
         .collect();
         halves
             .iter()
-            .filter(|s| s.is_up())
-            .chain(&halves)
-            .find_map(|s| s.conn())
+            .filter_map(|s| Some((!s.is_up(), s.conn()?)))
+            .min_by_key(|(down, conn)| (*down, conn.rtt_ms().unwrap_or(UNMEASURED_RTT_MS)))
+            .map(|(_, conn)| conn)
             .ok_or_else(|| ApiError::unavailable(format!("no link to host {peer}")))
     }
 
@@ -769,7 +804,7 @@ impl Cluster {
             )));
         }
         let state = self.log.state();
-        self.routes(&state)
+        self.routes(&state, MAX_HOPS - hops)
             .remove(target)
             .map(|(_, first)| first)
             .ok_or_else(|| ApiError::unavailable(format!("host {target} is not reachable")))
@@ -860,7 +895,7 @@ impl Cluster {
                 (r.host.clone(), build)
             })
             .collect();
-        let routes = self.routes(&state);
+        let routes = self.routes(&state, MAX_HOPS);
         let slots = lock(&self.links).clone();
         let reverse = lock(&self.reverse).clone();
         for m in state
@@ -1610,12 +1645,15 @@ impl Cluster {
             let this = self.clone();
             tokio::spawn(async move {
                 let mut last = BTreeMap::new();
+                let mut samples = tokio::time::interval(LINK_PING);
+                samples.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
                     this.refresh_own_report();
                     this.publish_hosts(&mut last).await;
                     tokio::select! {
                         _ = cancel.cancelled() => break,
                         _ = this.hosts_dirty.notified() => {}
+                        _ = samples.tick() => {}
                     }
                 }
             });

@@ -31,9 +31,9 @@
 //! - **Leaving**: `cluster.leave` has a neighbour record this host's removal,
 //!   then forgets the cluster locally, so the host can create or join again.
 //! - **Routing**: calls and subscriptions for another host go hop by hop along
-//!   the BFS shortest path (hop limit 8) over links that are up through
+//!   the lowest total RTT path (hop limit 8) over live links through
 //!   `cluster.forward`. A host knows its own links; for the others, each host
-//!   gossips which neighbours it is connected to (`cluster.link_state`, not
+//!   gossips its neighbours and smoothed ping times (`cluster.link_state`, not
 //!   part of the record) and a link counts only while both ends report it.
 //!   A forwarded call carries the original caller so agent scopes still apply
 //!   on the target host. The daemon itself travels as `Peer { host }`; a

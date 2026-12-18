@@ -1036,6 +1036,7 @@ fn stale_report(host: &str) -> LinkReport {
         version: None,
         revision: None,
         version_label: None,
+        rtt_ms: Default::default(),
     }
 }
 
@@ -1080,6 +1081,7 @@ async fn anti_entropy_swaps_reports() -> anyhow::Result<()> {
             version: None,
             revision: None,
             version_label: None,
+            rtt_ms: Default::default(),
         }],
         &c.id(),
     );
@@ -1304,6 +1306,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             version: None,
             revision: None,
             version_label: None,
+            rtt_ms: Default::default(),
         }],
         "hst_0000000000000000",
     );
@@ -1317,6 +1320,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             version: None,
             revision: None,
             version_label: None,
+            rtt_ms: Default::default(),
         }],
         "hst_0000000000000000",
     );
@@ -1410,6 +1414,7 @@ async fn link_state_rpc_merges_and_answers() -> anyhow::Result<()> {
         version: None,
         revision: None,
         version_label: None,
+        rtt_ms: Default::default(),
     };
     let params = json!({"reports": [report], "full": false});
     let as_caller = |caller: Caller, p: Value| {
@@ -2120,7 +2125,7 @@ async fn lan_receiver() -> anyhow::Result<(Host, String, String)> {
 }
 
 #[tokio::test]
-async fn lan_saved_link_falls_back_and_prefers_direct_on_recovery() -> anyhow::Result<()> {
+async fn lan_link_reports_rtt_and_reroutes_across_an_outage() -> anyhow::Result<()> {
     let (receiver, endpoint, port) = lan_receiver().await?;
     let hub = host("hub").await?;
     let peer = host("peer").await?;
@@ -2159,6 +2164,15 @@ async fn lan_saved_link_falls_back_and_prefers_direct_on_recovery() -> anyhow::R
         || async { host_entry(&peer, &id).await["hops"] == 1 && reaches(&peer, &id).await };
     let link = tokio::time::timeout(Duration::from_secs(10), forward()).await??;
     eventually("direct LAN route", direct).await?;
+    eventually("LAN RTT shared with hub", || async {
+        hub.cluster().is_ok_and(|cluster| {
+            cluster
+                .reports()
+                .iter()
+                .any(|r| r.host == peer.id() && r.rtt_ms.get(&id).is_some_and(|ms| *ms > 0))
+        })
+    })
+    .await?;
     link.abort();
     eventually("fallback through hub", || async {
         host_entry(&peer, &id).await["hops"] == 2 && reaches(&peer, &id).await

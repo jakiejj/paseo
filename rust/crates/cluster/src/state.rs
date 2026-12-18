@@ -7,7 +7,7 @@
 //! That makes merging commutative and idempotent, so hosts can flood entries
 //! in any order and converge.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use paseo_core::auth::ClientTokenRecord;
 use schemars::JsonSchema;
@@ -396,57 +396,61 @@ impl ClusterState {
             .collect()
     }
 
-    /// Shortest paths from `me` by BFS over live links that are up. A link
-    /// touching `me` is up when `connected` has the neighbour (this host's
-    /// own half); any other link only when both ends report the other in
-    /// `reported` (host -> neighbours it is connected to, gossiped over the
-    /// links). Returns `host -> (hops, first hop)`.
+    /// Rank paths by total RTT, then hop count and first host ID. Each round
+    /// extends paths by one link, so a cheaper detour beyond the forwarding
+    /// budget cannot displace a usable route.
     pub fn routes(
         &self,
         me: &str,
         connected: &HashSet<String>,
         reported: &HashMap<String, HashSet<String>>,
+        max_hops: u32,
+        cost: impl Fn(&str, &str) -> Option<u32>,
     ) -> HashMap<String, (u32, String)> {
         let reports = |x: &str, y: &str| reported.get(x).is_some_and(|up| up.contains(y));
-        let mut adj: HashMap<String, Vec<String>> = HashMap::new();
-        for (a, b) in self.live_links() {
+        let links = self.live_links();
+        let mut edges = Vec::new();
+        for (a, b) in &links {
             let up = if a == me {
-                connected.contains(&b)
+                connected.contains(b)
             } else if b == me {
-                connected.contains(&a)
+                connected.contains(a)
             } else {
-                reports(&a, &b) && reports(&b, &a)
+                reports(a, b) && reports(b, a)
             };
-            if !up {
-                continue;
-            }
-            adj.entry(a.clone()).or_default().push(b.clone());
-            adj.entry(b).or_default().push(a);
-        }
-        for v in adj.values_mut() {
-            v.sort();
-        }
-        let mut out: HashMap<String, (u32, String)> = HashMap::new();
-        let mut queue = VecDeque::new();
-        let mut seen = HashSet::from([me.to_string()]);
-        for n in adj.get(me).cloned().unwrap_or_default() {
-            if seen.insert(n.clone()) {
-                out.insert(n.clone(), (1, n.clone()));
-                queue.push_back(n);
-            }
-        }
-        while let Some(cur) = queue.pop_front() {
-            let Some((d, first)) = out.get(&cur).cloned() else {
-                continue;
-            };
-            for n in adj.get(&cur).cloned().unwrap_or_default() {
-                if seen.insert(n.clone()) {
-                    out.insert(n.clone(), (d + 1, first.clone()));
-                    queue.push_back(n);
+            if up {
+                for (from, to) in [(a, b), (b, a)] {
+                    if to != me
+                        && let Some(ms) = cost(from, to)
+                    {
+                        edges.push((from.as_str(), to.as_str(), u64::from(ms)));
+                    }
                 }
             }
         }
-        out
+        let mut best = HashMap::new();
+        let mut frontier = HashMap::from([(me, (0_u64, me))]);
+        for hops in 1..=max_hops {
+            let mut next = HashMap::new();
+            for &(from, to, ms) in &edges {
+                let Some(&(total, first)) = frontier.get(from) else {
+                    continue;
+                };
+                let first = if from == me { to } else { first };
+                let candidate = (total + ms, hops, first);
+                if best.get(to).is_none_or(|current| candidate < *current) {
+                    best.insert(to, candidate);
+                    next.insert(to, (total + ms, first));
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        best.into_iter()
+            .map(|(host, (_, hops, first))| (host.to_owned(), (hops, first.to_owned())))
+            .collect()
     }
 }
 
@@ -730,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn routes_bfs_and_own_links_need_connection() {
+    fn routes_rank_live_paths_by_latency_within_the_hop_limit() {
         let mut s = ClusterState::default();
         for h in ["a", "b", "c", "d"] {
             apply(&mut s, add_member(h), 1, "a");
@@ -754,21 +758,32 @@ mod tests {
             ("d".to_string(), set(&["a", "c"])),
         ]);
         let all = set(&["b", "d"]);
-        let r = s.routes("a", &all, &reported);
+        let r = s.routes("a", &all, &reported, 8, |_, _| Some(1));
         assert_eq!(r.get("c").map(|x| x.0), Some(2));
         assert_eq!(r.get("b"), Some(&(1, "b".to_string())));
+        // A slow direct link loses to three faster links, unless the remaining
+        // hop budget is too small. Equal costs favor the shorter path.
+        let delay = |from: &str, to: &str| Some(if (from, to) == ("a", "d") { 80 } else { 5 });
+        let r = s.routes("a", &all, &reported, 8, delay);
+        assert_eq!(r["d"], (3, "b".into()));
+        let r = s.routes("a", &all, &reported, 2, delay);
+        assert_eq!(r["d"], (1, "d".into()));
+        let r = s.routes("a", &all, &reported, 8, |from, to| {
+            Some(if (from, to) == ("a", "d") { 15 } else { 5 })
+        });
+        assert_eq!(r["d"], (1, "d".into()));
         // a-d down: d is reached through b and c.
         let only_b = set(&["b"]);
-        let r = s.routes("a", &only_b, &reported);
+        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
         assert_eq!(r.get("d"), Some(&(3, "b".to_string())));
         // A link counts only when both ends report it: c says c-d is down,
         // whatever d's stale report says.
         reported.insert("c".into(), set(&["b"]));
-        let r = s.routes("a", &only_b, &reported);
+        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
         assert!(!r.contains_key("d"));
         // No report from a host: none of its far links count.
         reported.remove("c");
-        let r = s.routes("a", &only_b, &reported);
+        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
         assert_eq!(r.keys().collect::<Vec<_>>(), vec!["b"]);
         reported.insert("c".into(), set(&["b", "d"]));
         // A removed member drops out of routing.
@@ -780,7 +795,7 @@ mod tests {
             2,
             "a",
         );
-        let r = s.routes("a", &only_b, &reported);
+        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
         assert!(!r.contains_key("d"));
         assert!(
             ClusterCmd::AddLink {
