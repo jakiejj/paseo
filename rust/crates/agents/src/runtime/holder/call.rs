@@ -33,12 +33,15 @@ const READS: &[&str] = &[
     "agent.queue.draft",
     "agent.search",
     "agent.sessions.list",
+    "agent.sessions.recent",
     "agent.subagent.timeline",
     "agent.subagents",
     "agent.tasks",
     "agent.timeline.get",
     "agent.timeline.page",
     "agent.wait",
+    "provider.controls.list",
+    "provider.installation.check_updates.request",
     "provider.list",
 ];
 

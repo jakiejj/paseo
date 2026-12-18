@@ -1071,8 +1071,12 @@ describe("turn boundaries", () => {
     };
     const livenessChanges: Array<{ type: string; turnId?: string | null; committed: string[] }> =
       [];
+    const commits: CachedTimeline[] = [];
     const owner = createOwner(
-      { readTimeline: async () => undefined, commitTimeline: () => undefined },
+      {
+        readTimeline: async () => undefined,
+        commitTimeline: (_server, _agent, timeline) => commits.push(timeline),
+      },
       (_agentId, transitions) => {
         for (const transition of transitions) {
           livenessChanges.push({
@@ -1103,6 +1107,7 @@ describe("turn boundaries", () => {
       timestamp: at(1),
     });
     expect(committedKinds()).toEqual(["provider_switch"]);
+    expect(commits).toHaveLength(1);
 
     owner.applyStreamEvent(AGENT_ID, {
       event: {
@@ -2542,6 +2547,21 @@ describe("archived timeline lifetime", () => {
       },
     };
   }
+
+  it("skips session and cache writes for an already synchronized tail replay", async () => {
+    const commits: CachedTimeline[] = [];
+    const host = openHost([ACTIVE], {
+      readTimeline: async () => undefined,
+      commitTimeline: (_server, _agent, timeline) => commits.push(timeline),
+    });
+    host.view([ACTIVE]);
+    await expect.poll(() => commits.at(-1)?.range?.endSeq).toBe(1);
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    const count = commits.length;
+    host.owner.applyTimelineResponse(historyPage(ACTIVE));
+    expect(useSessionStore.getState().sessions[SERVER_ID] === session).toBe(true);
+    expect(commits).toHaveLength(count);
+  });
 
   function workspaceDescriptor(): WorkspaceDescriptorPayload {
     return {

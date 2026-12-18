@@ -5,6 +5,7 @@ import { isNative } from "@/constants/platform";
 import { observeOpenWorkspaceAgentIds } from "@/stores/workspace-layout-store";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { useClientActivity } from "@/hooks/use-client-activity";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { startPushNotifications } from "@/push-notifications";
@@ -119,17 +120,39 @@ interface SessionProviderClientProps extends SessionProviderSharedProps {
 
 export type SessionProviderProps = SessionProviderClientProps;
 
-function SessionProviderWithClient({ children, serverId, client }: SessionProviderClientProps) {
+// The TS notification policy consumes focus and idle time. RS uses attention and
+// watched terminals for ntfy, so it needs neither these listeners nor Expo tokens.
+function SessionPresence({
+  serverId,
+  client,
+}: Pick<SessionProviderClientProps, "serverId" | "client">) {
+  const queryClient = useQueryClient();
+  const focusedAgentId = useSessionStore(
+    (state) => state.sessions[serverId]?.focusedAgentId ?? null,
+  );
+  const focusedTerminalId = useSessionStore(
+    (state) => state.sessions[serverId]?.focusedTerminalId ?? null,
+  );
+  useClientActivity({
+    client,
+    focusedAgentId,
+    focusedTerminalId,
+  });
+  useEffect(
+    () => startPushNotifications({ client, serverId, queryClient }),
+    [client, queryClient, serverId],
+  );
+
+  return null;
+}
+
+export function SessionProvider({ children, serverId, client }: SessionProviderProps) {
   return (
     <SessionProviderInternal serverId={serverId} client={client}>
+      {!isRustDaemonAdapterBuild && <SessionPresence serverId={serverId} client={client} />}
       {children}
     </SessionProviderInternal>
   );
-}
-
-// SessionProvider: Daemon client message handler that updates Zustand store
-export function SessionProvider(props: SessionProviderProps) {
-  return <SessionProviderWithClient {...props} />;
 }
 
 function SessionProviderInternal({ children, serverId, client }: SessionProviderClientProps) {
@@ -156,13 +179,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   const updateSessionServerInfo = useSessionStore((state) => state.updateSessionServerInfo);
   const setViewedTimelineSync = useSessionStore((state) => state.setViewedTimelineSync);
 
-  // Track focused agent for heartbeat
-  const focusedAgentId = useSessionStore(
-    (state) => state.sessions[serverId]?.focusedAgentId ?? null,
-  );
-  const focusedTerminalId = useSessionStore(
-    (state) => state.sessions[serverId]?.focusedTerminalId ?? null,
-  );
   const _sessionStateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attentionNotifiedRef = useRef<Map<string, number>>(new Map());
   const appStateRef = useRef(AppState.currentState);
@@ -184,17 +200,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   useEffect(() => {
     viewedTimelineSyncRef.current?.setActive(isAppVisible);
   }, [isAppVisible]);
-
-  // Client activity tracking (heartbeat, push token registration)
-  useClientActivity({
-    client,
-    focusedAgentId,
-    focusedTerminalId,
-  });
-  useEffect(
-    () => startPushNotifications({ client, serverId, queryClient }),
-    [client, queryClient, serverId],
-  );
 
   const notifyAgentAttention = useCallback(
     (params: {

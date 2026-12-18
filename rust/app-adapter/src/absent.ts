@@ -11,12 +11,10 @@ let nextId = 0;
 function rid(requestId?: string): string {
   return requestId ?? `adapter-absent-${++nextId}`;
 }
-const now = () => new Date().toISOString();
-
 type AbsentTable = { [K in keyof OldDaemonClient]?: OldDaemonClient[K] };
 
 const ABSENT: AbsentTable = {
-  // Forge (PRs, checks): the Rust daemon has no forge, so a checkout reports none.
+  // The jj pane uses forge.status by workspace. Legacy Git queries have no cwd-based PR.
   checkoutPrStatus: async (cwd, requestId) => ({
     cwd,
     status: null,
@@ -32,15 +30,6 @@ const ABSENT: AbsentTable = {
     error: null,
     requestId: rid(requestId),
   }),
-  // Provider option controls (thinking, effort, ...): none beyond model and mode.
-  listProviderControls: async (draftConfig, options) => ({
-    provider: draftConfig.provider,
-    controls: [],
-    options: {},
-    error: null,
-    fetchedAt: now(),
-    requestId: rid(options?.requestId),
-  }),
   // Browser automation: the desktop app offers its browser to every host it connects to. The
   // Rust daemon has no browser tools, so the registration succeeds and no request ever comes.
   registerBrowserHost: () => {
@@ -50,15 +39,7 @@ const ABSENT: AbsentTable = {
   },
   // Plugin client bundles: Rust plugins have no app UI in v1 (PLUGINS-SPEC.md).
   getPluginCatalog: async () => [],
-  // The pre-usage.list provider usage call; the app reads usage through listUsageReports.
-  listProviderUsage: async (options) => ({
-    requestId: rid(options?.requestId),
-    fetchedAt: now(),
-    providers: [],
-  }),
 };
-
-export const ABSENT_MEMBERS = Object.keys(ABSENT);
 
 /** Install the empty answers on `proto`, skipping members it already has. */
 export function installAbsent(proto: object): void {

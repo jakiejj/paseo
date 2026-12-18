@@ -15,6 +15,9 @@ pub struct Project {
     /// Absolute path of the main checkout or directory.
     pub path: String,
     pub name: String,
+    /// User override. When present, also the effective display name in `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_name: Option<String>,
     /// Set when `path` is a jj repo; absent for a plain directory. Paseo
     /// refuses git repos without jj (docs/jj.md, decision 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]

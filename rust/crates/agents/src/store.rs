@@ -515,13 +515,25 @@ fn row_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
     ))
 }
 
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct TimelinePage {
+    /// Oldest first.
+    pub items: Vec<TimelineItem>,
+    /// Older items exist: ask again with `before` = the first item's index.
+    pub has_more: bool,
+}
+
 /// Which items [`items`] returns, oldest first in every case.
 #[derive(Debug, Clone, Copy)]
 pub enum Page {
     /// Items with `index > after` (all with `None`), up to `limit`.
     After(Option<u64>, Option<u64>),
-    /// The last `n` items with `index < before` (the last `n` with `None`).
-    Before(Option<u64>, u64),
+    /// The last `limit` items with `index < before`. Only page requests need `has_more`.
+    Before {
+        before: Option<u64>,
+        limit: u64,
+        probe: bool,
+    },
     /// Items whose `rev` is larger.
     SinceRev(u64),
 }
@@ -536,42 +548,57 @@ fn sql_int(n: u64) -> i64 {
 
 /// Items with their `rev` set.
 pub async fn items(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Vec<TimelineItem>> {
+    Ok(read_page(ctx, agent_id, page).await?.items)
+}
+
+pub async fn read_page(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<TimelinePage> {
     let agent_id = agent_id.to_string();
-    let rows = ctx
+    let (rows, has_more) = ctx
         .db
         .call(move |c| {
+            let mut has_more = false;
             let rows = match page {
                 Page::After(after, limit) => {
                     let after = after.map_or(-1, sql_int);
                     let limit = limit.map_or(-1, sql_int);
-                    let mut s = c.prepare(&format!(
+                    let mut s = c.prepare_cached(&format!(
                         "{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND idx>?2 ORDER BY idx LIMIT ?3"
                     ))?;
                     let rows = s.query_map(params![agent_id, after, limit], row_item)?;
                     rows.collect::<Result<Vec<_>, _>>()?
                 }
-                Page::Before(before, n) => {
+                Page::Before { before, limit, probe } => {
                     let before = before.map_or(i64::MAX, sql_int);
-                    let mut s = c.prepare(&format!(
+                    let mut s = c.prepare_cached(&format!(
                         "{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND idx<?2 ORDER BY idx DESC LIMIT ?3"
                     ))?;
-                    let rows = s.query_map(params![agent_id, before, sql_int(n)], row_item)?;
-                    let mut v = rows.collect::<Result<Vec<_>, _>>()?;
+                    let n = limit.saturating_add(u64::from(probe));
+                    let mut rows = s.query(params![agent_id, before, sql_int(n)])?;
+                    let mut v = Vec::new();
+                    while let Some(row) = rows.next()? {
+                        // Keep the probe in this snapshot but leave its JSON for the next page.
+                        if v.len() as u64 == limit {
+                            has_more = true;
+                            break;
+                        }
+                        v.push(row_item(row)?);
+                    }
                     v.reverse();
                     v
                 }
                 Page::SinceRev(rev) => {
                     let mut s =
-                        c.prepare(&format!("{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND rev>?2 ORDER BY idx"))?;
+                        c.prepare_cached(&format!("{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND rev>?2 ORDER BY idx"))?;
                     let rows = s.query_map(params![agent_id, sql_int(rev)], row_item)?;
                     rows.collect::<Result<Vec<_>, _>>()?
                 }
             };
-            Ok(rows)
+            Ok((rows, has_more))
         })
         .await
         .map_err(internal)?;
-    rows.into_iter()
+    let items = rows
+        .into_iter()
         .map(|(id, agent_id, idx, kind, data, done, created_at, rev)| {
             Ok(TimelineItem {
                 id,
@@ -585,7 +612,8 @@ pub async fn items(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Vec<Timel
                 rev: Some(rev as u64),
             })
         })
-        .collect()
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(TimelinePage { items, has_more })
 }
 
 /// One item of an agent's timeline by id, with its `rev`.

@@ -10,6 +10,7 @@ import type {
   AgentProvider,
 } from "@getpaseo/protocol/agent-types";
 import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
+import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
@@ -29,12 +30,13 @@ import type {
   AgentSnapshotPayload,
   ArchivedWorkspacePayload,
   CreationSnapshot,
+  ForgeSearchRequest,
+  GitHubSearchRequest,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
+  PluginLogEntry,
   PluginListItem,
-  ProjectPlacementPayload,
   ProviderInstallationCheckUpdatesResponseMessage,
-  ProviderInstallationInspection,
   ProviderInstallationInspectResponseMessage,
   ProviderInstallationUpdate,
   ServerInfoStatusPayload,
@@ -45,6 +47,7 @@ import type {
   WorkspaceRecoveryState,
 } from "@getpaseo/protocol/messages";
 import type {
+  ForgeReference,
   PermissionDecisionParams,
   PromptResult,
   WorkspaceRecoveryInspection,
@@ -65,6 +68,7 @@ import {
   notSupported,
 } from "./errors";
 import {
+  optionControls,
   toAgentSnapshot,
   toDaemonConfig,
   agentModelId,
@@ -85,13 +89,17 @@ import type {
   CreateAgentRequestOptions,
   CreateWorkspaceRequestOptions,
   FetchAgentHistoryOptions,
+  FetchAgentOptions,
+  FetchAgentResult,
+  FetchAgentsEntry,
   OldDaemonClient,
   OldDaemonClientConfig,
 } from "./old-client";
 import { installAbsent } from "./absent";
 import { createClientCommands } from "./client-commands";
 import { createFileMethods } from "./files";
-import type { Methods } from "../../client-ts/src/generated/api";
+import type { Methods, Topics } from "../../client-ts/src/generated/api";
+import type { ClientSession as RsClientSession } from "../../client-ts/src/generated/types";
 import { createScheduleApi } from "./schedules";
 import type { CreateScheduleOptions, UpdateScheduleOptions } from "./old-client";
 import { installUnsupported } from "./unsupported";
@@ -128,8 +136,6 @@ import type {
   JjBookmark,
   Welcome,
   Workspace,
-  WorkspaceArchiveListResult,
-  RsClientSession,
 } from "./wire";
 
 export {
@@ -258,39 +264,7 @@ export interface RustTopicSource {
   callerName(): string | null;
 }
 
-export interface FetchAgentsEntry {
-  agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload;
-}
-/** The old wire payload. The adapter never sends `sync`: every answer is a full snapshot. */
 export type FetchAgentsPayload = Outbound<"fetch_agents_response">["payload"];
-export interface FetchAgentsOptions {
-  scope?: string;
-  filter?: {
-    includeArchived?: boolean;
-    archived?: boolean;
-    workspaceId?: string;
-    [key: string]: unknown;
-  };
-  includeBackground?: boolean;
-  sort?: unknown;
-  page?: { limit?: number; cursor?: string };
-  sync?: unknown;
-  subscribe?: { subscriptionId?: string };
-  signal?: AbortSignal;
-  requestId?: string;
-  timeout?: number;
-  [key: string]: unknown;
-}
-export interface FetchAgentResult {
-  agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload | null;
-}
-export interface FetchAgentOptions {
-  agentId: string;
-  requestId?: string;
-  timeout?: number;
-}
 export interface AgentMessageReceipt {
   deliveryStatus?: "queued";
   activeTurnBehavior?: string;
@@ -345,9 +319,12 @@ export interface WaitForFinishResult {
   error: string | null;
   lastMessage: string | null;
 }
-// The app imports these names; the adapter has no implementation behind them,
-// so they keep the old client's shapes.
 export type {
+  ConditionalFileReadResult,
+  FetchAgentOptions,
+  FetchAgentResult,
+  FetchAgentsEntry,
+  FetchAgentsOptions,
   CreateAgentRequestOptions,
   CreateWorkspaceRequestOptions,
   FileReadResult,
@@ -450,10 +427,7 @@ export function supportsUsageReports(features: ServerInfoStatusPayload["features
   return features?.usageSources === true || features?.providerUsageList === true;
 }
 
-/**
- * The old client sends `expectedProvider` so a host that switched the agent's provider meanwhile
- * refuses the change. The Rust daemon has no provider switch, so the provider cannot have moved.
- */
+/** Only agent.config.apply checks the provider while applying a control edit. */
 interface ProviderGuard {
   expectedProvider?: string;
 }
@@ -546,7 +520,45 @@ function skillsState(notInstalled: boolean, opCount: number): AgentSkillsStatus[
 /** `file.upload` sends bytes in chunks of this size. */
 const UPLOAD_CHUNK = 256 * 1024;
 
-const PAGE_INFO = { nextCursor: null, prevCursor: null, hasMore: false };
+function historyCursor(token: string | undefined) {
+  if (!token) return null;
+  const match = /^(\d+):(.+)$/.exec(token);
+  if (!match || !Number.isSafeInteger(Number(match[1]))) {
+    throw new DaemonRpcError("invalid_cursor", "Invalid agent history cursor");
+  }
+  return { updated_at: Number(match[1]), id: match[2] };
+}
+
+function historyOrder(
+  left: Pick<Agent, "id" | "updated_at">,
+  right: Pick<Agent, "id" | "updated_at">,
+) {
+  return right.updated_at - left.updated_at || left.id.localeCompare(right.id);
+}
+
+function historyParams(
+  filter: FetchAgentHistoryOptions["filter"],
+): Methods["agent.list"]["params"] {
+  const params: Methods["agent.list"]["params"] = {};
+  if (filter?.workspaceId) params.workspace_id = filter.workspaceId;
+  if (filter?.archivedOnly) params.archived = true;
+  else if (filter?.includeArchived === false) params.archived = false;
+  return params;
+}
+
+function historyMatches(entry: FetchAgentsEntry, query: string | undefined, oneWorkspace: boolean) {
+  if (!query) return true;
+  const fields = [entry.agent.title ?? ""];
+  if (!oneWorkspace) {
+    fields.push(
+      entry.project?.workspaceName ?? "",
+      entry.project?.checkout.currentBranch ?? "",
+      entry.project?.projectName ?? "",
+    );
+  }
+  return scoreTextFields(query, fields, { typoTolerant: true }) !== null;
+}
+
 function tokenFrom(config: DaemonClientConfig): string | undefined {
   if (config.password) return config.password;
   const header = config.authHeader;
@@ -600,6 +612,52 @@ interface ProviderUpdatesSnapshot {
   update: ProviderInstallationUpdate | null;
   error: string | null;
   requestId: string;
+}
+
+type CliUpdate = Methods["provider.installation.update.start"]["result"];
+
+function toInstallationUpdate({
+  id,
+  started_at,
+  state,
+  output,
+  truncated,
+}: CliUpdate): ProviderInstallationUpdate {
+  const startedAt = new Date(started_at).toISOString();
+  return {
+    operation:
+      state.status === "running"
+        ? { id, startedAt, status: state.status }
+        : {
+            id,
+            startedAt,
+            status: state.status,
+            finishedAt: new Date(state.finished_at).toISOString(),
+            message: state.message,
+          },
+    output,
+    truncated,
+  };
+}
+
+function providerFeatures(capabilities: HostInfoResult["capabilities"]) {
+  return {
+    ...(capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
+    // Legacy hosts still use the synchronous native button. The shared installation
+    // component owns updates when the host can stream the operation.
+    ...(capabilities.includes("provider_cli_update") &&
+    !capabilities.includes("provider_update_tracking")
+      ? { providerCliUpdate: true }
+      : {}),
+    ...(capabilities.includes("provider_cli_inspect") ? { providerInstallation: true } : {}),
+    ...(capabilities.includes("provider_subagents")
+      ? {
+          providerSubagents: true,
+          projectedSubagentTimeline: true,
+          providerSubagentNesting: true,
+        }
+      : {}),
+  };
 }
 
 function errorMessage(error: unknown): string {
@@ -668,6 +726,13 @@ class AdapterDaemonClient {
   private topicSource: RustTopicSource | null = null;
   private readonly dictation = new Map<string, DictationSession>();
   private voice: VoiceSession | null = null;
+  // The UI includes option edits in its request key. One model probe is
+  // sufficient while editing the same draft, including concurrent reads.
+  private draftProbe: {
+    key: string;
+    expires: number;
+    result: Promise<Methods["provider.controls.list"]["result"]>;
+  } | null = null;
   private providerLoad: Promise<ProviderInfo[]> | null = null;
   private providerList: ProviderInfo[] | null = null;
   private providersFetchedAt: string | null = null;
@@ -874,6 +939,19 @@ class AdapterDaemonClient {
     return this.unreachable() ?? this.conn.lastError;
   }
 
+  get helloRejection(): DaemonHelloRejection | null {
+    return this.conn.authFailure?.rejection ?? null;
+  }
+
+  // The cluster transport has neither relay negotiation nor TS frame codecs.
+  get relaySecurityFloor(): undefined {
+    return undefined;
+  }
+
+  getFrameCodecs(): readonly never[] {
+    return [];
+  }
+
   get authFailureReason(): DaemonAuthFailureReason | null {
     return this.conn.authFailure?.reason ?? null;
   }
@@ -929,6 +1007,7 @@ class AdapterDaemonClient {
       }
     }
     const info = this.hostInfo;
+    this.draftProbe = null;
     const nativeFiles = info.capabilities.includes("native_file_targets");
     const dictation = info.capabilities.includes("dictation");
     const voice = await this.voiceCapability();
@@ -950,11 +1029,18 @@ class AdapterDaemonClient {
       },
       features: {
         connectedHosts: true,
+        ...(info.capabilities.includes("github.search") ? { forgeSearch: true } : {}),
+        ...(info.capabilities.includes("native_plugin_management")
+          ? { nativePluginManagement: true }
+          : {}),
         ...(info.capabilities.includes("workspace_multiplicity")
           ? { workspaceMultiplicity: true, checkoutWorktreeList: true }
           : {}),
         ...(info.capabilities.includes("agent_profiles")
           ? { agentProfiles: true, agentConfigApply: true }
+          : {}),
+        ...(info.capabilities.includes("mcp_injection_preference")
+          ? { mcpInjectionPreference: true }
           : {}),
         ...(info.capabilities.includes("idle_runtime_cleanup")
           ? {
@@ -995,6 +1081,8 @@ class AdapterDaemonClient {
         fsEntryDuplicate: nativeFiles,
         // project.remove / project.clone.github (a pasted URL or owner/repo; no repository search).
         projectRemove: true,
+        workspaceMarkUnread: info.capabilities.includes("workspace_mark_unread"),
+        projectSuggestions: info.capabilities.includes("project_suggestions"),
         projectGithubClone: info.capabilities.includes("project_clone_github"),
         // skill.list / skill.select / skill.uninstall.
         skillManagement: true,
@@ -1030,25 +1118,15 @@ class AdapterDaemonClient {
         ...(info.capabilities.includes("workspace_archive_list")
           ? { workspaceArchiveList: true }
           : {}),
+        ...(info.capabilities.includes("archive_heads")
+          ? { archiveHeads: true, archivedAgentsFilter: true }
+          : {}),
         ...(info.capabilities.includes("workspace_recovery") ? { workspaceRecovery: true } : {}),
         // agent.subagents / agent.subagent.timeline; see listProviderSubagents.
         ...(info.capabilities.includes("daemon_holder_restart")
           ? { agentHolderRestart: true }
           : {}),
-        ...(info.capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
-        ...(info.capabilities.includes("provider_cli_update") ? { providerCliUpdate: true } : {}),
-        // provider.installation.inspect.request: the installed CLI version; update checks and the
-        // tracked update are not served, see inspectProviderInstallation.
-        ...(info.capabilities.includes("provider_cli_inspect")
-          ? { providerInstallation: true }
-          : {}),
-        ...(info.capabilities.includes("provider_subagents")
-          ? {
-              providerSubagents: true,
-              projectedSubagentTimeline: true,
-              providerSubagentNesting: true,
-            }
-          : {}),
+        ...providerFeatures(info.capabilities),
       },
     } as ServerInfoStatusPayload;
     this.dispatch({ type: "status", payload: this.serverInfo });
@@ -1355,8 +1433,13 @@ class AdapterDaemonClient {
     return given ?? `adapter-req-${++nextRequestId}`;
   }
 
-  private call<T>(method: string, params: unknown, timeoutMs?: number): Promise<T> {
-    const result = this.conn.call<T>(method, params, { host: this.host, timeoutMs });
+  private call<T>(
+    method: string,
+    params: unknown,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const result = this.conn.call<T>(method, params, { host: this.host, timeoutMs, signal });
     if (this.callListeners.size === 0) return result;
     return result.then((value) => {
       for (const listener of Array.from(this.callListeners)) listener(method, params);
@@ -1409,6 +1492,55 @@ class AdapterDaemonClient {
 
   async scheduleRunOnce(options: { id: string; requestId?: string }) {
     return this.schedules.runOnce(options);
+  }
+
+  async searchForge(options: Omit<ForgeSearchRequest, "type" | "requestId">, requestId?: string) {
+    if (!this.hostInfo?.capabilities.includes("github.search"))
+      throw notSupported("GitHub issue and pull request search");
+    const refs = await this.call<ForgeReference[]>("forge.search", {
+      workspace: await this.workspaceIdFor(options.cwd),
+      query: options.query,
+      limit: options.limit,
+      kinds: options.kinds,
+    });
+    return {
+      items: refs.map((ref) => ({
+        forge: "github",
+        kind: ref.kind,
+        number: ref.number,
+        title: ref.title,
+        url: ref.url,
+        state: ref.state,
+        labels: ref.labels,
+        body: ref.body ?? null,
+        baseRefName: ref.base_ref_name ?? null,
+        headRefName: ref.head_ref_name ?? null,
+        updatedAt: ref.updated_at ?? undefined,
+      })),
+      authState: "authenticated",
+      error: null,
+      requestId: this.requestId(requestId),
+    };
+  }
+
+  async searchGitHub(options: Omit<GitHubSearchRequest, "type" | "requestId">, requestId?: string) {
+    const result = await this.searchForge(
+      {
+        ...options,
+        kinds: options.kinds?.map((kind) => (kind === "github-pr" ? "change_request" : "issue")),
+      },
+      requestId,
+    );
+    return {
+      ...result,
+      featuresEnabled: true,
+      githubFeaturesEnabled: true,
+      items: result.items.map((item) =>
+        Object.assign(item, {
+          kind: item.kind === "change_request" ? "pr" : "issue",
+        }),
+      ),
+    };
   }
 
   /** The workspace id for an old cwd-keyed request. */
@@ -1517,22 +1649,10 @@ class AdapterDaemonClient {
   ): FetchAgentsEntry {
     const ws = workspaces.get(agent.workspace_id);
     const project = ws ? projects.get(ws.project_id) : undefined;
-    const placement = ws
-      ? toPlacement(ws, project)
-      : ({
-          projectKey: agent.workspace_id,
-          projectName: agent.workspace_id,
-          checkout: {
-            cwd: "",
-            isGit: false,
-            currentBranch: null,
-            remoteUrl: null,
-            worktreeRoot: null,
-            isPaseoOwnedWorktree: false,
-            mainRepoRoot: null,
-          },
-        } as ProjectPlacementPayload);
-    return { agent: toAgentSnapshot(agent, { workspace: ws }), project: placement };
+    return {
+      agent: toAgentSnapshot(agent, { workspace: ws }),
+      project: ws ? toPlacement(ws, project) : null,
+    };
   }
 
   /** One `agent.get`; null when the agent is gone. */
@@ -1597,7 +1717,7 @@ class AdapterDaemonClient {
     const params: Record<string, unknown> = {};
     const { model, thinking, mode, title } = createAgentSettings(options);
     const modelParams = await this.agentModelParams(provider, model, thinking);
-    const profileOptions = stringOptions({
+    const profileOptions = checkedSessionOptions({
       ...options.config?.featureValues,
       ...options.config?.providerOptions,
       ...options.featureValues,
@@ -1720,7 +1840,10 @@ class AdapterDaemonClient {
         provider: options.provider,
         ...(modelParams.model ? { model: modelParams.model } : {}),
         ...(options.modeId ? { mode: options.modeId } : {}),
-        options: { ...stringOptions(options.providerOptions ?? {}), ...modelParams.options },
+        options: {
+          ...checkedSessionOptions(options.providerOptions ?? {}),
+          ...modelParams.options,
+        },
         prompt: options.text,
         images: (options.images ?? []).map((i) => ({ mime: i.mimeType, base64: i.data })),
       },
@@ -1764,16 +1887,25 @@ class AdapterDaemonClient {
     };
   }
 
-  /** Renames the agent (`agent.rename`). The Rust daemon has no labels; they are dropped. */
+  /** Validate all labels before renaming or changing a tab. */
   async updateAgent(
     agentId: string,
     updates: { name?: string; labels?: Record<string, string> },
   ): Promise<void> {
+    const labels = Object.entries(updates.labels ?? {});
+    if (
+      labels.some(
+        ([label, value]) =>
+          !isOpenAgentTabLabel(label) ||
+          label === getOpenAgentTabLabel("") ||
+          (value !== "true" && value !== "false"),
+      )
+    ) {
+      throw notSupported("Changing agent labels");
+    }
     if (updates.name !== undefined)
       await this.call("agent.rename", { id: agentId, title: updates.name });
-    // The daemon has no label map; the open-tab labels are its `agent.tab.set` marks.
-    for (const [label, value] of Object.entries(updates.labels ?? {})) {
-      if (!isOpenAgentTabLabel(label)) continue;
+    for (const [label, value] of labels) {
       await this.call("agent.tab.set", {
         id: agentId,
         client: label.slice(getOpenAgentTabLabel("").length),
@@ -1809,38 +1941,50 @@ class AdapterDaemonClient {
     };
   }
 
-  /**
-   * The agent history screen: every agent, archived included (`agent.list`), newest first.
-   * `search` matches title, workspace, branch and project name. One page.
-   */
+  /** RS exposes the archive time as updated_at. Both history screens order newest first. */
   async fetchAgentHistory(
     options?: FetchAgentHistoryOptions,
   ): Promise<Outbound<"fetch_agent_history_response">["payload"]> {
+    const { filter, page, search } = options ?? {};
+    const cursor = historyCursor(page?.cursor);
+    const limit = page?.limit ?? 200;
+    const query = search?.trim();
+    const params = historyParams(filter);
     const [agents, workspaceList, projectList] = await Promise.all([
-      this.call<Agent[]>("agent.list", {}),
+      this.call<Agent[]>("agent.list", params),
       this.call<Workspace[]>("workspace.list", {}),
       this.call<Project[]>("project.list", {}),
     ]);
     const workspaces = new Map(workspaceList.map((w) => [w.id, w]));
     const projects = new Map(projectList.map((p) => [p.id, p]));
-    const needle = options?.search?.trim().toLowerCase() ?? "";
-    const entries = [...agents]
-      .sort((a, b) => b.updated_at - a.updated_at)
-      .map((a) => this.agentEntry(a, workspaces, projects))
-      .filter(
-        (e) =>
-          !needle ||
-          [
-            e.agent.title,
-            e.project.projectName,
-            e.project.checkout.currentBranch,
-            workspaces.get(e.agent.workspaceId ?? "")?.title,
-          ].some((s) => s?.toLowerCase().includes(needle)),
-      );
-    return { requestId: this.requestId(options?.requestId), entries, pageInfo: PAGE_INFO };
+    const entries: FetchAgentsEntry[] = [];
+    let nextCursor: string | null = null;
+    let last: Agent | undefined;
+    for (const agent of agents.sort(historyOrder)) {
+      if (filter?.excludeSubagents && agent.parent) continue;
+      if (cursor && historyOrder(agent, cursor) <= 0) continue;
+      const entry = this.agentEntry(agent, workspaces, projects);
+      if (!historyMatches(entry, query, Boolean(params.workspace_id))) continue;
+      if (last && entries.length === limit) {
+        nextCursor = `${last.updated_at}:${last.id}`;
+        break;
+      }
+      entries.push(entry);
+      last = agent;
+    }
+    return {
+      requestId: this.requestId(options?.requestId),
+      entries,
+      pageInfo: {
+        nextCursor,
+        prevCursor: page?.cursor ?? null,
+        hasMore: nextCursor !== null,
+      },
+    };
   }
 
-  async setAgentMode(agentId: string, modeId: string, _guard?: ProviderGuard): Promise<null> {
+  async setAgentMode(agentId: string, modeId: string, guard?: ProviderGuard): Promise<null> {
+    if (guard?.expectedProvider) return this.applyAgentConfig(agentId, { modeId }, guard);
     await this.call("agent.set_mode", { id: agentId, mode: modeId });
     return null;
   }
@@ -1849,9 +1993,13 @@ class AdapterDaemonClient {
   async setAgentModel(
     agentId: string,
     modelId: string | null,
-    _guard?: ProviderGuard,
+    guard?: ProviderGuard,
   ): Promise<void> {
-    if (modelId === null) return;
+    if (guard?.expectedProvider) {
+      await this.applyAgentConfig(agentId, { modelId }, guard);
+      return;
+    }
+    if (modelId === null) throw notSupported("Resetting the model");
     const agent = await this.agentById(agentId);
     const models = agent ? await this.providerModels(agent.provider) : [];
     const effort = agent?.model ? splitEffort(agent.model).effort : null;
@@ -1862,19 +2010,16 @@ class AdapterDaemonClient {
   }
 
   private async providerModels(provider: string): Promise<ProviderInfo["models"]> {
-    try {
-      return (await this.loadProviders()).find((p) => p.id === provider)?.models ?? [];
-    } catch {
-      return [];
-    }
+    return (await this.loadProviders()).find((p) => p.id === provider)?.models ?? [];
   }
 
   /** Each key is an `agent.set_option`. ACP options have no reset, so `null` is unsupported. */
   async setAgentOptions(
     agentId: string,
     patch: Record<string, unknown>,
-    _guard?: ProviderGuard,
+    guard?: ProviderGuard,
   ): Promise<null> {
+    if (guard?.expectedProvider) return this.applyAgentConfig(agentId, { options: patch }, guard);
     for (const [key, value] of Object.entries(checkedSessionOptions(patch))) {
       await this.call("agent.set_option", { id: agentId, key, value });
     }
@@ -1885,8 +2030,9 @@ class AdapterDaemonClient {
   async setAgentThinkingOption(
     agentId: string,
     thinkingOptionId: string | null,
-    _guard?: ProviderGuard,
+    guard?: ProviderGuard,
   ): Promise<null> {
+    if (guard?.expectedProvider) return this.applyAgentConfig(agentId, { thinkingOptionId }, guard);
     if (thinkingOptionId === null) throw notSupported("Resetting the thinking option");
     // codex-acp: the effort is part of the model id, `model[effort]`.
     const current = (await this.agentById(agentId))?.model;
@@ -2036,6 +2182,22 @@ class AdapterDaemonClient {
     await this.call("agent.task.stop", { id: agentId, task_id: item.stopToken }, 30_000);
   }
 
+  // RS lists each registered connection. There is no separate internal-client filter.
+  async listConnectedClients(_options?: {
+    includeInternal?: boolean;
+  }): Promise<DaemonClientsSnapshot> {
+    const result = await this.call<Methods["daemon.clients.list"]["result"]>(
+      "daemon.clients.list",
+      {},
+    );
+    return this.connectedClientsSnapshot(result.sessions);
+  }
+
+  private connectedClientsSnapshot(sessions: RsClientSession[]): DaemonClientsSnapshot {
+    const mine = this.conn.welcome?.session_id;
+    return { sessions: sessions.map((s) => toDaemonSessionSummary(s, mine)) };
+  }
+
   /**
    * The connected clients, live: the daemon's `daemon.clients` topic, mapped to the session shape
    * the Devices view reads. The entry for this connection is `isCurrentSession`, matched on the
@@ -2044,11 +2206,10 @@ class AdapterDaemonClient {
   observeConnectedClients(): OwnedSubscription<DaemonClientsSnapshot> {
     let handle: { close(): void } | undefined;
     const ctl = this.own<DaemonClientsSnapshot>(() => handle?.close());
-    const mine = this.conn.welcome?.session_id;
     const toSnapshot = (value: unknown): DaemonClientsSnapshot => {
       const list = Array.isArray(value) ? value : (value as { sessions?: unknown }).sessions;
       const sessions = (Array.isArray(list) ? list : []) as RsClientSession[];
-      return { sessions: sessions.map((s) => toDaemonSessionSummary(s, mine)) };
+      return this.connectedClientsSnapshot(sessions);
     };
     handle = this.conn.subscribe(
       "daemon.clients",
@@ -2068,51 +2229,108 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- provider installation
 
-  /**
-   * `provider.installation.inspect.request`: the provider CLI's installed version. `canUpdate` is
-   * never set: RS updates through `provider.installation.update.request` with no tracked
-   * operation, which the provider page offers on its own (`providerCliUpdate`).
-   */
+  private tracksProviderUpdates(provider: AgentProvider): boolean {
+    return (
+      (provider === "codex" || provider === "claude") &&
+      this.hostInfo?.capabilities.includes("provider_update_tracking") === true
+    );
+  }
+
   async inspectProviderInstallation(
     provider: AgentProvider,
     options?: { refresh?: boolean; requestId?: string },
   ): Promise<ProviderInstallationInspectResponseMessage["payload"]> {
     const requestId = this.requestId(options?.requestId);
     try {
-      const { inspection, verified } = await this.call<{
-        inspection: ProviderInstallationInspection | null;
-        verified?: { adapter: string; cli: string };
-      }>("provider.installation.inspect.request", {
+      const { inspection, verified, can_update } = await this.call<
+        Methods["provider.installation.inspect.request"]["result"]
+      >("provider.installation.inspect.request", {
         provider,
         ...(options?.refresh ? { refresh: true } : {}),
       });
-      const installation = inspection ? { inspection, ...(verified ? { verified } : {}) } : null;
+      const tracked = this.tracksProviderUpdates(provider);
+      const docs =
+        provider === "codex"
+          ? {
+              installUrl: "https://developers.openai.com/codex/cli",
+              updateUrl: "https://developers.openai.com/codex/cli",
+            }
+          : {
+              installUrl: "https://code.claude.com/docs/en/setup#install-claude-code",
+              updateUrl: "https://code.claude.com/docs/en/setup#update-claude-code",
+            };
+      const installation = inspection
+        ? {
+            inspection,
+            ...(verified ? { verified } : {}),
+            ...(tracked ? docs : {}),
+            ...(tracked && can_update ? { canUpdate: true } : {}),
+          }
+        : null;
       return { provider, installation, error: null, requestId };
     } catch (error) {
       return { provider, installation: null, error: errorMessage(error), requestId };
     }
   }
 
-  /** RS has no update check: null, which the app shows as no update information. */
   async checkProviderUpdates(
     provider: AgentProvider,
     options?: { refresh?: boolean; requestId?: string },
   ): Promise<ProviderInstallationCheckUpdatesResponseMessage["payload"]> {
-    return {
-      provider,
-      updateCheck: null,
-      error: null,
-      requestId: this.requestId(options?.requestId),
-    };
+    const requestId = this.requestId(options?.requestId);
+    try {
+      const updateCheck = this.tracksProviderUpdates(provider)
+        ? await this.call<Methods["provider.installation.check_updates.request"]["result"]>(
+            "provider.installation.check_updates.request",
+            { provider, ...(options?.refresh ? { refresh: true } : {}) },
+            60_000,
+          )
+        : null;
+      return { provider, updateCheck, error: null, requestId };
+    } catch (error) {
+      return { provider, updateCheck: null, error: errorMessage(error), requestId };
+    }
   }
 
-  /** RS tracks no update operation: one snapshot with no update, and no progress. */
+  async updateProvider(
+    provider: AgentProvider,
+    options?: { requestId?: string },
+  ): Promise<ProviderUpdatesSnapshot> {
+    const requestId = this.requestId(options?.requestId);
+    if (!this.tracksProviderUpdates(provider)) throw notSupported("Tracking provider updates");
+    try {
+      const update = await this.call<CliUpdate>("provider.installation.update.start", { provider });
+      return { provider, update: toInstallationUpdate(update), error: null, requestId };
+    } catch (error) {
+      return { provider, update: null, error: errorMessage(error), requestId };
+    }
+  }
+
   observeProviderUpdates(
     provider: AgentProvider,
     options?: { signal?: AbortSignal },
   ): OwnedSubscription<ProviderUpdatesSnapshot> {
-    const ctl = this.own<ProviderUpdatesSnapshot>(() => undefined, options?.signal);
-    ctl.snapshot({ provider, update: null, error: null, requestId: this.requestId() });
+    let handle: { close(): void } | undefined;
+    const ctl = this.own<ProviderUpdatesSnapshot>(() => handle?.close(), options?.signal);
+    const requestId = this.requestId();
+    // Each watch delivery includes the full retained output, including after reconnect.
+    const replace = (value: unknown) => {
+      const { update } = value as Topics["provider.installation.update"]["snapshot"];
+      ctl.snapshot({
+        provider,
+        update: update && toInstallationUpdate(update),
+        error: null,
+        requestId,
+      });
+    };
+    if (!this.tracksProviderUpdates(provider)) replace({ update: null });
+    else if (!ctl.released)
+      handle = this.conn.subscribe(
+        "provider.installation.update",
+        { provider },
+        { snapshot: replace, delta: replace, closed: (error) => ctl.fail(error) },
+        { host: this.host, resume: false },
+      );
     return ctl.subscription;
   }
 
@@ -2397,17 +2615,35 @@ class AdapterDaemonClient {
 
   /** The Archived dock; latest archive first. Gated on `features.workspaceArchiveList`. */
   async listArchivedWorkspaces(
-    options: { limit: number; query?: string; workspaceId?: string; includeBackground?: boolean },
+    options: Parameters<OldDaemonClient["listArchivedWorkspaces"]>[0],
     _requestId?: string,
   ): Promise<{ workspaces: ArchivedWorkspacePayload[]; hasMore: boolean }> {
-    const result = await this.call<WorkspaceArchiveListResult>("workspace.archive.list", {
+    // The app requests older pages only for archiveHeads hosts. Replaying
+    // page one for a cursor would loop while has_more stays true.
+    if (options.before && !this.serverInfo?.features?.archiveHeads)
+      throw notSupported("Archive paging");
+    const params: Methods["workspace.archive.list"]["params"] = {
+      ...(options.before
+        ? {
+            before: {
+              archived_at: Date.parse(options.before.archivedAt),
+              workspace_id: options.before.workspaceId,
+            },
+          }
+        : {}),
       limit: options.limit,
       ...(options.query !== undefined ? { query: options.query } : {}),
       ...(options.workspaceId !== undefined ? { workspace_id: options.workspaceId } : {}),
       ...(options.includeBackground !== undefined
         ? { include_background: options.includeBackground }
         : {}),
-    });
+    };
+    const result = await this.call<Methods["workspace.archive.list"]["result"]>(
+      "workspace.archive.list",
+      params,
+      undefined,
+      options.signal,
+    );
     return {
       workspaces: result.workspaces.map((row) => ({
         workspaceId: row.workspace_id,
@@ -2471,12 +2707,70 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- attention
 
-  private requireCapability(capability: "attention_mark_read" | "project_config_edit") {
+  async renameProject(projectId: string, customName: string | null, _requestId?: string) {
+    this.requireCapability("project_rename");
+    const project = await this.call<Project>("project.rename", {
+      id: projectId,
+      custom_name: customName,
+    } satisfies Methods["project.rename"]["params"]);
+    return { customName: project.custom_name ?? null };
+  }
+
+  async markWorkspaceUnread(workspaceId: string, _requestId?: string): Promise<void> {
+    this.requireCapability("workspace_mark_unread");
+    await this.call("workspace.mark_unread", {
+      workspace_id: workspaceId,
+    } satisfies Methods["workspace.mark_unread"]["params"]);
+  }
+
+  async listProjectSuggestions(options?: {
+    providers?: string[];
+    since?: string;
+    limit?: number;
+    requestId?: string;
+  }): Promise<Outbound<"project.suggestions.response">["payload"]> {
+    this.requireCapability("project_suggestions");
+    const since = options?.since ? Date.parse(options.since) : undefined;
+    if (since !== undefined && !Number.isFinite(since)) throw new Error("Invalid since timestamp");
+    const result = await this.call<Methods["project.suggestions"]["result"]>(
+      "project.suggestions",
+      {
+        providers: options?.providers,
+        since,
+        limit: options?.limit,
+      } satisfies Methods["project.suggestions"]["params"],
+      120_000,
+    );
+    return {
+      requestId: this.requestId(options?.requestId),
+      providerErrors: result.provider_errors,
+      suggestions: result.suggestions.map((row) => ({
+        rootPath: row.root_path,
+        displayName: row.display_name,
+        sessionCount: row.session_count,
+        providerIds: row.provider_ids,
+        lastActivityAt: new Date(row.last_activity_at).toISOString(),
+      })),
+    };
+  }
+
+  private requireCapability(
+    capability:
+      | "attention_mark_read"
+      | "project_config_edit"
+      | "project_rename"
+      | "workspace_mark_unread"
+      | "project_suggestions",
+  ) {
     if (!this.hostInfo?.capabilities.includes(capability)) {
       throw new Error(
-        capability === "attention_mark_read"
-          ? "Update the host to mark items as read."
-          : "Update the host to edit project settings.",
+        {
+          attention_mark_read: "Update the host to mark items as read.",
+          project_config_edit: "Update the host to edit project settings.",
+          project_rename: "Update the host to rename projects.",
+          workspace_mark_unread: "Update the host to mark workspaces unread.",
+          project_suggestions: "Update the host to suggest projects.",
+        }[capability],
       );
     }
   }
@@ -2525,11 +2819,14 @@ class AdapterDaemonClient {
    * (commit, push, pull, merge, stash, branch switch, base branch, commits list) are not mapped.
    */
   async getBranchSuggestions(
-    options: { cwd: string; query?: string; limit?: number },
+    options: Parameters<OldDaemonClient["getBranchSuggestions"]>[0],
     requestId?: string,
   ) {
     const rid = this.requestId(requestId);
     try {
+      // The base-branch picker needs full Git refs. A jj bookmark may
+      // exist without a corresponding refs/heads or refs/remotes entry.
+      if (options.refMode === "exact") throw notSupported("Exact Git refs");
       const workspaceId = await this.workspaceIdFor(options.cwd);
       const bookmarks = await this.call<JjBookmark[]>("jj.bookmarks", {
         workspace_id: workspaceId,
@@ -2671,7 +2968,7 @@ class AdapterDaemonClient {
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     const supportsProfiles = this.hostInfo?.capabilities.includes("agent_profiles");
-    const [providers, profiles, speech, idleCleanup] = await Promise.all([
+    const [providers, profiles, speech, idleCleanup, injection] = await Promise.all([
       this.loadProviders(),
       supportsProfiles
         ? this.call<ProviderProfile[]>("provider.profiles.list", {})
@@ -2685,6 +2982,9 @@ class AdapterDaemonClient {
       this.hostHasIdleCleanup()
         ? this.call<Methods["agent.idle_cleanup.get"]["result"]>("agent.idle_cleanup.get", {})
         : Promise.resolve(undefined),
+      this.hostInfo?.capabilities.includes("mcp_injection_preference")
+        ? this.call<Methods["daemon.mcp_injection.get"]["result"]>("daemon.mcp_injection.get", {})
+        : Promise.resolve(undefined),
     ]);
     return {
       requestId: this.requestId(requestId),
@@ -2693,6 +2993,7 @@ class AdapterDaemonClient {
           usage: this.hostHasUsage(),
           terminalAgentHooks: this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
         }),
+        ...(injection ? { mcp: { injectIntoAgents: injection.enabled } } : {}),
         ...(idleCleanup
           ? {
               idleRuntimeCleanup: idleCleanup.enabled,
@@ -2710,19 +3011,8 @@ class AdapterDaemonClient {
     patch: MutableDaemonConfigPatch,
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
-    const keys = Object.keys(patch);
-    const editable = new Set([
-      "mcp",
-      "agentProfiles",
-      ...(this.hostHasProviderSettings() ? ["providers"] : []),
-      ...(this.hostHasSpeech() ? ["features"] : []),
-      ...(this.hostHasIdleCleanup()
-        ? ["idleRuntimeCleanup", "forceIdleRuntimeCleanup", "idleRuntimeCleanupHook"]
-        : []),
-    ]);
-    if (keys.some((key) => !editable.has(key))) {
-      throw notSupported("Changing these host settings");
-    }
+    this.validateDaemonConfigPatch(patch);
+    const profiles = patch.agentProfiles?.map(toProviderProfile);
     if (patch.providers) {
       const providers = Object.fromEntries(
         Object.entries(patch.providers).map(([id, config]) => {
@@ -2753,15 +3043,36 @@ class AdapterDaemonClient {
         hook: patch.idleRuntimeCleanupHook,
       } satisfies Methods["agent.idle_cleanup.patch"]["params"]);
     }
-    if (patch.agentProfiles) {
-      if (!this.hostInfo?.capabilities.includes("agent_profiles")) {
-        throw notSupported("Changing agent profiles");
-      }
-      await this.call("provider.profiles.replace", {
-        profiles: patch.agentProfiles.map(toProviderProfile),
-      });
+    if (patch.mcp?.injectIntoAgents !== undefined) {
+      await this.call("daemon.mcp_injection.set", {
+        enabled: patch.mcp.injectIntoAgents,
+      } satisfies Methods["daemon.mcp_injection.set"]["params"]);
     }
+    if (profiles) await this.call("provider.profiles.replace", { profiles });
     return this.getDaemonConfig(requestId);
+  }
+
+  private validateDaemonConfigPatch(patch: MutableDaemonConfigPatch): void {
+    const keys = Object.keys(patch);
+    // MCP injection is editable only when the host advertises its persisted
+    // preference; older hosts retain the enabled default.
+    const canSetInjection =
+      this.hostInfo?.capabilities.includes("mcp_injection_preference") === true;
+    const editable = new Set([
+      ...(canSetInjection ? ["mcp"] : []),
+      ...(this.hostInfo?.capabilities.includes("agent_profiles") ? ["agentProfiles"] : []),
+      ...(this.hostHasProviderSettings() ? ["providers"] : []),
+      ...(this.hostHasSpeech() ? ["features"] : []),
+      ...(this.hostHasIdleCleanup()
+        ? ["idleRuntimeCleanup", "forceIdleRuntimeCleanup", "idleRuntimeCleanupHook"]
+        : []),
+    ]);
+    if (keys.some((key) => !editable.has(key))) {
+      throw notSupported("Changing these host settings");
+    }
+    if (patch.mcp && Object.keys(patch.mcp).some((key) => key !== "injectIntoAgents")) {
+      throw notSupported("Changing these MCP settings");
+    }
   }
 
   /**
@@ -2821,6 +3132,34 @@ class AdapterDaemonClient {
   async listPlugins(): Promise<PluginListItem[]> {
     const { plugins } = await this.call<{ plugins: PluginInfo[] }>("plugin.list", {});
     return plugins.map(toPluginListItem);
+  }
+
+  /** Native RS plugin lifecycle controls. The daemon remains the source of plugin state. */
+  async enablePlugin(pluginId: string): Promise<PluginListItem> {
+    await this.call("plugin.enable", { id: pluginId });
+    return this.getPluginAfterManagement(pluginId);
+  }
+
+  async disablePlugin(pluginId: string): Promise<PluginListItem> {
+    await this.call("plugin.disable", { id: pluginId });
+    return this.getPluginAfterManagement(pluginId);
+  }
+
+  async reloadPlugin(pluginId: string): Promise<PluginListItem> {
+    await this.call("plugin.reload", { id: pluginId }, 0);
+    return this.getPluginAfterManagement(pluginId);
+  }
+
+  async getPluginLogs(pluginId: string): Promise<PluginLogEntry[]> {
+    const { lines } = await this.call<{ lines: string[] }>("plugin.logs", { id: pluginId });
+    const timestamp = new Date().toISOString();
+    return lines.map((message, sequence) => ({ sequence, timestamp, stream: "stderr", message }));
+  }
+
+  private async getPluginAfterManagement(pluginId: string): Promise<PluginListItem> {
+    const plugin = (await this.listPlugins()).find((candidate) => candidate.id === pluginId);
+    if (!plugin) throw new Error(`Plugin ${pluginId} was not found after management`);
+    return plugin;
   }
 
   // Project trust. A repo's `.paseo/config.toml` setup/teardown/scripts/mcp sections run only
@@ -3011,6 +3350,7 @@ class AdapterDaemonClient {
   }
 
   private trackProviderLoad(request: Promise<ProviderInfo[]>): Promise<ProviderInfo[]> {
+    this.draftProbe = null;
     const previous = this.providerList;
     const load = request.then((list) => {
       if (this.providerLoad === load) {
@@ -3066,6 +3406,70 @@ class AdapterDaemonClient {
       ),
     );
     return { requestId: this.requestId(options.requestId), acknowledged: true };
+  }
+
+  async listProviderControls(
+    draft: Parameters<OldDaemonClient["listProviderControls"]>[0],
+    options?: { requestId?: string },
+  ): ReturnType<OldDaemonClient["listProviderControls"]> {
+    const { provider } = draft;
+    const result = {
+      provider,
+      requestId: this.requestId(options?.requestId),
+      fetchedAt: new Date().toISOString(),
+    };
+    try {
+      if (!this.hostInfo?.capabilities.includes("provider_controls")) {
+        throw notSupported("Draft provider controls");
+      }
+      const selection = await this.agentModelParams(provider, draft.model, draft.thinkingOptionId);
+      const params = {
+        provider,
+        model: selection.model,
+        mode: draft.modeId,
+        thought_level: selection.options?.thought_level,
+      } satisfies Methods["provider.controls.list"]["params"];
+      const key = JSON.stringify(params);
+      if (
+        !this.draftProbe ||
+        this.draftProbe.key !== key ||
+        this.draftProbe.expires <= Date.now()
+      ) {
+        const request = this.call<Methods["provider.controls.list"]["result"]>(
+          "provider.controls.list",
+          params,
+          90_000,
+        );
+        this.draftProbe = { key, expires: Date.now() + 300_000, result: request };
+        request.catch(() => {
+          if (this.draftProbe?.result === request) this.draftProbe = null;
+        });
+      }
+      const { controls, options: defaults } = optionControls(await this.draftProbe.result);
+      return {
+        ...result,
+        controls,
+        options: { ...defaults, ...draft.featureValues, ...draft.providerOptions },
+        error: null,
+      };
+    } catch (error) {
+      return { ...result, error: errorMessage(error) };
+    }
+  }
+
+  async getProviderDiagnostic(provider: AgentProvider, options?: { requestId?: string }) {
+    // The sheet's Run again action must bypass the catalog cache.
+    const list = await this.call<ProviderInfo[]>("provider.list", { probe: true });
+    const entry = list.find((p) => p.id === provider);
+    const diagnostic = entry
+      ? [
+          entry.name,
+          `  Diagnostic: ${entry.diagnostic?.trim() || "No diagnostic available"}`,
+          `  Models: ${entry.available ? entry.models.length : "—"}`,
+          `  Status: ${entry.available ? "Ready" : "Unavailable"}`,
+        ].join("\n")
+      : `${provider}\n  Error: Provider ${provider} is not configured`;
+    return { provider, requestId: this.requestId(options?.requestId), diagnostic };
   }
 
   private async providerInfo(provider: string): Promise<ProviderInfo> {
@@ -3490,7 +3894,7 @@ function toAgentProfile(profile: ProviderProfile): AgentProfile {
 }
 
 function toProviderProfile(profile: AgentProfile): ProviderProfile {
-  const options = profile.options ?? profile.featureValues ?? {};
+  const options = { ...profile.featureValues, ...profile.options };
   return {
     id: profile.id,
     name: profile.name,
@@ -3498,7 +3902,7 @@ function toProviderProfile(profile: AgentProfile): ProviderProfile {
     model: profile.model,
     mode: profile.modeId,
     thinking_option_id: profile.thinkingOptionId,
-    options: stringOptions(options),
+    options: checkedSessionOptions(options),
     launch_options: options,
     system_prompt: profile.systemPrompt,
     notes: profile.notes,

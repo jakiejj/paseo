@@ -3747,6 +3747,7 @@ export const fr: TranslationResources = {
         enableTools: {
           title: "Activer les outils",
           hint: "Autorise Paseo et les plugins à fournir des outils aux agents.",
+          unsupportedOnHost: "Mettez à jour cet hôte pour modifier l’injection MCP.",
           accessibilityLabel: "Activer les outils",
           updateFailed: "Impossible de mettre à jour les outils.",
         },
@@ -4291,6 +4292,19 @@ export const fr: TranslationResources = {
         saveFailed: "Impossible d’enregistrer la clé API Groq",
         unavailable: "Impossible de charger l’état de la clé",
       },
+    },
+    plugins: {
+      title: "Plugins natifs",
+      loadFailed: "Impossible de charger les plugins depuis cet hôte",
+      actionFailed: "Échec de l’action du plugin",
+      enable: "Activer",
+      disable: "Désactiver",
+      reload: "Recharger",
+      logs: "Journaux",
+      logsTitle: "Journaux de {{name}}",
+      logsEmpty: "Aucune ligne de journal",
+      logsFailed: "Impossible de charger les journaux du plugin",
+      empty: "Aucun plugin natif installé",
     },
     ntfy: {
       title: "Notifications sur le téléphone",

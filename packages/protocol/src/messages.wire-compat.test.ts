@@ -1004,9 +1004,10 @@ describe("daemon tools config wire compatibility", () => {
     const serverInfo = ServerInfoStatusPayloadSchema.parse({
       status: "server_info",
       serverId: "srv_1",
-      features: { daemonToolsConfig: true },
+      features: { daemonToolsConfig: true, mcpInjectionPreference: true },
     });
     expect(serverInfo.features?.daemonToolsConfig).toBe(true);
+    expect(serverInfo.features?.mcpInjectionPreference).toBe(true);
   });
 
   test("new apps accept configs from older daemons that omit tools and daemonToolsConfig", () => {

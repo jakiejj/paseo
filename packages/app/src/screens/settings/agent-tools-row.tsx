@@ -9,6 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import {
   AGENT_TOOL_GROUP_ORDER,
   createAgentToolGroupPatch,
@@ -69,6 +70,8 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supportsToolsConfig = useHostFeature(serverId, "daemonToolsConfig");
+  const supportsMcpInjectionPreference = useHostFeature(serverId, "mcpInjectionPreference");
+  const canChangeInjection = !isRustDaemonAdapterBuild || supportsMcpInjectionPreference;
   const { config, patchConfig } = useDaemonConfig(serverId);
   const state = useMemo(
     () => resolveAgentToolsState({ config, supportsToolsConfig }),
@@ -108,6 +111,12 @@ export function HostAgentToolsRow({ serverId }: { serverId: string }) {
       enabled={state.enabled}
       groups={state.groups}
       supportsGroupControls={state.supportsGroupControls}
+      disabled={!canChangeInjection}
+      masterHint={
+        canChangeInjection
+          ? undefined
+          : t("settings.host.orchestration.enableTools.unsupportedOnHost")
+      }
       onEnabledChange={handleEnabledChange}
       onGroupChange={handleGroupChange}
       isPending={mutation.isPending}
@@ -121,16 +130,18 @@ export function EnableToolsSwitchRow({
   value,
   onValueChange,
   disabled,
+  hint,
 }: {
   value: boolean;
   onValueChange: (enabled: boolean) => void;
   disabled?: boolean;
+  hint?: string;
 }) {
   const { t } = useTranslation();
   return (
     <SettingsRow
       label={t("settings.host.orchestration.enableTools.title")}
-      hint={t("settings.host.orchestration.enableTools.hint")}
+      hint={hint ?? t("settings.host.orchestration.enableTools.hint")}
     >
       <Switch
         value={value}
@@ -150,6 +161,7 @@ export function AgentToolsRow({
   onEnabledChange,
   onGroupChange,
   disabled,
+  masterHint,
   isPending,
   error,
 }: {
@@ -159,6 +171,7 @@ export function AgentToolsRow({
   onEnabledChange: (enabled: boolean) => void;
   onGroupChange: (group: AgentToolGroupId, enabled: boolean) => void;
   disabled?: boolean;
+  masterHint?: string;
   isPending?: boolean;
   error?: string | null;
 }) {
@@ -167,7 +180,7 @@ export function AgentToolsRow({
     ? AGENT_TOOL_GROUP_ORDER
     : ["browser"];
   const controlsDisabled = Boolean(disabled || isPending);
-  const hint = error ?? t("settings.host.orchestration.enableTools.hint");
+  const hint = error ?? masterHint ?? t("settings.host.orchestration.enableTools.hint");
   const hintStatus = resolveHintStatus(error, isPending);
 
   const masterControl = useMemo(
@@ -196,7 +209,9 @@ export function AgentToolsRow({
           key={group}
           group={group}
           value={groups[group]}
-          disabled={controlsDisabled || !enabled}
+          disabled={
+            controlsDisabled || !enabled || (group === "browser" && isRustDaemonAdapterBuild)
+          }
           dimmed={!enabled}
           onGroupChange={onGroupChange}
         />

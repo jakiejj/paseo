@@ -3744,6 +3744,7 @@ export const ko: TranslationResources = {
         enableTools: {
           title: "도구 활성화",
           hint: "Paseo와 플러그인이 에이전트에 도구를 제공할 수 있게 합니다.",
+          unsupportedOnHost: "MCP 주입을 변경하려면 이 호스트를 업데이트하세요.",
           accessibilityLabel: "도구 활성화",
           updateFailed: "도구를 업데이트할 수 없습니다.",
         },
@@ -4271,6 +4272,19 @@ export const ko: TranslationResources = {
         saveFailed: "Groq API 키를 저장할 수 없습니다",
         unavailable: "키 상태를 불러올 수 없습니다",
       },
+    },
+    plugins: {
+      title: "네이티브 플러그인",
+      loadFailed: "이 호스트에서 플러그인을 불러오지 못했습니다",
+      actionFailed: "플러그인 작업에 실패했습니다",
+      enable: "활성화",
+      disable: "비활성화",
+      reload: "다시 불러오기",
+      logs: "로그",
+      logsTitle: "{{name}} 로그",
+      logsEmpty: "로그가 없습니다",
+      logsFailed: "플러그인 로그를 불러오지 못했습니다",
+      empty: "설치된 네이티브 플러그인이 없습니다",
     },
     ntfy: {
       title: "휴대폰 알림",

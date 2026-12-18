@@ -9,12 +9,15 @@ export type {
   AgentTimelinePromptIndexPayload,
   AgentTimelineSearchOptions,
   AgentTimelineSearchPayload,
+  ConditionalFileReadResult,
   CreateAgentRequestOptions,
   CreatePaseoWorktreeInput,
   CreateScheduleOptions,
   CreateWorkspaceRequestOptions,
   DaemonClient as OldDaemonClient,
   DaemonClientConfig as OldDaemonClientConfig,
+  FetchAgentOptions,
+  FetchAgentResult,
   FetchAgentHistoryEntry,
   FetchAgentHistoryOptions,
   FetchAgentHistoryPageInfo,
@@ -46,3 +49,15 @@ export type {
   DiffState,
   ResolvedShas,
 } from "../old-client-types/out/packages/client/src/diff/index";
+export type {
+  OwnedSubscription,
+  SubscriptionObserver,
+  SubscriptionSnapshot,
+} from "../old-client-types/out/packages/client/src/connection/owned";
+export type {
+  DaemonTransport,
+  DaemonTransportFactory,
+  TransportLogger,
+  WebSocketFactory,
+  WebSocketLike,
+} from "../old-client-types/out/packages/client/src/daemon-client-transport-types";

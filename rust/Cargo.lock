@@ -2258,6 +2258,7 @@ dependencies = [
  "paseo-protocol",
  "paseo-skills",
  "rand 0.9.5",
+ "reqwest",
  "rusqlite",
  "rustix",
  "schemars",

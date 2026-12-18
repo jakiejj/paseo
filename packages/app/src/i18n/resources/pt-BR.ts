@@ -3716,6 +3716,7 @@ export const ptBR: TranslationResources = {
         enableTools: {
           title: "Ativar ferramentas",
           hint: "Permite que o Paseo e plugins forneçam ferramentas aos agentes.",
+          unsupportedOnHost: "Atualize este host para alterar a injeção de MCP.",
           accessibilityLabel: "Ativar ferramentas",
           updateFailed: "Não foi possível atualizar as ferramentas.",
         },
@@ -4252,6 +4253,19 @@ export const ptBR: TranslationResources = {
         saveFailed: "Não foi possível salvar a chave de API do Groq",
         unavailable: "Não foi possível carregar o status da chave",
       },
+    },
+    plugins: {
+      title: "Plugins nativos",
+      loadFailed: "Não foi possível carregar plugins deste host",
+      actionFailed: "A ação do plugin falhou",
+      enable: "Ativar",
+      disable: "Desativar",
+      reload: "Recarregar",
+      logs: "Registros",
+      logsTitle: "Registros de {{name}}",
+      logsEmpty: "Nenhuma linha de registro",
+      logsFailed: "Não foi possível carregar os registros do plugin",
+      empty: "Nenhum plugin nativo instalado",
     },
     ntfy: {
       title: "Notificações no celular",

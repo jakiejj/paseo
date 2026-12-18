@@ -17,7 +17,11 @@ import type {
 /** Agent capabilities (`Agent.capabilities`). */
 export const AGENT_CAPABILITY = { steer: "steer", rewind: "rewind" } as const;
 /** Host capabilities (`host.info` `capabilities`). */
-export const HOST_CAPABILITY = { github: "github", llm: "llm" } as const;
+export const HOST_CAPABILITY = {
+  github: "github",
+  githubDetails: "github.pr.details",
+  llm: "llm",
+} as const;
 
 export function sortQueue(queue: readonly QueuedPrompt[]): QueuedPrompt[] {
   return [...queue].sort((a, b) => a.position - b.position);

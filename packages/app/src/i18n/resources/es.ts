@@ -3742,6 +3742,7 @@ export const es: TranslationResources = {
         enableTools: {
           title: "Habilitar herramientas",
           hint: "Permite que Paseo y los plugins proporcionen herramientas a los agentes.",
+          unsupportedOnHost: "Actualiza este host para cambiar la inyección de MCP.",
           accessibilityLabel: "Habilitar herramientas",
           updateFailed: "No se pudieron actualizar las herramientas.",
         },
@@ -4279,6 +4280,19 @@ export const es: TranslationResources = {
         saveFailed: "No se pudo guardar la clave de API de Groq",
         unavailable: "No se pudo cargar el estado de la clave",
       },
+    },
+    plugins: {
+      title: "Plugins nativos",
+      loadFailed: "No se pudieron cargar los plugins de este host",
+      actionFailed: "La acción del plugin falló",
+      enable: "Activar",
+      disable: "Desactivar",
+      reload: "Recargar",
+      logs: "Registros",
+      logsTitle: "Registros de {{name}}",
+      logsEmpty: "No hay líneas de registro",
+      logsFailed: "No se pudieron cargar los registros del plugin",
+      empty: "No hay plugins nativos instalados",
     },
     ntfy: {
       title: "Notificaciones en el teléfono",

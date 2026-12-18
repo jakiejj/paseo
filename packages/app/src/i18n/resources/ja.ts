@@ -3699,6 +3699,7 @@ export const ja: TranslationResources = {
         enableTools: {
           title: "ツールを有効にする",
           hint: "Paseo とプラグインからエージェントへツールを提供します。",
+          unsupportedOnHost: "MCP の注入を変更するには、このホストを更新してください。",
           accessibilityLabel: "ツールを有効にする",
           updateFailed: "ツールを更新できませんでした。",
         },
@@ -4235,6 +4236,19 @@ export const ja: TranslationResources = {
         saveFailed: "Groq API キーを保存できませんでした",
         unavailable: "キーの状態を読み込めませんでした",
       },
+    },
+    plugins: {
+      title: "ネイティブプラグイン",
+      loadFailed: "このホストからプラグインを読み込めませんでした",
+      actionFailed: "プラグインの操作に失敗しました",
+      enable: "有効にする",
+      disable: "無効にする",
+      reload: "再読み込み",
+      logs: "ログ",
+      logsTitle: "{{name}} のログ",
+      logsEmpty: "ログ行はありません",
+      logsFailed: "プラグインのログを読み込めませんでした",
+      empty: "ネイティブプラグインはインストールされていません",
     },
     ntfy: {
       title: "スマートフォン通知",

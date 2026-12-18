@@ -3734,6 +3734,7 @@ export const ru: TranslationResources = {
         enableTools: {
           title: "Включить инструменты",
           hint: "Позволяет Paseo и плагинам предоставлять агентам инструменты.",
+          unsupportedOnHost: "Обновите этот хост, чтобы изменить внедрение MCP.",
           accessibilityLabel: "Включить инструменты",
           updateFailed: "Не удалось обновить инструменты.",
         },
@@ -4270,6 +4271,19 @@ export const ru: TranslationResources = {
         saveFailed: "Не удалось сохранить API-ключ Groq",
         unavailable: "Не удалось загрузить состояние ключа",
       },
+    },
+    plugins: {
+      title: "Нативные плагины",
+      loadFailed: "Не удалось загрузить плагины с этого хоста",
+      actionFailed: "Не удалось выполнить действие плагина",
+      enable: "Включить",
+      disable: "Отключить",
+      reload: "Перезагрузить",
+      logs: "Журналы",
+      logsTitle: "Журналы {{name}}",
+      logsEmpty: "Нет строк журнала",
+      logsFailed: "Не удалось загрузить журналы плагина",
+      empty: "Нативные плагины не установлены",
     },
     ntfy: {
       title: "Уведомления на телефон",

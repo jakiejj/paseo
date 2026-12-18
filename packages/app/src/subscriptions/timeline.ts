@@ -134,30 +134,74 @@ function mergeItems(
   incoming: readonly WireTimelineItem[],
   hasOlder: boolean,
 ): AgentTimeline {
-  let items: WireTimelineItem[] | null = null;
-  let positions: Map<string, number> | null = null;
-  let maxRev = state.maxRev;
   const oldest = state.items[0]?.index;
-  for (const item of incoming) {
-    if (item.rev != null && item.rev > maxRev) maxRev = item.rev;
-    const at = (positions ?? state.positions).get(item.id);
-    if (at === undefined && state.hasOlder && oldest !== undefined && item.index < oldest) continue;
-    items ??= [...state.items];
-    if (at !== undefined) {
-      if (isOlderRevision(items[at], item.rev)) continue;
-      items[at] = item;
-      continue;
-    }
-    positions = insertItem(items, positions, state.positions, item);
-  }
-  if (!items && maxRev === state.maxRev && hasOlder === state.hasOlder) return state;
+  // A page normally precedes the whole window. Index the combined window once,
+  // keeping the general merge for overlapping requests and out-of-order rows.
+  const prepended = prependUniquePage(state, incoming, oldest, hasOlder);
+  if (prepended) return prepended;
+
+  const progress: MergeProgress = { items: null, positions: null, maxRev: state.maxRev };
+  for (const item of incoming) mergeIncomingItem(state, item, oldest, progress);
+  if (!progress.items && progress.maxRev === state.maxRev && hasOlder === state.hasOlder)
+    return state;
   return {
     generation: state.generation,
-    items: items ?? state.items,
-    positions: positions ?? state.positions,
-    maxRev,
+    items: progress.items ?? state.items,
+    positions: progress.positions ?? state.positions,
+    maxRev: progress.maxRev,
     hasOlder,
   };
+}
+
+function prependUniquePage(
+  state: AgentTimeline,
+  incoming: readonly WireTimelineItem[],
+  oldest: number | undefined,
+  hasOlder: boolean,
+): AgentTimeline | null {
+  const last = incoming.at(-1);
+  if (state.hasOlder || oldest === undefined || !last || last.index >= oldest) return null;
+  const combined = [...incoming, ...state.items];
+  const indexed = positionsOf(combined);
+  if (
+    indexed.size !== combined.length ||
+    !incoming.every((item, index) => index === 0 || incoming[index - 1]!.index < item.index)
+  )
+    return null;
+  let maxRev = state.maxRev;
+  for (const item of incoming) maxRev = Math.max(maxRev, item.rev ?? 0);
+  return { items: combined, positions: indexed, maxRev, generation: state.generation, hasOlder };
+}
+
+interface MergeProgress {
+  items: WireTimelineItem[] | null;
+  positions: Map<string, number> | null;
+  maxRev: number;
+}
+
+function mergeIncomingItem(
+  state: AgentTimeline,
+  item: WireTimelineItem,
+  oldest: number | undefined,
+  progress: MergeProgress,
+): void {
+  if (item.rev != null && item.rev > progress.maxRev) progress.maxRev = item.rev;
+  const at = (progress.positions ?? state.positions).get(item.id);
+  if (at === undefined && state.hasOlder && oldest !== undefined && item.index < oldest) return;
+  if (at === undefined) {
+    progress.items ??= [...state.items];
+    progress.positions = insertItem(progress.items, progress.positions, state.positions, item);
+    return;
+  }
+  const previous = progress.items ? progress.items[at] : timelineItemAt(state, item.id, at);
+  // Open rows can change between checkpoints without a new revision.
+  if (
+    isOlderRevision(previous, item.rev) ||
+    (item.done && previous?.done && item.rev != null && item.rev === previous.rev)
+  )
+    return;
+  progress.items ??= [...state.items];
+  progress.items[at] = item;
 }
 
 /** An older page: its items go before what is held. */
@@ -228,15 +272,29 @@ function applyAppend(
   return { ...state, streaming: undefined, items, maxRev };
 }
 
+/** Archive searches page independently of the visible window, with the same wire contract. */
+export async function readTimelinePage(
+  source: TopicSource,
+  id: string,
+  before?: number,
+  limit = TIMELINE_PAGE_LIMIT,
+): Promise<WireTimelinePage> {
+  return parse(
+    wireTimelinePage,
+    await source.call("agent.timeline.page", {
+      id,
+      ...(before !== undefined ? { before } : {}),
+      limit: Math.min(TIMELINE_PAGE_MAX, Math.max(1, limit)),
+    }),
+  );
+}
+
 /** The latest page, as the value the subscription starts from. */
 export async function loadLatestTimelinePage(
   source: TopicSource,
   agentId: string,
 ): Promise<AgentTimeline> {
-  const page = parse(
-    wireTimelinePage,
-    await source.call("agent.timeline.page", { id: agentId, limit: TIMELINE_PAGE_LIMIT }),
-  );
+  const page = await readTimelinePage(source, agentId);
   return mergeTimelineItems(EMPTY_TIMELINE, page.items, page.has_more && page.items.length > 0);
 }
 
@@ -249,14 +307,7 @@ export async function loadOlderTimelinePage(
 ): Promise<WireTimelinePage | null> {
   const oldest = state.items[0];
   if (!state.hasOlder || !oldest) return null;
-  return parse(
-    wireTimelinePage,
-    await source.call("agent.timeline.page", {
-      id: agentId,
-      before: oldest.index,
-      limit: Math.min(TIMELINE_PAGE_MAX, Math.max(1, limit)),
-    }),
-  );
+  return readTimelinePage(source, agentId, oldest.index, limit);
 }
 
 function agentIdOf(params: unknown): string {

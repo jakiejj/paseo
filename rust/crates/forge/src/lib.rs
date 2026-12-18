@@ -12,8 +12,10 @@
 //! output. gh runs in a git checkout of the repository: the workspace when it
 //! is colocated, else the project's Main workspace.
 
+mod details;
 pub mod gh;
 pub mod model;
+mod search;
 mod store;
 
 use std::collections::HashMap;
@@ -775,7 +777,11 @@ pub fn init_with(
         let ok = f.cached_auth();
         async move {
             if ok {
-                vec![CAPABILITY.to_string()]
+                vec![
+                    CAPABILITY.to_string(),
+                    "github.pr.details".into(),
+                    "github.search".into(),
+                ]
             } else {
                 Vec::new()
             }
@@ -818,6 +824,8 @@ pub fn init_with(
             async move { f.merge(&req.caller, p).await }
         },
     );
+    details::register(reg, &forge);
+    search::register(reg, &forge);
     let f = forge.clone();
     reg.topic::<WsParams, _, _>(
         TOPIC,

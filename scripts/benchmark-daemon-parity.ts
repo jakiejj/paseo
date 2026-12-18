@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync } from "node:fs";
 import { createServer, connect } from "node:net";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { WebSocket } from "ws";
 import {
@@ -117,6 +118,7 @@ idle_ms = 1000
         await sleep(5);
       }
     }
+    let decodeMs = 0;
     const report = (
       op: string,
       ms: number,
@@ -125,6 +127,7 @@ idle_ms = 1000
       subs: number,
       dcpu: number,
       ccpu: number,
+      rows?: number,
     ) => {
       const daemon = usage(pid),
         client = usage(process.pid);
@@ -136,6 +139,8 @@ idle_ms = 1000
           bytes,
           rpc,
           subs,
+          rows,
+          decodeMs: rs ? decodeMs : undefined,
           daemon: daemon.cpu - dcpu,
           client: client.cpu - ccpu,
           dPeak: daemon.hwm,
@@ -181,7 +186,11 @@ idle_ms = 1000
         rust = new PaseoClient({
           send: (data) => ws.send(data),
           onMessage: (f) =>
-            ws.on("message", (data, binary) => f(binary ? (data as Buffer) : data.toString())),
+            ws.on("message", (data, binary) => {
+              const t = performance.now();
+              f(binary ? (data as Buffer) : data.toString());
+              decodeMs += performance.now() - t;
+            }),
           onClose: (f) => ws.on("close", () => f()),
         });
         await rust.hello("bench");
@@ -206,12 +215,12 @@ idle_ms = 1000
     async function measure<T>(op: string, action: () => Promise<T>, settle = 0) {
       const d = usage(pid).cpu,
         c = usage(process.pid).cpu;
-      bytes = rpc = subs = 0;
+      bytes = rpc = subs = decodeMs = 0;
       const t = performance.now();
       const value = await action();
       const ms = performance.now() - t;
       if (settle) await sleep(settle);
-      report(op, ms, bytes, rpc, subs, d, c);
+      report(op, ms, bytes, rpc, subs, d, c, Array.isArray(value) ? value.length : undefined);
       return value;
     }
     await open();
@@ -220,9 +229,12 @@ idle_ms = 1000
       : (await ts.openProject(cwd)).workspace?.id;
     assert(openedWorkspace);
     const workspace = openedWorkspace;
-    await terminalCycle("cold");
-    await terminalCycle("warm");
-    await timelines();
+    if (!process.argv.includes("--history")) {
+      await terminalCycle("cold");
+      await terminalCycle("warm");
+    }
+    await timelines(false);
+    if (process.argv.includes("--history")) await timelines(true);
     await close();
 
     async function terminalCycle(state: "cold" | "warm") {
@@ -328,7 +340,7 @@ idle_ms = 1000
       await close();
       await open();
     }
-    async function timelines() {
+    async function timelines(matched: boolean) {
       const id = rs
         ? (await rust.call("agent.create", { workspace_id: workspace, provider: "fake" })).id
         : (
@@ -339,17 +351,22 @@ idle_ms = 1000
               title: "bench",
             })
           ).id;
-      async function history() {
+      async function history(limit = 200) {
         if (rs) {
-          const rows = await rust.call("agent.timeline.get", { id, limit: 200 });
+          const rows = await rust.call("agent.timeline.get", { id, limit });
           assert(Array.isArray(rows));
           return rows.map((r) => ({
+            key: r.id,
             kind: r.kind,
             text: (r.data as { text?: string } | null)?.text,
           }));
         }
-        return (await ts.fetchAgentTimeline(id, { direction: "tail", limit: 200 })).entries.map(
-          ({ item }) => ({ kind: item.type, text: "text" in item ? item.text : null }),
+        return (await ts.fetchAgentTimeline(id, { direction: "tail", limit })).entries.map(
+          ({ item, seqStart }) => ({
+            key: seqStart,
+            kind: item.type,
+            text: "text" in item ? item.text : null,
+          }),
         );
       }
       const prompts = Array.from(
@@ -367,27 +384,73 @@ idle_ms = 1000
             : (await ts.fetchAgent(id))?.agent.status) !== "idle"
         );
       }
-      for (const text of prompts) await turn(text);
+      // The real RS provider adds tool, thought, plan and turn-end rows.
+      // Seed only the matched, read-only agent in this disposable home.
+      const extra = Array.from({ length: 56 }, (_, i) => "short prompt " + i);
+      const all = [...prompts, ...extra];
+      const expected = all.flatMap((text, i) => [
+        { kind: "user_message", text },
+        {
+          kind: "assistant_message",
+          text: i < prompts.length ? text.slice("respond with exactly: ".length) : "Hello world",
+        },
+      ]);
+      async function append(offset: number, texts: string[]) {
+        if (!matched || !rs) {
+          for (const text of texts) await turn(text);
+          return;
+        }
+        const holder = home + "/agent-runtime/paseo.db";
+        const db = new DatabaseSync(existsSync(holder) ? holder : home + "/paseo.db");
+        try {
+          db.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
+          const insert = db.prepare(
+            "INSERT INTO timeline_items (id,agent_id,idx,kind,data,done,created_at,rev) VALUES (?,?,?,?,?,1,?,?)",
+          );
+          for (let i = offset * 2; i < (offset + texts.length) * 2; i++) {
+            const { kind, text } = expected[i];
+            insert.run("matched-" + i, id, i, kind, JSON.stringify({ text }), Date.now(), i + 1);
+          }
+          db.exec("COMMIT");
+        } finally {
+          db.close();
+        }
+      }
+      await append(0, prompts);
       await close();
       await open();
       for (let i = 0; i < 10; i++) {
-        const rows = await measure("timeline", history);
+        const rows = await measure(matched ? "matched-timeline" : "timeline", history);
         for (const text of prompts) assert(rows.some((r) => r.text === text));
+        if (matched)
+          assert.deepEqual(
+            rows.map(({ kind, text }) => ({ kind, text })),
+            expected.slice(0, 16),
+          );
       }
-      // Add short turns before paging all the way back to the large messages.
-      const extra = Array.from({ length: 56 }, (_, i) => "short prompt " + i);
-      for (const text of extra) await turn(text);
+      await append(prompts.length, extra);
+      const reference = await history(1000);
+      assert.equal(new Set(reference.map((row) => row.key)).size, reference.length);
+      if (matched)
+        assert.deepEqual(
+          reference.map(({ kind, text }) => ({ kind, text })),
+          expected,
+        );
       await close();
       await open();
       async function pages() {
-        const texts: unknown[] = [];
+        const texts: { key: string | number; kind: string; text?: string | null }[] = [];
         const limit = 32;
         if (rs) {
           let before: number | undefined;
           while (true) {
             const page = await rust.call("agent.timeline.page", { id, limit, before });
             texts.unshift(
-              ...page.items.map((item) => (item.data as { text?: string } | null)?.text),
+              ...page.items.map((item) => ({
+                key: item.id,
+                kind: item.kind,
+                text: (item.data as { text?: string } | null)?.text,
+              })),
             );
             if (!page.has_more) break;
             assert(page.items.length);
@@ -401,7 +464,13 @@ idle_ms = 1000
               cursor,
               direction: cursor ? "before" : "tail",
             });
-            texts.unshift(...page.entries.map(({ item }) => ("text" in item ? item.text : null)));
+            texts.unshift(
+              ...page.entries.map(({ item, seqStart }) => ({
+                key: seqStart,
+                kind: item.type,
+                text: "text" in item ? item.text : null,
+              })),
+            );
             if (!page.hasOlder) break;
             assert(page.startCursor);
             cursor = page.startCursor;
@@ -409,9 +478,11 @@ idle_ms = 1000
         }
         return texts;
       }
-      const all = [...prompts, ...extra];
       for (let i = 0; i < 5; i++) {
-        const texts = await measure("pages", pages);
+        const rows = await measure(matched ? "matched-pages" : "pages", pages);
+        assert.deepEqual(rows, reference);
+        if (matched) assert.equal(rpc, 4);
+        const texts = rows.map((r) => r.text);
         assert.deepEqual(
           texts.filter((text) => typeof text === "string" && all.includes(text)),
           all,

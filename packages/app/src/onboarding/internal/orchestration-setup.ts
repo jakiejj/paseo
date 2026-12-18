@@ -10,6 +10,7 @@ import { useToast } from "@/contexts/toast-context";
 import { useCliInstall } from "@/desktop/hooks/use-install-status";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import {
   createOnboardingAgentToolsPatch,
   isHostAgentToolsEnabled,
@@ -45,6 +46,7 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
   const skills = useAgentSkills(serverId);
   const cli = useCliInstall();
   const supportsToolsConfig = useHostFeature(serverId, "daemonToolsConfig");
+  const supportsMcpInjectionPreference = useHostFeature(serverId, "mcpInjectionPreference");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const [chosen, setChosen] = useState<Choices>(ALL_ON);
   // With nothing picked there is nothing to install, so skills read as off, as they do in Settings.
@@ -55,7 +57,7 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
   );
   const [isApplying, setIsApplying] = useState(false);
   const offered: Choices = {
-    tools: true,
+    tools: !isRustDaemonAdapterBuild || supportsMcpInjectionPreference,
     skills: skills.connected && skills.supported,
     cli: cli.available,
   };
@@ -75,6 +77,7 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
   const offersCli = offered.cli;
 
   const applyTools = useCallback(() => {
+    if (!offered.tools) return Promise.resolve(true);
     const patch = createOnboardingAgentToolsPatch({
       enabled: choices.tools,
       currentEnabled: toolsEnabled,
@@ -87,7 +90,7 @@ export function useOrchestrationSetup(serverId: string): OrchestrationSetupContr
         if (!done) toast.error(t("settings.host.orchestration.enableTools.updateFailed"));
         return done;
       });
-  }, [choices.tools, toolsEnabled, patchConfig, supportsToolsConfig, t, toast]);
+  }, [choices.tools, offered.tools, toolsEnabled, patchConfig, supportsToolsConfig, t, toast]);
 
   const setSkillsInstalled = useCallback(
     (on: boolean) => (on ? reconcile() : uninstall()),

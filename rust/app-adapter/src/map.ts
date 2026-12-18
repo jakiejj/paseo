@@ -80,7 +80,7 @@ const PICKER_CATEGORIES = new Set(["mode", "model", "thought_level"]);
  * model and thinking have their own pickers (`agent.set_mode`, `agent.set_model`, the thinking
  * options of `provider.list`'s models).
  */
-function optionControls(options: AgentOption[] | undefined) {
+export function optionControls(options: AgentOption[] | undefined) {
   if (!options) return {};
   const shown = options.filter((o) => !PICKER_CATEGORIES.has(o.category ?? ""));
   return {
@@ -396,6 +396,7 @@ export function toWorkspaceDescriptor(
   return {
     id: ws.id,
     projectId: ws.project_id,
+    projectCustomName: project?.custom_name ?? null,
     projectDisplayName: project?.name ?? baseName(projectPath),
     projectRootPath: projectPath,
     workspaceDirectory: ws.path,
@@ -438,6 +439,7 @@ export function toProjectDescriptor(project: Project): WorkspaceProjectDescripto
   return {
     projectId: project.id,
     projectKey: projectKey(project),
+    projectCustomName: project.custom_name ?? null,
     projectDisplayName: project.name || baseName(project.path),
     projectRootPath: project.path,
     projectKind: project.jj !== undefined ? "git" : "directory",
@@ -678,14 +680,16 @@ export function toUsageReportEntry(entry: UsageReportWire): UsageReportEntry {
  */
 export function toPluginListItem(plugin: PluginInfo): PluginListItem {
   let status: PluginListItem["status"] = "running";
-  if (!plugin.enabled || plugin.status === "stopped") status = "disabled";
+  if (!plugin.enabled) status = "disabled";
   else if (plugin.status === "failed") status = "failed";
   return {
     id: plugin.id,
     name: plugin.name,
     path: "",
+    builtin: plugin.builtin,
     enabled: plugin.enabled,
     status,
+    nativeStatus: plugin.status,
     ...(plugin.error !== undefined ? { error: plugin.error } : {}),
   };
 }

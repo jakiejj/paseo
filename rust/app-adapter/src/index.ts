@@ -1,8 +1,9 @@
 // Public entry of the adapter, mirroring the names the app imports from
-// `@getpaseo/client`. The typed PaseoApi SDK is not ported: its namespaces
-// throw "not supported by this host" when used.
+// `@getpaseo/client`. The SDK delegates shared requests to the
+// adapter and rejects operations requiring TS-only subscriptions and handles.
 
 import { DaemonClient } from "./daemon-client";
+import { failedOwned } from "./owned";
 import { notSupported } from "./errors";
 import type { PaseoApi } from "./old-client";
 
@@ -47,43 +48,92 @@ export type {
   SyncStreamDescriptor,
 } from "./old-client";
 export type { HostDirectory, HostSummary } from "@getpaseo/protocol/hosts";
-/**
- * The queue collection's descriptor. The Rust daemon has no `sync.*` RPCs; the app gates the
- * daemon-owned queue on `server_info.features`, which the adapter does not advertise.
- */
-export { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
+// Shared stores import descriptors before the host handshake. RS projects
+// archive heads from the directory topics held by the app.
+export {
+  AgentQueueCollection,
+  ARCHIVE_HEAD_LIMIT,
+  ArchivedAgentHead,
+  ArchivedWorkspaceHead,
+} from "@getpaseo/protocol/sync/resources";
 
-/**
- * The old typed SDK surface. At runtime every namespace call rejects as
- * unsupported (the adapter does not port the SDK); `dispose` resolves.
- */
 export type { PaseoApi };
 
-function unsupportedNamespace(path: string): unknown {
-  return new Proxy(() => {}, {
-    get: (_t, key) =>
-      typeof key === "string" ? unsupportedNamespace(`${path}.${key}`) : undefined,
-    apply: () => Promise.reject(notSupported(`PaseoApi ${path}`)),
-  });
+// This SDK is used by JS plugins and reverse host links, neither of which
+// exist on RS. Preserve return shapes so a caller can report the failure
+// synchronously for handles and through ready for owned subscriptions.
+function rejected(path: string) {
+  return () => Promise.reject(notSupported(`PaseoApi ${path}`));
+}
+
+function unavailable(path: string) {
+  return (): never => {
+    throw notSupported(`PaseoApi ${path}`);
+  };
 }
 
 export function createPaseoApi(
   client: DaemonClient,
   _scopeOptions?: { signal?: AbortSignal },
 ): PaseoApi {
-  const api: Record<string | symbol, unknown> = {};
-  return new Proxy(api as unknown as PaseoApi, {
-    // The app wraps `dispose`; keep what it stores.
-    set: (_t, key, value) => {
-      api[key] = value;
-      return true;
+  return {
+    dispose: async () => {},
+    observeEvents: () => failedOwned(notSupported("PaseoApi observeEvents")),
+    hosts: {
+      list: () => client.listHosts(),
+      observe: () => failedOwned(notSupported("PaseoApi hosts.observe")),
+      add: rejected("hosts.add"),
+      update: rejected("hosts.update"),
+      remove: rejected("hosts.remove"),
+      client: rejected("hosts.client"),
     },
-    get: (_t, key) => {
-      if (key in api) return api[key];
-      if (key === "dispose") return async () => {};
-      if (key === "client") return client;
-      if (key === "then" || typeof key !== "string") return undefined;
-      return unsupportedNamespace(key);
+    agents: {
+      list: rejected("agents.list"),
+      ref: unavailable("agents.ref"),
+      create: rejected("agents.create"),
+      subscribe: unavailable("agents.subscribe"),
     },
-  });
+    terminals: {
+      list: rejected("terminals.list"),
+      ref: unavailable("terminals.ref"),
+      create: rejected("terminals.create"),
+    },
+    projects: {
+      list: rejected("projects.list"),
+      subscribe: unavailable("projects.subscribe"),
+    },
+    workspaces: {
+      list: rejected("workspaces.list"),
+      ref: unavailable("workspaces.ref"),
+      open: rejected("workspaces.open"),
+      create: rejected("workspaces.create"),
+      archive: rejected("workspaces.archive"),
+      subscribe: unavailable("workspaces.subscribe"),
+    },
+    providers: {
+      listModels: (...args) => client.listProviderModels(...args),
+      listModes: (...args) => client.listProviderModes(...args),
+      listControls: ({ provider: selection, ...draft }, options) => {
+        const slash = selection.indexOf("/");
+        if (slash <= 0 || slash === selection.length - 1)
+          throw new Error('Expected config.provider in "provider/model" format');
+        return client.listProviderControls(
+          { ...draft, provider: selection.slice(0, slash), model: selection.slice(slash + 1) },
+          options,
+        );
+      },
+      listFeatures: rejected("providers.listFeatures"),
+      listAvailable: (...args) => client.listAvailableProviders(...args),
+      snapshot: (...args) => client.getProvidersSnapshot(...args),
+      waitForReady: rejected("providers.waitForReady"),
+      refresh: (...args) => client.refreshProvidersSnapshot(...args),
+      diagnostic: (...args) => client.getProviderDiagnostic(...args),
+      listUsage: rejected("providers.listUsage"),
+      subscribe: unavailable("providers.subscribe"),
+    },
+    config: {
+      get: (...args) => client.getDaemonConfig(...args),
+      patch: (...args) => client.patchDaemonConfig(...args),
+    },
+  };
 }

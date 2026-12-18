@@ -35,6 +35,155 @@ async fn env() -> anyhow::Result<Env> {
 }
 
 #[tokio::test]
+async fn project_actions_recent_folders() -> anyhow::Result<()> {
+    let recent = tempfile::tempdir()?;
+    let root = recent.path().canonicalize()?.join("checkout");
+    std::fs::create_dir_all(root.join(".jj/repo"))?;
+    std::fs::create_dir_all(root.join("src"))?;
+    let git = recent.path().join("git");
+    std::fs::create_dir_all(git.join(".git"))?;
+    let plain = recent.path().join("plain");
+    std::fs::create_dir_all(&plain)?;
+    let e = Setup::default()
+        .build_with(|reg| {
+            reg.method(
+                "agent.sessions.recent",
+                MethodOpts::internal("test"),
+                move |req, p: Value| {
+                    let root = root.clone();
+                    let plain = plain.clone();
+                    let git = git.clone();
+                    async move {
+                        assert_eq!(p["since"], 10);
+                        let open = store::projects(&req.ctx).await?;
+                        ApiResult::Ok(json!({"sessions":[
+                    {"cwd":root,"provider":"codex","last_activity_at":30},
+                    {"cwd":root.join("src"),"provider":"claude","last_activity_at":50},
+                    {"cwd":root.join("missing"),"provider":"claude","last_activity_at":90},
+                    {"cwd":git,"provider":"codex","last_activity_at":100},
+                    {"cwd":plain,"provider":"claude","last_activity_at":20},
+                    {"cwd":open[0].path,"provider":"claude","last_activity_at":70}
+                ],"provider_errors":[]}))
+                    }
+                },
+            );
+        })
+        .await?;
+    e.open().await?;
+    let r = e.call("project.suggestions", json!({"since":10})).await?;
+    assert_eq!(r["suggestions"].as_array().map(Vec::len), Some(2));
+    assert_eq!(r["suggestions"][0]["display_name"], "checkout");
+    assert_eq!(r["suggestions"][0]["session_count"], 2);
+    assert_eq!(
+        r["suggestions"][0]["provider_ids"],
+        json!(["claude", "codex"])
+    );
+    assert_eq!(r["suggestions"][0]["last_activity_at"], 50);
+    let limited = e
+        .call("project.suggestions", json!({"since":10,"limit":1}))
+        .await?;
+    assert_eq!(limited["suggestions"], json!([r["suggestions"][0]]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_actions_rename_and_reset() -> anyhow::Result<()> {
+    let e = Setup {
+        git: false,
+        jj: false,
+        name: "myrepo",
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    let (id, _) = e.open().await?;
+    let mut projects = e
+        .ctx
+        .subscribe_local(client(), "projects", Value::Null, None)
+        .await?;
+    for (input, custom, display) in [
+        (json!("  My fork "), json!("My fork"), "My fork"),
+        (json!(null), json!(null), "myrepo"),
+        (json!("Again"), json!("Again"), "Again"),
+        (json!(" "), json!(null), "myrepo"),
+    ] {
+        let p = e
+            .call("project.rename", json!({"id": id, "custom_name": input}))
+            .await?;
+        assert_eq!(p["custom_name"], custom);
+        assert_eq!(p["name"], display);
+        assert_eq!(next_delta(&mut projects).await?["item"], p);
+        assert_eq!(e.call("project.list", json!({})).await?[0], p);
+    }
+    assert_eq!(
+        e.code("project.rename", json!({"id":"unknown","custom_name":"X"}))
+            .await,
+        "not_found"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_actions_workspace_unread() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (_, id) = e.open().await?;
+    let params = json!({"workspace_id": id});
+    let mut updates = e
+        .ctx
+        .subscribe_local(client(), "attention", Value::Null, None)
+        .await?;
+    for (i, (name, status, parent)) in [
+        ("older", "closed", None),
+        ("error", "error", Some("host/away")),
+        ("child", "idle", Some("host/older")),
+        ("busy", "running", None),
+        ("permission", "idle", None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut a = fake_agent(name, &json!(id), name, i as i64, None);
+        a["status"] = json!(status);
+        a["parent"] = json!(parent);
+        add_agent(&agents, a);
+    }
+    paseo_core::attention::raise(
+        &e.ctx,
+        paseo_protocol::types::AttentionKind::PermissionPending,
+        "permission",
+        &id,
+        "allow?",
+    )
+    .await?;
+    next_delta(&mut updates).await?;
+    for (name, kind) in [("error", "agent_error"), ("older", "agent_finished")] {
+        let a = e.call("workspace.mark_unread", params.clone()).await?;
+        assert_eq!(a["target"], name);
+        assert_eq!(a["kind"], kind);
+        assert_eq!(next_delta(&mut updates).await?["item"], a);
+    }
+    assert_eq!(
+        e.code("workspace.mark_unread", params.clone()).await,
+        "conflict"
+    );
+    assert_eq!(
+        e.call("attention.mark_read", json!({"workspace_ids":[id]}))
+            .await?["cleared"],
+        2
+    );
+    assert_eq!(
+        e.call("attention.list", json!({})).await?[0]["target"],
+        "permission"
+    );
+    assert_eq!(
+        e.call("workspace.mark_unread", params).await?["target"],
+        "error"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn open_is_idempotent_and_detects_jj() -> anyhow::Result<()> {
     let e = env().await?;
     let mut sub = e
@@ -696,6 +845,7 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
             .await
             .contains(&"workspace_archive_list".into())
     );
+    assert!(e.ctx.capabilities().await.contains(&"archive_heads".into()));
     let (pid, _) = e.open().await?;
     let mut ids = Vec::new();
     for (title, bookmark) in [
@@ -766,6 +916,9 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
     let cut = list(json!({"limit": 2})).await?;
     assert_eq!(ids_of(&cut), vec![gamma.clone(), beta.clone()]);
     assert_eq!(cut["has_more"], json!(true));
+    let rest = list(json!({"limit": 2, "before": cut["workspaces"][1]})).await?;
+    assert_eq!(ids_of(&rest), vec![alpha.clone()]);
+    assert_eq!(rest["has_more"], json!(false));
     let one = list(json!({"limit": 5, "workspace_id": alpha})).await?;
     assert_eq!(ids_of(&one), vec![alpha.clone()]);
 
@@ -810,6 +963,23 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
         vec![gamma.clone(), alpha.clone(), beta.clone()],
         "{all}"
     );
+
+    // A tied timestamp resumes by id even after the boundary workspace disappears.
+    e.ctx
+        .db
+        .call(|c| {
+            c.execute("UPDATE workspaces SET archived_at=42 WHERE archived=1", [])?;
+            Ok(())
+        })
+        .await?;
+    ids.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    let first = list(json!({"limit": 1})).await?;
+    assert_eq!(ids_of(&first), vec![ids[0].clone()]);
+    e.call("workspace.unarchive", json!({"id": ids[0]})).await?;
+    let tied =
+        list(json!({"limit": 1, "before": first["workspaces"][0], "query": "myrepo"})).await?;
+    assert_eq!(ids_of(&tied), vec![ids[1].clone()]);
+    assert_eq!(tied["has_more"], json!(true));
 
     for bad in [0, 201] {
         assert_eq!(

@@ -156,6 +156,23 @@ afterEach(() => {
 });
 
 describe("store timeline owner", () => {
+  it("keeps settled rows on replay while accepting same-revision live text", async () => {
+    const host = await start({ items: [user(0), assistant(1)], has_more: false });
+    const before = tail();
+    const unchanged = session();
+    host.open().handlers.snapshot([user(0), assistant(1)], { resumed: false });
+    frame();
+    expect(tail()).toBe(before);
+    expect(session() === unchanged).toBe(true);
+    const live = item(2, "assistant_message", { text: "a" }, { done: false });
+    host.open().handlers.delta({ op: "upsert", item: live });
+    frame();
+    host.open().handlers.snapshot([{ ...live, data: { text: "ab" } }], { resumed: false });
+    frame();
+    expect(tail()).toBe(before);
+    expect(head()[0]).toMatchObject({ text: "ab" });
+    expect(host.open().params()).toEqual({ id: "a1", since_rev: 3 });
+  });
   it("commits the deltas of a frame together", async () => {
     const host = await start({ items: [user(0)], has_more: false });
     expect(ids(tail())).toEqual(["it_0"]);

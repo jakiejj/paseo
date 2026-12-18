@@ -252,7 +252,14 @@ export interface ApplyResult {
   to: string;
 }
 
+export interface ArchiveCursor {
+  archived_at: number;
+  workspace_id: string;
+}
+
 export interface ArchiveListParams {
+  /** Continue strictly after this row in newest-first order. */
+  before?: ArchiveCursor | null;
   /** Include background workspaces and agents. RS has none, so this changes nothing yet. */
   include_background?: boolean | null;
   /** At most this many workspaces, 1 to 200. */
@@ -353,6 +360,12 @@ export interface Author {
 }
 
 export type AuthorKind = "user" | "agent" | "system";
+
+export interface AutoParams {
+  enabled: boolean;
+  method: MergeMethod;
+  target: PrTarget;
+}
 
 /** One background task. */
 export interface BackgroundTask {
@@ -554,6 +567,11 @@ export interface Check {
   workflow?: string;
 }
 
+export interface CheckParams {
+  target: PrTarget;
+  url: string;
+}
+
 export interface CheckResult {
   /** `latest` is newer than `current`. */
   available: boolean;
@@ -645,6 +663,55 @@ export type CliInspection =
   | {
     message: string;
     status: "error";
+  };
+
+export interface CliUpdate {
+  id: string;
+  output: CliUpdateOutput[];
+  started_at: number;
+  state: CliUpdateState;
+  truncated: boolean;
+}
+
+export type CliUpdateCheck =
+  | {
+    status: "available";
+    versions: string[];
+  }
+  | {
+    status: "current";
+  }
+  | {
+    message: string;
+    status: "unknown";
+  }
+  | {
+    message: string;
+    status: "error";
+  };
+
+export interface CliUpdateOutput {
+  text: string;
+  type: OutputStream;
+}
+
+export interface CliUpdateSnapshot {
+  update: CliUpdate | null;
+}
+
+export type CliUpdateState =
+  | {
+    status: "running";
+  }
+  | {
+    finished_at: number;
+    message: string;
+    status: "succeeded";
+  }
+  | {
+    finished_at: number;
+    message: string;
+    status: "failed";
   };
 
 /** One connected client, as `daemon.clients.list` lists it. Display strings are cleaned. */
@@ -1024,6 +1091,13 @@ export interface DownloadToken {
   url: string;
 }
 
+export interface DraftControlsParams {
+  mode?: string | null;
+  model?: string | null;
+  provider: string;
+  thought_level?: string | null;
+}
+
 export interface DuplicateParams {
   cwd?: string | null;
   path: string;
@@ -1164,6 +1238,28 @@ export interface ForgePrCreateParams {
    * omitted.
    */
   title?: string | null;
+  workspace: string;
+}
+
+export interface ForgeReference {
+  base_ref_name: string | null;
+  body: string | null;
+  head_ref_name: string | null;
+  kind: ForgeSearchKind;
+  labels: string[];
+  number: number;
+  state: string;
+  title: string;
+  updated_at: string | null;
+  url: string;
+}
+
+export type ForgeSearchKind = "issue" | "change_request";
+
+export interface ForgeSearchParams {
+  kinds?: ForgeSearchKind[] | null;
+  limit?: number | null;
+  query: string;
   workspace: string;
 }
 
@@ -1723,6 +1819,18 @@ export interface MarkReadParams {
   workspace_ids?: string[];
 }
 
+export interface MarkUnreadParams {
+  workspace_id: string;
+}
+
+export interface McpInjectionParams {
+  enabled: boolean;
+}
+
+export interface McpInjectionResponse {
+  enabled: boolean;
+}
+
 /** An MCP server passed to agents. Either `command` (stdio) or `url` (HTTP). */
 export interface McpServer {
   args: string[];
@@ -1999,6 +2107,8 @@ export interface OutputSnapshot {
   rows: number;
 }
 
+export type OutputStream = "stdout" | "stderr";
+
 export interface PageParams {
   /** Only items with a smaller index. Without it: the newest items. */
   before?: number | null;
@@ -2170,7 +2280,43 @@ export interface PostResult {
   post: Post;
 }
 
+export interface PrAutoMerge {
+  can_disable: boolean;
+  enabled: boolean;
+  methods: string[];
+}
+
+export interface PrCheckDetails {
+  annotations: string[];
+  failed_jobs: string[];
+  output: string;
+  truncated: boolean;
+}
+
+export interface PrComment {
+  at: string;
+  author: string;
+  body: string;
+  line: number | null;
+  outdated: boolean;
+  path: string | null;
+  resolved: boolean;
+  review: string | null;
+  url: string;
+}
+
+export interface PrConversation {
+  items: PrComment[];
+  truncated: boolean;
+}
+
 export type PrState = "open" | "closed" | "merged";
+
+export interface PrTarget {
+  head_sha: string;
+  number: number;
+  workspace: string;
+}
 
 export interface PreviewResult {
   text: string | null;
@@ -2227,6 +2373,8 @@ export interface ProfilesReplaceParams {
 
 export interface Project {
   created_at: number;
+  /** User override. When present, also the effective display name in `name`. */
+  custom_name?: string;
   id: string;
   /**
    * Set when `path` is a jj repo; absent for a plain directory. Paseo
@@ -2344,6 +2492,25 @@ export interface ProjectListParams {
    * only projects whose normalized remote matches.
    */
   remote?: string | null;
+}
+
+export interface ProjectSuggestion {
+  display_name: string;
+  last_activity_at: number;
+  provider_ids: string[];
+  root_path: string;
+  session_count: number;
+}
+
+export interface ProjectSuggestionsParams {
+  limit?: number | null;
+  providers?: string[] | null;
+  since?: number | null;
+}
+
+export interface ProjectSuggestionsResult {
+  provider_errors: SessionProviderError[];
+  suggestions: ProjectSuggestion[];
 }
 
 export interface ProjectTrustStatusParams {
@@ -2618,6 +2785,11 @@ export interface RemoveHostParams {
   host: string;
 }
 
+export interface RenameProjectParams {
+  custom_name?: string | null;
+  id: string;
+}
+
 export interface RenameResult {
   name: string;
 }
@@ -2876,6 +3048,11 @@ export interface SessionMetric {
 
 export interface SessionParams {
   session: string;
+}
+
+export interface SessionProviderError {
+  message: string;
+  provider: string;
 }
 
 export interface SessionsParams {

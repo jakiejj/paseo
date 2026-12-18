@@ -36,6 +36,7 @@ use tokio_util::sync::CancellationToken;
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use crate::elicitation;
 use crate::procs;
+use crate::profiles;
 use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
 use crate::seed::{RewindResult, RewindUndone};
 use crate::store;
@@ -53,6 +54,7 @@ mod idle;
 mod steer;
 mod tasks;
 pub(crate) use control::Configuration;
+pub(crate) use control::updates::CliUpdateSnapshot;
 pub use steer::{PromoteBehavior, SteerResult};
 pub use tasks::BackgroundTask;
 
@@ -1028,7 +1030,13 @@ impl AgentRt {
                 let pc = host::project_config(&self.ctx, &ws.id)
                     .await
                     .unwrap_or_default();
-                mcp_servers(&self.ctx, &pc, &token, true)
+                mcp_servers(
+                    &self.ctx,
+                    &pc,
+                    &token,
+                    true,
+                    profiles::mcp_injection_enabled(&self.ctx).await?,
+                )
             }
         };
         Ok(paseo_plugin::SideOpen {
@@ -2898,7 +2906,8 @@ impl AgentRt {
         let http = caps["mcpCapabilities"]["http"].as_bool() == Some(true);
         let images = caps["promptCapabilities"]["image"].as_bool() == Some(true);
         let embedded = caps["promptCapabilities"]["embeddedContext"].as_bool() == Some(true);
-        let mcp = mcp_servers(&self.ctx, pc, token, http);
+        let inject_paseo = profiles::mcp_injection_enabled(&self.ctx).await?;
+        let mcp = mcp_servers(&self.ctx, pc, token, http, inject_paseo);
         let names = mcp
             .iter()
             .filter_map(|s| s["name"].as_str().map(String::from))
@@ -2912,8 +2921,10 @@ impl AgentRt {
         let mut new_params = json!({"cwd": cwd, "mcpServers": mcp});
         // Only the daemon's own endpoint belongs in the SDK. A project may
         // supply its own server named "paseo", which remains an external MCP.
-        if conn.sdk_worker && http && !pc.mcp.contains_key("paseo") {
-            new_params["mcpServers"][0]["paseoBuiltin"] = json!(true);
+        if conn.sdk_worker && http && inject_paseo && !pc.mcp.contains_key("paseo") {
+            if let Some(index) = mcp.iter().position(|server| server["name"] == "paseo") {
+                new_params["mcpServers"][index]["paseoBuiltin"] = json!(true);
+            }
         }
         if let Some(meta) = self
             .providers
@@ -4135,7 +4146,7 @@ impl AgentRt {
 
     /// Timeline items, including the one still streaming in memory (with the
     /// agent's latest `rev`; with `SinceRev` it is always included).
-    pub async fn items(&self, page: Page) -> ApiResult<Vec<TimelineItem>> {
+    pub async fn items(&self, page: Page) -> ApiResult<store::TimelinePage> {
         // Snapshot, then query without the lock: a long read must not stall
         // the agent.
         let (id, open) = {
@@ -4146,7 +4157,8 @@ impl AgentRt {
             });
             (st.agent.id.clone(), open)
         };
-        let mut rows = store::items(&self.ctx, &id, page).await?;
+        let mut result = store::read_page(&self.ctx, &id, page).await?;
+        let rows = &mut result.items;
         if let Some(row) = open {
             let open = &row;
             match rows.iter_mut().find(|r| r.id == open.id) {
@@ -4162,10 +4174,15 @@ impl AgentRt {
                             rows.push(row);
                         }
                     }
-                    Page::Before(before, n) => {
+                    Page::Before {
+                        before,
+                        limit,
+                        probe,
+                    } => {
                         if before.is_none_or(|b| open.index < b) {
                             rows.push(row);
-                            if rows.len() as u64 > n {
+                            if rows.len() as u64 > limit {
+                                result.has_more = probe;
                                 rows.remove(0);
                             }
                         }
@@ -4174,7 +4191,7 @@ impl AgentRt {
                 },
             }
         }
-        Ok(rows)
+        Ok(result)
     }
 
     /// Permission requests waiting for an answer, oldest first.
@@ -4879,6 +4896,37 @@ impl Agents {
             probes.values().cloned().collect()
         };
         let _ = tokio::time::timeout(wait, futures::future::join_all(pending)).await;
+    }
+
+    pub(crate) async fn draft_controls(
+        &self,
+        mut draft: crate::api::DraftControlsParams,
+    ) -> ApiResult<Vec<ConfigOption>> {
+        let id = draft.provider.clone();
+        let launch = self.providers.resolve_checked(&id).await?;
+        let auto = self
+            .providers
+            .plugin(&id)
+            .and_then(|p| p.auto_accept_mode());
+        draft.mode = native_mode(auto.as_ref(), draft.mode);
+        let ctx = self.ctx.clone();
+        let providers = self.providers.clone();
+        let stop = self.probe_stop.clone();
+        // Dropping a client read must not skip process and transcript cleanup.
+        let response = tokio::spawn(async move {
+            probe_session(&ctx, &providers, &id, &launch, stop, Some(draft)).await
+        })
+        .await
+        .map_err(internal)?
+        .map_err(ApiError::unavailable)?;
+        let mut controls = AgentRt::select_options(&response["configOptions"]);
+        controls.retain(|o| {
+            !matches!(
+                o.category.as_deref(),
+                Some("mode" | "model" | "thought_level")
+            )
+        });
+        Ok(controls)
     }
 
     fn start_catalog_probe(&self, id: String, launch: Launch) -> CatalogProbe {
@@ -5683,43 +5731,7 @@ async fn probe(
     stop: CancellationToken,
 ) -> Result<(), String> {
     let started = Instant::now();
-    let dir = tempfile::Builder::new()
-        .prefix("paseo-probe-")
-        .tempdir()
-        .map_err(|error| error.to_string())?;
-    let conn = Conn::spawn(&launch, dir.path(), Arc::new(ProbeHandler))
-        .map_err(|error| error.to_string())?;
-    if let Some(pid) = conn.pid() {
-        procs::record(&ctx, pid, &format!("probe:{id}")).await;
-    }
-    let handshake = tokio::time::timeout(PROBE_TIMEOUT, async {
-        conn.request("initialize", initialize_params()).await?;
-        conn.request(
-            "session/new",
-            json!({"cwd": dir.path().to_string_lossy(), "mcpServers": []}),
-        )
-        .await
-    });
-    let res = tokio::select! {
-        r = handshake => Some(r),
-        _ = stop.cancelled() => None,
-        _ = ctx.cancel.cancelled() => None,
-    };
-    conn.kill().await;
-    if let Some(pid) = conn.pid() {
-        // The group as well: what ignored the SIGTERM gets a SIGKILL.
-        procs::stop_group(pid, PROBE_GRACE).await;
-        procs::forget(&ctx, pid).await;
-    }
-    if let Some((transcripts, state)) = providers.transcripts_in(&id, &launch.env) {
-        transcripts.discard_unused(&state, dir.path());
-    }
-    let resp = match res {
-        None => return Err("catalog probe cancelled".into()),
-        Some(Ok(Ok(response))) => response,
-        Some(Ok(Err(error))) => return Err(error.to_string()),
-        Some(Err(_)) => return Err(format!("no session within {PROBE_TIMEOUT:?}")),
-    };
+    let resp = probe_session(&ctx, &providers, &id, &launch, stop, None).await?;
     let per_model = providers
         .plugin(&id)
         .is_some_and(|p| p.thinking_per_model());
@@ -5738,6 +5750,84 @@ async fn probe(
         .remember(&ctx, &id, cat)
         .await
         .map_err(|error| error.to_string())
+}
+
+/// Draft probes must never change the provider's cached defaults or use a
+/// running agent's selections. Both probes use a temporary cwd without MCP.
+async fn probe_session(
+    ctx: &Ctx,
+    providers: &Providers,
+    id: &str,
+    launch: &Launch,
+    stop: CancellationToken,
+    draft: Option<crate::api::DraftControlsParams>,
+) -> Result<Value, String> {
+    let dir = tempfile::Builder::new()
+        .prefix("paseo-probe-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    let conn = Conn::spawn(launch, dir.path(), Arc::new(ProbeHandler))
+        .map_err(|error| error.to_string())?;
+    if let Some(pid) = conn.pid() {
+        procs::record(ctx, pid, &format!("probe:{id}")).await;
+    }
+    let handshake = tokio::time::timeout(PROBE_TIMEOUT, async {
+        conn.request("initialize", initialize_params()).await?;
+        let mut resp = conn
+            .request(
+                "session/new",
+                json!({"cwd": dir.path().to_string_lossy(), "mcpServers": []}),
+            )
+            .await?;
+        if let Some(draft) = draft {
+            let session = resp["sessionId"]
+                .as_str()
+                .ok_or_else(|| RpcError::internal("Missing probe session id"))?
+                .to_owned();
+            let report = reported(&resp, false);
+            let opts = &mut resp["configOptions"];
+            for (kind, requested, current, cfg) in [
+                ("mode", draft.mode, report.cur_mode, report.mode_cfg),
+                ("model", draft.model, report.cur_model, report.model_cfg),
+            ] {
+                if let Some(want) = requested
+                    && current.as_ref() != Some(&want)
+                {
+                    let reply = set_value(&conn, &session, cfg.as_deref(), kind, &want).await?;
+                    after_set(opts, &reply, cfg.as_deref(), &want);
+                }
+            }
+            if let Some(want) = draft.thought_level
+                && let Some((cfg, _, current)) = config_select(opts, "thought_level")
+                && current.as_ref() != Some(&want)
+            {
+                let reply = set_value(&conn, &session, Some(&cfg), "option", &want).await?;
+                after_set(opts, &reply, Some(&cfg), &want);
+            }
+        }
+        Ok::<_, RpcError>(resp)
+    });
+    let res = tokio::select! {
+        r = handshake => Some(r),
+        _ = stop.cancelled() => None,
+        _ = ctx.cancel.cancelled() => None,
+    };
+    conn.kill().await;
+    if let Some(pid) = conn.pid() {
+        // The group as well: what ignored the SIGTERM gets a SIGKILL.
+        procs::stop_group(pid, PROBE_GRACE).await;
+        procs::forget(ctx, pid).await;
+    }
+    if let Some((transcripts, state)) = providers.transcripts_in(id, &launch.env) {
+        transcripts.discard_unused(&state, dir.path());
+    }
+    let resp = match res {
+        None => return Err("catalog probe cancelled".into()),
+        Some(Ok(Ok(response))) => response,
+        Some(Ok(Err(error))) => return Err(error.to_string()),
+        Some(Err(_)) => return Err(format!("no session within {PROBE_TIMEOUT:?}")),
+    };
+    Ok(resp)
 }
 
 /// Client-only projection. Keep tool arguments off the agent-facing list and get methods.
@@ -5855,11 +5945,17 @@ fn pairs(m: &std::collections::BTreeMap<String, String>) -> Vec<Value> {
         .collect()
 }
 
-/// `mcpServers` for `session/new`: Paseo's own endpoint plus the project's
-/// `mcp.<name>` servers. HTTP servers only go to agents that advertise them.
-pub fn mcp_servers(ctx: &Ctx, pc: &ProjectConfig, token: &str, http: bool) -> Vec<Value> {
+/// `mcpServers` for `session/new`: the optional Paseo endpoint plus the
+/// project's `mcp.<name>` servers. HTTP servers only go to agents that advertise them.
+pub fn mcp_servers(
+    ctx: &Ctx,
+    pc: &ProjectConfig,
+    token: &str,
+    http: bool,
+    inject_paseo: bool,
+) -> Vec<Value> {
     let mut out = vec![];
-    if http {
+    if http && inject_paseo {
         out.push(json!({
             "type": "http",
             "name": "paseo",

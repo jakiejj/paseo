@@ -5,7 +5,8 @@ import {
   type ReplicaSqliteConnection,
   type SqliteValue,
 } from "@/runtime/replica-cache/row-store-sqlite";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as workspaceFeed from "./workspace-feed";
 import type {
   DaemonClient,
   WorkspaceLabelListPayload,
@@ -1486,6 +1487,29 @@ describe("DirectorySync session readiness", () => {
 
     expect(client.fetchAgentsCalls).toBe(1);
     directory.dispose();
+  });
+
+  it("leaves project updates to the workspace feed when present", async () => {
+    const refresh = vi.fn(async () => {});
+    const factory = vi.spyOn(workspaceFeed, "createWorkspaceFeed").mockReturnValueOnce({
+      connect: () => {},
+      refresh,
+      release: () => {},
+      dispose: () => {},
+    });
+    const serverId = "project-topic-owner";
+    const { client, directory } = createDirectory(serverId);
+    factory.mockRestore();
+    const observe = vi.spyOn(client, "observeEvents");
+    useSessionStore.getState().initializeSession(serverId, client as unknown as DaemonClient, 1);
+    try {
+      directory.setDemand({}, true);
+      await directory.refreshDemand();
+      expect(refresh).toHaveBeenCalled();
+      expect(observe).not.toHaveBeenCalledWith(["project.update"]);
+    } finally {
+      directory.dispose();
+    }
   });
 
   it("buffers workspace and project updates in the same hydration transaction", async () => {

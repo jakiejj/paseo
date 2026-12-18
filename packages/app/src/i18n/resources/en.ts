@@ -3825,6 +3825,7 @@ export const en = {
         enableTools: {
           title: "Enable tools",
           hint: "Let Paseo and plugins give tools to agents.",
+          unsupportedOnHost: "Update this host to change MCP injection.",
           accessibilityLabel: "Enable tools",
           updateFailed: "Unable to update tools.",
         },
@@ -4351,6 +4352,19 @@ export const en = {
         saveFailed: "Couldn't save the Groq API key",
         unavailable: "Couldn't load the key status",
       },
+    },
+    plugins: {
+      title: "Native plugins",
+      loadFailed: "Couldn't load plugins from this host",
+      actionFailed: "Plugin action failed",
+      enable: "Enable",
+      disable: "Disable",
+      reload: "Reload",
+      logs: "Logs",
+      logsTitle: "{{name}} logs",
+      logsEmpty: "No log lines",
+      logsFailed: "Couldn't load plugin logs",
+      empty: "No native plugins are installed",
     },
     ntfy: {
       title: "Phone notifications",

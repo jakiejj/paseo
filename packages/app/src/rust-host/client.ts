@@ -1,4 +1,10 @@
 import { z } from "zod";
+import {
+  PluginListItemSchema,
+  PluginLogEntrySchema,
+  type PluginListItem,
+  type PluginLogEntry,
+} from "@getpaseo/protocol/messages";
 import type { DaemonServerInfo } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -15,7 +21,8 @@ export type RustHostFeature =
   | "ntfyNotifications"
   | "projectTrust"
   | "groqTextToSpeech"
-  | "groqSpeechToText";
+  | "groqSpeechToText"
+  | "nativePluginManagement";
 
 export function hostHasRustFeature(
   serverInfo: DaemonServerInfo | null | undefined,
@@ -102,6 +109,11 @@ const ProjectTrustSchema = z.object({
 export type ProjectTrust = z.infer<typeof ProjectTrustSchema>;
 
 export interface RustHostClient {
+  listPlugins(): Promise<PluginListItem[]>;
+  enablePlugin(pluginId: string): Promise<PluginListItem>;
+  disablePlugin(pluginId: string): Promise<PluginListItem>;
+  reloadPlugin(pluginId: string): Promise<PluginListItem>;
+  getPluginLogs(pluginId: string): Promise<PluginLogEntry[]>;
   getNotifyConfig(): Promise<NotifyConfig>;
   setNotifyConfig(input: NotifyConfigInput): Promise<NotifyConfig>;
   getNotifySubscribeUrl(): Promise<NotifySubscribeUrl>;
@@ -118,6 +130,11 @@ export interface RustHostClient {
 }
 
 interface RustHostMethods {
+  listPlugins(): Promise<unknown>;
+  enablePlugin(pluginId: string): Promise<unknown>;
+  disablePlugin(pluginId: string): Promise<unknown>;
+  reloadPlugin(pluginId: string): Promise<unknown>;
+  getPluginLogs(pluginId: string): Promise<unknown>;
   getNotifyConfig(): Promise<unknown>;
   setNotifyConfig(input: NotifyConfigInput): Promise<unknown>;
   getNotifySubscribeUrl(): Promise<unknown>;
@@ -130,6 +147,11 @@ interface RustHostMethods {
 }
 
 const RUST_HOST_METHODS = [
+  "listPlugins",
+  "enablePlugin",
+  "disablePlugin",
+  "reloadPlugin",
+  "getPluginLogs",
   "getNotifyConfig",
   "setNotifyConfig",
   "getNotifySubscribeUrl",
@@ -151,6 +173,12 @@ export function getRustHostClient(client: object | null): RustHostClient | null 
     return null;
   }
   return {
+    listPlugins: async () => z.array(PluginListItemSchema).parse(await client.listPlugins()),
+    enablePlugin: async (id) => PluginListItemSchema.parse(await client.enablePlugin(id)),
+    disablePlugin: async (id) => PluginListItemSchema.parse(await client.disablePlugin(id)),
+    reloadPlugin: async (id) => PluginListItemSchema.parse(await client.reloadPlugin(id)),
+    getPluginLogs: async (id) =>
+      z.array(PluginLogEntrySchema).parse(await client.getPluginLogs(id)),
     getNotifyConfig: async () => NotifyConfigSchema.parse(await client.getNotifyConfig()),
     setNotifyConfig: async (input) => NotifyConfigSchema.parse(await client.setNotifyConfig(input)),
     getNotifySubscribeUrl: async () =>

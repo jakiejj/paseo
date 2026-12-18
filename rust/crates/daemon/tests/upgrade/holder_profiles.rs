@@ -12,8 +12,8 @@ use paseo_core::client::Client;
 use paseo_core::config::Config;
 use serde_json::{Value, json};
 
-use super::holder_boot::{FAKE_CODEX, STORE, unix_client};
-use super::holder_cutover::{cutover, daemon};
+use super::holder_boot::{FAKE_CODEX, STORE, provider_requests, unix_client};
+use super::holder_cutover::{cutover, daemon, run_turn};
 use super::holder_start::{CLIENT, alive, holder_pid, signal, stop};
 
 pub async fn keeps_provider_profiles() -> anyhow::Result<()> {
@@ -45,7 +45,7 @@ fn profile(model: &str) -> Value {
     json!({"provider": "codex", "name": "deep", "model": model, "notes": "for hard problems"})
 }
 
-/// Create a Codex agent with the `deep` profile; its model.
+/// Creating an idle agent resolves the profile without launching Codex.
 async fn create_with_profile(ws: &Client, workspace: &str, title: &str) -> anyhow::Result<Value> {
     let created = ws
         .call(
@@ -54,7 +54,7 @@ async fn create_with_profile(ws: &Client, workspace: &str, title: &str) -> anyho
             None,
         )
         .await?;
-    Ok(created["model"].clone())
+    Ok(created)
 }
 
 /// Profile rows in the database at `path`.
@@ -64,8 +64,46 @@ fn profile_rows(path: &Path) -> anyhow::Result<i64> {
     Ok(db.query_row("SELECT count(*) FROM provider_profiles", [], |r| r.get(0))?)
 }
 
+/// Wait for this agent's first turn before inspecting the native app-server launch.
+async fn check_injection(
+    home: &Path,
+    ws: &Client,
+    workspace: &str,
+    title: &str,
+    enabled: bool,
+) -> anyhow::Result<()> {
+    let created = create_with_profile(ws, workspace, title).await?;
+    ensure!(created["model"] == "gpt-big", "wrong profile on {title}");
+    let id = created["id"].as_str().context("agent id")?;
+    run_turn(home, ws, id, "check injection", title).await?;
+    let launch = provider_requests(home)?
+        .into_iter()
+        .rev()
+        .find(|call| call["method"] == "thread/start")
+        .context("Codex did not start a thread")?;
+    let servers = launch["params"]["config"]["mcp_servers"]
+        .as_object()
+        .context("Codex launch missing mcp_servers")?;
+    ensure!(
+        servers.contains_key("paseo") == enabled,
+        "unexpected Paseo MCP injection on {title}"
+    );
+    ensure!(
+        servers
+            .get("db")
+            .is_some_and(|db| db["command"] == "db-mcp"),
+        "missing project MCP on {title}"
+    );
+    Ok(())
+}
+
 async fn run(home: &Path) -> anyhow::Result<()> {
-    std::fs::create_dir(home.join("work"))?;
+    let work = home.join("work");
+    std::fs::create_dir_all(work.join(".paseo"))?;
+    std::fs::write(
+        work.join(".paseo/config.toml"),
+        "[mcp.db]\ncommand = \"db-mcp\"\n",
+    )?;
     let port = super::free_port()?;
     let executable = std::env::current_exe()?;
     let log = home.join("codex.log");
@@ -79,11 +117,11 @@ async fn run(home: &Path) -> anyhow::Result<()> {
              env = {{ {FAKE_CODEX} = \"1\", FAKE_CODEX_LOG = {log:?} }}\n",
         ),
     )?;
-    let token = Ctx::open(Config::load(home)?)?
-        .auth
-        .issue_client(CLIENT)
-        .await?
-        .1;
+    let token = {
+        let ctx = Ctx::open(Config::load(home)?)?;
+        paseo_core::project_config::set_trust(&ctx, &work, false).await?;
+        ctx.auth.issue_client(CLIENT).await?.1
+    };
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
     // A legacy daemon saves a profile and creates an agent with it.
@@ -97,10 +135,10 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         .context("workspace")?
         .to_owned();
     let ws = Client::connect(&ws_url, &token).await?;
-    ws.call("provider.profiles.set", profile("gpt-deep"), None)
+    ws.call("provider.profiles.set", profile("gpt-big"), None)
         .await?;
-    let model = create_with_profile(&ws, &workspace, "legacy").await?;
-    ensure!(model == "gpt-deep", "the legacy agent's model: {model}");
+    let agent = create_with_profile(&ws, &workspace, "legacy").await?;
+    ensure!(agent["model"] == "gpt-big", "wrong legacy profile");
     ws.shutdown().await;
     local.shutdown().await;
     stop(home, legacy).await?;
@@ -125,7 +163,7 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     ensure!(
         listed.as_array().is_some_and(|l| l
             .iter()
-            .any(|p| p["name"] == "deep" && p["model"] == "gpt-deep")),
+            .any(|p| p["name"] == "deep" && p["model"] == "gpt-big")),
         "provider.profiles.list: {listed}"
     );
     let advisor = ws.call("profiles.list", json!({}), None).await?;
@@ -134,15 +172,26 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         "profiles.list: {advisor}"
     );
 
-    // The holder creates an agent with it.
-    let model = create_with_profile(&ws, &workspace, "holder").await?;
-    ensure!(model == "gpt-deep", "the holder agent's model: {model}");
+    // The daemon-owned preference reaches the holder, which omits only Paseo's
+    // own endpoint from a provider launch when disabled.
+    let enabled = ws.call("daemon.mcp_injection.get", json!({}), None).await?;
+    ensure!(
+        enabled["enabled"] == true,
+        "holder preference default: {enabled}"
+    );
+    check_injection(home, &ws, &workspace, "default", true).await?;
+    ws.call("daemon.mcp_injection.set", json!({"enabled": false}), None)
+        .await?;
+    check_injection(home, &ws, &workspace, "disabled", false).await?;
+    ws.call("daemon.mcp_injection.set", json!({"enabled": true}), None)
+        .await?;
+    check_injection(home, &ws, &workspace, "enabled-again", true).await?;
 
     // A change on the front reaches the holder's next create.
-    ws.call("provider.profiles.set", profile("gpt-deeper"), None)
+    ws.call("provider.profiles.set", profile("gpt-fake"), None)
         .await?;
-    let model = create_with_profile(&ws, &workspace, "changed").await?;
-    ensure!(model == "gpt-deeper", "after the change: {model}");
+    let agent = create_with_profile(&ws, &workspace, "changed").await?;
+    ensure!(agent["model"] == "gpt-fake", "wrong updated profile");
     // The provider check asks the runtime which providers it offers.
     let unknown = ws
         .call(

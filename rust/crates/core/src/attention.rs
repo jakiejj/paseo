@@ -282,6 +282,59 @@ async fn mark_read(ctx: &Ctx, p: MarkReadParams) -> ApiResult<usize> {
         .map_err(internal)
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct MarkUnreadParams {
+    workspace_id: String,
+}
+
+// A manual mark restores an agent's badge without sending a new notification.
+// Select the first still-read candidate and publish it in the same transaction.
+async fn mark_unread(ctx: &Ctx, workspace_id: String) -> ApiResult<Attention> {
+    use crate::agent_api::AgentApi;
+    if ctx.workspace(&workspace_id).await?.archived {
+        return Err(crate::ApiError::not_found("workspace archived"));
+    }
+    let agents = ctx
+        .agent_list(&crate::Caller::Internal, Some(&workspace_id), Some(false))
+        .await?;
+    let active: std::collections::HashSet<_> = agents.iter().map(|a| a.id.as_str()).collect();
+    let mut candidates: Vec<_> = agents
+        .iter()
+        .filter(|a| {
+            matches!(a.status.as_str(), "idle" | "closed" | "error")
+                && !a
+                    .parent
+                    .as_deref()
+                    .is_some_and(|p| active.contains(p.rsplit('/').next().unwrap_or(p)))
+        })
+        .cloned()
+        .collect();
+    candidates.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.id.cmp(&b.id)));
+    ctx.changes.write(move |tx| {
+        for agent in candidates {
+            if tx.prepare_cached("SELECT 1 FROM attention WHERE target=?1")?.exists([&agent.id])? {
+                continue;
+            }
+            let item = Attention {
+                id: new_id("att"),
+                kind: if agent.status == "error" { AttentionKind::AgentError } else { AttentionKind::AgentFinished },
+                target: agent.id,
+                workspace_id,
+                title: agent.title,
+                created_at: now_ms(),
+                reason: None,
+            };
+            tx.execute(
+                "INSERT INTO attention (id, kind, target, workspace_id, title, created_at) VALUES (?1,?2,?3,?4,?5,?6)",
+                params![item.id, kind_str(item.kind), item.target, item.workspace_id, item.title, item.created_at],
+            )?;
+            tx.upsert(TOPIC, &item)?;
+            return Ok(Some(item));
+        }
+        Ok(None)
+    }).await.map_err(internal)?.ok_or_else(|| crate::ApiError::conflict("Workspace has no read agent to mark unread"))
+}
+
 #[derive(Serialize, JsonSchema)]
 struct ClearResult {
     /// How many items were cleared.
@@ -290,6 +343,12 @@ struct ClearResult {
 
 pub(crate) fn register(reg: &mut Registry) {
     reg.capability("attention_mark_read");
+    reg.capability("workspace_mark_unread");
+    reg.method(
+        "workspace.mark_unread",
+        MethodOpts::client("Restore attention on the newest settled, read root agent"),
+        |req, p: MarkUnreadParams| async move { mark_unread(&req.ctx, p.workspace_id).await },
+    );
     reg.method(
         "attention.list",
         MethodOpts::agent("List attention items on this host (agents: those in their scope)"),

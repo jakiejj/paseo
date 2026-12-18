@@ -1,3 +1,4 @@
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
@@ -57,7 +58,7 @@ export function useProjectIcon({ serverId, cwd }: { serverId: string; cwd: strin
       const result = await client.requestProjectIcon(cwd);
       return result.icon;
     },
-    enabled: Boolean(client && isConnected && cwd),
+    enabled: !isRustDaemonAdapterBuild && Boolean(client && isConnected && cwd),
     staleTime: Infinity,
     gcTime: 1000 * 60 * 60,
     refetchOnMount: false,
@@ -117,6 +118,8 @@ export function useProjectIcons(input: {
   );
   const supportsCustomIcons = useHostFeatureAvailabilityMap(serverIds, "projectCustomIcon");
   const requests = useMemo(() => {
+    // Hosts predating projectCustomIcon still support cwd lookups. RS has neither API.
+    if (isRustDaemonAdapterBuild) return [];
     const unique = new Map<string, ProjectIconTarget>();
     for (const project of input.projects) {
       if (!project.serverId || !project.projectId || !project.iconWorkingDir.trim()) continue;

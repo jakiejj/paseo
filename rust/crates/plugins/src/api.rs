@@ -20,6 +20,7 @@ pub const USAGE_TOPIC: &str = "usage.report";
 pub const USAGE_EVENT: &str = "usage.report";
 /// Host capability clients check before using `usage.*`.
 pub const USAGE_CAPABILITY: &str = "usage";
+pub const NATIVE_PLUGIN_MANAGEMENT_CAPABILITY: &str = "native_plugin_management";
 const LOG_TAIL_MAX: usize = 2000;
 
 #[derive(Deserialize, JsonSchema)]
@@ -78,6 +79,7 @@ async fn runtime_reads_settings(ctx: &Ctx) -> ApiResult<()> {
 
 pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngine>) {
     reg.capability(USAGE_CAPABILITY);
+    reg.capability(NATIVE_PLUGIN_MANAGEMENT_CAPABILITY);
     let p = plugins.clone();
     reg.method(
         "plugin.list",

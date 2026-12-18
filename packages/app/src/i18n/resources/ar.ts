@@ -3715,6 +3715,7 @@ export const ar: TranslationResources = {
         enableTools: {
           title: "تمكين الأدوات",
           hint: "يسمح لـ Paseo والإضافات بتوفير الأدوات للوكلاء.",
+          unsupportedOnHost: "حدّث هذا المضيف لتغيير حقن MCP.",
           accessibilityLabel: "تمكين الأدوات",
           updateFailed: "تعذر تحديث الأدوات.",
         },
@@ -4235,6 +4236,19 @@ export const ar: TranslationResources = {
         saveFailed: "تعذّر حفظ مفتاح Groq API",
         unavailable: "تعذّر تحميل حالة المفتاح",
       },
+    },
+    plugins: {
+      title: "الإضافات الأصلية",
+      loadFailed: "تعذّر تحميل الإضافات من هذا المضيف",
+      actionFailed: "فشل إجراء الإضافة",
+      enable: "تفعيل",
+      disable: "تعطيل",
+      reload: "إعادة التحميل",
+      logs: "السجلات",
+      logsTitle: "سجلات {{name}}",
+      logsEmpty: "لا توجد أسطر سجل",
+      logsFailed: "تعذّر تحميل سجلات الإضافة",
+      empty: "لا توجد إضافات أصلية مثبتة",
     },
     ntfy: {
       title: "إشعارات الهاتف",

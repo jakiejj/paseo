@@ -12,6 +12,8 @@ import {
   agentTimelineTopic,
   loadOlderTimelinePage,
   prependTimelinePage,
+  readTimelinePage,
+  TIMELINE_PAGE_MAX,
   type AgentTimeline,
   type AgentTimelineParams,
 } from "@/subscriptions/timeline";
@@ -30,8 +32,6 @@ import {
   toTimelineTextItem,
   type TimelineTextItem,
 } from "@/view-models/timeline-index";
-import { TIMELINE_PAGE_MAX } from "@/subscriptions/timeline";
-import { wireTimelinePage } from "@/subscriptions/wire";
 import type {
   TimelineResponseOutcome,
   ViewedTimelineStatus,
@@ -505,13 +505,7 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
       const pages: TimelineTextItem[][] = [];
       let before = oldest;
       for (;;) {
-        const page = wireTimelinePage.parse(
-          await source.call("agent.timeline.page", {
-            id: agentId,
-            before,
-            limit: TIMELINE_PAGE_MAX,
-          }),
-        );
+        const page = await readTimelinePage(source, agentId, before, TIMELINE_PAGE_MAX);
         pages.unshift(
           page.items.flatMap((item) => {
             const text = item.index >= floor ? toTimelineTextItem(item) : null;
@@ -575,9 +569,16 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
     const session = store.sessions[this.input.serverId];
     if (!value || !session) return statusChanged;
     const synchronized = state.status === "live";
-    if (synchronized) store.markAgentHistorySynchronized(this.input.serverId, agentId);
+    if (
+      synchronized &&
+      held.synchronized &&
+      session.agentHistorySyncGeneration.get(agentId) !== session.historySyncGeneration
+    )
+      store.markAgentHistorySynchronized(this.input.serverId, agentId);
     const currentTail = session.agentStreamTail.get(agentId) ?? [];
-    const currentHead = session.agentStreamHead.get(agentId) ?? [];
+    // The session deletes empty heads. Keep the array identity across unrelated topic flushes.
+    const currentHead =
+      session.agentStreamHead.get(agentId) ?? (held.head.length === 0 ? held.head : []);
     // Another topic changed, or nothing did: the rows committed still stand.
     if (
       value === held.committed &&

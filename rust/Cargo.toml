@@ -100,6 +100,11 @@ debug = false
 [profile.deploy.package."*"]
 opt-level = 3
 
+# serde_json's generic WebSocket encoder is instantiated in paseo-core.
+# At opt-level 0, escaping a 1 MiB timeline dominates the whole history read.
+[profile.deploy.package.paseo-core]
+opt-level = 1
+
 # Patched vt100: see vendor/vt100/Cargo.toml.
 [patch.crates-io]
 vt100 = { path = "vendor/vt100" }

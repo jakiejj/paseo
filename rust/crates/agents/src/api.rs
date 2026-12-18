@@ -66,10 +66,16 @@ pub const PROVIDER_CLI_UPDATE: &str = "provider_cli_update";
 pub const INSPECT_PROVIDER_CLI: &str = "provider.installation.inspect.request";
 /// Advertised with [`INSPECT_PROVIDER_CLI`].
 pub const PROVIDER_CLI_INSPECT: &str = "provider_cli_inspect";
+const DRAFT_CONTROLS: &str = "provider.controls.list";
+const PROVIDER_CONTROLS: &str = "provider_controls";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
 const PROVIDER_SWITCHING: &str = "provider_switching";
 const PROVIDER_SUBAGENTS: &str = "provider_subagents";
-pub const TOPIC_CAPABILITIES: &[(&str, &str)] = &[("agent_directory_live", AGENTS_TOPIC)];
+const UPDATE_TOPIC: &str = "provider.installation.update";
+pub const TOPIC_CAPABILITIES: &[(&str, &str)] = &[
+    ("agent_directory_live", AGENTS_TOPIC),
+    ("provider_update_tracking", UPDATE_TOPIC),
+];
 
 /// Every method capability [`register`] advertises, with the methods that serve it.
 /// A daemon that forwards these methods to the agent holder advertises the
@@ -85,6 +91,8 @@ pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
         PROVIDER_SETTINGS,
         &[SET_PROVIDER_ENABLED, REFRESH_PROVIDER_CATALOG],
     ),
+    ("project_suggestions", &["agent.sessions.recent"]),
+    (PROVIDER_CONTROLS, &[DRAFT_CONTROLS]),
     (PROVIDER_CLI_UPDATE, &[UPDATE_PROVIDER_CLI]),
     (PROVIDER_CLI_INSPECT, &[INSPECT_PROVIDER_CLI]),
     (PROVIDER_SWITCHING, &["agent.provider.switch"]),
@@ -94,6 +102,14 @@ pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
     ),
     (crate::origin::CAPABILITY, &["agent.origin"]),
 ];
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct DraftControlsParams {
+    pub provider: String,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub thought_level: Option<String>,
+}
 
 #[derive(Deserialize, JsonSchema)]
 struct ProviderEnabledParams {
@@ -366,14 +382,6 @@ struct PageParams {
     /// Default 200, at most 1000.
     #[serde(default)]
     limit: Option<u64>,
-}
-
-#[derive(Serialize, JsonSchema)]
-struct TimelinePage {
-    /// Oldest first.
-    items: Vec<TimelineItem>,
-    /// Older items exist: ask again with `before` = the first item's index.
-    has_more: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -936,6 +944,24 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
 pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     ctx.db.with(|c| profiles::init_schema(c))?;
     reg.method(
+        "daemon.mcp_injection.get",
+        MethodOpts::client("Read the host MCP injection preference"),
+        move |req, _: Empty| async move {
+            Ok(McpInjectionResponse {
+                enabled: profiles::mcp_injection_enabled(&req.ctx).await?,
+            })
+        },
+    );
+    reg.method(
+        "daemon.mcp_injection.set",
+        MethodOpts::client("Set MCP injection for future agent sessions"),
+        move |req, p: McpInjectionParams| async move {
+            profiles::set_mcp_injection_enabled(&req.ctx, p.enabled).await?;
+            Ok(McpInjectionResponse { enabled: p.enabled })
+        },
+    );
+    reg.capability("mcp_injection_preference");
+    reg.method(
         "provider.profiles.list",
         MethodOpts::agent(
             "Provider profiles (named model, mode and options), by provider and name",
@@ -1002,12 +1028,47 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct McpInjectionParams {
+    enabled: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct McpInjectionResponse {
+    enabled: bool,
+}
+
 pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     register_v12(reg, &agents);
     crate::idle_cleanup::register(reg);
     crate::origin::register(reg, agents.clone());
     // The runtime's events, for host services (`AgentApi::agent_events`).
     paseo_core::agent_api::register_events(reg);
+    reg.capability("project_suggestions");
+    let a = agents.clone();
+    reg.method(
+        "agent.sessions.recent",
+        MethodOpts::internal("Session folders and activity times for project discovery"),
+        move |_req, p: crate::sessions::RecentParams| {
+            let providers = a.providers.clone();
+            async move {
+                tokio::task::spawn_blocking(move || crate::sessions::recent(&providers, p))
+                    .await
+                    .map_err(internal)
+            }
+        },
+    );
+    reg.capability(PROVIDER_CONTROLS);
+    let a = agents.clone();
+    reg.method(
+        DRAFT_CONTROLS,
+        MethodOpts::client("Read provider controls for a draft from an isolated session"),
+        move |_req, params: DraftControlsParams| {
+            let a = a.clone();
+            async move { a.draft_controls(params).await }
+        },
+    );
     reg.capability(PROVIDER_SETTINGS);
     let a = agents.clone();
     reg.method(
@@ -1052,6 +1113,40 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         },
     );
     let a = agents.clone();
+    reg.method(
+        "provider.installation.check_updates.request",
+        MethodOpts::client("Check the installed provider CLI's release channel"),
+        move |_req, p: InspectProviderCliParams| {
+            let a = a.clone();
+            async move { a.check_cli_updates(&p.provider, p.refresh).await }
+        },
+    );
+    let a = agents.clone();
+    reg.method(
+        "provider.installation.update.start",
+        MethodOpts::client("Start or join an update and return its current operation"),
+        move |_req, p: UpdateProviderCliParams| {
+            let a = a.clone();
+            async move { a.start_cli_update(p.provider, false).await }
+        },
+    );
+    let a = agents.clone();
+    reg.topic::<UpdateProviderCliParams, _, _>(
+        UPDATE_TOPIC,
+        MethodOpts::client("Current update with bounded output, replaced as it progresses"),
+        move |req| {
+            let a = a.clone();
+            async move {
+                let p: UpdateProviderCliParams = serde_json::from_value(req.params)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                a.subscribe_cli_updates(&p.provider)
+            }
+        },
+    );
+    reg.topic_events::<crate::runtime::CliUpdateSnapshot, crate::runtime::CliUpdateSnapshot>(
+        UPDATE_TOPIC,
+    );
+    let a = agents.clone();
     reg.capability(PROVIDER_CLI_UPDATE);
     reg.method(
         UPDATE_PROVIDER_CLI,
@@ -1059,9 +1154,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: UpdateProviderCliParams| {
             let a = a.clone();
             async move {
-                a.update_provider_cli(&p.provider)
+                a.start_cli_update(p.provider, true)
                     .await
-                    .map(|()| paseo_core::Done::ok())
+                    .map(|_| paseo_core::Done::ok())
             }
         },
     );
@@ -1581,9 +1676,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 let limit = p.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT).clamp(1, MAX_PAGE);
                 let page = match p.after {
                     Some(after) => Page::After(Some(after), Some(limit)),
-                    None => Page::Before(None, limit),
+                    None => Page::Before {
+                        before: None,
+                        limit,
+                        probe: false,
+                    },
                 };
-                let items = a.timeline(&p.id, page).await?;
+                let items = a.timeline(&p.id, page).await?.items;
                 ApiResult::Ok(match p.format {
                     crate::seed::TimelineFormat::Json => crate::seed::TimelineGet::Items(items),
                     crate::seed::TimelineFormat::Markdown => crate::seed::TimelineGet::Markdown {
@@ -1605,13 +1704,15 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 let limit = p.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT).clamp(1, MAX_PAGE);
-                // One extra tells whether there is more.
-                let mut items = a.timeline(&p.id, Page::Before(p.before, limit + 1)).await?;
-                let has_more = items.len() as u64 > limit;
-                if has_more {
-                    items.remove(0);
-                }
-                ApiResult::Ok(TimelinePage { items, has_more })
+                a.timeline(
+                    &p.id,
+                    Page::Before {
+                        before: p.before,
+                        limit,
+                        probe: true,
+                    },
+                )
+                .await
             }
         },
     );

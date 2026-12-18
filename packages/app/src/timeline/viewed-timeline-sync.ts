@@ -272,6 +272,7 @@ function commitProcessedTimeline(input: {
   }
   if (payload.direction !== "before") {
     store.setAgentTimelineHasNewer(serverId, (current) => {
+      if (current.get(agentId) === payload.hasNewer) return current;
       const next = new Map(current);
       next.set(agentId, payload.hasNewer);
       return next;
@@ -376,7 +377,9 @@ function applyAuthoritativeTimelineResponse(input: {
     result: settledResult,
     recoverGap: input.recoverGap,
   });
-  return true;
+  // A replay discarded at the current cursor can still acknowledge a submission or
+  // settle a turn. Skip the replica copy only when the session stayed untouched.
+  return session !== useSessionStore.getState().sessions[serverId];
 }
 
 /**
@@ -670,8 +673,9 @@ export function createViewedTimelineOwner(input: {
       streamQueue.flushAgent(agentId);
       if (turnLiveness.length > 0) {
         input.applyTurnLiveness(agentId, turnLiveness);
+        // The queue already persisted the row. A liveness transition can also change the cached turn.
+        input.replica.timelineUpdated(agentId);
       }
-      input.replica.timelineUpdated(agentId);
     },
     flushStreamAgent(agentId) {
       streamQueue.flushAgent(agentId);

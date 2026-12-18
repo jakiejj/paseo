@@ -1,13 +1,17 @@
 import type { PaseoAgentBackgroundWorkItem } from "@getpaseo/client";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { createBackgroundWorkModel } from "./model";
+import {
+  applyBackgroundWorkStopControls,
+  backgroundWorkHostFor,
+  isBackgroundWorkUpdate,
+  stopBackgroundWork,
+  supportsBackgroundWork,
+  type BackgroundWorkClientBase,
+  type BackgroundWorkHost,
+} from "./host-shared";
 
-interface BackgroundWorkClient {
-  getLastServerInfoMessage(): {
-    features?: { agentBackgroundWork?: boolean; agentBackgroundWorkStop?: boolean } | null;
-  } | null;
-  stopAgentBackgroundWork(agentId: string, item: PaseoAgentBackgroundWorkItem): Promise<void>;
+interface BackgroundWorkClient extends BackgroundWorkClientBase {
   listAgentBackgroundWork(agentId: string): Promise<PaseoAgentBackgroundWorkItem[]>;
   observeAgentBackgroundWork(options?: { agentId?: string; signal?: AbortSignal }): {
     subscribe(observer: {
@@ -19,36 +23,16 @@ interface BackgroundWorkClient {
   };
 }
 
-interface BackgroundWorkHost {
-  getClient(): BackgroundWorkClient | null;
-  subscribe(listener: () => void): () => void;
-}
-
-function hostFor(serverId: string): BackgroundWorkHost {
-  const host = getHostRuntimeStore();
-  return {
-    getClient: () => host.getSnapshot(serverId)?.client ?? null,
-    subscribe: (listener) => host.subscribe(serverId, listener),
-  };
-}
-
 export function createHostBackgroundWorkModel(
   serverId: string,
   agentId: string,
-  host: BackgroundWorkHost = hostFor(serverId),
+  host: BackgroundWorkHost = backgroundWorkHostFor(serverId),
 ) {
   let client: BackgroundWorkClient | null = null;
-  const controls = (items: PaseoAgentBackgroundWorkItem[]) => {
-    // COMPAT(agentBackgroundWorkStop): added after v0.15.0, remove after 2027-05-03.
-    if (client?.getLastServerInfoMessage()?.features?.agentBackgroundWorkStop === true)
-      return items;
-    return items.map(({ canStop: _canStop, stopToken: _stopToken, ...item }) => item);
-  };
+  const controls = (items: PaseoAgentBackgroundWorkItem[]) =>
+    applyBackgroundWorkStopControls(client, items);
   return createBackgroundWorkModel({
-    stop: (item) => {
-      if (!client) return Promise.reject(new Error("Host disconnected"));
-      return client.stopAgentBackgroundWork(agentId, item);
-    },
+    stop: (item) => stopBackgroundWork(client, agentId, item),
     list: () => {
       if (!client) return Promise.reject(new Error("Host disconnected"));
       return client.listAgentBackgroundWork(agentId).then(controls);
@@ -59,7 +43,7 @@ export function createHostBackgroundWorkModel(
         | ReturnType<BackgroundWorkClient["observeAgentBackgroundWork"]>
         | undefined;
       const sync = () => {
-        const candidate = host.getClient();
+        const candidate = host.getClient() as BackgroundWorkClient | null;
         // The runtime keeps the client across reconnects, but clears server info until handshake.
         const next = candidate?.getLastServerInfoMessage() ? candidate : null;
         if (next === client) return;
@@ -69,8 +53,7 @@ export function createHostBackgroundWorkModel(
         disconnected();
         previousRelease?.();
         if (!client) return;
-        // COMPAT(agentBackgroundWork): added after v0.11.0-beta.5, remove gate after 2027-04-06.
-        if (client.getLastServerInfoMessage()?.features?.agentBackgroundWork !== true) {
+        if (!supportsBackgroundWork(client)) {
           failed();
           return;
         }
@@ -85,8 +68,7 @@ export function createHostBackgroundWorkModel(
             if (
               client === observedClient &&
               currentObservation === observation &&
-              message.type === "agent.background_work.update" &&
-              message.payload.agentId === agentId
+              isBackgroundWorkUpdate(message, agentId)
             )
               update(controls(message.payload.items));
           },

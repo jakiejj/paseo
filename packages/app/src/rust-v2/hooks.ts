@@ -28,6 +28,9 @@ import {
   changeSchema,
   changesSchema,
   forgeStatusSchema,
+  conversationSchema,
+  checkDetailsSchema,
+  autoMergeSchema,
   hostInfoSchema,
   jjCommittedSchema,
   jjDiffSchema,
@@ -64,6 +67,7 @@ export function useRustHostCapabilities(serverId: string, source: TopicSource | 
   const capabilities = query.data?.capabilities;
   return useMemo(
     () => ({
+      githubDetails: capabilities?.includes(HOST_CAPABILITY.githubDetails) ?? false,
       github: capabilities?.includes(HOST_CAPABILITY.github) ?? false,
       llm: capabilities?.includes(HOST_CAPABILITY.llm) ?? false,
     }),
@@ -423,6 +427,36 @@ export function useForgeStatus(
     forgeStatusTopic,
     enabled && workspaceId ? { workspace: workspaceId } : null,
   );
+}
+
+export function usePrDetails(
+  serverId: string,
+  source: TopicSource,
+  target: { workspace: string; number: number; head_sha: string } | null,
+  open: boolean,
+) {
+  const autoMerge = useFetchQuery({
+    queryKey: ["rust-pr-auto", serverId, target],
+    dataShape: "value",
+    staleTimeMs: 0,
+    enabled: Boolean(target) && open,
+    queryFn: () => callRust(source, "forge.pr.auto_merge", target, autoMergeSchema),
+  });
+  const update = useMutation({
+    mutationFn: (action: { enabled: boolean; method: "squash" | "rebase" | "merge" }) =>
+      callRust(source, "forge.pr.set_auto_merge", { target, ...action }, z.boolean()),
+    onSuccess: async () => {
+      await autoMerge.refetch();
+    },
+  });
+  const timeline = useMutation({
+    mutationFn: () => callRust(source, "forge.pr.timeline", target, conversationSchema),
+  });
+  const check = useMutation({
+    mutationFn: (url: string) =>
+      callRust(source, "forge.check.details", { target, url }, checkDetailsSchema),
+  });
+  return { autoMerge, update, timeline, check };
 }
 
 export function useForgeActions(source: TopicSource | null, workspaceId: string) {

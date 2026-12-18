@@ -10,12 +10,15 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ServerInfoStatusPayload } from "@getpaseo/protocol/messages";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
+import { openArchive } from "./open-archive";
+
 export type SyncFeature = keyof NonNullable<ServerInfoStatusPayload["features"]>;
 
 export type SyncClient = Pick<DaemonClient, "getLastServerInfoMessage" | "sync">;
 
 /** The client of one host, and word of when the client or its connection changes. */
 export interface HostSyncConnection<Client extends SyncClient = SyncClient> {
+  readonly serverId?: string;
   getClient(): Client | null;
   subscribe(listener: () => void): () => void;
 }
@@ -23,6 +26,7 @@ export interface HostSyncConnection<Client extends SyncClient = SyncClient> {
 export function hostRuntimeSyncHost(serverId: string): HostSyncConnection<DaemonClient> {
   const runtime = getHostRuntimeStore();
   return {
+    serverId,
     getClient: () => runtime.getClient(serverId),
     subscribe: (listener) => runtime.subscribe(serverId, listener),
   };
@@ -66,6 +70,11 @@ export interface HostSyncStore<TState> {
   loadOlder(): Promise<void>;
 }
 
+export type SyncPartition = Pick<
+  SyncStore<unknown>,
+  "subscribe" | "getSnapshot" | "loadOlder" | "retry"
+>;
+
 const NO_PENDING: ReadonlySet<string> = Object.freeze(new Set<string>());
 
 const LOADING: SyncSnapshot<never> = Object.freeze({
@@ -103,13 +112,13 @@ export function createHostSyncStore(
     ...(options.pageSize !== undefined ? { pageSize: options.pageSize } : {}),
   };
   // `sync` is overloaded per resource kind; the public overloads above keep callers typed.
-  const open = (client: SyncClient) =>
+  const open = (client: SyncClient): SyncPartition =>
+    openArchive(host.serverId, resource, args) ??
     (client.sync as (...input: unknown[]) => SyncStore<unknown>)(resource, args, storeOptions);
 
   let active = options.active ?? true;
   let snapshot: SyncSnapshot<unknown> = LOADING;
-  let attached: { client: SyncClient; store: SyncStore<unknown>; release: () => void } | null =
-    null;
+  let attached: { client: SyncClient; store: SyncPartition; release: () => void } | null = null;
   let unsubscribeHost: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
@@ -135,7 +144,7 @@ export function createHostSyncStore(
 
   // A client store that starts over has no data yet. Keep what is on screen until it does,
   // unless the store already carries optimistic data.
-  const forward = (store: SyncStore<unknown>) => {
+  const forward = (store: SyncPartition) => {
     const next = store.getSnapshot();
     publish(
       next.status === "loading" && next.data === null && snapshot.data !== null ? keepLast() : next,

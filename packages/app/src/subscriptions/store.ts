@@ -392,12 +392,23 @@ export class SubscriptionStore {
   private reopenFailed(host: string, source: TopicSource): void {
     if (this.sources.get(host) !== source) return;
     for (const entry of this.entries.values()) {
-      if (entry.host !== host || entry.handle || entry.refs === 0) continue;
-      if (entry.reopenTimer) clearTimeout(entry.reopenTimer);
-      entry.reopenTimer = null;
-      entry.failures = 0;
-      this.open(entry, source);
+      if (entry.host === host) this.retryEntry(entry, source);
     }
+  }
+
+  /** Retry a failed shared hold without disrupting other listeners or a live connection. */
+  retry<State>(host: string, definition: TopicDefinition<State>, params: unknown): void {
+    const entry = this.entries.get(entryKey(host, definition.topic, params));
+    const source = this.sources.get(host);
+    if (entry && source) this.retryEntry(entry, source);
+  }
+
+  private retryEntry(entry: Entry, source: TopicSource): void {
+    if (entry.handle || entry.refs === 0) return;
+    if (entry.reopenTimer) clearTimeout(entry.reopenTimer);
+    entry.reopenTimer = null;
+    entry.failures = 0;
+    this.open(entry, source);
   }
 
   private scheduleReopen(entry: Entry): void {

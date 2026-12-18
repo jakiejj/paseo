@@ -32,6 +32,26 @@ use crate::ids::now_ms;
 use crate::registry::{MethodOpts, SubEvent};
 use crate::{ApiResult, Caller, Ctx, Registry, internal};
 
+/// Only the metadata project discovery needs crosses the holder boundary.
+#[derive(Serialize, Deserialize, JsonSchema, Default)]
+pub struct RecentSessions {
+    pub sessions: Vec<RecentSession>,
+    pub provider_errors: Vec<SessionProviderError>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct RecentSession {
+    pub provider: String,
+    pub cwd: String,
+    pub last_activity_at: i64,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct SessionProviderError {
+    pub provider: String,
+    pub message: String,
+}
+
 /// The methods every daemon serves for its host services.
 pub const METHODS: &[&str] = &[
     "agent.get",

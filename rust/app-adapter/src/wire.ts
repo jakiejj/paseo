@@ -27,26 +27,6 @@ export interface Welcome {
   session_id?: string;
 }
 
-/** One connection as the daemon's `daemon.clients` topic lists it (`ClientSession` in core). */
-export interface RsClientSession {
-  sessionId: string;
-  deviceKey?: string;
-  principalId: string;
-  name?: string;
-  clientType?: string;
-  appKind?: string;
-  platform?: string;
-  osName?: string;
-  osVersion?: string;
-  deviceModel?: string;
-  browserName?: string;
-  appVersion?: string;
-  connectedAtMs: number;
-  transport: string;
-  remoteIp?: string;
-  ipSource?: string;
-}
-
 export interface ServerMsg {
   welcome?: Welcome;
   id?: number;
@@ -82,6 +62,7 @@ export interface ProviderProfile {
 }
 
 export interface Project {
+  custom_name?: string;
   id: string;
   path: string;
   name: string;
@@ -110,24 +91,6 @@ export interface Workspace {
   archived_at?: number;
   created_by_daemon: boolean;
   created_at: number;
-}
-
-/** One row of `workspace.archive.list` (capability `workspace_archive_list`). */
-export interface ArchivedWorkspaceRow {
-  workspace_id: string;
-  project_id: string;
-  project_name: string;
-  name: string;
-  bookmark: string | null;
-  /** Unix ms. */
-  archived_at: number;
-  agents: { id: string; title: string | null; provider: string }[];
-}
-
-/** `workspace.archive.list`, latest archive first; `has_more` when the list was cut at `limit`. */
-export interface WorkspaceArchiveListResult {
-  workspaces: ArchivedWorkspaceRow[];
-  has_more: boolean;
 }
 
 /** `workspace.setup.status` / `workspace.setup`; commands run in order and a failure stops the run. */
@@ -342,6 +305,7 @@ export interface Choice {
 }
 
 export interface ProviderInfo {
+  diagnostic?: string;
   id: string;
   name: string;
   available: boolean;

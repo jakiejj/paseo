@@ -584,3 +584,120 @@ async fn capability_follows_gh_auth_status() -> anyhow::Result<()> {
     assert_eq!(e.gh.calls("auth status").len(), n);
     Ok(())
 }
+
+#[tokio::test]
+async fn pr_sheet_reads_and_revalidates_actions() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (id, _, head) = e.worktree("feat/login").await?;
+    e.gh.set(
+        "pr view",
+        GhOutput::ok(OPEN.replace("3b1f0c9d8e7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c", &head)),
+    );
+    let target = json!({"workspace":id,"number":42,"head_sha":head});
+    let mut repo = json!({"autoMergeAllowed":true,"squashMergeAllowed":true,"pullRequest":{
+        "headRefOid":head,"state":"OPEN","mergeStateStatus":"BLOCKED","viewerCanEnableAutoMerge":true,"isMergeQueueEnabled":false,"isInMergeQueue":false,
+        "reviews":{"nodes":[{"submittedAt":"2","state":"APPROVED"}]},
+        "comments":{"nodes":[{"createdAt":"1","body":"hello"}]},
+        "reviewThreads":{"nodes":[{"path":"a.rs","line":9,"isResolved":true,"comments":{"nodes":[{"createdAt":"3","body":"fix"}],"pageInfo":{"hasNextPage":true}}}]}
+    }});
+    let graph = |r: &Value| {
+        e.gh.set(
+            "api graphql",
+            GhOutput::ok(json!({"data":{"repository":r}}).to_string()),
+        )
+    };
+    graph(&repo);
+    let timeline = e.call("forge.pr.timeline", target.clone()).await?;
+    assert_eq!(timeline["items"][0]["body"], "hello");
+    assert_eq!(timeline["items"][1]["review"], "APPROVED");
+    assert_eq!(timeline["items"][2]["line"], 9);
+    assert_eq!(timeline["truncated"], true);
+    let facts = e.call("forge.pr.auto_merge", target.clone()).await?;
+    assert_eq!(facts["methods"], json!(["squash"]));
+    e.gh.set("pr merge", GhOutput::ok(""));
+    let mut params = json!({"target":target,"enabled":true,"method":"squash"});
+    e.call("forge.pr.set_auto_merge", params.clone()).await?;
+    assert_eq!(
+        e.gh.calls("pr merge")[0].1,
+        [
+            "pr",
+            "merge",
+            "42",
+            "--auto",
+            "--squash",
+            "--match-head-commit",
+            &head
+        ]
+    );
+    repo["pullRequest"]["isInMergeQueue"] = json!(true);
+    graph(&repo);
+    assert!(
+        e.call("forge.pr.set_auto_merge", params.clone())
+            .await
+            .is_err()
+    );
+    repo["pullRequest"]["autoMergeRequest"] = json!({"mergeMethod":"SQUASH"});
+    repo["pullRequest"]["viewerCanDisableAutoMerge"] = json!(true);
+    graph(&repo);
+    params["enabled"] = json!(false);
+    e.call("forge.pr.set_auto_merge", params.clone()).await?;
+    params["target"]["head_sha"] = json!("stale");
+    assert!(e.call("forge.pr.set_auto_merge", params).await.is_err());
+    assert_eq!(e.gh.calls("pr merge").len(), 2);
+    assert_eq!(
+        e.gh.calls("pr merge")[1].1,
+        ["pr", "merge", "42", "--disable-auto"]
+    );
+    for (path, response) in [
+        ("check-runs/5010", r#"{"output":{"title":"test failed"}}"#),
+        (
+            "check-runs/5010/annotations?per_page=20",
+            r#"[{"path":"test.rs","start_line":4,"message":"panic"}]"#,
+        ),
+        (
+            "actions/runs/1002/jobs?per_page=100",
+            r#"{"jobs":[{"id":5010,"name":"test","conclusion":"failure"}]}"#,
+        ),
+        ("actions/jobs/5010/logs", "log tail"),
+    ] {
+        e.gh.set(
+            &format!("api repos/{{owner}}/{{repo}}/{path}"),
+            GhOutput::ok(response),
+        );
+    }
+    let details = e
+        .call(
+            "forge.check.details",
+            json!({"target":target,"url":"https://github.com/acme/app/actions/runs/1002/job/5010"}),
+        )
+        .await?;
+    assert_eq!(details["annotations"][0], "test.rs:4 panic");
+    assert_eq!(details["failed_jobs"][0], "test\nlog tail");
+    assert!(
+        e.call(
+            "forge.check.details",
+            json!({"target":target,"url":"https://github.com/acme/app/actions/runs/1001/job/5003"})
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pr_sheet_search_references_by_kind() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (id, _, _) = e.worktree("feat/login").await?;
+    e.gh.set("pr list", GhOutput::ok(format!("[{OPEN}]")));
+    e.gh.set("issue list", GhOutput::ok(r#"[{"number":9,"title":"Bug","state":"OPEN","url":"https://github.com/acme/app/issues/9","labels":[{"name":"bug"}],"updatedAt":"2026-10-01"}]"#));
+    let items=e.call("forge.search",json!({"workspace":id,"query":"https://github.com/acme/app/pull/42#x","kinds":["change_request"]})).await?;
+    assert_eq!(items[0]["head_ref_name"], "feat/login");
+    assert!(e.gh.calls("issue list").is_empty());
+    assert_eq!(e.gh.calls("pr list")[0].1[3], "42");
+    let items = e
+        .call("forge.search", json!({"workspace":id,"query":""}))
+        .await?;
+    assert_eq!(items[0]["labels"], json!(["bug"]));
+    assert_eq!(items[1]["kind"], "change_request");
+    Ok(())
+}

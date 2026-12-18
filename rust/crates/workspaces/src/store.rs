@@ -31,6 +31,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         add_last_opened_at,
         // 6: what an archive took down, so unarchive can bring it back; who created it.
         add_archive_record,
+        // 7: preserve the derived name across project renames and resets.
+        add_custom_name,
     ],
 };
 
@@ -78,6 +80,11 @@ fn add_archive_record(c: &Connection) -> anyhow::Result<()> {
             c.execute_batch(&format!("ALTER TABLE workspaces ADD COLUMN {name} {ty};"))?;
         }
     }
+    Ok(())
+}
+
+fn add_custom_name(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE projects ADD COLUMN custom_name TEXT;")?;
     Ok(())
 }
 
@@ -157,7 +164,8 @@ fn jj(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const PROJECT_COLS: &str = "id, path, name, jj_colocated, created_at, remote";
+const PROJECT_COLS: &str =
+    "id, path, COALESCE(custom_name, name), jj_colocated, created_at, remote, custom_name";
 const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
@@ -170,6 +178,7 @@ fn project_row(r: &Row) -> rusqlite::Result<Project> {
         shallow: crate::root::shallow(&path),
         path,
         name: r.get(2)?,
+        custom_name: r.get(6)?,
         jj: r
             .get::<_, Option<bool>>(3)?
             .map(|colocated| ProjectJj { colocated }),
@@ -297,6 +306,25 @@ pub async fn refresh_project(
     found.ok_or_else(|| ApiError::not_found("no such project"))
 }
 
+pub async fn rename_project(ctx: &Ctx, id: String, name: Option<String>) -> ApiResult<Project> {
+    ctx.changes
+        .write(move |tx| {
+            let name = name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            let q =
+                format!("UPDATE projects SET custom_name=?2 WHERE id=?1 RETURNING {PROJECT_COLS}");
+            let project = tx
+                .query_row(&q, params![id, name], project_row)
+                .optional()?;
+            if let Some(p) = &project {
+                tx.upsert(PROJECTS, p)?;
+            }
+            Ok(project)
+        })
+        .await
+        .map_err(internal)?
+        .ok_or_else(|| ApiError::not_found("no such project"))
+}
+
 pub async fn projects(ctx: &Ctx) -> ApiResult<Vec<Project>> {
     let q = format!("SELECT {PROJECT_COLS} FROM projects ORDER BY created_at");
     ctx.db
@@ -323,6 +351,7 @@ pub async fn insert_project(
         id: new_id("prj"),
         path: path.into(),
         name: name.into(),
+        custom_name: None,
         jj: main_jj.as_ref().map(|j| ProjectJj {
             colocated: j.colocated,
         }),
@@ -781,6 +810,7 @@ mod migration_tests {
         jj(&c)?;
         add_last_opened_at(&c)?;
         add_archive_record(&c)?;
+        add_custom_name(&c)?;
         add_archive_record(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         Ok(())

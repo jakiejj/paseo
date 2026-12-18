@@ -493,7 +493,8 @@ export class DirectorySync {
   }
 
   private observeDirectoryEvents(): void {
-    if (this.eventSubscription) return;
+    // The workspace feed already projects every project update.
+    if (this.workspaceFeed || this.eventSubscription) return;
     const { client, source } = this.requireOnline();
     this.eventSubscription = observeProjectUpdates(client);
     this.eventSubscription.subscribe({

@@ -7,7 +7,4 @@ export const observeAgents = unavailable;
 export const fetchWorkspaces = unavailable;
 export const observeWorkspaces = unavailable;
 export const listProjects = unavailable;
-export const observeProjectUpdates = () => ({
-  subscribe() {},
-  release: async () => {},
-});
+export const observeProjectUpdates = unavailable;

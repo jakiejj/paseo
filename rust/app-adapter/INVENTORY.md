@@ -3,7 +3,7 @@
 The app never opens a socket itself. All daemon traffic goes through one `DaemonClient` per host,
 from `@getpaseo/client/internal/daemon-client`. That is the seam this package replaces. Topics and
 the v2 screens use the same connection through `rustTopicSource()`; rows marked "not in the
-adapter" are the app's own. 145 files in
+adapter" are the app's own. 256 files in
 `packages/app/src` import from `@getpaseo/client*`, but nearly all of them import types. The calls
 below are what the core loop needs.
 
@@ -14,17 +14,19 @@ Paths are relative to `packages/app/src`.
 Follow [D10](../DESIGN.md#migration-and-acceptance) for the migration order. The client checks
 the destination host's capabilities before sending these operations.
 
-| Capability                  | Previous client work                                                                 | Native operation                                                                                                                                                                  |
-| --------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `native_file_targets`       | List workspaces, select a root, convert paths and fetch metadata after writes        | Send `cwd` to file and entry commands. The host selects the workspace and returns write metadata. Large transfers retain the binary upload and chunked download protocols.        |
-| `project_config_edit`       | Resolve a workspace, read TOML, merge settings, write and read back                  | `project.config.read` or `project.config.write` returns the editor payload including the revision.                                                                                |
-| `attention_mark_read`       | Clear two kinds per agent or list all attention and clear each matching item         | `attention.mark_read` accepts the entire selection.                                                                                                                               |
-| `terminal_session_commands` | Construct descriptors, trim titles and infer close success                           | `terminal.session.create`, `terminal.session.rename` and `terminal.session.close` return shared responses. The create result can include `createdTerminal` to seed the directory. |
-| `terminal_palette`          | Ignore initial and live colors                                                       | Pass `defaultColors` and `client` on create. `terminal.palette` uses the same client for palette ownership.                                                                       |
-| `terminal_create_cwd`       | Resolve the workspace in the client before creating a terminal                       | `terminal.session.create` also requires this capability. The host finds the deepest active workspace when the caller omits its ID.                                                |
-| `project_clone_github`      | Expand repository shorthand, construct the checkout path and derive project identity | `project.clone.github` takes the shared clone inputs and returns the project descriptor and checkout path.                                                                        |
-| `agent_directory_live`      | Read options and permission details per agent, then poll for resolution              | The `agents` topic carries `AgentDirectoryRow`. Send one `agent.permission.decide` for the selected request.                                                                      |
-| `workspace_scripts`         | Repeat `script.list` on script terminal changes                                      | Subscribe to `workspace.scripts {workspace_id}` for trusted names. Join with the shared `terminals` collection for running IDs and exit codes.                                    |
+| Capability                  | Previous client work                                                                 | Native operation                                                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native_file_targets`       | List workspaces, select a root, convert paths and fetch metadata after writes        | Send `cwd` to file and entry commands. The host selects the workspace and returns write metadata. Large transfers retain the binary upload and chunked download protocols.                                             |
+| `project_config_edit`       | Resolve a workspace, read TOML, merge settings, write and read back                  | `project.config.read` or `project.config.write` returns the editor payload including the revision.                                                                                                                     |
+| `attention_mark_read`       | Clear two kinds per agent or list all attention and clear each matching item         | `attention.mark_read` accepts the entire selection.                                                                                                                                                                    |
+| `terminal_session_commands` | Construct descriptors, trim titles and infer close success                           | `terminal.session.create`, `terminal.session.rename` and `terminal.session.close` return shared responses. The create result can include `createdTerminal` to seed the directory.                                      |
+| `terminal_palette`          | Ignore initial and live colors                                                       | Pass `defaultColors` and `client` on create. `terminal.palette` uses the same client for palette ownership.                                                                                                            |
+| `terminal_create_cwd`       | Resolve the workspace in the client before creating a terminal                       | `terminal.session.create` also requires this capability. The host finds the deepest active workspace when the caller omits its ID.                                                                                     |
+| `project_clone_github`      | Expand repository shorthand, construct the checkout path and derive project identity | `project.clone.github` takes the shared clone inputs and returns the project descriptor and checkout path.                                                                                                             |
+| `agent_directory_live`      | Read options and permission details per agent, then poll for resolution              | The `agents` topic carries `AgentDirectoryRow`. Send one `agent.permission.decide` for the selected request.                                                                                                           |
+| `workspace_scripts`         | Re-fetch configured scripts when script status changes                               | Subscribe to `workspace.scripts {workspace_id}` for trusted names. Join with the shared `terminals` collection for running IDs and exit codes.                                                                         |
+| `native_plugin_management`  | Discover installed native plugins and manage their lifecycle from host settings      | `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.reload`, and `plugin.logs`; separate from the JS catalog's `pluginManagement` feature.                                                                       |
+| `archive_heads`             | Fetch the latest archive head, then page older workspaces                            | Derive archive heads from held `agents`, `workspaces`, and `projects` topics. Page through `workspace.archive.list` with an exclusive `(archived_at, workspace_id)` cursor. Older hosts can fetch only the first page. |
 
 Open files subscribe to `fs.file` with `cwd` and `path`. Conditional reads still return fresh content
 because RS uses modification times. Terminal creation seeds the directory from the response
@@ -261,10 +263,10 @@ trust changes invalidate the affected checkout. External config edits need a fre
 - [x] Check `panels/use-workspace-setup-snapshot.rust.ts` against the directory summary
       through setup start, failure, retry and completion. A late result from the prior run
       must not replace the retry. Reopening the panel must recover the current run.
-- [x] Replace repeated `script.list` calls in `runtime/directory-sync/script-status-source.rust.ts`
-      with authoritative script state or changes from the owning service. Cover a script
+- [x] Replace per-terminal script-list polling in `runtime/directory-sync/script-status-source.rust.ts`
+      with the owning `workspace.scripts` feed and shared terminal state. Cover a script
       edit, start, exit, restart and terminal removal. Updating one script must not refresh
-      every workspace. A normal terminal change must trigger zero script reads.
+      every workspace. A normal terminal change triggers zero script-list reads.
 
 ### 3.6 Preserve chat history and streaming
 
@@ -519,98 +521,141 @@ and remaining differences here. Leave unverified work open.
 
 ### 5.1 Timeline performance
 
+See the [timeline evidence](../../docs/qa-evidence/phase5-history.md) and
+[rendering evidence](../../docs/qa-evidence/phase5-rendering.md) for focused
+checks and the eight paired performance runs. The results are recorded there.
+
 The [Phase 4 benchmark](../../docs/qa-evidence/phase4-performance.md) measured RS
 p95 of 114.29 ms for `timeline` and 160.01 ms for `pages`. The provisional targets
 are **58 ms** and **68 ms** respectively, based on the TS measurements. Review
 these against repeat runs and report any miss with the measured cause.
 
-- [ ] Profile `agent.timeline.get` and `agent.timeline.page` from history lookup
+- [x] Profile `agent.timeline.get` and `agent.timeline.page` from history lookup
       through projection, serialization, transfer and client decode. Measure rows,
       bytes, calls and time per stage. Remove repeated reads and projection work.
-- [ ] Repeat the original walk and add a matched fixture with identical projected
+- [x] Repeat the original walk and add a matched fixture with identical projected
       rows, payloads and 32-row limits. Aim for **at most four calls** only on the
       matched four-page fixture. Account for the extra RS tool and plan rows in
       the original 14-call walk. Verify every row in order across page boundaries.
-- [ ] Trace reconciliation in `timeline/store-timeline-owner.rust.ts` and the
+- [x] Trace reconciliation in `timeline/store-timeline-owner.rust.ts` and the
       shared [timeline replica](../../docs/timeline-sync.md). Reduce redundant
       merges and renders. Exercise older-page loads during streaming, replay and
       rewind. Check revisions, row identity, scroll position and final contents
-      against authoritative history, including retired rows.
-- [ ] Repeat the eight paired runs with the Phase 4 sampling and resource metrics.
+      against authoritative history, including retired rows. See the linked
+      [history](../../docs/qa-evidence/phase5-history.md) and
+      [rendering](../../docs/qa-evidence/phase5-rendering.md) evidence.
+- [x] Repeat the eight paired runs with the Phase 4 sampling and resource metrics.
       Report before and after median and p95 for both workloads. Separately trace
       the app from opening history to visible rows and from requesting older rows
       to a stable viewport. Record render counts and frame times on the same build
       configuration and hardware. Keep paint out of the decoded-state timings.
+      Update the linked [history](../../docs/qa-evidence/phase5-history.md) and
+      [rendering](../../docs/qa-evidence/phase5-rendering.md) evidence with those
+      measurements.
 
 ### 5.2 Feature completeness
 
-- [ ] Reconcile the current TS public client and SDK namespaces with
+See the [client parity audit](../../docs/qa-evidence/phase5-features.md) and its
+linked archive, project, provider, plugin, history, and rendering evidence. The audit
+accounts for all 283 public client members: 141 adapter class members, four
+empty answers and 138 unsupported fallbacks. Ten RS extensions are listed
+separately. The adapter probe covered all 138 effective fallbacks and four
+empty answers and observed no unexpected wire writes; the populated-host archive
+probes also verified actual archive writes and database state. See the [fallback
+probe](../../docs/qa-evidence/phase5-features.md#empty-answers-and-unsupported-methods)
+and [archive evidence](../../docs/qa-evidence/phase5-archives.md). App-level
+behavior for empty and unsupported client methods remains open.
+
+- [x] Reconcile the current TS public client and SDK namespaces with
       `src/old-methods.ts`, adapter implementations, RS commands and topics, and
       app callers in both builds. Include gated and unreachable paths, subscriptions,
       sends and features missing from either surface. Publish counts and a per-member
-      mapping that accounts for every entry, including native replacements.
-- [ ] Inspect `src/unsupported.ts`, `src/absent.ts`, the `src/index.ts` namespace
+      mapping that accounts for every entry, including native replacements. See the
+      [member audit](../../docs/qa-evidence/phase5-features.md).
+- [x] Inspect `src/unsupported.ts`, `src/absent.ts`, the `src/index.ts` namespace
       proxy and inline fallbacks in the adapter, app and daemon. Trace rejected
       calls, false probes, silent no-ops, swallowed errors and empty or synthetic
       successes. Test with populated data and observe actual effects of writes.
-- [ ] Give each difference a reproduction and disposition. Link the equivalent
+      The fallback probe covers all effective fallback results and no-wire
+      behavior; populated-host archive probes checked actual writes and persisted
+      database state. See the linked audit and archive evidence.
+- [x] Give each difference a reproduction and disposition. Link the equivalent
       implementation or the design decision for an intentional difference, such
       as jj-specific actions. A missing implementation or disabled probe alone
-      does not establish an exception. Keep unresolved differences open.
+      does not establish an exception. Keep unresolved differences open. See the
+      per-member dispositions and concrete open cases in the linked audit.
 - [ ] Implement every confirmed shared gap through the daemon, adapter and app.
       Verify results, effects, live updates and failure behavior against TS with
       [shared scenarios](../../docs/parity-scenarios.md) and focused app checks.
       Reconcile the inventory below with the final audit. Account for every
       remaining unsupported or empty path and verify its user-visible behavior.
+      App screens consuming empty catalog and legacy results, and user-visible
+      outcomes for remaining unsupported methods, remain unverified. Two populated
+      Rust daemon probes exercised the real adapter and app projection with 4 and
+      101 archived agents and workspaces, verified the restored page boundary, and
+      checked persisted rows in the daemon database. See [archive evidence](../../docs/qa-evidence/phase5-archives.md).
 
 ### 5.3 Architecture cleanup
 
-- [ ] Trace the [RS overrides](#rs-overrides), adapter wrappers, legacy client
+The [cleanup evidence](../../docs/qa-evidence/phase5-cleanup.md) records caller
+ownership for the RS override pairs, generated-client contract reuse,
+project-update ownership and completed background-work consolidation. Archive
+heads now have a shared sync owner; see [archive evidence](../../docs/qa-evidence/phase5-archives.md).
+
+- [x] Trace the [RS overrides](#rs-overrides), adapter wrappers, legacy client
       surface and parallel TS and RS implementations to their callers. Identify
       the owner of each shared behavior and the contract requiring each split.
-- [ ] Consolidate duplicate behavior under that owner. Remove redundant adapters,
+      See the caller and resolution review in [cleanup evidence](../../docs/qa-evidence/phase5-cleanup.md#caller-and-resolution-review).
+- [x] Consolidate duplicate behavior under that owner. Remove redundant adapters,
       dead code and obsolete compatibility paths after checking generated and
       dynamic callers, platform resolution and [version compatibility](../../docs/protocol-compatibility.md).
-      Preserve required wire contracts and host capability gates.
-- [ ] Update the override and command tables. Link removed paths to their surviving
+      Preserve required wire contracts and host capability gates. Completed
+      consolidations are listed in [cleanup evidence](../../docs/qa-evidence/phase5-cleanup.md#phase-53-changes-and-remaining-checks).
+- [x] Update the override and command tables. Link removed paths to their surviving
       owner or evidence of disuse. Verify both app resolutions, affected behavior
       and retained compatibility cases with focused checks, typecheck and lint.
+      Metro resolution passed 200/200; adapter tests passed 160/160; five archive
+      projection tests passed; adapter and app typechecks passed. The Rust check
+      passed on `32f1f3a8`; final typecheck passed on `cf470eb6` and lint on
+      `40ac5b91`. See [archive evidence](../../docs/qa-evidence/phase5-archives.md)
+      and [cleanup evidence](../../docs/qa-evidence/phase5-cleanup.md#checks).
 
 ## RS overrides
 
 The app resolves these modules only for RS. Keep shared screens and actions above the
 boundary. Remove the override once both builds share the listed contract.
 
-| Module under `packages/app/src`                       | Why RS still needs it                                                                        |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `background-work/host.rust.ts`                        | Share replacement snapshots of `agent.tasks` across consumers.                               |
-| `file-panels/file/daemon-session.rust.ts`             | Share `fs.file` and reopen a deleted file when it returns.                                   |
-| `git/checkout-diff-observation.rust.ts`               | Refresh `jj.diff` from operation changes without a TS diff stream.                           |
-| `git/checkout-status-read.rust.ts`                    | Borrow a live `jj.status` for a one-shot read.                                               |
-| `git/use-status-query.rust.ts`                        | Populate the shared checkout query cache from `jj.status`.                                   |
-| `git/workspace-actions.rust.tsx`                      | Offer jj actions alongside the shared archive action.                                        |
-| `i18n/workspace-terms.rust.ts`                        | Select jj workspace and bookmark terminology.                                                |
-| `panels/diff-panel-tree.rust.tsx`                     | Show jj changes in place of Git staging.                                                     |
-| `panels/use-workspace-setup-snapshot.rust.ts`         | Combine live setup logs and workspace metadata.                                              |
-| `runtime/directory-sync/agent-feed.rust.ts`           | Join the agent directory, attention and placement feeds.                                     |
-| `runtime/directory-sync/legacy-client.rust.ts`        | Exclude TS directory RPCs from the RS bundle while retaining shared directory orchestration. |
-| `runtime/directory-sync/script-status-source.rust.ts` | Hold inventories only for demanded workspaces and reuse terminal state.                      |
-| `runtime/directory-sync/workspace-feed.rust.ts`       | Compose the sidebar from six shared topics.                                                  |
-| `runtime/frame-codecs.rust.ts`                        | Leave codec negotiation to the RS transport.                                                 |
-| `runtime/host-discovery.rust.ts`                      | Keep entry subscriptions stable while learning cluster identities.                           |
-| `runtime/replica-cache/legacy-cleanup.rust.ts`        | Skip cleanup of TS-only replica storage.                                                     |
-| `terminal/directory.rust.ts`                          | Join the terminal collection with workspace paths and attention.                             |
-| `terminal/runtime/terminal-stream-controller.rust.ts` | Resume binary output at the emulator's consumed byte offset.                                 |
-| `timeline/store-timeline-owner.rust.ts`               | Resume by timeline revision and page history independently of live delivery.                 |
+| RS override module                                    | Shared owner and RS-only contract                                                                                                                          |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `background-work/host.rust.ts`                        | Shared background-work consumers use replacement `agent.tasks` snapshots; stop requires `can_stop`.                                                        |
+| `file-panels/file/daemon-session.rust.ts`             | Shared file panel owns presentation; RS uses `fs.file` and reopens a deleted file when it returns.                                                         |
+| `git/checkout-diff-observation.rust.ts`               | Shared checkout diff view; RS refreshes `jj.diff` from operation changes without a TS diff stream.                                                         |
+| `git/checkout-status-read.rust.ts`                    | Shared status consumers; RS borrows live `jj.status` for one-shot reads.                                                                                   |
+| `git/use-status-query.rust.ts`                        | Shared checkout query cache; RS populates it from `jj.status`.                                                                                             |
+| `git/workspace-actions.rust.tsx`                      | Shared workspace actions; RS adds jj actions beside archive.                                                                                               |
+| `i18n/workspace-terms.rust.ts`                        | Shared workspace labels; RS selects jj workspace and bookmark terms.                                                                                       |
+| `panels/diff-panel-tree.rust.tsx`                     | Shared diff panel shell; RS renders jj changes in place of Git staging.                                                                                    |
+| `panels/use-workspace-setup-snapshot.rust.ts`         | Shared setup panel; RS combines live setup logs and workspace metadata.                                                                                    |
+| `runtime/directory-sync/agent-feed.rust.ts`           | Shared directory store; RS joins agent, attention and placement feeds.                                                                                     |
+| `runtime/directory-sync/legacy-client.rust.ts`        | Shared directory orchestration; prevents TS-only directory RPCs from entering the RS bundle.                                                               |
+| `runtime/directory-sync/script-status-source.rust.ts` | Shared script status store; RS holds inventories only for demanded workspaces and reuses terminal state.                                                   |
+| `runtime/directory-sync/workspace-feed.rust.ts`       | Shared workspace directory; RS composes it from six topics.                                                                                                |
+| `runtime/frame-codecs.rust.ts`                        | Shared client lifecycle; codec negotiation stays with the RS transport.                                                                                    |
+| `runtime/host-discovery.rust.ts`                      | Shared host runtime; RS keeps entry subscriptions stable while learning cluster identities.                                                                |
+| `runtime/replica-cache/legacy-cleanup.rust.ts`        | Shared replica-cache owner; RS skips cleanup for TS-only replica storage.                                                                                  |
+| `sync/open-archive.rust.ts`                           | Shared sync registry owns archive snapshots; RS derives heads from held directory topics and pages older workspaces through the gated archive-list cursor. |
+| `terminal/directory.rust.ts`                          | Shared terminal directory; RS joins terminal collection with workspace paths and attention.                                                                |
+| `terminal/runtime/terminal-stream-controller.rust.ts` | Shared terminal view; RS resumes binary output at the emulator's consumed byte offset.                                                                     |
+| `timeline/store-timeline-owner.rust.ts`               | Shared timeline replica; RS resumes by revision and pages history independently of live delivery.                                                          |
 
 ## Imports
 
 | Specifier                                                     | Files | Used for                                                                                |
 | ------------------------------------------------------------- | ----- | --------------------------------------------------------------------------------------- |
-| `@getpaseo/client/internal/daemon-client`                     | 133   | `DaemonClient`, its config, errors, and payload types                                   |
-| `@getpaseo/client`                                            | 19    | `OwnedSubscription`, `SubscriptionObserver`, `DiffState`, `DiffEntry`, `createPaseoApi` |
-| `@getpaseo/client/internal/daemon-client-transport-types`     | 2     | `WebSocketFactory`                                                                      |
-| `@getpaseo/client/internal/daemon-client-websocket-transport` | 2     | `defaultWebSocketFactory`, `nativeWebSocketFactory`                                     |
+| `@getpaseo/client/internal/daemon-client`                     | 225   | `DaemonClient`, its config, errors, and payload types                                   |
+| `@getpaseo/client`                                            | 57    | `OwnedSubscription`, `SubscriptionObserver`, `DiffState`, `DiffEntry`, `createPaseoApi` |
+| `@getpaseo/client/internal/daemon-client-transport-types`     | 6     | `WebSocketFactory`                                                                      |
+| `@getpaseo/client/internal/daemon-client-websocket-transport` | 3     | `defaultWebSocketFactory`, `nativeWebSocketFactory`                                     |
 | `@getpaseo/client/internal/hosts`                             | 1     | `createHostChannelTransport` (connected hosts routed through an origin)                 |
 
 ## Connection and hosts
@@ -629,6 +674,7 @@ boundary. Remove the override once both builds share the listed contract.
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Workspace directory (was `observeWorkspaces`, `fetchWorkspaces`) | `runtime/directory-sync/workspace-feed.rust.ts`                                     | Not in the adapter: the app's subscription store holds `workspaces`, `projects`, `agents`, `attention`, `terminals` and `workspace.setups` through `view-models/workspace.ts`                           |
 | Agents directory                                                 | `runtime/directory-sync/agent-feed.rust.ts`                                         | The store holds `agents`, `attention`, `workspaces` and `projects`. Agent rows include `last_usage`, session metrics, controls and pending requests. Share `provider.list {probe:false}` across agents. |
+| Open archive                                                     | `sync/open-archive.rust.ts`, called by `sync/host-store.ts`                         | RS archive heads derive from held directory topics; older pages use the archive-list cursor. See [archive evidence](../../docs/qa-evidence/phase5-archives.md).                                         |
 | `createWorkspace`                                                | `screens/new-workspace-screen.tsx:392`, `components/workspace-setup-dialog.tsx:107` | `workspace.create_local` or `workspace.create` (`idempotencyKey` as its `op` param), then `agent.create`                                                                                                |
 | `addProject`, `emptyProjects`                                    | `hooks/use-open-project.ts`, `add-project-flow/`                                    | `project.open`; projects with no workspace are listed as `emptyProjects`                                                                                                                                |
 
@@ -693,8 +739,8 @@ checkout actions.
 | `getGroqKeyStatus`, `setGroqKey` (`rust-host/daemon-section.tsx`); `setGroqKey` re-reads `host.info` and re-sends server_info                                       | `groq.key.status`, `groq.key.set`                                                                                                                                                                                                                                               |
 | `getProjectTrustStatus`, `trustProject(path, {hash})` (`rust-host/project-trust-callout-source.tsx`, gated on `features.projectTrust`)                              | `project.trust.status`, `project.trust` with the reviewed `hash` (required); a trusted status clears leftover `project_untrusted`; the untrusted list is `project_untrusted` items of the store's `attention` topic (`rust-host/use-untrusted-projects.ts`), not in the adapter |
 | `readProjectConfig`, `writeProjectConfig`                                                                                                                           | `project.config.read` and `project.config.write`                                                                                                                                                                                                                                |
-| `getDaemonConfig` (workspace and host settings)                                                                                                                     | `provider.list` and `provider.profiles.list`; usage on with the `usage` capability.                                                                                                                                                                                             |
-| `patchDaemonConfig` (Agent profiles and onboarding)                                                                                                                 | `provider.profiles.replace`; MCP injection is always enabled.                                                                                                                                                                                                                   |
+| `getDaemonConfig` (workspace and host settings)                                                                                                                     | `provider.list`, `provider.profiles.list` and `daemon.mcp_injection.get` when `mcp_injection_preference` is advertised; usage on with the `usage` capability.                                                                                                                   |
+| `patchDaemonConfig` (Agent profiles, onboarding and host settings)                                                                                                  | `provider.profiles.replace`; `daemon.mcp_injection.set` when `mcp_injection_preference` is advertised. Older hosts keep the enabled default and reject MCP preference changes.                                                                                                  |
 | `applyAgentConfig` (profile picker on a running agent)                                                                                                              | `agent.config.apply`.                                                                                                                                                                                                                                                           |
 | `getDirectorySuggestions`                                                                                                                                           | `file.search` with a working directory, `fs.suggest` without one                                                                                                                                                                                                                |
 | `startWorkspaceScript`; script status (was `listWorkspaceScripts`, `script_status_update`) in `runtime/directory-sync/script-status-source.rust.ts`                 | `script.start` starts a terminal. See `workspace_scripts` above. A normal terminal change makes no script requests.                                                                                                                                                             |
@@ -710,10 +756,11 @@ keeps each cluster's entry host as a saved host in `runtime/host-runtime.ts`.
 
 ## Plugins and usage
 
-| What                                                                                            | Where                                                                                         | Adapter                                                                                                                                                                                                                                                            |
-| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `listUsageReports(options, onReport)`; `features.usageSources` and the config's `usage.enabled` | `usage/queries.ts:96`, `usage/setting.ts`                                                     | `usage.list {force?, ids?, agent_id?}`. Each `usage.report` event on the call (`{id, event, data}`) goes to `onReport`, then the answer's `reports` are returned; snake_case keys become camelCase. Both flags only while `host.info` lists the `usage` capability |
-| `listPlugins`                                                                                   | `plugins/plugin-list.ts` (gated on `features.pluginManagement`, which the adapter leaves off) | `plugin.list`; `path` is empty, `ok` reads as `running`, `stopped` or disabled as `disabled`                                                                                                                                                                       |
+| What                                                                                            | Where                                                                                                                       | Adapter                                                                                                                                                                                                                                                            |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `listUsageReports(options, onReport)`; `features.usageSources` and the config's `usage.enabled` | `usage/queries.ts:96`, `usage/setting.ts`                                                                                   | `usage.list {force?, ids?, agent_id?}`. Each `usage.report` event on the call (`{id, event, data}`) goes to `onReport`, then the answer's `reports` are returned; snake_case keys become camelCase. Both flags only while `host.info` lists the `usage` capability |
+| `listPlugins`                                                                                   | `plugins/plugin-list.ts` (JS catalog gate `pluginManagement` remains off for RS; native list uses `nativePluginManagement`) | `plugin.list`; `path` is empty. Native `ok`, `failed`, or `stopped` is retained as `nativeStatus`; shared status preserves `enabled` and `failed` meanings.                                                                                                        |
+| `enablePlugin`, `disablePlugin`, `reloadPlugin`, `getPluginLogs`                                | `rust-host/daemon-section.tsx`, gated on `nativePluginManagement`                                                           | `plugin.enable`, `plugin.disable`, `plugin.reload`, `plugin.logs`; lifecycle calls fetch fresh `plugin.list` state. Logs are rendered as text.                                                                                                                     |
 
 ## Dictation
 
@@ -731,18 +778,23 @@ keeps each cluster's entry host as a saved host in `runtime/host-runtime.ts`.
 | `features.groqTextToSpeech`, `features.groqSpeechToText` (Rust-only)                    | `screens/settings/voice/voice-page.tsx`                                      | Set while `host.info` lists `speech.groq`: the Voice page offers Groq for voice mode speaking (`voiceMode.tts`) and listening (`voiceMode.stt`), on the host's Groq key (`groq.key.*`)                                                                                                                                                                                            |
 | `getDaemonConfig` / `patchDaemonConfig` `features`, `envOverrides`; local speech models | `screens/settings/voice/`                                                    | `speech.settings.get` / `speech.settings.patch {patch}` (server_info re-sent after a patch); `speech.local_models.*`                                                                                                                                                                                                                                                              |
 
-## Everything else
+## Remaining client surface
 
-The old client has 254 public members (`src/old-methods.ts`). Left-out features the app reads
-without a feature gate get empty answers from `src/absent.ts`: schedules, slash commands, forge PR
-status (`no_remote`, so no sign-in prompt), worktree and stash lists, provider controls, the plugin
-catalog and the legacy `listProviderUsage`. Members the adapter does not port are installed by `src/unsupported.ts`:
+Use the [Phase 5 parity audit](../../docs/qa-evidence/phase5-features.md) for the
+current 283-member reconciliation, grouped into implemented members, empty
+answers, and fallbacks. That audit owns the per-member disposition and names
+the app surface, native replacement, feature gate, or design decision.
 
-- `supports*` probes return `false`.
-- `observe*` returns a subscription whose `ready` rejects.
-- `send*` is a no-op.
-- Every other member rejects with `DaemonRpcError("unsupported", "<name> is not supported by this host")`.
+The remaining generic adapter behavior lives in `src/absent.ts`,
+`src/unsupported.ts`, and the proxy builder in `src/index.ts`. Keep those
+mechanics in code and update the parity audit when a member changes disposition.
+The typed `createPaseoApi` adapter delegates its supported methods and rejects
+unsupported namespaces; the TS CLI and external SDK continue using the TS
+client.
 
-Forge actions (PRs/issues), and the typed
-`createPaseoApi` SDK namespaces fall here. `createPaseoApi(client)` returns an object whose `client`
-is the adapter; every namespace call rejects as unsupported.
+One live consolidation candidate remains in DirectorySync: TS hosts still use
+`observeProjectUpdates`, while RS gets project changes through
+`runtime/directory-sync/workspace-feed.rust.ts`. Keep the TS fallback until the
+host-feed contract supports both builds; then remove the legacy observer and
+its selector together. The verified switch and tests are in
+[cleanup evidence](../../docs/qa-evidence/phase5-cleanup.md#project-updates).

@@ -7,6 +7,9 @@ import type {
   Bookmark as GeneratedBookmark,
   Change as GeneratedChange,
   Check,
+  PrConversation,
+  PrCheckDetails,
+  PrAutoMerge,
   Created,
   ForgeStatus as GeneratedForgeStatus,
   HostInfoResult,
@@ -133,6 +136,40 @@ export const postSchema = parses<GeneratedPost>()(
 export type Post = z.infer<typeof postSchema>;
 export const postResultSchema = parses<PostResult>()(
   z.object({ post: postSchema, delivered: z.array(z.string()) }),
+);
+
+export const conversationSchema = parses<PrConversation>()(
+  z.object({
+    truncated: z.boolean(),
+    items: z.array(
+      z.object({
+        author: z.string(),
+        at: z.string(),
+        url: z.string(),
+        body: z.string(),
+        review: z.string().nullish(),
+        path: z.string().nullish(),
+        line: z.number().nullish(),
+        resolved: z.boolean(),
+        outdated: z.boolean(),
+      }),
+    ),
+  }),
+);
+export const checkDetailsSchema = parses<PrCheckDetails>()(
+  z.object({
+    output: z.string(),
+    annotations: z.array(z.string()),
+    failed_jobs: z.array(z.string()),
+    truncated: z.boolean(),
+  }),
+);
+export const autoMergeSchema = parses<PrAutoMerge>()(
+  z.object({
+    enabled: z.boolean(),
+    can_disable: z.boolean(),
+    methods: z.array(z.string()),
+  }),
 );
 
 export const prCheckSchema = parses<Check>()(

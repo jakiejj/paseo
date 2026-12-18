@@ -21,6 +21,8 @@
     }
   },
   "files": [
+    "../../../packages/client/src/connection/owned.ts",
+    "../../../packages/client/src/daemon-client-transport-types.ts",
     "../../../packages/client/src/daemon-client.ts",
     "../../../packages/client/src/index.ts"
   ]

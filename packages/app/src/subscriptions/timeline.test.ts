@@ -85,6 +85,7 @@ describe("agent.timeline topic", () => {
       rev: 4,
     });
     const late = agentTimelineTopic.delta(next, { op: "upsert", item: item(1) });
+    expect(late).toBe(next);
     expect(late.items[1]?.data.text).toBe("text 1ab");
     expect(first.items[1]?.data.text).toBe("text 1a");
     expect(before.items[1]?.data.text).toBe("text 1");
@@ -133,6 +134,31 @@ describe("agent.timeline topic", () => {
     expect(ids(next)).toEqual(["it_3", "it_4", "it_5", "it_6"]);
     expect(next.hasOlder).toBe(false);
     expect(next.positions.get("it_6")).toBe(3);
+  });
+
+  it("preserves live text and revisions across overlapping older reads", () => {
+    const state = mergeTimelineItems(EMPTY_TIMELINE, [item(4, { done: false })], true);
+    const live = agentTimelineTopic.delta(state, {
+      op: "append",
+      id: "it_4",
+      offset: 6,
+      text: "!",
+      rev: 10,
+    });
+    const page = { items: [item(2, { rev: 12 }), item(3)], has_more: true };
+    const next = prependTimelinePage(live, page);
+    expect(next.maxRev).toBe(12);
+    expect(next.items[2]).toBe(live.items[0]);
+    const overlap = prependTimelinePage(next, {
+      items: [item(1), item(2), item(3)],
+      has_more: false,
+    });
+    expect(ids(overlap)).toEqual(["it_1", "it_2", "it_3", "it_4"]);
+    expect(overlap.items[1]).toBe(next.items[0]);
+    expect(overlap.items[2]).toBe(next.items[1]);
+    expect(overlap.items[3]).toBe(live.items[0]);
+    expect(overlap.maxRev).toBe(12);
+    expect(overlap.hasOlder).toBe(false);
   });
 
   it("asks for the page before the oldest item held", async () => {

@@ -19,6 +19,8 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
   useForgeActions,
+  usePrDetails,
+  useRustHostCapabilities,
   useForgeStatus,
   useJjGitActions,
   useSetAutoArchiveOnMerge,
@@ -60,7 +62,15 @@ export function PullRequestSheet({
 
   let content;
   if (status?.pr) {
-    content = <PullRequestStatus source={source} workspaceId={workspaceId} pr={status.pr} />;
+    content = (
+      <PullRequestStatus
+        key={JSON.stringify([serverId, workspaceId, status.pr.number, status.pr.head_sha])}
+        serverId={serverId}
+        source={source}
+        workspaceId={workspaceId}
+        pr={status.pr}
+      />
+    );
   } else if (status && !status.bookmark) {
     content = <NotPushed source={source} workspaceId={workspaceId} />;
   } else if (status) {
@@ -95,18 +105,31 @@ export function PullRequestSheet({
 }
 
 function PullRequestStatus({
+  serverId,
   source,
   workspaceId,
   pr,
 }: {
   source: TopicSource;
   workspaceId: string;
+  serverId: string;
   pr: PullRequest;
 }) {
   const { t } = useTranslation();
   const toast = useToast();
   const { merge } = useForgeActions(source, workspaceId);
   const [method, setMethod] = useState<MergeMethod>("squash");
+  const capabilities = useRustHostCapabilities(serverId, source);
+  const target =
+    capabilities.githubDetails && pr.head_sha
+      ? { workspace: workspaceId, number: pr.number, head_sha: pr.head_sha }
+      : null;
+  const {
+    autoMerge,
+    update,
+    timeline,
+    check: details,
+  } = usePrDetails(serverId, source, target, pr.state === "open");
   const badge = pullRequestBadge(pr);
   const mergeable = canMergePullRequest(pr);
 
@@ -130,16 +153,17 @@ function PullRequestStatus({
       </View>
       <Text style={styles.meta}>{`${pr.head} → ${pr.base}`}</Text>
       <ExternalLink href={pr.url}>{t("rustV2.pr.open")}</ExternalLink>
+      {target ? <Conversation timeline={timeline} /> : null}
       {pr.checks.length > 0 ? (
         <View style={styles.checks}>
           <Text style={styles.sectionLabel}>{t("rustV2.pr.checks")}</Text>
           {pr.checks.map((check) => (
-            <View key={`${check.workflow ?? ""}:${check.name}`} style={styles.checkRow}>
-              <Text style={styles.checkName} numberOfLines={1}>
-                {check.workflow ? `${check.workflow} / ${check.name}` : check.name}
-              </Text>
-              <Text style={styles.meta}>{check.status}</Text>
-            </View>
+            <PullRequestCheck
+              key={`${check.workflow ?? ""}:${check.name}`}
+              enabled={Boolean(target)}
+              check={check}
+              details={details}
+            />
           ))}
         </View>
       ) : null}
@@ -157,10 +181,21 @@ function PullRequestStatus({
               testID="rust-pr-merge-method"
             />
           </Field>
+          {target && autoMerge.error ? (
+            <Text style={styles.meta}>{forgeErrorMessage(autoMerge.error, t)}</Text>
+          ) : null}
+          {target ? (
+            <AutoMergeButton
+              autoMerge={autoMerge}
+              update={update}
+              merging={merge.isPending}
+              method={method}
+            />
+          ) : null}
           <Button
             onPress={handleMerge}
             loading={merge.isPending}
-            disabled={!mergeable || merge.isPending}
+            disabled={!mergeable || merge.isPending || update.isPending}
             testID="rust-pr-merge"
           >
             {merge.isPending ? t("rustV2.pr.merging") : t("rustV2.pr.merge")}
@@ -168,6 +203,143 @@ function PullRequestStatus({
         </View>
       ) : null}
     </View>
+  );
+}
+
+type PrDetails = ReturnType<typeof usePrDetails>;
+function Conversation({ timeline }: Pick<PrDetails, "timeline">) {
+  const { t } = useTranslation();
+  const loadTimeline = useCallback(() => timeline.mutate(), [timeline]);
+  return (
+    <View style={styles.checks}>
+      <Button loading={timeline.isPending} onPress={loadTimeline}>
+        {t("rustV2.pr.conversation")}
+      </Button>
+      {timeline.error ? (
+        <Text style={styles.meta}>{forgeErrorMessage(timeline.error, t)}</Text>
+      ) : null}
+      {timeline.data?.items.length === 0 ? (
+        <Text style={styles.meta}>{t("rustV2.pr.emptyConversation")}</Text>
+      ) : null}
+      {timeline.data?.items.map((item) => (
+        <View key={item.url} style={styles.checks}>
+          <ExternalLink href={item.url}>
+            {[item.author, item.review, new Date(item.at).toLocaleString()]
+              .filter(Boolean)
+              .join(" · ")}
+          </ExternalLink>
+          {item.path ? (
+            <Text style={styles.meta}>
+              {[
+                item.path + (item.line ? `:${item.line}` : ""),
+                item.resolved ? t("rustV2.pr.resolved") : null,
+                item.outdated ? t("rustV2.pr.outdated") : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </Text>
+          ) : null}
+          {item.body ? (
+            <Text selectable style={styles.checkNameBody}>
+              {item.body}
+            </Text>
+          ) : null}
+        </View>
+      ))}
+      {timeline.data?.truncated ? <Text style={styles.meta}>{t("rustV2.pr.partial")}</Text> : null}
+    </View>
+  );
+}
+
+function PullRequestCheck({
+  enabled,
+  check,
+  details,
+}: {
+  enabled: boolean;
+  check: PullRequest["checks"][number];
+  details: PrDetails["check"];
+}) {
+  const { t } = useTranslation();
+  const loadDetails = useCallback(() => {
+    if (check.url) details.mutate(check.url);
+  }, [details, check.url]);
+  return (
+    <View style={styles.checks}>
+      <View style={styles.checkRow}>
+        <Text style={styles.checkName} numberOfLines={1}>
+          {check.workflow ? `${check.workflow} / ${check.name}` : check.name}
+        </Text>
+        {check.url ? (
+          <ExternalLink href={check.url}>{check.status}</ExternalLink>
+        ) : (
+          <Text style={styles.meta}>{check.status}</Text>
+        )}
+        {enabled && check.url && /\/(job|runs)\/\d+([?#].*)?$/.test(check.url) ? (
+          <Button
+            loading={details.isPending && details.variables === check.url}
+            onPress={loadDetails}
+          >
+            {t("rustV2.pr.details")}
+          </Button>
+        ) : null}
+      </View>
+      {details.variables && details.variables === check.url && details.error ? (
+        <Text style={styles.meta}>{forgeErrorMessage(details.error, t)}</Text>
+      ) : null}
+      {details.variables === check.url && details.data ? (
+        <View>
+          <Text selectable style={styles.meta}>
+            {[details.data.output, ...details.data.annotations, ...details.data.failed_jobs]
+              .filter(Boolean)
+              .join("\n") || check.status}
+          </Text>
+          {details.data.truncated ? (
+            <Text style={styles.meta}>{t("rustV2.pr.partial")}</Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function AutoMergeButton({
+  autoMerge,
+  update,
+  merging,
+  method,
+}: Pick<PrDetails, "autoMerge" | "update"> & { merging: boolean; method: MergeMethod }) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const facts = autoMerge.data;
+  const autoLabel = {
+    merge: t("workspace.git.actions.autoMerge.enableMerge"),
+    squash: t("workspace.git.actions.autoMerge.enableSquash"),
+    rebase: t("workspace.git.actions.autoMerge.enableRebase"),
+  }[method];
+
+  const change = useCallback(() => {
+    if (!facts) return;
+    update.mutate(
+      { enabled: !facts.enabled, method },
+      { onError: (error) => toast.error(forgeErrorMessage(error, t)) },
+    );
+  }, [facts, method, t, toast, update]);
+  if (!facts || (!facts.enabled && !facts.methods.includes(method))) return null;
+  const enabledLabel = facts.can_disable
+    ? t("rustV2.pr.disableAuto")
+    : t("workspace.git.actions.autoMerge.enabled");
+  return (
+    <Button
+      testID="rust-pr-auto-merge"
+      loading={update.isPending}
+      disabled={
+        merging || update.isPending || autoMerge.isFetching || (facts.enabled && !facts.can_disable)
+      }
+      onPress={change}
+    >
+      {facts.enabled ? enabledLabel : autoLabel}
+    </Button>
   );
 }
 
@@ -326,6 +498,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
+  checkNameBody: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   checkName: {
     flex: 1,
     color: theme.colors.foreground,

@@ -19,6 +19,7 @@ mod root;
 mod setup;
 mod slug;
 mod store;
+mod suggestions;
 mod transfer;
 mod vcs;
 
@@ -70,6 +71,12 @@ pub struct WorkspacesConfig {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct IdParams {
     pub id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RenameProjectParams {
+    id: String,
+    custom_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1669,7 +1676,16 @@ async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
 const MATCHED_AGENT_LIMIT: usize = 4;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ArchiveCursor {
+    pub archived_at: Timestamp,
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct ArchiveListParams {
+    /// Continue strictly after this row in newest-first order.
+    #[serde(default)]
+    pub before: Option<ArchiveCursor>,
     /// At most this many workspaces, 1 to 200.
     pub limit: u32,
     /// Words that must all appear in the workspace's title, project name or bookmark, or in
@@ -1760,16 +1776,15 @@ async fn archive_list(
         .collect();
     ctx.retain_in_scope(caller, &mut candidates, |w| &w.id)
         .await;
-    // Latest archive first; archives from before the time was recorded last, newest first.
-    candidates.sort_by(|a, b| {
-        let at = |w: &Workspace| {
-            (
-                w.archived_at.is_some(),
-                w.archived_at.unwrap_or(w.created_at),
-            )
-        };
-        at(b).cmp(&at(a)).then_with(|| a.id.cmp(&b.id))
-    });
+    // The key must be reconstructible from the returned row even for pre-timestamp archives.
+    let time = |w: &Workspace| w.archived_at.unwrap_or(w.created_at);
+    if let Some(before) = p.before {
+        candidates.retain(|w| {
+            time(w) < before.archived_at
+                || (time(w) == before.archived_at && w.id > before.workspace_id)
+        });
+    }
+    candidates.sort_by(|a, b| time(b).cmp(&time(a)).then_with(|| a.id.cmp(&b.id)));
     let words: Option<Vec<String>> = p
         .query
         .as_deref()
@@ -1926,6 +1941,15 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     }
 
     // projects
+    suggestions::register(reg);
+    reg.capability("project_rename");
+    reg.method(
+        "project.rename",
+        MethodOpts::client("Set the project display name or clear it with null"),
+        |req, p: RenameProjectParams| async move {
+            store::rename_project(&req.ctx, p.id, p.custom_name).await
+        },
+    );
     reg.method(
         "project.open",
         MethodOpts::client(
@@ -2082,6 +2106,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         |req, p: OpenParams| async move { local::checkouts(&req.ctx, &p.path).await },
     );
     reg.capability("workspace_archive_list");
+    reg.capability("archive_heads");
     reg.method(
         "workspace.archive.list",
         MethodOpts::client(

@@ -1255,9 +1255,13 @@ impl ClaudeAcc {
 /// [`MAX_LINE`] or more (a prompt with a pasted image) is parsed as it
 /// streams in, so its prompt is still read while image data is skipped
 /// unbuffered.
-fn claude_entries(r: &mut impl BufRead, acc: &mut ClaudeAcc) {
+fn claude_entries(r: &mut impl BufRead, acc: &mut ClaudeAcc, discovery: bool) {
     let mut buf = vec![];
     loop {
+        // Project discovery only needs the first prompt to reject metadata sessions.
+        if discovery && acc.first_preview.is_some() && !unset(&acc.cwd) && !unset(&acc.session_id) {
+            return;
+        }
         buf.clear();
         match (&mut *r).take(MAX_LINE).read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => return,
@@ -1289,12 +1293,20 @@ fn claude_entries(r: &mut impl BufRead, acc: &mut ClaudeAcc) {
 }
 
 fn parse_claude(path: &Path, _cwd: &Path) -> Option<ProviderSession> {
+    claude_session(path, false)
+}
+
+fn claude_session(path: &Path, discovery: bool) -> Option<ProviderSession> {
     let mut r = BufReader::with_capacity(64 * 1024, std::fs::File::open(path).ok()?);
     let mut acc = ClaudeAcc::default();
-    claude_entries(&mut r, &mut acc);
+    claude_entries(&mut r, &mut acc, discovery);
     acc.finish()
 }
 fn parse_codex(path: &Path, cwd: &Path) -> Option<ProviderSession> {
+    codex_session(path, Some(cwd))
+}
+
+fn codex_session(path: &Path, cwd: Option<&Path>) -> Option<ProviderSession> {
     let mut acc = Acc::default();
     // Older rollouts log typed prompts as `event_msg/user_message`; newer
     // ones only as `response_item` messages (mixed with injected context).
@@ -1309,7 +1321,8 @@ fn parse_codex(path: &Path, cwd: &Path) -> Option<ProviderSession> {
     }
     acc.session_id = non_empty(&p["id"]);
     acc.cwd = non_empty(&p["cwd"]);
-    if canonical(Path::new(acc.cwd.as_deref()?)) != cwd {
+    let actual = Path::new(acc.cwd.as_deref()?);
+    if cwd.is_some_and(|c| canonical(actual) != c) {
         return None;
     }
     for r in records {
@@ -1335,12 +1348,85 @@ fn parse_codex(path: &Path, cwd: &Path) -> Option<ProviderSession> {
             }
             _ => {}
         }
+        if cwd.is_none() && (events.first.is_some() || acc.first.is_some()) {
+            break;
+        }
     }
     if events.first.is_some() {
         acc.first = events.first;
         acc.last = events.last;
     }
     acc.finish("codex")
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct RecentParams {
+    providers: Option<Vec<String>>,
+    since: Timestamp,
+}
+
+pub(crate) fn recent(
+    providers: &crate::providers::Providers,
+    p: RecentParams,
+) -> paseo_core::agent_api::RecentSessions {
+    use paseo_core::agent_api::{RecentSession, RecentSessions, SessionProviderError};
+    let mut found = RecentSessions::default();
+    let mut selected = p.providers.unwrap_or_else(|| providers.ids());
+    selected.sort();
+    selected.dedup();
+    for provider in selected {
+        if !providers.enabled(&provider) {
+            continue;
+        }
+        let Some((_, dir)) = providers.transcripts(&provider) else {
+            continue;
+        };
+        let (root, depth) = match provider.as_str() {
+            "claude" => (dir.join("projects"), 1),
+            "codex" => (dir.join("sessions"), 3),
+            _ => continue,
+        };
+        if let Err(error) = std::fs::read_dir(&root) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                found.provider_errors.push(SessionProviderError {
+                    provider,
+                    message: error.to_string(),
+                });
+            }
+            continue;
+        }
+        let mut files: Vec<_> = jsonl_files(&root, depth)
+            .into_iter()
+            .filter_map(|path| {
+                let time = mtime(&path.metadata().ok()?)?;
+                (time >= p.since).then_some((time, path))
+            })
+            .collect();
+        files.sort_by_key(|f| std::cmp::Reverse(f.0));
+        for (last_activity_at, path) in files.into_iter().take(SCAN_LIMIT) {
+            let session = if provider == "claude" {
+                claude_session(&path, true)
+            } else {
+                codex_session(&path, None)
+            };
+            let Some(session) = session else { continue };
+            if !Path::new(&session.cwd).is_absolute()
+                || session.first_prompt.as_deref().is_some_and(|s| {
+                    s.trim_start().starts_with(
+                        "Generate metadata for a coding agent based on the user prompt.",
+                    )
+                })
+            {
+                continue;
+            }
+            found.sessions.push(RecentSession {
+                provider: provider.clone(),
+                cwd: session.cwd,
+                last_activity_at,
+            });
+        }
+    }
+    found
 }
 
 #[cfg(test)]

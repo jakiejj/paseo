@@ -3614,6 +3614,7 @@ export const zhCN: TranslationResources = {
         enableTools: {
           title: "启用工具",
           hint: "允许 Paseo 和插件为智能体提供工具。",
+          unsupportedOnHost: "更新此主机以更改 MCP 注入。",
           accessibilityLabel: "启用工具",
           updateFailed: "无法更新工具设置。",
         },
@@ -4125,6 +4126,19 @@ export const zhCN: TranslationResources = {
         saveFailed: "无法保存 Groq API 密钥",
         unavailable: "无法加载密钥状态",
       },
+    },
+    plugins: {
+      title: "原生插件",
+      loadFailed: "无法从此主机加载插件",
+      actionFailed: "插件操作失败",
+      enable: "启用",
+      disable: "停用",
+      reload: "重新加载",
+      logs: "日志",
+      logsTitle: "{{name}} 的日志",
+      logsEmpty: "没有日志行",
+      logsFailed: "无法加载插件日志",
+      empty: "未安装原生插件",
     },
     ntfy: {
       title: "手机通知",

@@ -11,6 +11,7 @@ import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { getRustHostClient, rustDaemonStatusQueryKey, type RustHostClient } from "./client";
+import type { PluginListItem } from "@getpaseo/protocol/messages";
 import { ConfirmSheet } from "./confirm-sheet";
 import {
   classifyGroqKeyError,
@@ -21,6 +22,7 @@ import {
   toDaemonStatusRows,
 } from "./daemon-model";
 import { TextEditRow } from "./text-edit-row";
+import { useRustHostFeature } from "./client";
 
 /**
  * What a Rust host reports about itself (`daemon.status`, `host.list`), and its Groq key
@@ -29,11 +31,148 @@ import { TextEditRow } from "./text-edit-row";
 export function RustDaemonSection({ serverId }: { serverId: string }) {
   const daemonClient = useHostRuntimeClient(serverId);
   const client = useMemo(() => getRustHostClient(daemonClient), [daemonClient]);
+  const supportsNativePlugins = useRustHostFeature(serverId, "nativePluginManagement");
   if (!client) {
     return null;
   }
-  return <RustDaemonStatusCard serverId={serverId} client={client} />;
+  return (
+    <>
+      <RustDaemonStatusCard serverId={serverId} client={client} />
+      {supportsNativePlugins ? (
+        <RustPluginManagementSection serverId={serverId} client={client} />
+      ) : null}
+    </>
+  );
 }
+
+function RustPluginManagementSection({
+  serverId,
+  client,
+}: {
+  serverId: string;
+  client: RustHostClient;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const key = useMemo(() => ["rust-host-plugins", serverId] as const, [serverId]);
+  const plugins = useFetchQuery({
+    queryKey: key,
+    queryFn: () => client.listPlugins(),
+    dataShape: "list",
+    staleTimeMs: 1_000,
+  });
+  const refresh = useCallback(
+    () => queryClient.invalidateQueries({ queryKey: key }),
+    [key, queryClient],
+  );
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const manage = useCallback(
+    async (id: string, action: "enable" | "disable" | "reload") => {
+      setBusyId(id);
+      try {
+        if (action === "enable") await client.enablePlugin(id);
+        else if (action === "disable") await client.disablePlugin(id);
+        else await client.reloadPlugin(id);
+        await refresh();
+      } catch (error) {
+        setActionError(error instanceof Error ? error.message : String(error));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [client, refresh],
+  );
+  return (
+    <SettingsSection title={t("rustHost.plugins.title")} testID="rust-host-plugins">
+      {actionError ? <Alert size="sm" variant="error" description={actionError} /> : null}
+      {plugins.isError ? (
+        <Alert size="sm" variant="error" description={t("rustHost.plugins.loadFailed")} />
+      ) : null}
+      <SettingsCard>
+        {(plugins.data ?? []).map((plugin) => (
+          <NativePluginRow
+            key={plugin.id}
+            plugin={plugin}
+            busy={busyId === plugin.id}
+            onManage={manage}
+            client={client}
+          />
+        ))}
+        {plugins.data?.length === 0 ? <SettingsRow hint={t("rustHost.plugins.empty")} /> : null}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+export function NativePluginRow({
+  plugin,
+  busy,
+  onManage,
+  client,
+}: {
+  plugin: PluginListItem;
+  busy: boolean;
+  onManage(id: string, action: "enable" | "disable" | "reload"): Promise<void>;
+  client: RustHostClient;
+}) {
+  const { t } = useTranslation();
+  const [logs, setLogs] = useState<string | null>(null);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const loadLogs = useCallback(async () => {
+    setLogsError(null);
+    try {
+      const entries = await client.getPluginLogs(plugin.id);
+      setLogs(entries.map((entry) => entry.message).join("\n") || t("rustHost.plugins.logsEmpty"));
+    } catch (error) {
+      setLogsError(error instanceof Error ? error.message : String(error));
+    }
+  }, [client, plugin.id, t]);
+  const enableDisable = useCallback(
+    () => onManage(plugin.id, plugin.enabled ? "disable" : "enable"),
+    [onManage, plugin.enabled, plugin.id],
+  );
+  const reload = useCallback(() => onManage(plugin.id, "reload"), [onManage, plugin.id]);
+  return (
+    <>
+      <SettingsRow
+        label={plugin.name ?? plugin.id}
+        hint={`${plugin.id} · ${plugin.nativeStatus ?? plugin.status}`}
+      >
+        <View style={nativePluginStyles.actions}>
+          <Button size="sm" disabled={busy} loading={busy} onPress={enableDisable}>
+            {plugin.enabled ? t("rustHost.plugins.disable") : t("rustHost.plugins.enable")}
+          </Button>
+          {plugin.builtin === false ? (
+            <Button size="sm" disabled={busy} onPress={reload}>
+              {t("rustHost.plugins.reload")}
+            </Button>
+          ) : null}
+          {plugin.builtin === false ? (
+            <Button size="sm" disabled={busy} onPress={loadLogs}>
+              {t("rustHost.plugins.logs")}
+            </Button>
+          ) : null}
+        </View>
+      </SettingsRow>
+      {logsError ? (
+        <SettingsRow error={logsError} errorTestID={`plugin-logs-error-${plugin.id}`} />
+      ) : null}
+      {logs !== null ? (
+        <SettingsRow label={t("rustHost.plugins.logsTitle", { name: plugin.name ?? plugin.id })}>
+          <Text selectable style={nativePluginStyles.logs}>
+            {logs}
+          </Text>
+        </SettingsRow>
+      ) : null}
+    </>
+  );
+}
+
+const nativePluginStyles = StyleSheet.create((theme) => ({
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
+  logs: { fontFamily: theme.fontFamily.mono, color: theme.colors.foreground, maxHeight: 220 },
+}));
 
 function RustDaemonStatusCard({ serverId, client }: { serverId: string; client: RustHostClient }) {
   const { t } = useTranslation();

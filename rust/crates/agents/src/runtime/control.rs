@@ -2,6 +2,8 @@
 
 use std::future::Future;
 
+pub(crate) mod updates;
+
 use super::*;
 use crate::commands::SlashCommand;
 use crate::search::{self, SearchHit};
@@ -12,7 +14,6 @@ pub(super) enum Operation {
     Create(String),
     Prompt(String),
     Configure(String),
-    UpdateProvider(String),
 }
 
 pub(crate) enum Configuration {
@@ -76,6 +77,7 @@ type CachedInspection = Option<(Instant, CliInspection)>;
 /// CLI once, and a slow CLI holds up only its own provider.
 #[derive(Default)]
 pub(crate) struct CliInspections {
+    updates: Mutex<HashMap<String, Arc<updates::Lane>>>,
     lanes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<CachedInspection>>>>,
 }
 
@@ -95,11 +97,11 @@ impl CliInspections {
         executable: Option<std::path::PathBuf>,
         refresh: bool,
     ) -> CliInspection {
+        let requested = Instant::now();
         let lane = self.lane(provider);
         let mut cached = lane.lock().await;
-        if !refresh
-            && let Some((at, inspection)) = cached.as_ref()
-            && at.elapsed() < INSPECT_CACHE
+        if let Some((at, inspection)) = cached.as_ref()
+            && (*at >= requested || (!refresh && at.elapsed() < INSPECT_CACHE))
         {
             return inspection.clone();
         }
@@ -150,6 +152,9 @@ impl Agents {
         provider: &str,
         refresh: bool,
     ) -> ProviderInstallationInfo {
+        if refresh {
+            self.installations.clear_failed_update(provider);
+        }
         let verified = self.providers.verified(provider).map(|v| Verified {
             adapter: v.adapter,
             cli: v.cli,
@@ -168,44 +173,6 @@ impl Agents {
             can_update,
             verified,
         }
-    }
-
-    pub(crate) async fn update_provider_cli(&self, provider: &str) -> ApiResult<()> {
-        let command = match provider_cli(provider) {
-            Some((command, true)) => command,
-            _ => return Err(ApiError::unsupported("provider has no built-in updater")),
-        };
-        let executable = crate::acp::which(command)
-            .ok_or_else(|| ApiError::unavailable(format!("{command} is not on the host PATH")))?;
-        let _guard = self
-            .operation_lane(Operation::UpdateProvider(provider.to_string()))
-            .try_lock_owned()
-            .map_err(|_| ApiError::conflict(format!("{command} update is already running")))?;
-        let output = tokio::time::timeout(
-            Duration::from_secs(180),
-            tokio::process::Command::new(executable)
-                .arg("update")
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .map_err(|_| ApiError::unavailable(format!("{command} update timed out")))?
-        .map_err(internal)?;
-        // Whatever the outcome, the installed version may have changed.
-        self.installations.clear(provider).await;
-        if output.status.success() {
-            return Ok(());
-        }
-        let mut lines = output.stdout;
-        lines.extend_from_slice(&output.stderr);
-        let start = lines.len().saturating_sub(4096);
-        let tail = String::from_utf8_lossy(&lines[start..]);
-        Err(ApiError::unavailable(format!(
-            "{command} update failed ({}). {}",
-            output.status,
-            tail.trim()
-        )))
     }
 
     fn operation_lane(&self, operation: Operation) -> Arc<tokio::sync::Mutex<()>> {
@@ -498,7 +465,7 @@ impl Agents {
         Ok(self.runtime(id).await?.wait(Some(timeout)).await)
     }
 
-    pub(crate) async fn timeline(&self, id: &str, page: Page) -> ApiResult<Vec<TimelineItem>> {
+    pub(crate) async fn timeline(&self, id: &str, page: Page) -> ApiResult<store::TimelinePage> {
         self.runtime(id).await?.items(page).await
     }
 
@@ -624,7 +591,9 @@ impl Agents {
             None => Page::After(None, None),
         };
         let snapshot =
-            Box::pin(async move { serde_json::to_value(rt.items(page).await?).map_err(internal) });
+            Box::pin(
+                async move { serde_json::to_value(rt.items(page).await?.items).map_err(internal) },
+            );
         let mut sub = self
             .ctx
             .changes

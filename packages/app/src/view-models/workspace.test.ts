@@ -143,6 +143,23 @@ describe("workspaceStatus", () => {
 });
 
 describe("toWorkspaceDirectory", () => {
+  it("projects a live rename and reset onto the project and its workspaces", () => {
+    for (const custom_name of ["My fork", undefined]) {
+      const name = custom_name ?? "repo";
+      const directory = toWorkspaceDirectory({
+        workspaces: [workspace("w1", {})],
+        projects: [{ ...project, name, custom_name }],
+        agents: [],
+        attention: [],
+        terminals: [],
+        setups: new Map(),
+      });
+      const expected = { projectDisplayName: name, projectCustomName: custom_name ?? null };
+      expect(directory.projects.get("p1")).toMatchObject(expected);
+      expect(directory.workspaces.get("w1")).toMatchObject(expected);
+    }
+  });
+
   it("maps rows, skips archived workspaces and keeps projects without workspaces", () => {
     const other: WireProject = { id: "p2", path: "/other", name: "", git: false, created_at: 2 };
     const directory = toWorkspaceDirectory({

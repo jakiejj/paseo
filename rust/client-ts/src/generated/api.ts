@@ -320,6 +320,16 @@ export interface Methods {
     params: T.DiagnosticsParams;
     result: T.DiagnosticsResult;
   };
+  /** Read the host MCP injection preference */
+  "daemon.mcp_injection.get": {
+    params: T.Empty;
+    result: T.McpInjectionResponse;
+  };
+  /** Set MCP injection for future agent sessions */
+  "daemon.mcp_injection.set": {
+    params: T.McpInjectionParams;
+    result: T.McpInjectionResponse;
+  };
   /** Daemon process diagnostics: version, uptime, paths, counts, providers */
   "daemon.status": {
     params: T.Empty;
@@ -405,6 +415,16 @@ export interface Methods {
     params: T.WriteParams;
     result: T.Written;
   };
+  /** Read PR check output, annotations and failed job log tails */
+  "forge.check.details": {
+    params: T.CheckParams;
+    result: T.PrCheckDetails;
+  };
+  /** Read allowed auto-merge methods for this PR */
+  "forge.pr.auto_merge": {
+    params: T.PrTarget;
+    result: T.PrAutoMerge;
+  };
   /** Push the workspace's bookmark and open a pull request for it; title and body generated when omitted */
   "forge.pr.create": {
     params: T.ForgePrCreateParams;
@@ -414,6 +434,21 @@ export interface Methods {
   "forge.pr.merge": {
     params: T.MergeParams;
     result: T.ForgeStatus;
+  };
+  /** Enable or disable PR auto-merge */
+  "forge.pr.set_auto_merge": {
+    params: T.AutoParams;
+    result: boolean;
+  };
+  /** Read PR reviews, comments and inline threads */
+  "forge.pr.timeline": {
+    params: T.PrTarget;
+    result: T.PrConversation;
+  };
+  /** Search GitHub issues and pull requests in this workspace's repository */
+  "forge.search": {
+    params: T.ForgeSearchParams;
+    result: T.ForgeReference[];
   };
   /** Pull request for the workspace's bookmark, its checks and review state (gh) */
   "forge.status": {
@@ -705,6 +740,16 @@ export interface Methods {
     params: T.IdParams;
     result: T.Done;
   };
+  /** Set the project display name or clear it with null */
+  "project.rename": {
+    params: T.RenameProjectParams;
+    result: T.Project;
+  };
+  /** Recent provider session folders that can be added as projects */
+  "project.suggestions": {
+    params: T.ProjectSuggestionsParams;
+    result: T.ProjectSuggestionsResult;
+  };
   /** Trust the project's .paseo/config.toml setup, teardown, scripts and mcp as reviewed in project.trust.status (revoke: forget) */
   "project.trust": {
     params: T.TrustParams;
@@ -720,6 +765,16 @@ export interface Methods {
     params: T.RefreshProviderCatalogParams;
     result: T.ProviderInfo[];
   };
+  /** Read provider controls for a draft from an isolated session */
+  "provider.controls.list": {
+    params: T.DraftControlsParams;
+    result: T.ConfigOption[];
+  };
+  /** Check the installed provider CLI's release channel */
+  "provider.installation.check_updates.request": {
+    params: T.InspectProviderCliParams;
+    result: T.CliUpdateCheck;
+  };
   /** The provider CLI's installed version from `<cli> --version`, cached 30s; `inspection` is null for a provider that reports no installation */
   "provider.installation.inspect.request": {
     params: T.InspectProviderCliParams;
@@ -729,6 +784,11 @@ export interface Methods {
   "provider.installation.update.request": {
     params: T.UpdateProviderCliParams;
     result: T.Done;
+  };
+  /** Start or join an update and return its current operation */
+  "provider.installation.update.start": {
+    params: T.UpdateProviderCliParams;
+    result: T.CliUpdate;
   };
   /** Agent providers with availability and last-seen models and modes */
   "provider.list": {
@@ -1060,6 +1120,11 @@ export interface Methods {
     params: T.WorkspaceListParams;
     result: T.Workspace[];
   };
+  /** Restore attention on the newest settled, read root agent */
+  "workspace.mark_unread": {
+    params: T.MarkUnreadParams;
+    result: T.Attention;
+  };
   /** Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace */
   "workspace.move": {
     params: T.MoveParams;
@@ -1193,6 +1258,12 @@ export interface Topics {
     snapshot: T.Project[];
     delta: T.ProjectChange;
   };
+  /** Current update with bounded output, replaced as it progresses */
+  "provider.installation.update": {
+    params: T.UpdateProviderCliParams;
+    snapshot: T.CliUpdateSnapshot;
+    delta: T.CliUpdateSnapshot;
+  };
   /** Terminal output (binary): snapshot {cols, rows, replay}, then raw bytes */
   "terminal.output": {
     params: T.IdParams;
@@ -1323,6 +1394,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "cluster.update": { perm: "client", mcp: false, doc: "Update every host to a version, one at a time, waiting for each to rejoin; stops at the first failure" },
   "daemon.clients.list": { perm: "client", mcp: false, doc: "Connected clients: identity, device, and the address each connected from" },
   "daemon.diagnostics": { perm: "client", mcp: false, doc: "Bug-report bundle (.tar.gz): log tail, config without secrets, version, features, status" },
+  "daemon.mcp_injection.get": { perm: "client", mcp: false, doc: "Read the host MCP injection preference" },
+  "daemon.mcp_injection.set": { perm: "client", mcp: false, doc: "Set MCP injection for future agent sessions" },
   "daemon.status": { perm: "client", mcp: false, doc: "Daemon process diagnostics: version, uptime, paths, counts, providers" },
   "daemon.update.apply": { perm: "client", mcp: false, doc: "Download a release, verify its signature, swap the binary in and restart into it" },
   "daemon.update.check": { perm: "client", mcp: false, doc: "Ask the release feed for newer versions of this host's daemon" },
@@ -1340,8 +1413,13 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "file.upload": { perm: "client", mcp: false, doc: "Start a file upload (into a workspace, or staged for attachments without workspace_id); stream bytes on the returned channel" },
   "file.upload.finish": { perm: "client", mcp: false, doc: "Wait for an upload to land; fails if it was short, long or stalled" },
   "file.write": { perm: "agent", mcp: false, doc: "Write a file in a workspace atomically (max 5 MiB; creates parent dirs; if_mtime makes it conditional)" },
+  "forge.check.details": { perm: "client", mcp: false, doc: "Read PR check output, annotations and failed job log tails" },
+  "forge.pr.auto_merge": { perm: "client", mcp: false, doc: "Read allowed auto-merge methods for this PR" },
   "forge.pr.create": { perm: "agent", mcp: true, doc: "Push the workspace's bookmark and open a pull request for it; title and body generated when omitted" },
   "forge.pr.merge": { perm: "client", mcp: false, doc: "Merge the workspace's open pull request (merge, squash or rebase)" },
+  "forge.pr.set_auto_merge": { perm: "client", mcp: false, doc: "Enable or disable PR auto-merge" },
+  "forge.pr.timeline": { perm: "client", mcp: false, doc: "Read PR reviews, comments and inline threads" },
+  "forge.search": { perm: "client", mcp: false, doc: "Search GitHub issues and pull requests in this workspace's repository" },
   "forge.status": { perm: "agent", mcp: true, doc: "Pull request for the workspace's bookmark, its checks and review state (gh)" },
   "fs.entry.create": { perm: "agent", mcp: false, doc: "Create an empty file or a directory; existing paths are `conflict`" },
   "fs.entry.delete": { perm: "agent", mcp: false, doc: "Delete a file, symlink or directory (recursively)" },
@@ -1400,11 +1478,16 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "project.list": { perm: "client", mcp: false, doc: "List projects, optionally only those cloned from one remote" },
   "project.open": { perm: "client", mcp: false, doc: "Open a folder as a project (idempotent by path): a jj repo or a plain directory; a git repo without jj is refused" },
   "project.remove": { perm: "client", mcp: false, doc: "Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched" },
+  "project.rename": { perm: "client", mcp: false, doc: "Set the project display name or clear it with null" },
+  "project.suggestions": { perm: "client", mcp: false, doc: "Recent provider session folders that can be added as projects" },
   "project.trust": { perm: "client", mcp: false, doc: "Trust the project's .paseo/config.toml setup, teardown, scripts and mcp as reviewed in project.trust.status (revoke: forget)" },
   "project.trust.status": { perm: "client", mcp: false, doc: "Whether the project's gated .paseo/config.toml sections are trusted" },
   "provider.catalog.refresh": { perm: "client", mcp: false, doc: "Probe providers for their current models and modes" },
+  "provider.controls.list": { perm: "client", mcp: false, doc: "Read provider controls for a draft from an isolated session" },
+  "provider.installation.check_updates.request": { perm: "client", mcp: false, doc: "Check the installed provider CLI's release channel" },
   "provider.installation.inspect.request": { perm: "client", mcp: false, doc: "The provider CLI's installed version from `<cli> --version`, cached 30s; `inspection` is null for a provider that reports no installation" },
   "provider.installation.update.request": { perm: "client", mcp: false, doc: "Run the installed provider CLI's own updater" },
+  "provider.installation.update.start": { perm: "client", mcp: false, doc: "Start or join an update and return its current operation" },
   "provider.list": { perm: "agent", mcp: true, doc: "Agent providers with availability and last-seen models and modes" },
   "provider.profiles.delete": { perm: "client", mcp: false, doc: "Delete a provider profile" },
   "provider.profiles.list": { perm: "agent", mcp: false, doc: "Provider profiles (named model, mode and options), by provider and name" },
@@ -1471,6 +1554,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.create_local": { perm: "client", mcp: false, doc: "Create a separate workspace at a project checkout" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
+  "workspace.mark_unread": { perm: "client", mcp: false, doc: "Restore attention on the newest settled, read root agent" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },
   "workspace.nested": { perm: "client", mcp: false, doc: "List nested checkouts that would be lost if the workspace directory were removed" },
   "workspace.open": { perm: "agent", mcp: false, doc: "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace." },
@@ -1497,6 +1581,7 @@ export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "jj.ops": { perm: "client", mcp: false, doc: "A project's operations: the newest 500 with labels, then an upsert per new or relabelled operation" },
   "jj.status": { perm: "client", mcp: false, doc: "A workspace's jj status: snapshot first, then the full status after every operation that touches the repo" },
   "projects": { perm: "client", mcp: false, doc: "Projects: snapshot then upsert/remove deltas" },
+  "provider.installation.update": { perm: "client", mcp: false, doc: "Current update with bounded output, replaced as it progresses" },
   "terminal.output": { perm: "client", mcp: false, doc: "Terminal output (binary): snapshot {cols, rows, replay}, then raw bytes" },
   "terminals": { perm: "client", mcp: false, doc: "Terminals: snapshot then upsert/remove deltas" },
   "thread": { perm: "client", mcp: false, doc: "One thread's posts: snapshot (after `after_seq`) then upsert deltas" },

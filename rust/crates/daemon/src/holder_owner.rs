@@ -249,6 +249,9 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let profiles: Arc<dyn paseo_agents::profiles::ProfileReader> =
         Arc::new(paseo_agents::profiles::DbFile(home.join("paseo.db")));
     ctx.services.put(profiles);
+    let mcp_injection: Arc<dyn paseo_agents::profiles::McpInjectionReader> =
+        Arc::new(paseo_agents::profiles::DbFile(home.join("paseo.db")));
+    ctx.services.put(mcp_injection);
     paseo_agents::init(&ctx, &mut registry).await?;
     ctx.install_registry(registry);
     let agents = ctx.services.get::<Agents>().context("agent runtime")?;

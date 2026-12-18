@@ -3,17 +3,26 @@ import { AgentSkillsRow } from "@/agent-skills";
 import { SettingsCard } from "@/components/settings";
 import { CommandLineRow } from "@/desktop/components/integrations-section";
 import { EnableToolsSwitchRow } from "@/screens/settings/agent-tools-row";
+import { useTranslation } from "react-i18next";
 import type { OrchestrationSetupController } from "../orchestration-setup";
 
 /** Three switches, all on to start; Continue applies them. */
 export function OrchestrationStep({ setup }: { setup: OrchestrationSetupController }) {
+  const { t } = useTranslation();
   const { choices, setChoice, offered, isApplying } = setup;
   const setTools = useCallback((on: boolean) => setChoice("tools", on), [setChoice]);
   const setSkills = useCallback((on: boolean) => setChoice("skills", on), [setChoice]);
   const setCli = useCallback((on: boolean) => setChoice("cli", on), [setChoice]);
   return (
     <SettingsCard>
-      <EnableToolsSwitchRow value={choices.tools} onValueChange={setTools} disabled={isApplying} />
+      <EnableToolsSwitchRow
+        value={choices.tools}
+        onValueChange={setTools}
+        disabled={isApplying || !offered.tools}
+        hint={
+          offered.tools ? undefined : t("settings.host.orchestration.enableTools.unsupportedOnHost")
+        }
+      />
       {offered.skills ? (
         <AgentSkillsRow
           skills={setup.skills}

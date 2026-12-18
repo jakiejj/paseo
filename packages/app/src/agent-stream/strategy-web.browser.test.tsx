@@ -1,6 +1,11 @@
+import { subscriptions } from "@/subscriptions/store";
+import type { TopicHandlers } from "@/subscriptions/source";
+import { createStoreTimelineOwner } from "@/timeline/store-timeline-owner.rust";
+import { useSessionStore } from "@/stores/session-store";
+import { RUST_TIMELINE_EPOCH } from "@/view-models/timeline";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
@@ -124,6 +129,7 @@ type OlderHistoryInput = Pick<
 >;
 
 interface MountTimelineOptions {
+  renderer?: typeof renderRow;
   olderHistory?: OlderHistoryInput;
   isMobileBreakpoint?: boolean;
   historyVirtualized?: StreamItem[];
@@ -139,6 +145,7 @@ function mountTimeline(
   historyMounted: StreamItem[],
   {
     olderHistory,
+    renderer = renderRow,
     isMobileBreakpoint = true,
     historyVirtualized = [],
     liveHead = [],
@@ -162,9 +169,9 @@ function mountTimeline(
       hasLiveHead: liveHead.length > 0,
     },
     renderers: {
-      renderHistoryVirtualizedRow: renderRow,
-      renderHistoryMountedRow: renderRow,
-      renderLiveHeadRow: renderRow,
+      renderHistoryVirtualizedRow: renderer,
+      renderHistoryMountedRow: renderer,
+      renderLiveHeadRow: renderer,
       renderLiveAuxiliary: () => null,
     },
     listEmptyComponent,
@@ -992,3 +999,139 @@ describe("web virtualizer reconcile stability", () => {
     expect(host.querySelector('[data-history-row-id="message-109"]')).not.toBeNull();
   });
 });
+
+vi.mock("@/subscriptions/host-key", () => ({ subscriptionHostKey: (id: string) => id }));
+
+it.for(Array.from({ length: 8 }, (_, i) => i))(
+  "holds the reading position across RS pagination and replay %i",
+  async (sample, { annotate }) => {
+    const serverId = "timeline-scroll-" + sample;
+    const agentId = "agent";
+    const page = (offset: number, length = 200) =>
+      Array.from({ length }, (_, i) => ({
+        id: "m" + (offset + i),
+        agent_id: agentId,
+        index: offset + i,
+        rev: offset + i + 1,
+        done: true,
+        created_at: 1000 + offset + i,
+        kind: "user_message",
+        data: { text: "40", sender: "user" },
+      }));
+    const latest = page(200);
+    const older = page(0);
+    let handlers!: TopicHandlers;
+    useSessionStore.getState().initializeSession(serverId, null);
+    subscriptions.setSource(serverId, {
+      async call(_, params) {
+        return (params as { before?: number }).before
+          ? { items: older, has_more: false }
+          : { items: latest, has_more: true };
+      },
+      subscribe(_, __, h) {
+        handlers = h;
+        queueMicrotask(() => h.snapshot([], { resumed: false }));
+        return { close() {} };
+      },
+    });
+    const owner = createStoreTimelineOwner({ serverId, replaceDemandedAgentIds: () => {} })!;
+    let writes = 0;
+    const stop = useSessionStore.subscribe(() => writes++);
+    try {
+      const rows = () =>
+        useSessionStore.getState().sessions[serverId]!.agentStreamTail.get(agentId)!;
+      let renders = 0;
+      const render = (item: StreamItem) => {
+        renders++;
+        return renderRow(item);
+      };
+      const begin = performance.now();
+      await owner.fetchTimeline(agentId, { direction: "tail" });
+      const openCommit = performance.now() - begin;
+      const initial = rows();
+      const view = mountTimeline(initial.slice(-10), {
+        historyVirtualized: initial.slice(0, -10),
+        viewportHeight: 200,
+        renderer: render,
+      });
+      await view.settle(1);
+      const visible = performance.now() - begin;
+      expect(view.distanceFromEnd()).toBeLessThanOrEqual(1);
+      await view.settle();
+      view.scrollUp(60);
+      await view.settle();
+      const top = view.rowTop("m394");
+      const openRenders = renders;
+      const start = performance.now();
+      await owner.fetchTimeline(agentId, {
+        direction: "before",
+        cursor: { epoch: RUST_TIMELINE_EPOCH, seq: 200 },
+        limit: 200,
+      });
+      const pageCommit = performance.now() - start;
+      const all = rows();
+      view.render({ historyVirtualized: all.slice(0, -10), historyMounted: all.slice(-10) });
+      const samples: number[] = [];
+      for (let frame = 0; frame < 4; frame++) {
+        await view.settle(1);
+        samples.push(performance.now() - start);
+        expect(view.rowTop("m394")).toBe(top);
+      }
+      const pageRenders = renders - openRenders;
+      handlers.snapshot(latest, { resumed: false });
+      owner.flushStreamAgent(agentId);
+      if (rows() !== all)
+        view.render({
+          historyVirtualized: rows().slice(0, -10),
+          historyMounted: rows().slice(-10),
+        });
+      await view.settle();
+      await annotate(
+        JSON.stringify({
+          openCommit,
+          visible,
+          openRenders,
+          pageCommit,
+          samples,
+          pageRenders,
+          replayRenders: renders - openRenders - pageRenders,
+          writes,
+        }),
+      );
+      expect(view.rowTop("m394")).toBe(top);
+      expect(rows()).toBe(all);
+      expect(rows().map((r) => r.id)).toEqual([...older, ...latest].map((r) => r.id));
+
+      // Resume without the live removal deltas. Replace the last 1–8 rows, including
+      // the reading anchor only when the rewind reaches it.
+      const retired = latest.slice(-1 - sample).map((item) => item.id);
+      const replacement = page(400, retired.length);
+      handlers.snapshot(
+        [
+          { ...replacement[0], kind: "system", data: { rewind: { retired } } },
+          ...replacement.slice(1),
+        ],
+        { resumed: false },
+      );
+      owner.flushStreamAgent(agentId);
+      const rewound = rows();
+      view.render({
+        historyVirtualized: rewound.slice(0, -10),
+        historyMounted: rewound.slice(-10),
+      });
+      await view.settle();
+      expect(rewound.map((item) => item.id)).toEqual(
+        [...older, ...latest.slice(0, -retired.length), ...replacement].map((item) => item.id),
+      );
+      if (!retired.includes("m394")) {
+        expect(view.rowTop("m394")).toBe(top);
+        expect(rewound[394]).toBe(all[394]);
+      }
+    } finally {
+      stop();
+      owner.dispose();
+      subscriptions.setSource(serverId, null);
+      useSessionStore.getState().clearSession(serverId);
+    }
+  },
+);

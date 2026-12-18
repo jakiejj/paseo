@@ -6,41 +6,24 @@ import { getTopicSource } from "@/subscriptions/source";
 import { agentsTopic, backgroundWorkTopic } from "@/subscriptions/topics";
 import { subscriptions } from "@/subscriptions/store";
 import { subscriptionHostKey } from "@/subscriptions/host-key";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { createBackgroundWorkModel } from "./model";
-
-interface BackgroundWorkClient {
-  getLastServerInfoMessage(): {
-    features?: { agentBackgroundWork?: boolean; agentBackgroundWorkStop?: boolean } | null;
-  } | null;
-  stopAgentBackgroundWork(agentId: string, item: PaseoAgentBackgroundWorkItem): Promise<void>;
-}
-
-interface BackgroundWorkHost {
-  getClient(): BackgroundWorkClient | null;
-  subscribe(listener: () => void): () => void;
-}
-
-function hostFor(serverId: string): BackgroundWorkHost {
-  const host = getHostRuntimeStore();
-  return {
-    getClient: () => host.getSnapshot(serverId)?.client ?? null,
-    subscribe: (listener) => host.subscribe(serverId, listener),
-  };
-}
+import {
+  applyBackgroundWorkStopControls,
+  backgroundWorkHostFor,
+  stopBackgroundWork,
+  supportsBackgroundWork,
+  type BackgroundWorkClientBase,
+  type BackgroundWorkHost,
+} from "./host-shared";
 
 export function createHostBackgroundWorkModel(
   serverId: string,
   agentId: string,
-  host: BackgroundWorkHost = hostFor(serverId),
+  host: BackgroundWorkHost = backgroundWorkHostFor(serverId),
 ) {
-  let client: BackgroundWorkClient | null = null;
-  const controls = (items: PaseoAgentBackgroundWorkItem[]) => {
-    // COMPAT(agentBackgroundWorkStop): added after v0.15.0, remove after 2027-05-03.
-    if (client?.getLastServerInfoMessage()?.features?.agentBackgroundWorkStop === true)
-      return items;
-    return items.map(({ canStop: _canStop, stopToken: _stopToken, ...item }) => item);
-  };
+  let client: BackgroundWorkClientBase | null = null;
+  const controls = (items: PaseoAgentBackgroundWorkItem[]) =>
+    applyBackgroundWorkStopControls(client, items);
   const toBackgroundWorkItems = (tasks: BackgroundTask[]): PaseoAgentBackgroundWorkItem[] =>
     tasks.map((task) => ({
       id: task.id,
@@ -52,10 +35,7 @@ export function createHostBackgroundWorkModel(
       ...(task.command ? { command: task.command } : {}),
     }));
   return createBackgroundWorkModel({
-    stop: (item) => {
-      if (!client) return Promise.reject(new Error("Host disconnected"));
-      return client.stopAgentBackgroundWork(agentId, item);
-    },
+    stop: (item) => stopBackgroundWork(client, agentId, item),
     observe: ({ snapshot, update, disconnected, failed }) => {
       let previousStatus: string | undefined;
       let previousTasks: unknown;
@@ -107,7 +87,7 @@ export function createHostBackgroundWorkModel(
           previousMembership = undefined;
           disconnected();
           if (!client) return;
-          if (client.getLastServerInfoMessage()?.features?.agentBackgroundWork !== true) {
+          if (!supportsBackgroundWork(client)) {
             failed();
             return;
           }

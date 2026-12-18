@@ -7317,10 +7317,13 @@ export const PluginListItemSchema = z.object({
   media: z.array(z.string()).optional(),
   description: z.string().optional(),
   path: z.string(),
+  // Native Rust plugins identify built-ins in plugin.list; older TS client payloads omit this.
+  builtin: z.boolean().optional(),
   enabled: z.boolean(),
   // COMPAT(pluginRequired): added in v0.20.4, older daemons omit this field; remove compat note after 2027-06-09.
   required: z.boolean().optional(),
   status: PluginStatusSchema,
+  nativeStatus: z.enum(["ok", "failed", "stopped"]).optional(),
   source: z.enum(["directory", "git"]).optional(),
   npm: PluginNpmInstallationSchema.optional(),
   installation: PluginInstallationSchema.optional(),

@@ -90,7 +90,44 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (provider, name));",
     )?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS daemon_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
     Ok(())
+}
+
+/// Host-wide preference; absent rows retain the enabled default for existing databases.
+pub async fn mcp_injection_enabled(ctx: &Ctx) -> ApiResult<bool> {
+    if let Some(reader) = ctx.services.get::<dyn McpInjectionReader>() {
+        return reader.enabled().await;
+    }
+    read_mcp_injection_enabled(ctx).await
+}
+
+async fn read_mcp_injection_enabled(ctx: &Ctx) -> ApiResult<bool> {
+    ctx.db
+        .call(|c| {
+            let value: Option<String> = c
+                .query_row(
+                    "SELECT value FROM daemon_preferences WHERE key='mcp.injectIntoAgents'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()?;
+            Ok(value.map(|v| v == "true").unwrap_or(true))
+        })
+        .await
+        .map_err(internal)
+}
+
+#[async_trait::async_trait]
+pub trait McpInjectionReader: Send + Sync {
+    async fn enabled(&self) -> ApiResult<bool>;
+}
+
+pub async fn set_mcp_injection_enabled(ctx: &Ctx, enabled: bool) -> ApiResult<()> {
+    ctx.db.call(move |c| {
+        c.execute("INSERT INTO daemon_preferences(key, value) VALUES ('mcp.injectIntoAgents', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [enabled.to_string()])?;
+        Ok(())
+    }).await.map_err(internal)
 }
 
 /// Profiles by provider then name; of one provider with `Some`.
@@ -152,6 +189,28 @@ impl ProfileReader for DbFile {
         .map_err(internal)?;
         row.map(|j| serde_json::from_str(&j).map_err(internal))
             .transpose()
+    }
+}
+
+#[async_trait::async_trait]
+impl McpInjectionReader for DbFile {
+    async fn enabled(&self) -> ApiResult<bool> {
+        let path = self.0.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+            paseo_core::db::read_host(&path, |c| {
+                let value: Option<String> = c
+                    .query_row(
+                        "SELECT value FROM daemon_preferences WHERE key='mcp.injectIntoAgents'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok(value.map(|v| v == "true").unwrap_or(true))
+            })
+        })
+        .await
+        .map_err(internal)?
+        .map_err(internal)
     }
 }
 

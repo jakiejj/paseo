@@ -93,6 +93,7 @@ struct Fake {
     model: String,
     /// Current `effort` (thought level) config option.
     effort: String,
+    speed: String,
     /// Current mode.
     mode: String,
     /// The client advertised the AIR async tasks.
@@ -242,6 +243,14 @@ impl Fake {
                 "currentValue": self.mode, "options": [
                     {"value": "default", "name": "Default"}, {"value": "plan", "name": "Plan"}]}),
             );
+        }
+        if self.model == "m2"
+            && std::env::var_os("FAKE_ACP_SPEED").is_some()
+            && let Some(a) = opts.as_array_mut()
+        {
+            a.push(json!({"id":"speed", "name":"Speed", "type":"select",
+                "currentValue":self.speed, "options":[
+                    {"value":"normal","name":"Normal"}, {"value":"fast","name":"Fast"}]}));
         }
         opts
     }
@@ -925,6 +934,7 @@ impl Fake {
                 "session/set_config_option"
                     if config_models()
                         && (p["configId"] == "model"
+                            || p["configId"] == "speed"
                             || p["configId"] == "effort"
                             || p["configId"] == "mode") =>
                 {
@@ -932,6 +942,8 @@ impl Fake {
                     let value = p["value"].as_str().unwrap_or_default().to_string();
                     if p["configId"] == "model" {
                         self.model = value;
+                    } else if p["configId"] == "speed" {
+                        self.speed = value;
                     } else if p["configId"] == "mode" {
                         self.mode = value;
                     } else {
@@ -997,6 +1009,7 @@ pub fn main() {
         finish: false,
         model: "m1".into(),
         effort: "medium".into(),
+        speed: "normal".into(),
         mode: "default".into(),
         async_tasks: false,
         lifecycle: false,

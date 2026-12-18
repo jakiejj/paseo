@@ -49,6 +49,7 @@ export const wireProject = parses<Project>()(
     id: z.string(),
     path: z.string(),
     name: z.string(),
+    custom_name: z.string().optional(),
     /** Present on a jj repo (docs/jj.md); replaces `git`. */
     jj: z.object({ colocated: z.boolean() }).optional(),
     // COMPAT(jj-project): added 2026-12-04, remove once docs/jj.md chunk 3 lands (git-era `git`).
@@ -86,6 +87,7 @@ export const wireWorkspace = parses<Workspace>()(
     branch: z.string().optional(),
     base: z.string().optional(),
     archived: z.boolean(),
+    archived_at: z.number().optional(),
     created_by_daemon: z.boolean(),
     created_at: z.number(),
     /** Archive the workspace when its pull request merges (V7); set with `workspace.update`. */

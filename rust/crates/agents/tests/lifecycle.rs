@@ -1183,6 +1183,34 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn disabling_host_mcp_injection_omits_only_the_paseo_server_from_new_sessions()
+-> anyhow::Result<()> {
+    let e = env().await?;
+    assert_eq!(
+        e.call("daemon.mcp_injection.get", json!({})).await?["enabled"],
+        json!(true)
+    );
+    e.call("daemon.mcp_injection.set", json!({"enabled": false}))
+        .await?;
+    assert_eq!(
+        e.call("daemon.mcp_injection.get", json!({})).await?["enabled"],
+        json!(false)
+    );
+    let agent = e.create(Some("start with host MCP disabled")).await?;
+    e.wait(&agent.id).await?;
+    let new = e
+        .log()
+        .into_iter()
+        .find(|m| m["method"] == "session/new")
+        .ok_or_else(|| anyhow::anyhow!("no session/new"))?;
+    let servers = new["params"]["mcpServers"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("no MCP server list"))?;
+    assert!(servers.iter().all(|server| server["name"] != "paseo"));
+    Ok(())
+}
+
+#[tokio::test]
 /// A watched agent still raises `agent_finished`: an open subscription is
 /// no sign the user is looking (the app clears the item when they are).
 async fn watched_agent_streams_deltas_and_still_asks_for_attention() -> anyhow::Result<()> {
@@ -3954,6 +3982,61 @@ async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn draft_controls_follow_model_and_launch_without_changing_defaults() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with(
+        dir.path(),
+        r#", FAKE_ACP_CONFIG_MODELS = "1", FAKE_ACP_SPEED = "1", FAKE_ACP_MODE_OPTION = "1""#,
+    )?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let draft = json!({"provider":"fake", "mode":"plan", "model":"m2", "thought_level":"high"});
+    let list = e.call("provider.controls.list", draft.clone()).await?;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    assert_eq!(list[0]["id"], "speed");
+    assert_eq!(list[0]["current"], "normal");
+    assert_eq!(list[0]["choices"][1]["id"], "fast");
+    assert_eq!(e.call("agent.list", json!({})).await?, json!([]));
+    assert!(
+        e.call("provider.controls.list", json!({"provider":"missing"}))
+            .await
+            .is_err()
+    );
+    let created = e
+        .call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider":"fake", "mode":"plan",
+        "model":"m2", "options":{"thought_level":"high", "speed":"fast"}, "prompt":"hello"}),
+        )
+        .await?;
+    let id = created["id"].as_str().unwrap();
+    let done = e.wait(id).await?;
+    assert_eq!(done.mode.as_deref(), Some("plan"));
+    assert_eq!(done.model.as_deref(), Some("m2"));
+    let session = e.call("agent.options.list", json!({"id":id})).await?;
+    for (id, expected) in [("speed", "fast"), ("effort", "high")] {
+        assert!(
+            session["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["id"] == id && o["current"] == expected),
+            "{session}"
+        );
+    }
+    assert_eq!(e.call("provider.controls.list", draft).await?, list);
+    assert_eq!(
+        e.call(
+            "provider.controls.list",
+            json!({"provider":"fake", "model":"m1"})
+        )
+        .await?,
+        json!([])
+    );
+    Ok(())
+}
+
 /// A plugin's provider (Antigravity) starts disabled until the user turns it on; the built-in
 /// providers and ones written into `[agents.providers]` start enabled.
 #[tokio::test]
@@ -5288,6 +5371,41 @@ fn revs(rows: &Value) -> Vec<u64> {
 }
 
 #[tokio::test]
+async fn timeline_page_does_not_decode_the_older_probe() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hi")).await?;
+    e.wait(&a.id).await?;
+    let id = a.id.clone();
+    e.ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE timeline_items SET kind='unknown_future_kind' WHERE agent_id=?1 AND idx=0",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let page = e
+        .call(
+            "agent.timeline.page",
+            json!({"id": a.id, "before": 2, "limit": 1}),
+        )
+        .await?;
+    assert_eq!(page["items"][0]["index"], 1);
+    assert_eq!(page["has_more"], true);
+    assert!(
+        e.call(
+            "agent.timeline.page",
+            json!({"id": a.id, "before": 1, "limit": 1})
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn timeline_pages_back_in_order() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create(Some("hi")).await?;
@@ -6109,6 +6227,35 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
         json!({"provider": "claude", "session_id": "c-adopted", "workspace_id": WS}),
     )
     .await?;
+    let recent = e
+        .ctx
+        .call_internal::<Value>(
+            "agent.sessions.recent",
+            json!({"providers":["codex"],"since":0}),
+        )
+        .await?;
+    let sessions = recent["sessions"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing sessions"))?;
+    assert_eq!(sessions.iter().filter(|s| s["cwd"] == cwd).count(), 2);
+    assert!(
+        sessions
+            .iter()
+            .all(|s| s["provider"] == "codex" && s.get("title").is_none())
+    );
+    let empty = e
+        .ctx
+        .call_internal::<Value>(
+            "agent.sessions.recent",
+            json!({"providers":["claude"],"since":i64::MAX}),
+        )
+        .await?;
+    assert_eq!(empty["sessions"], json!([]));
+    assert!(
+        e.call("agent.sessions.recent", json!({"since":0}))
+            .await
+            .is_err()
+    );
     // Import checks the session ran in the workspace's directory.
     for (provider, id) in [
         ("claude", "c-elsewhere"),
@@ -6715,10 +6862,20 @@ async fn trusted_project_mcp_servers_reach_the_session() -> anyhow::Result<()> {
             .any(|s| s["name"] == "db"),
         "{first:?}"
     );
+    e.call("daemon.mcp_injection.set", json!({"enabled": false}))
+        .await?;
     paseo_core::project_config::set_trust(&e.ctx, &repo, false).await?;
     let b = e.create(Some("hi")).await?;
     e.wait(&b.id).await?;
     let second = servers(&e);
+    assert!(
+        second[1]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|s| s["name"] != "paseo"),
+        "{second:?}"
+    );
     let db = second[1]
         .as_array()
         .into_iter()
