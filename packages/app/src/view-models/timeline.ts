@@ -402,6 +402,23 @@ export function promptSender(data: Table): AgentMessage["sender"] | undefined {
   return serverId ? { id, serverId } : { id };
 }
 
+/** Caller token names are separate from agent and automation senders. */
+function otherClientCaller(
+  raw: unknown,
+  callerName: string | null | undefined,
+): string | undefined {
+  const name = str(raw);
+  if (!name || name === callerName) return undefined;
+  if (
+    ["agent", "daemon", "internal", "schedule", "thread", "unattended", "auto"].includes(name) ||
+    name.startsWith("schedule:") ||
+    name.startsWith("thread:")
+  ) {
+    return undefined;
+  }
+  return name;
+}
+
 // ---------------------------------------------------------------- rows
 
 /**
@@ -424,7 +441,30 @@ export interface TimelineRowOptions {
   callerName?: string | null;
 }
 
-/** One wire item's rows; none for kinds the chat does not show (`permission`, `turn_end`). */
+function userMessageRow(
+  item: WireTimelineItem,
+  options: TimelineRowOptions,
+  timelineCursor: UserMessageItem["timelineCursor"],
+  timestamp: Date,
+): UserMessageItem {
+  const sender = promptSender(item.data);
+  const fromThread = str(item.data.sender)?.startsWith("thread:") ?? false;
+  const caller = sender ? undefined : otherClientCaller(item.data.sender, options.callerName);
+  return {
+    kind: "user_message",
+    id: item.id,
+    messageId: item.id,
+    timelineCursor,
+    text: fromThread ? threadDeliveryText(textOf(item), options.callerName) : textOf(item),
+    timestamp,
+    ...(sender ? { sender } : {}),
+    ...(caller ? { callerName: caller } : {}),
+    ...(item.data.external === true ? { imported: true } : {}),
+    ...(item.data.steered === true ? { steered: true } : {}),
+    ...revOf(item),
+  };
+}
+
 export function toStreamItems(
   item: WireTimelineItem,
   provider: AgentProvider,
@@ -433,23 +473,8 @@ export function toStreamItems(
   const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index, anchorSeq: item.index };
   const timestamp = new Date(item.created_at);
   switch (item.kind) {
-    case "user_message": {
-      const sender = promptSender(item.data);
-      const fromThread = str(item.data.sender)?.startsWith("thread:") ?? false;
-      const row: UserMessageItem = {
-        kind: "user_message",
-        id: item.id,
-        messageId: item.id,
-        timelineCursor,
-        text: fromThread ? threadDeliveryText(textOf(item), options.callerName) : textOf(item),
-        timestamp,
-        ...(sender ? { sender } : {}),
-        ...(item.data.external === true ? { imported: true } : {}),
-        ...(item.data.steered === true ? { steered: true } : {}),
-        ...revOf(item),
-      };
-      return [row];
-    }
+    case "user_message":
+      return [userMessageRow(item, options, timelineCursor, timestamp)];
     case "assistant_message": {
       const row: AssistantMessageItem = {
         kind: "assistant_message",
@@ -489,6 +514,29 @@ export function toStreamItems(
           seededFrom: seededFromData(item.data),
         },
       ];
+    case "permission": {
+      const by = item.done
+        ? otherClientCaller(item.data.answered_by, options.callerName)
+        : undefined;
+      return by
+        ? [
+            notice(
+              item,
+              "info",
+              i18n.t("rustV2.callerAttribution.permissionAnsweredBy", { caller: by }),
+            ),
+          ]
+        : [];
+    }
+    case "turn_end": {
+      const by =
+        item.data.reason === "cancelled"
+          ? otherClientCaller(item.data.cancelled_by, options.callerName)
+          : undefined;
+      return by
+        ? [notice(item, "info", i18n.t("rustV2.callerAttribution.cancelledBy", { caller: by }))]
+        : [];
+    }
     default:
       return [];
   }

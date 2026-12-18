@@ -9,7 +9,7 @@ interface BackgroundWorkClient {
   } | null;
   stopAgentBackgroundWork(agentId: string, item: PaseoAgentBackgroundWorkItem): Promise<void>;
   listAgentBackgroundWork(agentId: string): Promise<PaseoAgentBackgroundWorkItem[]>;
-  observeAgentBackgroundWork(): {
+  observeAgentBackgroundWork(options?: { agentId?: string; signal?: AbortSignal }): {
     subscribe(observer: {
       snapshot(): void;
       update(message: SessionOutboundMessage): void;
@@ -75,7 +75,7 @@ export function createHostBackgroundWorkModel(
           return;
         }
         const observedClient = client;
-        const observation = client.observeAgentBackgroundWork();
+        const observation = client.observeAgentBackgroundWork({ agentId });
         currentObservation = observation;
         observation.subscribe({
           snapshot: () => {

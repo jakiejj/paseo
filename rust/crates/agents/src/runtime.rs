@@ -46,6 +46,8 @@ mod catalog;
 mod control;
 #[cfg(unix)]
 pub mod holder;
+mod host;
+use host::Host;
 mod idle;
 mod steer;
 mod tasks;
@@ -936,7 +938,9 @@ impl AgentRt {
                         self.st.lock().await.token.get_or_insert(t).clone()
                     }
                 };
-                let pc = self.ctx.project_config(&ws.id).await.unwrap_or_default();
+                let pc = host::project_config(&self.ctx, &ws.id)
+                    .await
+                    .unwrap_or_default();
                 mcp_servers(&self.ctx, &pc, &token, true)
             }
         };
@@ -1728,7 +1732,18 @@ impl AgentRt {
             )));
         }
         let files_before_op = match files {
-            true => Some(crate::seed::restore_turn_files(&self.ctx, agent, rev).await?),
+            true => Some(
+                serde_json::from_value::<String>(
+                    Host::RestoreTurnFiles {
+                        workspace_id: agent.workspace_id.clone(),
+                        agent_id: agent.id.clone(),
+                        rev,
+                    }
+                    .run(&self.ctx)
+                    .await?,
+                )
+                .map_err(internal)?,
+            ),
             false => None,
         };
         // The provider forks before the rewound prompt when it can; otherwise the transcript
@@ -2291,13 +2306,13 @@ impl AgentRt {
                 }
                 Some(Err(e)) => tracing::debug!("agent autoname failed: {e}"),
             }
-            if let Err(e) = me
-                .ctx
-                .call_internal::<Value>(
-                    "workspace.autoname",
-                    json!({"id": ws, "text": prompt, "agent": agent}),
-                )
-                .await
+            if let Err(e) = (Host::Autoname {
+                id: ws,
+                agent,
+                text: prompt,
+            })
+            .run(&me.ctx)
+            .await
             {
                 tracing::debug!("workspace.autoname: {e}");
             }
@@ -2689,10 +2704,12 @@ impl AgentRt {
             Some(t) => t,
             None => issue_token(&self.ctx, &agent).await?,
         };
-        let pc = self.ctx.project_config(&ws.id).await.unwrap_or_else(|e| {
-            tracing::warn!("project config for {}: {e}", ws.id);
-            ProjectConfig::default()
-        });
+        let pc = host::project_config(&self.ctx, &ws.id)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("project config for {}: {e}", ws.id);
+                ProjectConfig::default()
+            });
         let handler: Arc<dyn Handler> = self.clone();
         let conn = Conn::spawn(
             &launch,

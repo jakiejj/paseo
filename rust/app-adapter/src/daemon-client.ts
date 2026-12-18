@@ -208,8 +208,6 @@ export interface DaemonClientConfig extends Omit<
   logger?: Logger;
   trace?: DaemonClientTrace;
   createPluginClientBundleStore?: (serverId: string) => PluginClientBundleStore;
-  /** How often open background work observations re-list `agent.tasks`; default 5 s. */
-  backgroundWorkPollMs?: number;
   /** `workspace.create` request timeout; injectable for the adapter's timeout recovery test. */
   workspaceCreateTimeoutMs?: number;
   /** Provider subagent poll timing; see the "provider subagents" section of DaemonClient. */
@@ -671,12 +669,9 @@ class AdapterDaemonClient {
   /** Stops for everything this client holds open, so `close()` ends them on a shared connection. */
   private readonly live = new Set<() => void>();
   private readonly eventFeeds = new Set<OwnedController<unknown>>();
-  /** Open observeAgentBackgroundWork feeds; see pollBackgroundWork. */
-  private readonly workFeeds = new Set<OwnedController<unknown>>();
-  /** Agents the app listed while a feed was open, with the items last sent for each. */
-  private readonly workAgents = new Map<string, string>();
-  private workTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly workPollMs: number;
+  /** Open observeAgentBackgroundWork feeds. */
+  private readonly workFeeds = new Map<OwnedController<unknown>, string | undefined>();
+  private readonly workSubscriptions = new Map<string, { close(): void }>();
   private readonly subagentPollMs: SubagentPollMs;
   private readonly workspaceCreateTimeoutMs: number;
   /** See RustTopicSource.onCalled. */
@@ -689,7 +684,6 @@ class AdapterDaemonClient {
   private providersFetchedAt: string | null = null;
 
   constructor(config: DaemonClientConfig) {
-    this.workPollMs = config.backgroundWorkPollMs ?? 5_000;
     this.subagentPollMs = { ...SUBAGENT_POLL_MS, ...config.subagentPollMs };
     this.workspaceCreateTimeoutMs = config.workspaceCreateTimeoutMs ?? 60_000;
     this.logger = config.logger ?? {
@@ -981,8 +975,8 @@ class AdapterDaemonClient {
             }
           : {}),
         diffSubscription: true,
-        // agent.tasks / agent.task.stop, polled; see observeAgentBackgroundWork. Agents without
-        // `background_tasks` list nothing, and only listed items carry `canStop`.
+        // agent.tasks / agent.task.stop. Agents without `background_tasks` list nothing.
+        // `canStop` is only true when the provider explicitly reports `can_stop`.
         agentBackgroundWork: true,
         agentBackgroundWorkStop: true,
         // "All changes" (trunk vs the working copy); see view-models/git-diff.ts jjDiffParams.
@@ -1010,7 +1004,7 @@ class AdapterDaemonClient {
         fileByteWrites: nativeFiles,
         fsEntryOps: nativeFiles,
         fsEntryDuplicate: nativeFiles,
-        // project.remove / project.clone (a pasted URL or owner/repo; no repository search).
+        // project.remove / project.clone.github (a pasted URL or owner/repo; no repository search).
         projectRemove: true,
         projectGithubClone: true,
         // skill.list / skill.select / skill.uninstall.
@@ -2074,18 +2068,20 @@ class AdapterDaemonClient {
       if (isCode(error, "unsupported", "unknown_method")) return null;
       throw error;
     }
-    return tasks.map((task) => {
-      const item: AgentBackgroundWorkItemPayload = {
-        id: task.id,
-        kind: task.kind,
-        description: task.description ?? null,
-        startedAt: new Date(task.started_at).toISOString(),
-        canStop: task.can_stop ?? (task.kind === "shell" || task.kind === "monitor"),
-        stopToken: task.id,
-      };
-      if (task.command) item.command = task.command;
-      return item;
-    });
+    return tasks.map((task) => this.toBackgroundWorkItem(task));
+  }
+
+  private toBackgroundWorkItem(task: BackgroundTask): AgentBackgroundWorkItemPayload {
+    const item: AgentBackgroundWorkItemPayload = {
+      id: task.id,
+      kind: task.kind,
+      description: task.description ?? null,
+      startedAt: new Date(task.started_at).toISOString(),
+      canStop: task.can_stop === true,
+      stopToken: task.id,
+    };
+    if (task.command) item.command = task.command;
+    return item;
   }
 
   async listAgentBackgroundWork(
@@ -2093,8 +2089,7 @@ class AdapterDaemonClient {
     _options?: { requestId?: string; timeout?: number },
   ): Promise<AgentBackgroundWorkItemPayload[]> {
     const items = await this.backgroundWork(agentId);
-    // The app lists its agent right after it observes, which is how the poll learns the agent.
-    if (items && this.workFeeds.size > 0) this.workAgents.set(agentId, JSON.stringify(items));
+    if (items) this.watchBackgroundWork(agentId);
     return items ?? [];
   }
 
@@ -2105,8 +2100,6 @@ class AdapterDaemonClient {
   ): Promise<void> {
     if (!item.canStop || !item.stopToken) throw new Error("Background work cannot be stopped.");
     await this.call("agent.task.stop", { id: agentId, task_id: item.stopToken }, 30_000);
-    // Drop the stopped row now rather than at the next poll.
-    if (this.workAgents.has(agentId)) await this.refreshBackgroundWork(agentId);
   }
 
   /**
@@ -2189,63 +2182,62 @@ class AdapterDaemonClient {
     return ctl.subscription;
   }
 
-  /**
-   * RS publishes no change notification for `agent.tasks`, so while any observation is open the
-   * adapter polls every agent the app listed during it and sends `agent.background_work.update`
-   * when that agent's list changes. The observation carries no agent id; the app lists the agent
-   * it shows right after observing. The set is cleared when the last observation ends.
-   */
+  /** Each observed agent is subscribed directly to its `agent.tasks` topic. */
   observeAgentBackgroundWork(options?: {
     signal?: AbortSignal;
+    agentId?: string;
   }): OwnedSubscription<{ requestId: string }> {
     const ctl = this.own<{ requestId: string }>(() => {
       this.workFeeds.delete(ctl as OwnedController<unknown>);
-      if (this.workFeeds.size > 0) return;
-      clearTimeout(this.workTimer);
-      this.workTimer = undefined;
-      this.workAgents.clear();
+      for (const [subscribedAgent, sub] of this.workSubscriptions) {
+        const stillObserved = [...this.workFeeds.values()].some(
+          (id) => id === undefined || id === subscribedAgent,
+        );
+        if (!stillObserved) {
+          sub.close();
+          this.workSubscriptions.delete(subscribedAgent);
+        }
+      }
     }, options?.signal);
-    this.workFeeds.add(ctl as OwnedController<unknown>);
-    if (!this.workTimer) this.scheduleBackgroundWorkPoll();
+    this.workFeeds.set(ctl as OwnedController<unknown>, options?.agentId);
+    if (options?.agentId) this.watchBackgroundWork(options.agentId);
     ctl.snapshot({ requestId: this.requestId() });
     return ctl.subscription;
   }
 
-  private scheduleBackgroundWorkPoll(): void {
-    this.workTimer = setTimeout(() => {
-      void this.pollBackgroundWork().finally(() => {
-        if (this.workFeeds.size > 0) this.scheduleBackgroundWorkPoll();
-      });
-    }, this.workPollMs);
-  }
-
-  private async pollBackgroundWork(): Promise<void> {
-    await Promise.all(
-      Array.from(this.workAgents.keys(), (agentId) => this.refreshBackgroundWork(agentId)),
+  private watchBackgroundWork(agentId: string): void {
+    if (
+      ![...this.workFeeds.values()].some((id) => id === undefined || id === agentId) ||
+      this.workSubscriptions.has(agentId)
+    )
+      return;
+    const handle = this.conn.subscribe(
+      "agent.tasks",
+      { id: agentId },
+      {
+        snapshot: (value) => this.publishBackgroundWork(agentId, value),
+        delta: (value) => this.publishBackgroundWork(agentId, value),
+        closed: (error) => {
+          this.workSubscriptions.delete(agentId);
+          if (isCode(error, "not_found")) this.publishBackgroundWork(agentId, []);
+          else {
+            for (const [feed, target] of this.workFeeds) {
+              if (target === undefined || target === agentId) feed.fail(error);
+            }
+          }
+        },
+      },
     );
+    this.workSubscriptions.set(agentId, handle);
   }
 
-  /** Re-list one polled agent and tell the feeds when its list changed. */
-  private async refreshBackgroundWork(agentId: string): Promise<void> {
-    let items: AgentBackgroundWorkItemPayload[] | null;
-    try {
-      items = await this.backgroundWork(agentId);
-    } catch (error) {
-      // A gone agent leaves the poll; anything else (a dropped socket) retries next round.
-      if (isCode(error, "not_found")) this.workAgents.delete(agentId);
-      return;
-    }
-    const last = this.workAgents.get(agentId);
-    if (last === undefined) return;
-    if (!items) {
-      this.workAgents.delete(agentId);
-      return;
-    }
-    const key = JSON.stringify(items);
-    if (key === last) return;
-    this.workAgents.set(agentId, key);
+  private publishBackgroundWork(agentId: string, value: unknown): void {
+    if (!Array.isArray(value)) return;
+    const items = value.map((task) => this.toBackgroundWorkItem(task as BackgroundTask));
     const message = { type: "agent.background_work.update", payload: { agentId, items } };
-    for (const feed of Array.from(this.workFeeds)) feed.update(message);
+    for (const [feed, target] of this.workFeeds) {
+      if (target === undefined || target === agentId) feed.update(message);
+    }
   }
 
   // ---------------------------------------------------------------- workspaces
@@ -3203,6 +3195,7 @@ class AdapterDaemonClient {
   private readonly clientCommands = createClientCommands(
     () => this.rustTopicSource(),
     (given) => this.requestId(given),
+    (capability) => this.hostInfo?.capabilities.includes(capability) === true,
   );
   readonly createTerminal = this.clientCommands.createTerminal;
   readonly sendTerminalInput = this.clientCommands.sendTerminalInput;

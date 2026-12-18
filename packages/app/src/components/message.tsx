@@ -119,6 +119,7 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  callerName?: string;
   imported?: boolean;
   serverId?: string;
   agentId?: string;
@@ -412,6 +413,7 @@ function useAttachmentPreviewStyle(hasText: boolean) {
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
+  callerName,
   imported,
   serverId,
   agentId,
@@ -486,6 +488,7 @@ export const UserMessage = memo(function UserMessage({
           <Text style={userMessageStylesheet.timestampText}>{t("rustV2.sharedSessionImport")}</Text>
         ) : null}
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
+        {callerName ? <Text style={userMessageStylesheet.timestampText}>{callerName}</Text> : null}
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments

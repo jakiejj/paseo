@@ -660,6 +660,11 @@ export interface Methods {
     params: T.CloneParams;
     result: T.Opened;
   };
+  /** Clone a GitHub repository and open it as a project */
+  "project.clone.github": {
+    params: T.GithubCloneParams;
+    result: T.GithubCloneResult;
+  };
   /** Merged project config (.paseo/config.toml plus host overrides) */
   "project.config": {
     params: T.JjBookmarksParams;
@@ -1355,6 +1360,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "profiles.list": { perm: "agent", mcp: true, doc: "List named launch profiles, including their delegation notes" },
   "project.checkouts": { perm: "client", mcp: false, doc: "List the project's existing jj checkout directories" },
   "project.clone": { perm: "client", mcp: false, doc: "git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic" },
+  "project.clone.github": { perm: "client", mcp: false, doc: "Clone a GitHub repository and open it as a project" },
   "project.config": { perm: "agent", mcp: false, doc: "Merged project config (.paseo/config.toml plus host overrides)" },
   "project.config.read": { perm: "client", mcp: false, doc: "Read editable project settings and their file revision" },
   "project.config.write": { perm: "client", mcp: false, doc: "Save editable project settings if the revision still matches" },

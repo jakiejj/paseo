@@ -55,33 +55,76 @@ struct Candidate {
 }
 
 impl Agents {
-    // Include only loaded runtimes, including starts. An agent record alone
-    // survives cleanup and must not keep its parent resident forever.
+    // After restart a working agent and its grandparent can resume without
+    // the intervening session. Resolve only missing local links once per sweep.
+    async fn dormant_parents(
+        &self,
+        agents: &[Arc<AgentRt>],
+    ) -> ApiResult<HashMap<String, Option<String>>> {
+        let mut missing = HashMap::new();
+        for rt in agents {
+            let mut next = rt.watch.borrow().parent.clone();
+            while let Some(parent) = next {
+                let Some((host, id)) = parent.split_once('/') else {
+                    break;
+                };
+                if host != self.ctx.host_id || self.cached(id).is_some() || missing.contains_key(id)
+                {
+                    break;
+                }
+                next = store::load_agent(&self.ctx, id)
+                    .await?
+                    .and_then(|a| a.agent.parent);
+                missing.insert(id.to_owned(), next.clone());
+            }
+        }
+        Ok(missing)
+    }
+
     fn family(
         &self,
         root: &Arc<AgentRt>,
         map: &HashMap<String, Arc<AgentRt>>,
-    ) -> Vec<Arc<AgentRt>> {
+        dormant: &HashMap<String, Option<String>>,
+    ) -> Option<Vec<Arc<AgentRt>>> {
         let mut family = vec![root.clone()];
-        let mut seen = HashSet::from([root.agent().id]);
-        let mut index = 0;
-        while index < family.len() {
-            let parent = agent_ref(&self.ctx.host_id, &family[index].agent().id);
-            for (id, child) in map {
-                let agent = child.watch.borrow();
-                if agent.parent.as_deref() == Some(parent.as_str())
-                    && (matches!(
-                        agent.status,
-                        AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
-                    ) || child.adapter_running())
-                    && seen.insert(id.clone())
-                {
-                    family.push(child.clone());
-                }
+        let root_ref = agent_ref(&self.ctx.host_id, &root.watch.borrow().id);
+        for child in map.values() {
+            if Arc::ptr_eq(child, root) {
+                continue;
             }
-            index += 1;
+            let mut next = {
+                let agent = child.watch.borrow();
+                if !matches!(
+                    agent.status,
+                    AgentStatus::Starting | AgentStatus::Running | AgentStatus::Blocked
+                ) && !child.adapter_running()
+                {
+                    continue;
+                }
+                agent.parent.clone()
+            };
+            // Dormant records connect the family but have no adapter to probe.
+            let mut seen = HashSet::new();
+            while let Some(parent) = next {
+                if parent == root_ref {
+                    family.push(child.clone());
+                    break;
+                }
+                let Some((host, id)) = parent.split_once('/') else {
+                    break;
+                };
+                if host != self.ctx.host_id || !seen.insert(id.to_owned()) {
+                    break;
+                }
+                next = match map.get(id) {
+                    Some(rt) => rt.watch.borrow().parent.clone(),
+                    // A new unresolved link after the sweep began defers release.
+                    None => dormant.get(id)?.clone(),
+                };
+            }
         }
-        family
+        Some(family)
     }
 
     async fn probe_idle(&self, rt: Arc<AgentRt>, force: bool) -> Option<Candidate> {
@@ -114,9 +157,10 @@ impl Agents {
         &self,
         root: &Arc<AgentRt>,
         settings: &IdleCleanup,
+        dormant: &HashMap<String, Option<String>>,
         period: Duration,
     ) -> Option<Arc<Conn>> {
-        let family = self.family(root, &paseo_core::lock(&self.map));
+        let family = self.family(root, &paseo_core::lock(&self.map), dormant)?;
         let now = Instant::now();
         let mode = usize::from(settings.force);
         let mut checked = Vec::with_capacity(family.len());
@@ -152,7 +196,7 @@ impl Agents {
         let mut st = states.remove(0);
         let live = {
             let map = paseo_core::lock(&self.map);
-            let current = self.family(root, &map);
+            let current = self.family(root, &map, dormant)?;
             if !Arc::ptr_eq(map.get(&st.agent.id)?, root)
                 || current.len() != checked.len()
                 || current
@@ -181,12 +225,19 @@ impl Agents {
         }
         let period = self.idle_stop();
         let mut released = Vec::new();
-        for rt in self.all() {
+        let agents = self.all();
+        if !agents.iter().any(|rt| rt.adapter_running()) {
+            return;
+        }
+        let Ok(dormant) = self.dormant_parents(&agents).await else {
+            return;
+        };
+        for rt in agents {
             if self.ctx.cancel.is_cancelled() {
                 return;
             }
             if rt.adapter_running()
-                && let Some(conn) = self.release_idle(&rt, &settings, period).await
+                && let Some(conn) = self.release_idle(&rt, &settings, &dormant, period).await
             {
                 released.push(conn);
             }

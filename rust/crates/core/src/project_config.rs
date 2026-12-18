@@ -251,14 +251,22 @@ fn with_overrides(
     mut merged: toml::Table,
     order: &[String],
 ) -> ProjectConfig {
-    let key = project_path.to_string_lossy().to_string();
-    if let Some(toml::Value::Table(projects)) = cfg.sections.get("projects")
-        && let Some(toml::Value::Table(over)) = projects.get(&key)
-    {
-        merge(&mut merged, over);
-    }
+    merge_host_overrides(cfg, &[project_path], &mut merged);
     let v = serde_json::to_value(&merged).unwrap_or(Value::Null);
+    let key = project_path.to_string_lossy();
     parse_lenient(&v, order, &mut Skips::new(&key))
+}
+
+fn merge_host_overrides(cfg: &Config, paths: &[&Path], merged: &mut toml::Table) {
+    let Some(toml::Value::Table(projects)) = cfg.sections.get("projects") else {
+        return;
+    };
+    for path in paths {
+        let key = path.to_string_lossy().to_string();
+        if let Some(toml::Value::Table(over)) = projects.get(&key) {
+            merge(merged, over);
+        }
+    }
 }
 
 // ---- lenient parsing ----
@@ -506,6 +514,10 @@ pub const GATED_SECTIONS: &[&str] = &[
     "hooks",
 ];
 
+/// Stored in `project_trust.hash` to remember an explicit revoke. It cannot
+/// collide with a SHA-256 hex digest, and is never returned in `TrustStatus`.
+const REVOKED_TRUST: &str = "!revoked";
+
 fn section<'a>(t: &'a toml::Table, name: &str) -> Option<&'a toml::Value> {
     match name.split_once('.') {
         Some((a, b)) => t.get(a)?.as_table()?.get(b),
@@ -673,14 +685,19 @@ pub async fn revoke_trust(ctx: &Ctx, path: &Path) -> ApiResult<TrustStatus> {
     check_dir(path)?;
     let key = trust_key(path);
     let k = key.clone();
-    let removed = ctx
+    ctx
         .db
-        .call(move |c| Ok(c.execute("DELETE FROM project_trust WHERE path=?1", [k])?))
+        .call(move |c| {
+            c.execute(
+                "INSERT INTO project_trust (path, hash, trusted_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(path) DO UPDATE SET hash=excluded.hash, trusted_at=excluded.trusted_at",
+                params![k, REVOKED_TRUST, crate::ids::now_ms()],
+            )?;
+            Ok(())
+        })
         .await
         .map_err(internal)?;
-    if removed > 0 {
-        tracing::info!(project = %key, "project config trust revoked");
-    }
+    tracing::info!(project = %key, "project config trust revoked");
     trust_status(ctx, path).await
 }
 
@@ -705,19 +722,46 @@ pub struct Trusted {
 /// [`load`], but the repo file's gated sections only count while the user
 /// trusts their current content. Host overrides always apply.
 pub async fn load_trusted(ctx: &Ctx, project_path: &Path) -> anyhow::Result<Trusted> {
-    let mut repo = read_repo(project_path)?;
+    load_trusted_checkout(ctx, project_path, project_path).await
+}
+
+/// Load config from a workspace checkout. The main project's reviewed gated
+/// content may authorize an identical checkout; changed content needs trust
+/// recorded for that checkout itself. Host overrides apply from the main
+/// project first, then from the checkout so the latter can specialize it.
+pub async fn load_trusted_checkout(
+    ctx: &Ctx,
+    project_path: &Path,
+    checkout_path: &Path,
+) -> anyhow::Result<Trusted> {
+    let mut repo = read_repo(checkout_path)?;
     let (sections, hash) = gated(&repo.table);
     let mut skipped = vec![];
-    if let Some(h) = hash
-        && stored_hash(ctx, trust_key(project_path)).await?.as_ref() != Some(&h)
-    {
-        strip_gated(&mut repo.table);
-        skipped = sections;
+    if let Some(h) = hash {
+        let checkout_trust = stored_hash(ctx, trust_key(checkout_path)).await?;
+        let checkout_trusted = checkout_trust.as_ref() == Some(&h);
+        let checkout_revoked = checkout_trust.as_deref() == Some(REVOKED_TRUST);
+        let inherited_trust = if checkout_trusted
+            || checkout_revoked
+            || trust_key(project_path) == trust_key(checkout_path)
+        {
+            false
+        } else {
+            let (_, project_hash) = gated(&read_repo(project_path)?.table);
+            project_hash.as_deref() == Some(&h)
+                && stored_hash(ctx, trust_key(project_path)).await?.as_ref() == Some(&h)
+        };
+        if !checkout_trusted && !inherited_trust {
+            strip_gated(&mut repo.table);
+            skipped = sections;
+        }
     }
-    Ok(Trusted {
-        config: with_overrides(&ctx.config, project_path, repo.table, &repo.order),
-        skipped,
-    })
+    let mut merged = repo.table;
+    merge_host_overrides(&ctx.config, &[project_path, checkout_path], &mut merged);
+    let value = serde_json::to_value(&merged).unwrap_or(Value::Null);
+    let key = checkout_path.to_string_lossy();
+    let config = parse_lenient(&value, &repo.order, &mut Skips::new(&key));
+    Ok(Trusted { config, skipped })
 }
 
 /// [`load_trusted`] for work in a workspace: when something was skipped,
@@ -728,9 +772,21 @@ pub async fn load_trusted_for(
     project_path: &Path,
     workspace_id: &str,
 ) -> anyhow::Result<ProjectConfig> {
-    let t = load_trusted(ctx, project_path).await?;
+    load_trusted_checkout_for(ctx, project_path, project_path, workspace_id).await
+}
+
+/// Checkout-aware load with the same project-level attention as the normal
+/// loader. Divergent untrusted content is attached to the checkout path so it
+/// can be reviewed and trusted independently.
+pub async fn load_trusted_checkout_for(
+    ctx: &Ctx,
+    project_path: &Path,
+    checkout_path: &Path,
+    workspace_id: &str,
+) -> anyhow::Result<ProjectConfig> {
+    let t = load_trusted_checkout(ctx, project_path, checkout_path).await?;
     if !t.skipped.is_empty() {
-        let key = trust_key(project_path);
+        let key = trust_key(checkout_path);
         let title = format!(
             "Untrusted {PROJECT_CONFIG} in {key}: skipped {}. Review it, then trust the project (project.trust)",
             t.skipped.join(", ")
@@ -747,6 +803,14 @@ pub async fn load_trusted_for(
         {
             tracing::warn!("raise project_untrusted: {e}");
         }
+    } else {
+        attention::clear(
+            ctx,
+            None,
+            Some(trust_key(checkout_path)),
+            Some(AttentionKind::ProjectUntrusted),
+        )
+        .await?;
     }
     Ok(t.config)
 }
@@ -883,6 +947,129 @@ mod tests {
         // A file without gated sections needs no trust.
         std::fs::write(&file, "[other]\nx=1\n")?;
         assert!(trust_status(&ctx, path).await?.trusted);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn checkout_config_inherits_only_matching_project_trust() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let main = dir.path().join("main");
+        let checkout = dir.path().join("checkout");
+        let other_main = dir.path().join("other-main");
+        let other_checkout = dir.path().join("other-checkout");
+        let after_main_revoke = dir.path().join("after-main-revoke");
+        for path in [
+            &main,
+            &checkout,
+            &other_main,
+            &other_checkout,
+            &after_main_revoke,
+        ] {
+            std::fs::create_dir_all(path.join(".paseo"))?;
+        }
+        let shared = "[worktree]\nsetup=['echo shared']\n";
+        std::fs::write(main.join(PROJECT_CONFIG), shared)?;
+        std::fs::write(checkout.join(PROJECT_CONFIG), shared)?;
+        std::fs::write(other_main.join(PROJECT_CONFIG), shared)?;
+        std::fs::write(other_checkout.join(PROJECT_CONFIG), shared)?;
+        let cfg = Config {
+            sections: toml::from_str(&format!(
+                "[projects.\"{}\".scripts]\nmain_override='echo main'\n[projects.\"{}\".scripts]\ncheckout_override='echo checkout'\n",
+                main.display(),
+                checkout.display()
+            ))?,
+            ..Default::default()
+        };
+        let ctx = Ctx::with_db(cfg, Db::open_in_memory()?)?;
+
+        // A reviewed main config authorizes identical content in this project's checkout.
+        let reviewed = trust_status(&ctx, &main).await?.hash;
+        trust_reviewed(&ctx, &main, reviewed.as_deref()).await?;
+        attention::raise(
+            &ctx,
+            AttentionKind::ProjectUntrusted,
+            &trust_key(&checkout),
+            "wks_1",
+            "stale checkout warning",
+        )
+        .await?;
+        load_trusted_checkout_for(&ctx, &main, &checkout, "wks_1").await?;
+        assert!(attention::list(&ctx).await?.is_empty());
+        let loaded = load_trusted_checkout(&ctx, &main, &checkout).await?;
+        assert!(loaded.skipped.is_empty());
+        assert_eq!(loaded.config.worktree.setup, vec!["echo shared"]);
+        assert!(loaded.config.scripts.get("main_override").is_some());
+        assert!(loaded.config.scripts.get("checkout_override").is_some());
+
+        // Equal content from another clone does not inherit trust from this project.
+        let loaded = load_trusted_checkout(&ctx, &other_main, &other_checkout).await?;
+        assert_eq!(loaded.skipped, vec!["worktree.setup"]);
+        assert!(loaded.config.worktree.setup.is_empty());
+
+        // Divergence blocks execution until the checkout itself is reviewed.
+        std::fs::write(
+            checkout.join(PROJECT_CONFIG),
+            "[worktree]\nsetup=['echo changed']\n",
+        )?;
+        let loaded = load_trusted_checkout(&ctx, &main, &checkout).await?;
+        assert_eq!(loaded.skipped, vec!["worktree.setup"]);
+        assert!(loaded.config.worktree.setup.is_empty());
+        let reviewed = trust_status(&ctx, &checkout).await?.hash;
+        trust_reviewed(&ctx, &checkout, reviewed.as_deref()).await?;
+        assert_eq!(
+            load_trusted_checkout(&ctx, &main, &checkout)
+                .await?
+                .config
+                .worktree
+                .setup,
+            vec!["echo changed"]
+        );
+
+        // Explicit checkout trust is sufficient even if the main config is unreadable.
+        std::fs::write(main.join(PROJECT_CONFIG), "not = valid = toml")?;
+        assert_eq!(
+            load_trusted_checkout(&ctx, &main, &checkout)
+                .await?
+                .config
+                .worktree
+                .setup,
+            vec!["echo changed"]
+        );
+        std::fs::write(main.join(PROJECT_CONFIG), shared)?;
+
+        // Revoking checkout trust disables only that changed content.
+        revoke_trust(&ctx, &checkout).await?;
+        let loaded = load_trusted_checkout(&ctx, &main, &checkout).await?;
+        assert_eq!(loaded.skipped, vec!["worktree.setup"]);
+
+        // Revoking this checkout stays effective even if it returns to the
+        // exact content trusted on the main project.
+        std::fs::write(checkout.join(PROJECT_CONFIG), shared)?;
+        let status = trust_status(&ctx, &checkout).await?;
+        assert!(!status.trusted);
+        assert!(status.hash.is_some());
+        assert_eq!(
+            load_trusted_checkout(&ctx, &main, &checkout).await?.skipped,
+            vec!["worktree.setup"]
+        );
+        let reviewed = status.hash;
+        trust_reviewed(&ctx, &checkout, reviewed.as_deref()).await?;
+        assert!(
+            load_trusted_checkout(&ctx, &main, &checkout)
+                .await?
+                .skipped
+                .is_empty()
+        );
+
+        // Revoking main trust also stops inheritance in a fresh checkout.
+        revoke_trust(&ctx, &main).await?;
+        std::fs::write(after_main_revoke.join(PROJECT_CONFIG), shared)?;
+        assert_eq!(
+            load_trusted_checkout(&ctx, &main, &after_main_revoke)
+                .await?
+                .skipped,
+            vec!["worktree.setup"]
+        );
         Ok(())
     }
 

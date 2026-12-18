@@ -143,6 +143,14 @@ export class FakeDaemon {
     }
   }
 
+  /** Inject a sequenced delta without changing the log, for duplicate/reordering tests. */
+  publishAt(topic: string, params: Json, seq: number, delta: unknown): void {
+    const key = FakeDaemon.key(topic, params);
+    for (const s of this.subs) {
+      if (s.key === key) this.sendJson(s.ws, { sub: s.wireId, seq, delta });
+    }
+  }
+
   private output(key: string) {
     let out = this.outputs.get(key);
     if (!out) {

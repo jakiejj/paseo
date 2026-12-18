@@ -42,6 +42,13 @@ impl WorkspaceService for FakeWorkspaces {
             origin: None,
         })
     }
+    async fn find_for_dir(&self, dir: &str) -> ApiResult<Workspace> {
+        let dir = std::fs::canonicalize(dir).map_err(|e| ApiError::not_found(e.to_string()))?;
+        if !dir.starts_with(&self.path) {
+            return Err(ApiError::forbidden("outside workspace"));
+        }
+        self.get("wks_1").await
+    }
     async fn ensure_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {
         Err(ApiError::unsupported("test"))
     }
@@ -90,6 +97,69 @@ fn client() -> Caller {
 
 async fn call(ctx: &Ctx, method: &str, params: Value) -> ApiResult<Value> {
     ctx.call_local(client(), method, params, None, None).await
+}
+
+#[tokio::test]
+async fn create_by_cwd_preserves_subdirectory_and_checks_scope() -> anyhow::Result<()> {
+    let (dir, ctx) = setup().await?;
+    let sub = dir.path().join("sub");
+    std::fs::create_dir(&sub)?;
+    let t = call(
+        &ctx,
+        "terminal.create",
+        json!({"cwd": sub, "command": "sh", "args": ["-c", "pwd"]}),
+    )
+    .await?;
+    assert_eq!(t["workspace_id"], "wks_1");
+    let id = t["id"].as_str().unwrap_or_default();
+    wait_exit(&ctx, id).await?;
+    let capture = call(&ctx, "terminal.capture", json!({"id": id})).await?;
+    assert!(
+        capture["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(sub.to_str().unwrap_or_default())
+    );
+    call(&ctx, "terminal.remove", json!({"id": id})).await?;
+    let other = Caller::Agent {
+        name: "other".into(),
+        agent_id: "other".into(),
+        workspace_id: "wks_other".into(),
+        host: ctx.host_id.clone(),
+    };
+    let denied = ctx
+        .call_local(other, "terminal.create", json!({"cwd": sub}), None, None)
+        .await;
+    assert_eq!(denied.err().map(|e| e.code), Some("forbidden".into()));
+    for params in [json!({}), json!({"cwd": "sub"})] {
+        assert_eq!(
+            call(&ctx, "terminal.create", params)
+                .await
+                .err()
+                .map(|e| e.code),
+            Some("bad_request".into())
+        );
+    }
+    // Home shorthand reaches workspace resolution, where this fixture denies it.
+    for cwd in ["~", "~/."] {
+        assert_eq!(
+            call(&ctx, "terminal.create", json!({"cwd": cwd}))
+                .await
+                .err()
+                .map(|e| e.code),
+            Some("forbidden".into())
+        );
+    }
+    let outside = tempfile::tempdir()?;
+    assert_eq!(
+        call(&ctx, "terminal.create", json!({"cwd": outside.path()}))
+            .await
+            .err()
+            .map(|e| e.code),
+        Some("forbidden".into())
+    );
+    ctx.cancel.cancel();
+    Ok(())
 }
 
 #[tokio::test]

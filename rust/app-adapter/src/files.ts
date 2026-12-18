@@ -39,7 +39,7 @@ interface FileLocation {
   path: string;
 }
 type FileMethod = Extract<keyof Methods, `file.${string}` | `fs.${string}`>;
-interface FileSource {
+export interface FileSource {
   call<M extends FileMethod>(method: M, params: Methods[M]["params"]): Promise<unknown>;
 }
 interface FileClient {

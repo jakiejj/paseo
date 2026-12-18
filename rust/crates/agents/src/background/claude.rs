@@ -338,7 +338,7 @@ impl Reducer {
                 command: call.command,
                 cwd: None,
                 pid: None,
-                can_stop: None,
+                can_stop: Some(true),
                 started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
                 output_path: output_path(&text),
             });
@@ -356,7 +356,7 @@ impl Reducer {
                 command: None,
                 cwd: None,
                 pid: None,
-                can_stop: None,
+                can_stop: Some(false),
                 started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
                 output_path: None,
             });
@@ -381,7 +381,7 @@ impl Reducer {
                 command: call.command,
                 cwd: None,
                 pid: None,
-                can_stop: None,
+                can_stop: Some(false),
                 started_at: row["timestamp"].as_str().and_then(parse_utc_ms),
                 output_path: None,
             });
@@ -558,10 +558,8 @@ impl TaskWatch for ClaudeWatch {
             let Some(task) = st.reducer.tasks.iter().find(|t| t.id == id).cloned() else {
                 return Ok(false);
             };
-            // A backgrounded MCP call has no process here to signal; Claude stops it only
-            // through its own TaskStop (TS: canStop is false for non-shell tasks).
-            if task.kind == "other" {
-                anyhow::bail!("task {id} is an MCP call; only the agent can stop it");
+            if task.can_stop != Some(true) {
+                anyhow::bail!("only the agent can stop task {id}");
             }
             let others: Vec<String> = st
                 .reducer
@@ -786,6 +784,7 @@ mod tests {
         let t = &r.tasks[0];
         assert_eq!(t.id, "blo6v1773");
         assert_eq!(t.kind, "shell");
+        assert_eq!(t.can_stop, Some(true));
         assert_eq!(t.command.as_deref(), Some("sleep 300"));
         assert_eq!(t.description.as_deref(), Some("Wait"));
         assert_eq!(
@@ -812,6 +811,7 @@ mod tests {
         let t = &r.tasks[0];
         assert_eq!(t.id, "b8p823j8y");
         assert_eq!(t.kind, "monitor");
+        assert_eq!(t.can_stop, Some(false));
         assert_eq!(t.command.as_deref(), Some("tail -f log"));
         assert_eq!(t.description.as_deref(), Some("Watch log"));
         assert_eq!(t.output_path, None);
@@ -834,6 +834,7 @@ mod tests {
         let t = &r.tasks[0];
         assert_eq!(t.id, "khod4gads");
         assert_eq!(t.kind, "other");
+        assert_eq!(t.can_stop, Some(false));
         assert_eq!(t.description.as_deref(), Some("paseo/workspace_create"));
         assert_eq!(t.command, None);
         assert_eq!(t.output_path, None);

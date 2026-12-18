@@ -160,6 +160,7 @@ describe("createHostTerminal", () => {
     const client = createClientCommands(
       () => fake.source,
       () => "r",
+      () => true,
     );
     const created = await createHostTerminal(client, {
       serverId: "dir-4",

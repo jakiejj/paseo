@@ -5724,6 +5724,77 @@ async fn cancel_answers_pending_permissions_as_the_caller() -> anyhow::Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn force_cleanup_protects_a_working_grandchild_through_a_dormant_parent() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let cfg = dir.path().join("config.toml");
+    std::fs::write(
+        &cfg,
+        std::fs::read_to_string(&cfg)?.replacen(
+            "[agents]\n",
+            "[agents]\nidle_stop_secs = 1\nidle_runtime_cleanup = false\n",
+            1,
+        ),
+    )?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let root = e.create(Some("hi")).await?;
+    e.wait(&root.id).await?;
+    let middle = e
+        .call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider":"fake", "parent":root.id}),
+        )
+        .await?;
+    let busy = e
+        .call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider":"fake", "parent":middle["id"], "prompt":"hang"}),
+        )
+        .await?;
+    until("grandchild working", || {
+        e.log()
+            .iter()
+            .any(|m| m["params"]["prompt"][0]["text"] == "hang")
+    })
+    .await?;
+    let agents = e
+        .ctx
+        .services
+        .get::<paseo_agents::Agents>()
+        .expect("agents");
+    let count = || {
+        e.ctx
+            .db
+            .with(|c| {
+                Ok(
+                    c.query_row("SELECT count(*) FROM agent_processes", [], |r| {
+                        r.get::<_, i64>(0)
+                    })?,
+                )
+            })
+            .unwrap()
+    };
+    assert_eq!(count(), 2);
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    e.call(
+        "agent.idle_cleanup.patch",
+        json!({"enabled": true, "force": true}),
+    )
+    .await?;
+    agents.stop_idle().await;
+    // The process row can outlive its connection. A prompt must reuse the
+    // original adapter without loading the session again.
+    e.call("agent.prompt", json!({"id":root.id,"text":"again"})).await?;
+    e.wait(&root.id).await?;
+    assert!(!e.log().iter().any(|m| m["method"] == "session/load"));
+    e.call("agent.cancel", json!({"id": busy["id"]})).await?;
+    until("family released", || count() == 0).await?;
+    Ok(())
+}
+
 /// Spec 2.18: an adapter idle for `agents.idle_stop_secs` is stopped; the
 /// next prompt starts a new one and resumes the session with `session/load`.
 #[tokio::test]

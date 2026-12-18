@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createFileMethods } from "../src/files";
-import type { FileSource } from "../src/file-target";
+import { createFileMethods, type FileSource } from "../src/files";
 import {
   createHostFileEntry,
   deleteHostFileEntry,

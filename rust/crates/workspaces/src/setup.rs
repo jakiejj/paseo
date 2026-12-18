@@ -351,7 +351,14 @@ fn append(tx: &watch::Sender<Option<WorkspaceSetup>>, i: usize, text: &str) {
 /// `worktree.setup` for a new worktree; nothing when there are no commands.
 /// Untrusted projects skip it (and raise `project_untrusted`).
 pub(crate) async fn run_for_new(ctx: &Ctx, project_path: &str, w: &Workspace) {
-    let cfg = match project_config::load_trusted_for(ctx, Path::new(project_path), &w.id).await {
+    let cfg = match project_config::load_trusted_checkout_for(
+        ctx,
+        Path::new(project_path),
+        Path::new(&w.path),
+        &w.id,
+    )
+    .await
+    {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!("project config for {project_path}: {e}");
@@ -375,9 +382,10 @@ async fn rerun(ctx: &Ctx, w: &Workspace) -> ApiResult<WorkspaceSetup> {
         return Err(ApiError::bad_request("workspace is archived"));
     }
     let project = store::project(ctx, &w.project_id).await?;
-    let t = project_config::load_trusted(ctx, Path::new(&project.path))
-        .await
-        .map_err(|e| ApiError::bad_request(format!("project config: {e}")))?;
+    let t =
+        project_config::load_trusted_checkout(ctx, Path::new(&project.path), Path::new(&w.path))
+            .await
+            .map_err(|e| ApiError::bad_request(format!("project config: {e}")))?;
     if t.skipped.iter().any(|s| s == "worktree.setup") {
         return Err(ApiError::forbidden(
             "the project's worktree.setup is not trusted; review it and run project.trust",

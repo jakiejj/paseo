@@ -1,7 +1,7 @@
 //! The AIR async task stream is ordered. Consume it directly on the ACP update path so
 //! a slow listener cannot miss a terminal event or publish a spawn after its turn ends.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use paseo_plugin::{Task, TaskSession, TaskSink, TaskWatch, async_trait};
@@ -62,7 +62,7 @@ impl TaskWatch for Events {
             let Some(task) = state.tasks.iter().find(|t| t.id == id) else {
                 return Ok(false);
             };
-            if task.kind != "shell" || !state.stoppable.contains(id) {
+            if task.can_stop != Some(true) {
                 anyhow::bail!("only the agent can stop task {id}");
             }
         }
@@ -84,7 +84,6 @@ impl TaskWatch for Events {
 #[derive(Default)]
 struct State {
     tasks: Vec<Task>,
-    stoppable: HashSet<String>,
     calls: HashMap<String, Call>,
     wakeup: Option<String>,
     firing: bool,
@@ -170,6 +169,7 @@ impl State {
             id,
             kind: "other".into(),
             description: Some("Scheduled wakeup".into()),
+            can_stop: Some(false),
             ..Task::default()
         });
         true
@@ -187,7 +187,6 @@ impl State {
             return false;
         };
         if kind == acp::ASYNC_TASK_STATE && acp::async_task_ended(&update["state"]) {
-            self.stoppable.remove(id);
             let n = self.tasks.len();
             self.tasks.retain(|task| task.id != id);
             return self.tasks.len() != n;
@@ -211,13 +210,13 @@ impl State {
                     ..Task::default()
                 });
             }
-            if update["canStop"] == true {
-                self.stoppable.insert(id.into());
-            }
         }
         let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) else {
             return false;
         };
+        if kind == acp::ASYNC_TASK_SPAWNED {
+            task.can_stop = Some(task.kind == "shell" && update["canStop"] == true);
+        }
         if let Some(description) = update["description"]
             .as_str()
             .or_else(|| update["name"].as_str())
@@ -318,6 +317,9 @@ mod tests {
         for (line, update) in cases.lines().zip(updates) {
             let case: Value = serde_json::from_str(line).expect("recorded tasks");
             state.apply(&update);
+            for task in &state.tasks {
+                assert_eq!(task.can_stop, Some(task.id == "bash1"));
+            }
             let actual: Vec<_> = state
                 .tasks
                 .iter()

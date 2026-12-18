@@ -37,10 +37,24 @@ impl Services {
     }
 }
 
+/// Expand a leading home component, matching native workspace file targets.
+pub fn expand_home(path: &std::path::Path) -> std::path::PathBuf {
+    match (path.strip_prefix("~"), dirs::home_dir()) {
+        (Ok(rest), Some(home)) => home.join(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Provided by `paseo-workspaces`. Look workspaces up with [`Ctx::workspace`].
 #[async_trait]
 pub trait WorkspaceService: Send + Sync {
     async fn get(&self, id: &str) -> ApiResult<Workspace>;
+    /// Find an existing active workspace containing an absolute directory.
+    async fn find_for_dir(&self, _dir: &str) -> ApiResult<Workspace> {
+        Err(ApiError::unsupported(
+            "workspace directory lookup is unavailable",
+        ))
+    }
     /// The workspace for a directory, opening its project first when needed.
     async fn ensure_for_dir(&self, dir: &str) -> ApiResult<Workspace>;
 }

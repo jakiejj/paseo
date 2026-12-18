@@ -29,6 +29,7 @@ use async_trait::async_trait;
 use futures::future::BoxFuture;
 use paseo_core::ids::now_ms;
 use paseo_core::services::WorkspaceService;
+pub(crate) use paseo_core::services::expand_home;
 use paseo_core::{
     ApiError, ApiResult, Caller, Ctx, Done, Empty, MethodOpts, Registry, ScopeProvider, internal,
     project_config,
@@ -553,14 +554,6 @@ fn worktree_root(ctx: &Ctx, cfg: &WorkspacesConfig) -> PathBuf {
         .as_deref()
         .map(expand_home)
         .unwrap_or_else(|| ctx.config.home.join("worktrees"))
-}
-
-/// Config paths may start with `~` (`~/code`); expand it to `$HOME`.
-pub(crate) fn expand_home(p: &Path) -> PathBuf {
-    match (p.strip_prefix("~"), dirs::home_dir()) {
-        (Ok(rest), Some(home)) => home.join(rest),
-        _ => p.to_path_buf(),
-    }
 }
 
 /// jj's name for the workspace the daemon adds at directory `slug`.
@@ -1390,13 +1383,16 @@ async fn recreate(
 }
 
 async fn run_teardown(ctx: &Ctx, project: &Project, ws_id: &str, dir: &Path) {
-    let cmds = match project_config::load_trusted_for(ctx, Path::new(&project.path), ws_id).await {
-        Ok(c) => c.worktree.teardown,
-        Err(e) => {
-            tracing::warn!("project config for {}: {e}", project.path);
-            return;
-        }
-    };
+    let cmds =
+        match project_config::load_trusted_checkout_for(ctx, Path::new(&project.path), dir, ws_id)
+            .await
+        {
+            Ok(c) => c.worktree.teardown,
+            Err(e) => {
+                tracing::warn!("project config for {}: {e}", project.path);
+                return;
+            }
+        };
     for (i, cmd) in cmds.iter().enumerate() {
         tracing::info!(workspace_id = %ws_id, path = %dir.display(), step = i + 1, of = cmds.len(), "workspace teardown started");
         let started = std::time::Instant::now();
@@ -1767,6 +1763,18 @@ impl WorkspaceService for Service {
         store::workspace(&self.ctx, id).await
     }
 
+    async fn find_for_dir(&self, dir: &str) -> ApiResult<Workspace> {
+        let absolute = tokio::fs::canonicalize(dir)
+            .await
+            .map_err(|e| ApiError::not_found(format!("{dir}: {e}")))?;
+        if !absolute.is_dir() {
+            return Err(ApiError::bad_request(format!("{dir} is not a directory")));
+        }
+        store::active_workspace_containing(&self.ctx, &absolute)
+            .await?
+            .ok_or_else(|| ApiError::forbidden("path is outside active workspaces"))
+    }
+
     async fn ensure_for_dir(&self, dir: &str) -> ApiResult<Workspace> {
         let canon = tokio::fs::canonicalize(dir)
             .await
@@ -1890,9 +1898,14 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         |req, p: WsParams| async move {
             let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
             let project = store::project(&req.ctx, &w.project_id).await?;
-            let cfg = project_config::load_trusted_for(&req.ctx, Path::new(&project.path), &w.id)
-                .await
-                .map_err(|e| ApiError::bad_request(format!("project config: {e}")))?;
+            let cfg = project_config::load_trusted_checkout_for(
+                &req.ctx,
+                Path::new(&project.path),
+                Path::new(&w.path),
+                &w.id,
+            )
+            .await
+            .map_err(|e| ApiError::bad_request(format!("project config: {e}")))?;
             Ok(cfg)
         },
     );

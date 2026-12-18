@@ -1046,6 +1046,8 @@ export class Connection {
         return;
       }
       const resumed = msg.snapshot === undefined && sub.lastSeq !== null;
+      // Snapshots establish a new baseline. A fresh snapshot may move the cursor backwards after
+      // the log resets, or for a locally sequenced topic that does not resume from `from`.
       if (msg.seq !== undefined) sub.lastSeq = msg.seq;
       if (msg.channel !== undefined) {
         sub.channel = msg.channel;
@@ -1061,11 +1063,7 @@ export class Connection {
       if (!sub) return;
       if (msg.resync) {
         // The daemon dropped deltas we needed: start over with a fresh snapshot.
-        sub.lastSeq = null;
-        if (sub.channel !== null) this.unmapChannel(sub.channel);
-        sub.channel = null;
-        this.trySend({ unsub: msg.sub });
-        this.sendSub(sub);
+        this.restartSub(sub);
         return;
       }
       if (msg.closed) {
@@ -1073,9 +1071,35 @@ export class Connection {
         sub.handlers.closed?.(rpcError(msg.closed));
         return;
       }
-      if (msg.seq !== undefined) sub.lastSeq = msg.seq;
-      sub.handlers.delta?.(msg.delta);
+      this.handleDelta(sub, msg);
     }
+  }
+
+  private handleDelta(sub: SubRecord, msg: ServerMsg): void {
+    // Timeline revisions can share a sequence number. Binary subscriptions count bytes.
+    const { seq, delta } = msg;
+    if (
+      seq !== undefined &&
+      sub.channel === null &&
+      sub.topic !== "agent.timeline" &&
+      sub.lastSeq !== null &&
+      seq <= sub.lastSeq
+    ) {
+      // Drop exact duplicates. A delayed delta may contain a change we missed.
+      if (seq < sub.lastSeq) this.restartSub(sub);
+      return;
+    }
+    if (seq !== undefined) sub.lastSeq = seq;
+    sub.handlers.delta?.(delta);
+  }
+
+  private restartSub(sub: SubRecord): void {
+    const oldWireId = sub.wireId;
+    sub.lastSeq = null;
+    if (sub.channel !== null) this.unmapChannel(sub.channel);
+    sub.channel = null;
+    if (oldWireId !== null) this.trySend({ unsub: oldWireId });
+    this.sendSub(sub);
   }
 
   /** An event streamed on the call, or its answer. */

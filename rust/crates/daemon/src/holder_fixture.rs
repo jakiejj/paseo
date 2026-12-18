@@ -343,6 +343,10 @@ impl Front {
         })
     }
 
+    pub async fn serve_host(&self, ctx: &paseo_core::Ctx) -> anyhow::Result<()> {
+        self.controller().await?.serve_host(ctx).await
+    }
+
     /// Release the controller lease. The holder keeps its agents, turns and
     /// provider processes for the next daemon to attach to.
     pub async fn disconnect(&self) {

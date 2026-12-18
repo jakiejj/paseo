@@ -200,6 +200,72 @@ describe("timeline view model", () => {
     expect(fromUser).not.toHaveProperty("sender");
   });
 
+  it("shows the token name for another client prompt without changing its text", () => {
+    const [other] = toStreamItems(
+      item(0, "user_message", { text: "leave prompt intact", sender: "Mo's phone" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+    const [self] = toStreamItems(
+      item(1, "user_message", { text: "mine", sender: "this browser" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+    const [automation] = toStreamItems(
+      item(2, "user_message", { text: "scheduled", sender: "schedule:nightly" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+
+    expect(other).toMatchObject({ text: "leave prompt intact", callerName: "Mo's phone" });
+    expect(self).not.toHaveProperty("callerName");
+    expect(automation).not.toHaveProperty("callerName");
+  });
+
+  it("shows notices for another client's permission answer and cancellation only", () => {
+    const [answered] = toStreamItems(
+      item(0, "permission", { answered_by: "Mo's phone" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+    const [ownAnswer] = toStreamItems(
+      item(1, "permission", { answered_by: "this browser" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+    const [cancelled] = toStreamItems(
+      item(2, "turn_end", { reason: "cancelled", cancelled_by: "Mo's phone" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+    const [ownCancel] = toStreamItems(
+      item(3, "turn_end", { reason: "cancelled", cancelled_by: "this browser" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+    const [ordinaryEnd] = toStreamItems(
+      item(4, "turn_end", { reason: "completed", cancelled_by: "Mo's phone" }),
+      "claude",
+      { callerName: "this browser" },
+    );
+
+    expect(answered).toMatchObject({
+      kind: "notification",
+      id: "it_0",
+      timelineCursor: { seq: 0 },
+      message: "Permission answered by Mo's phone",
+    });
+    expect(ownAnswer).toBeUndefined();
+    expect(cancelled).toMatchObject({
+      kind: "notification",
+      id: "it_2",
+      timelineCursor: { seq: 2 },
+      message: "Cancelled by Mo's phone",
+    });
+    expect(ownCancel).toBeUndefined();
+    expect(ordinaryEnd).toBeUndefined();
+  });
+
   it("names your own thread posts as yours in a delivery prompt", () => {
     const text =
       'New post in thread "Plan" from qa-browser:\n\nship it\n\nReply with `thread.post` (id `t1`).';

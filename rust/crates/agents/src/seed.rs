@@ -775,11 +775,16 @@ struct TurnCheckpoint {
 /// Restore `agent`'s workspace files to its last turn checkpoint at or before
 /// `rev`. Returns the restore's `before` operation id: restoring it undoes
 /// this.
-pub(crate) async fn restore_turn_files(ctx: &Ctx, agent: &Agent, rev: u64) -> ApiResult<String> {
+pub(crate) async fn restore_turn_files(
+    ctx: &Ctx,
+    workspace_id: &str,
+    agent_id: &str,
+    rev: u64,
+) -> ApiResult<String> {
     let found: TurnCheckpoint = ctx
         .call_internal(
             "jj.op.turn_checkpoint",
-            json!({"workspace_id": agent.workspace_id, "agent_id": agent.id, "rev": rev}),
+            json!({"workspace_id": workspace_id, "agent_id": agent_id, "rev": rev}),
         )
         .await?;
     let op_id = found.op_id.ok_or_else(|| {
@@ -790,7 +795,7 @@ pub(crate) async fn restore_turn_files(ctx: &Ctx, agent: &Agent, rev: u64) -> Ap
     let restored: Value = ctx
         .call_internal(
             "jj.op.restore",
-            json!({"workspace_id": agent.workspace_id, "op_id": op_id}),
+            json!({"workspace_id": workspace_id, "op_id": op_id}),
         )
         .await?;
     Ok(restored["before"]["id"]

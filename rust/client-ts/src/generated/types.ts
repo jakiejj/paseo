@@ -1154,6 +1154,37 @@ export interface GetResult {
   thread: Thread;
 }
 
+/**
+ * The add-project flow's native clone request. Keep URL and target selection
+ * here so the app sends one request with the shared caller's inputs.
+ */
+export interface GithubCloneParams {
+  cloneProtocol?: GithubCloneProtocol | null;
+  repo: string;
+  requestId: string;
+  targetDirectory: string;
+}
+
+export interface GithubCloneProject {
+  projectDisplayName: string;
+  projectId: string;
+  projectKey: string;
+  projectKind: GithubProjectKind;
+  projectRootPath: string;
+}
+
+export type GithubCloneProtocol = "https" | "ssh";
+
+export interface GithubCloneResult {
+  checkoutPath: string;
+  error: string | null;
+  project: GithubCloneProject;
+  repo: string;
+  requestId: string;
+}
+
+export type GithubProjectKind = "git" | "directory";
+
 export interface GroqKeySetParams {
   /** The Groq API key; `""` clears the stored one. */
   key: string;
@@ -3101,7 +3132,8 @@ export interface TerminalCreateParams {
    * program's window title (OSC 0/2), else the program's name.
    */
   title?: string | null;
-  workspace_id: string;
+  /** Existing workspace, or resolve it from an absolute cwd. */
+  workspace_id?: string | null;
 }
 
 export interface TerminalListParams {

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createFileMethods } from "../src/files";
-import type { FileSource } from "../src/file-target";
+import { createFileMethods, type FileSource } from "../src/files";
 import { getHostDirectorySuggestions } from "../../../packages/app/src/host-files/directory-suggestions";
 
 type Params = Record<string, unknown>;

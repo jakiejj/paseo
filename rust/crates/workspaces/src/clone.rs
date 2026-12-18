@@ -62,6 +62,181 @@ pub struct CloneTopicParams {
     pub clone_id: String,
 }
 
+/// The add-project flow's native clone request. Keep URL and target selection
+/// here so the app sends one request with the shared caller's inputs.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCloneParams {
+    pub repo: String,
+    pub target_directory: String,
+    #[serde(default)]
+    pub clone_protocol: Option<GithubCloneProtocol>,
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum GithubCloneProtocol {
+    Https,
+    Ssh,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCloneProject {
+    pub project_id: String,
+    pub project_key: String,
+    pub project_display_name: String,
+    pub project_root_path: String,
+    pub project_kind: GithubProjectKind,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum GithubProjectKind {
+    Git,
+    Directory,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GithubCloneResult {
+    pub request_id: String,
+    pub repo: String,
+    pub checkout_path: String,
+    pub project: GithubCloneProject,
+    pub error: Option<String>,
+}
+
+struct NormalizedCloneRepo {
+    url: String,
+    display: String,
+    name: String,
+}
+
+fn valid_repo_segment(s: &str) -> bool {
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Mirrors `normalizeCloneRepository` in the shared TS daemon. Complete git
+/// remotes retain their URL for cloning, while their public label omits user
+/// info and credentials. Shorthand is GitHub-only and needs an explicit scheme.
+fn normalize_github_clone_repo(
+    repo: &str,
+    protocol: Option<GithubCloneProtocol>,
+) -> ApiResult<NormalizedCloneRepo> {
+    let repo = repo.trim();
+    if repo.is_empty() {
+        return Err(ApiError::bad_request("repository is required"));
+    }
+
+    let invalid =
+        || ApiError::bad_request("Repository must use owner/repo format or a git remote URL");
+    let complete = if repo.contains("://") {
+        let url = url::Url::parse(repo).map_err(|_| invalid())?;
+        let host = url.host_str().ok_or_else(invalid)?;
+        if !matches!(url.scheme(), "http" | "https" | "ssh")
+            || !(host.starts_with('[') || valid_remote_host(host))
+        {
+            return Err(invalid());
+        }
+        Some(
+            percent_encoding::percent_decode_str(url.path())
+                .decode_utf8()
+                .map_err(|_| invalid())?
+                .into_owned(),
+        )
+    } else if let Some((user, remote)) = repo.split_once('@') {
+        let (host, path) = remote.split_once(':').ok_or_else(invalid)?;
+        if user.is_empty() || !valid_remote_host(host) {
+            return Err(invalid());
+        }
+        Some(path.to_owned())
+    } else {
+        None
+    };
+
+    if let Some(path) = complete {
+        let path = path.trim().trim_matches('/');
+        let display = path.strip_suffix(".git").unwrap_or(path);
+        let name = display.rsplit('/').next().unwrap_or_default();
+        if !valid_repo_segment(name) {
+            return Err(ApiError::bad_request(
+                "Repository name contains invalid characters",
+            ));
+        }
+        return Ok(NormalizedCloneRepo {
+            url: repo.to_string(),
+            display: display.to_string(),
+            name: name.to_string(),
+        });
+    }
+
+    let mut segments = repo.split('/');
+    let owner = segments.next().unwrap_or_default();
+    let raw_name = segments.next().unwrap_or_default();
+    if owner.is_empty() || raw_name.is_empty() || segments.next().is_some() {
+        return Err(ApiError::bad_request(
+            "Repository must use owner/repo format or a git remote URL",
+        ));
+    }
+    let name = raw_name.strip_suffix(".git").unwrap_or(raw_name);
+    if !valid_repo_segment(owner) || !valid_repo_segment(name) {
+        return Err(ApiError::bad_request(
+            "Repository contains invalid characters",
+        ));
+    }
+    let protocol = protocol.ok_or_else(|| {
+        ApiError::bad_request("Clone protocol is required for owner/repo repository names")
+    })?;
+    let url = match protocol {
+        GithubCloneProtocol::Ssh => format!("git@github.com:{owner}/{name}.git"),
+        GithubCloneProtocol::Https => format!("https://github.com/{owner}/{name}.git"),
+    };
+    Ok(NormalizedCloneRepo {
+        url,
+        display: format!("{owner}/{name}"),
+        name: name.to_string(),
+    })
+}
+
+fn valid_remote_host(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && host
+            .as_bytes()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+fn github_clone_dir(target_directory: &str, name: &str) -> ApiResult<String> {
+    let parent = target_directory.trim();
+    if parent.is_empty() {
+        return Err(ApiError::bad_request("target directory is required"));
+    }
+    let trimmed_parent = parent.trim_end_matches(['/', '\\']);
+    let parent = if trimmed_parent.is_empty() && parent.starts_with('/') {
+        Path::new("/")
+    } else {
+        Path::new(trimmed_parent)
+    };
+    if !valid_repo_segment(name) {
+        return Err(ApiError::bad_request(
+            "Repository name contains invalid characters",
+        ));
+    }
+    Ok(parent.join(name).to_string_lossy().into_owned())
+}
+
 struct Entry {
     tx: watch::Sender<CloneProgress>,
     subs: usize,
@@ -219,7 +394,10 @@ pub(crate) fn redact_userinfo(s: &str) -> String {
 
 /// `owner/repo.git`, `git@host:owner/repo`, `https://host/owner/repo/` -> `repo`.
 pub(crate) fn repo_name(url: &str) -> Option<String> {
-    let last = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let last = url
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\', ':'])
+        .next()?;
     let name = last.strip_suffix(".git").unwrap_or(last);
     (!name.is_empty() && name != "." && name != "..").then(|| name.to_string())
 }
@@ -229,6 +407,10 @@ fn non_empty(dir: &Path) -> bool {
         && std::fs::read_dir(dir)
             .map(|mut d| d.next().is_some())
             .unwrap_or(true)
+}
+
+fn target_exists(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok()
 }
 
 /// `(phase, percent, current, total)`.
@@ -269,6 +451,7 @@ async fn clone_project(
     cfg: &WorkspacesConfig,
     clones: &Arc<Clones>,
     p: CloneParams,
+    reject_existing_empty: bool,
 ) -> ApiResult<Opened> {
     if p.url.starts_with('-') {
         return Err(ApiError::bad_request("invalid url"));
@@ -280,7 +463,15 @@ async fn clone_project(
     let url = redact_userinfo(&p.url);
     tracing::info!(url = %url, clone_id = ?p.clone_id, dir = ?p.dir, "project clone started");
     let started = std::time::Instant::now();
-    let res = clone_into(ctx, cfg, &p, run.as_ref(), git::NETWORK_TIMEOUT).await;
+    let res = clone_into_with_policy(
+        ctx,
+        cfg,
+        &p,
+        run.as_ref(),
+        git::NETWORK_TIMEOUT,
+        reject_existing_empty,
+    )
+    .await;
     match &res {
         Ok(o) => tracing::info!(
             url = %url,
@@ -333,11 +524,22 @@ pub(crate) async fn clone_into(
     run: Option<&RunGuard>,
     timeout: std::time::Duration,
 ) -> ApiResult<Opened> {
+    clone_into_with_policy(ctx, cfg, p, run, timeout, false).await
+}
+
+async fn clone_into_with_policy(
+    ctx: &Ctx,
+    cfg: &WorkspacesConfig,
+    p: &CloneParams,
+    run: Option<&RunGuard>,
+    timeout: std::time::Duration,
+    reject_existing_empty: bool,
+) -> ApiResult<Opened> {
     let dir = target_dir(cfg, p)?;
     // Before the download: a clone jj can't open is no use.
     let jj = crate::vcs::host_jj().await?;
     let exists = || ApiError::conflict(format!("{} already exists", dir.display()));
-    if non_empty(&dir) {
+    if non_empty(&dir) || (reject_existing_empty && target_exists(&dir)) {
         return Err(exists());
     }
     let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
@@ -424,26 +626,104 @@ pub(crate) async fn clone_into(
     staging.pgid = None;
     // jj records the workspace root; it follows the rename on its next command.
     jj.git_init(&staging.path, true).await?;
-    // The target may have appeared while git ran; an empty dir is replaced.
-    if non_empty(&dir) {
-        return Err(exists());
-    }
-    if dir.exists() {
-        let _ = std::fs::remove_dir(&dir);
-    }
-    std::fs::rename(&staging.path, &dir).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists || dir.exists() {
-            exists()
-        } else {
-            internal(e)
-        }
-    })?;
+    publish_clone(&staging.path, &dir, reject_existing_empty)?;
     staging.armed = false;
     open_project(ctx, &dir.to_string_lossy()).await
 }
 
+/// Strict callers must not replace a destination created after the preflight.
+/// The kernel arbitrates publication; an existence check cannot reserve a path.
+fn publish_clone(staging: &Path, dir: &Path, reject_existing_empty: bool) -> ApiResult<()> {
+    let exists = || ApiError::conflict(format!("{} already exists", dir.display()));
+    let result = if reject_existing_empty {
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        return Err(ApiError::unsupported(
+            "atomic clone publication is unavailable on this platform",
+        ));
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            staging,
+            rustix::fs::CWD,
+            dir,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )
+        .map_err(std::io::Error::from)
+    } else {
+        // Legacy clones may replace an empty target directory.
+        if non_empty(dir) {
+            return Err(exists());
+        }
+        if dir.exists() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        std::fs::rename(staging, dir)
+    };
+    result.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists || target_exists(dir) {
+            exists()
+        } else {
+            internal(e)
+        }
+    })
+}
+
 /// `clones` is shared with `workspace.move`, which reports on the same topic.
 pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: Arc<Clones>) {
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    reg.capability("project_clone_github");
+    let github_cfg = cfg.clone();
+    let github_clones = clones.clone();
+    reg.method(
+        "project.clone.github",
+        MethodOpts::client("Clone a GitHub repository and open it as a project"),
+        move |req, p: GithubCloneParams| {
+            let (cfg, clones) = (github_cfg.clone(), github_clones.clone());
+            async move {
+                let normalized = normalize_github_clone_repo(&p.repo, p.clone_protocol)?;
+                if p.request_id.trim().is_empty()
+                    || p.request_id.len() > 128
+                    || p.request_id.chars().any(char::is_control)
+                {
+                    return Err(ApiError::bad_request("requestId is required"));
+                }
+                let params = CloneParams {
+                    url: normalized.url,
+                    dir: Some(github_clone_dir(&p.target_directory, &normalized.name)?),
+                    clone_id: Some(p.request_id.clone()),
+                };
+                let opened = clone_project(&req.ctx, &cfg, &clones, params, true).await?;
+                let project = opened.project;
+                let name = repo_name(&project.path).unwrap_or_else(|| project.name.clone());
+                let project_id = project.id.clone();
+                Ok(GithubCloneResult {
+                    request_id: p.request_id,
+                    repo: normalized.display,
+                    checkout_path: project.path.clone(),
+                    project: GithubCloneProject {
+                        project_id: project_id.clone(),
+                        project_key: project
+                            .root_commit
+                            .map(|root| format!("root:{root}"))
+                            .or(project.key)
+                            .unwrap_or(project_id),
+                        project_display_name: if project.name.is_empty() {
+                            name
+                        } else {
+                            project.name
+                        },
+                        project_root_path: project.path,
+                        project_kind: if project.jj.is_some() {
+                            GithubProjectKind::Git
+                        } else {
+                            GithubProjectKind::Directory
+                        },
+                    },
+                    error: None,
+                })
+            }
+        },
+    );
     let c = clones.clone();
     reg.method(
         "project.clone",
@@ -452,7 +732,7 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: A
         ),
         move |req, p: CloneParams| {
             let (cfg, clones) = (cfg.clone(), c.clone());
-            async move { clone_project(&req.ctx, &cfg, &clones, p).await }
+            async move { clone_project(&req.ctx, &cfg, &clones, p, false).await }
         },
     );
     reg.topic::<CloneTopicParams, _, _>(
@@ -497,6 +777,35 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_publication_preserves_a_destination_created_after_preflight() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let staging = tmp.path().join("staging");
+        let target = tmp.path().join("repo");
+        std::fs::create_dir(&staging)?;
+        std::fs::write(staging.join("clone.txt"), "cloned")?;
+        assert!(!target_exists(&target));
+        // Another process wins the destination after preflight but before publish.
+        std::fs::create_dir(&target)?;
+        let error =
+            publish_clone(&staging, &target, true).expect_err("must not replace the winner");
+        assert_eq!(error.code, paseo_protocol::code::CONFLICT);
+        assert!(target.is_dir());
+        assert_eq!(std::fs::read_dir(&target)?.count(), 0);
+        assert!(staging.join("clone.txt").exists());
+
+        // The legacy operation retains its empty-directory replacement policy.
+        publish_clone(&staging, &target, false)?;
+        assert!(target.join("clone.txt").exists());
+        assert!(!staging.exists());
+
+        let fresh = tmp.path().join("fresh");
+        publish_clone(&target, &fresh, true)?;
+        assert!(fresh.join("clone.txt").exists());
+        assert!(!target.exists());
+        Ok(())
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
@@ -614,5 +923,166 @@ mod tests {
         assert_eq!(repo_name("https://h/o/r.git/").as_deref(), Some("r"));
         assert_eq!(repo_name("git@h:o/r").as_deref(), Some("r"));
         assert_eq!(repo_name("https://h/o/.."), None);
+    }
+
+    #[test]
+    fn github_clone_inputs_match_shared_callers() -> anyhow::Result<()> {
+        assert!(normalize_github_clone_repo("owner/repo", None).is_err());
+        let https = normalize_github_clone_repo("owner/repo.git", Some(GithubCloneProtocol::Https))
+            .expect("valid HTTPS shorthand");
+        assert_eq!(https.url, "https://github.com/owner/repo.git");
+        assert_eq!(https.display, "owner/repo");
+        let ssh = normalize_github_clone_repo("owner/repo.git", Some(GithubCloneProtocol::Ssh))
+            .expect("valid SSH shorthand");
+        assert_eq!(ssh.url, "git@github.com:owner/repo.git");
+        let remote = normalize_github_clone_repo("https://user:secret@git.example/o/r.git/", None)
+            .expect("valid remote URL");
+        assert_eq!(remote.url, "https://user:secret@git.example/o/r.git/");
+        assert_eq!(remote.display, "o/r");
+        assert_eq!(remote.name, "r");
+        let escaped = normalize_github_clone_repo("https://git.example/o%2Fr.git", None)
+            .expect("valid percent-encoded remote path");
+        assert_eq!(escaped.display, "o/r");
+        assert_eq!(escaped.name, "r");
+        assert!(normalize_github_clone_repo("https://git.example:99999/o/r", None).is_err());
+        let scp =
+            normalize_github_clone_repo("git@github.com:o/r.git", None).expect("valid scp remote");
+        assert_eq!(scp.display, "o/r");
+        assert!(
+            normalize_github_clone_repo("owner/../repo", Some(GithubCloneProtocol::Https)).is_err()
+        );
+        assert_eq!(
+            github_clone_dir("/tmp/repos///", "repo").expect("valid target directory"),
+            "/tmp/repos/repo"
+        );
+        assert_eq!(
+            github_clone_dir("/", "repo").expect("root target is valid"),
+            "/repo"
+        );
+        assert!(github_clone_dir("/tmp", "..").is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn github_clone_returns_shared_payload_and_allows_retry_after_conflict()
+    -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let config = paseo_core::config::Config {
+            home: tmp.path().join("home"),
+            ..Default::default()
+        };
+        let ctx = Ctx::with_db(config, paseo_core::db::Db::open_in_memory()?)?;
+        let mut reg = ctx.new_registry();
+        crate::init(&ctx, &mut reg).await?;
+        ctx.install_registry(reg);
+
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src)?;
+        std::fs::write(src.join("a.txt"), "one\n")?;
+        git(&src, &["init", "-q"]);
+        git(&src, &["add", "-A"]);
+        git(&src, &["commit", "-qm", "init"]);
+        let bare = tmp.path().join("repo.git");
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "--bare",
+                &src.to_string_lossy(),
+                &bare.to_string_lossy(),
+            ],
+        );
+        git(&bare, &["update-server-info"]);
+
+        async fn serve_repo(
+            axum::extract::State(repo): axum::extract::State<PathBuf>,
+            axum::extract::Path(path): axum::extract::Path<String>,
+        ) -> impl axum::response::IntoResponse {
+            let Some(relative) = path.strip_prefix("owner/repo.git/") else {
+                return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+            };
+            if std::path::Path::new(relative)
+                .components()
+                .any(|component| !matches!(component, std::path::Component::Normal(_)))
+            {
+                return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+            }
+            match tokio::fs::read(repo.join(relative)).await {
+                Ok(bytes) => (axum::http::StatusCode::OK, bytes),
+                Err(_) => (axum::http::StatusCode::NOT_FOUND, Vec::new()),
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let app = axum::Router::new()
+            .route("/{*path}", axum::routing::get(serve_repo))
+            .with_state(bare);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let parent = tmp.path().join("projects");
+        let target = parent.join("repo");
+        std::fs::create_dir_all(&target)?;
+
+        let caller = paseo_core::Caller::Client {
+            name: "test".into(),
+        };
+        let params = serde_json::json!({
+            "repo": format!("http://{address}/owner/repo.git"),
+            "targetDirectory": format!("{}///", parent.display()),
+            "requestId": "retry-1"
+        });
+        let first = ctx
+            .call_local(
+                caller.clone(),
+                "project.clone.github",
+                params.clone(),
+                None,
+                None,
+            )
+            .await;
+        let error = first.expect_err("existing empty target must be rejected");
+        assert_eq!(error.code, paseo_protocol::code::CONFLICT);
+        assert!(target.is_dir());
+
+        std::fs::remove_dir(&target)?;
+        let retry = ctx
+            .call_local(caller, "project.clone.github", params, None, None)
+            .await?;
+        assert_eq!(retry["requestId"], "retry-1");
+        assert_eq!(retry["repo"], "owner/repo");
+        let canonical_target = target.canonicalize()?;
+        assert_eq!(
+            retry["checkoutPath"],
+            canonical_target.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            retry["project"]["projectRootPath"],
+            canonical_target.to_string_lossy().as_ref()
+        );
+        assert_eq!(retry["project"]["projectKind"], "git");
+        assert_eq!(retry["project"]["projectDisplayName"], "repo");
+        assert!(retry["project"]["projectKey"].as_str().is_some());
+        assert!(target.join("a.txt").exists());
+
+        let service = ctx
+            .services
+            .get::<dyn paseo_core::services::WorkspaceService>()
+            .expect("workspaces service");
+        let subdirectory = target.join("subdir");
+        std::fs::create_dir(&subdirectory)?;
+        let workspace = service
+            .find_for_dir(&subdirectory.to_string_lossy())
+            .await?;
+        assert_eq!(
+            workspace.project_id,
+            retry["project"]["projectId"]
+                .as_str()
+                .expect("response project id is a string")
+        );
+
+        server.abort();
+        Ok(())
     }
 }

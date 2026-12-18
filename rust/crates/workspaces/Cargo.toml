@@ -29,6 +29,8 @@ globset = "0.4"
 toml.workspace = true
 toml_edit = { version = "0.25", features = ["serde"] }
 mime_guess = "2"
+percent-encoding = "2"
+url = "2"
 reflink-copy = "0.1"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 

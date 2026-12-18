@@ -91,6 +91,7 @@ fn parse_task(v: &Value) -> Option<Task> {
     Some(Task {
         id: v["id"].as_str()?.to_string(),
         kind: v["kind"].as_str().unwrap_or("other").to_string(),
+        can_stop: Some(v["kind"] == "shell" && v["canStop"] != false),
         command: v["command"].as_str().map(String::from),
         cwd: v["cwd"].as_str().map(String::from),
         pid: v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()),
@@ -267,6 +268,7 @@ mod tests {
         Task {
             id: id.into(),
             kind: "shell".into(),
+            can_stop: Some(true),
             command: Some("sleep 9".into()),
             cwd: Some("/work".into()),
             pid: Some(42),

@@ -7,6 +7,7 @@
 //! authenticates the caller.
 
 use futures::StreamExt;
+use paseo_core::services::ProviderLlm;
 use paseo_core::{Perm, SubEvent, Subscription, internal};
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -99,7 +100,14 @@ pub(super) fn methods(ctx: &Ctx) -> Vec<RemoteMethod> {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum Call {
+pub(super) enum Call {
+    Host,
+    Generate {
+        agent: String,
+        instructions: String,
+        input: String,
+        schema: Value,
+    },
     Method {
         method: String,
         params: Value,
@@ -116,7 +124,10 @@ enum Call {
     },
     /// The holder's half of the scope rule: does `agent` own `workspace_id`
     /// through one of its descendants ([`paseo_core::ScopeProvider`]).
-    Owns { agent: String, workspace_id: String },
+    Owns {
+        agent: String,
+        workspace_id: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -160,9 +171,38 @@ async fn serve_call(
     })
     .await??;
     let ctx = agents.ctx.clone();
+    if matches!(request, Call::Host) {
+        return host::serve(&ctx, stream, ack.lease).await;
+    }
     let (mut receiver, mut sender) = stream.split();
     let reply = async {
         match request {
+            Call::Host => unreachable!(),
+            Call::Generate {
+                agent,
+                instructions,
+                input,
+                schema,
+            } => {
+                // Keep the hidden provider session and its cleanup with the
+                // runtime even if its requesting daemon disconnects.
+                let admitted = admission.read_owned().await;
+                let result = if *admitted != stop::Admission::Open {
+                    Err(stop::admission_closed())
+                } else if let Some(provider) = ctx.services.get::<dyn ProviderLlm>() {
+                    tokio::spawn(async move {
+                        let _admitted = admitted;
+                        provider
+                            .generate_json(&agent, &instructions, &input, schema)
+                            .await
+                    })
+                    .await
+                    .unwrap_or_else(|e| Err(internal(e)))
+                } else {
+                    Err(ApiError::unavailable("no agent provider for generation"))
+                };
+                write_result(&mut sender, &result).await
+            }
             Call::Method {
                 method,
                 params,
@@ -301,7 +341,7 @@ impl CallClient {
         }
     }
 
-    async fn open(&self, request: &Call) -> anyhow::Result<UnixStream> {
+    pub(super) async fn open(&self, request: &Call) -> anyhow::Result<UnixStream> {
         let (mut stream, ack, pid) = say_hello(&self.home, &self.hello).await?;
         match ack.refused {
             Some(reason) if reason == LEASE_EXPIRED => return Err(LeaseExpired.into()),
@@ -411,5 +451,31 @@ impl CallClient {
             watch: first.watch,
             events,
         })
+    }
+}
+
+/// The daemon's fallback for workspace naming when no host LLM is configured.
+/// This client belongs to one lease and is replaced on controller reattach.
+#[async_trait::async_trait]
+impl ProviderLlm for CallClient {
+    async fn generate_json(
+        &self,
+        agent: &str,
+        instructions: &str,
+        input: &str,
+        schema: Value,
+    ) -> ApiResult<Value> {
+        let mut stream = self
+            .open(&Call::Generate {
+                agent: agent.into(),
+                instructions: instructions.into(),
+                input: input.into(),
+                schema,
+            })
+            .await
+            .map_err(|e| ApiError::unavailable(e.to_string()))?;
+        read_frame(&mut stream, MAX_CALL_RESPONSE)
+            .await
+            .map_err(|e| ApiError::unavailable(e.to_string()))?
     }
 }

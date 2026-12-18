@@ -36,10 +36,9 @@ it("uses plain TS clients without loading the RS runtime", async () => {
 type Params = Record<string, unknown>;
 type Handler = (params: Params) => unknown;
 
-function createHost(methods: Record<string, Handler> = {}) {
+function createHost(methods: Record<string, Handler> = {}, supported = true) {
   const calls: Array<{ method: string; params: Params }> = [];
   const handlers: Record<string, Handler> = {
-    "workspace.list": () => [{ id: "w1", path: "/repo", archived: false }],
     ...methods,
   };
   const source: TopicSource = {
@@ -55,10 +54,11 @@ function createHost(methods: Record<string, Handler> = {}) {
   const client = createClientCommands(
     () => source,
     () => "r",
+    () => supported,
   );
   const callsTo = (method: string) =>
     calls.filter((call) => call.method === method).map((call) => call.params);
-  return { client, callsTo };
+  return { client, callsTo, calls };
 }
 
 const terminal = {
@@ -72,7 +72,7 @@ const terminal = {
 };
 
 describe("createHostTerminal", () => {
-  it("finds the workspace from cwd and passes command, title and size", async () => {
+  it("sends cwd without a workspace lookup and passes command, title and size", async () => {
     const host = createHost({ "terminal.create": () => terminal });
     const created = await createHostTerminal(host.client, {
       cwd: "/repo",
@@ -81,9 +81,10 @@ describe("createHostTerminal", () => {
       args: ["run", "build"],
       size: { rows: 24, cols: 80 },
     });
+    expect(host.calls).toHaveLength(1);
     expect(host.callsTo("terminal.create")).toEqual([
       {
-        workspace_id: "w1",
+        cwd: "/repo",
         title: "build",
         command: "npm",
         args: ["run", "build"],
@@ -104,6 +105,28 @@ describe("createHostTerminal", () => {
     });
   });
 
+  it("asks for an update before sending cwd to an older host", async () => {
+    const host = createHost({}, false);
+    const result = await createHostTerminal(host.client, { cwd: "/repo" });
+    expect(result.error).toMatch(/update/i);
+    expect(host.calls).toEqual([]);
+  });
+
+  it("retries a rejected creation without an extra lookup", async () => {
+    let attempt = 0;
+    const host = createHost({
+      "terminal.create": () => {
+        if (++attempt === 1) throw new Error("outside workspace");
+        return terminal;
+      },
+    });
+    expect((await createHostTerminal(host.client, { cwd: "/bad" })).error).toBe(
+      "outside workspace",
+    );
+    expect((await createHostTerminal(host.client, { cwd: "/repo" })).terminal?.id).toBe("t1");
+    expect(host.calls.map((c) => c.method)).toEqual(["terminal.create", "terminal.create"]);
+  });
+
   it("uses a given workspace id and reports a refused spawn as an error", async () => {
     const host = createHost({
       "terminal.create": () => {
@@ -112,7 +135,7 @@ describe("createHostTerminal", () => {
     });
     const created = await createHostTerminal(host.client, { cwd: "/elsewhere", workspaceId: "w9" });
     expect(host.callsTo("workspace.list")).toEqual([]);
-    expect(host.callsTo("terminal.create")).toEqual([{ workspace_id: "w9" }]);
+    expect(host.callsTo("terminal.create")).toEqual([{ workspace_id: "w9", cwd: "/elsewhere" }]);
     expect(created).toMatchObject({ terminal: null, error: "spawn failed" });
   });
 });

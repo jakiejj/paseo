@@ -37,7 +37,9 @@ const DEFAULT_ROWS: u16 = 24;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 struct CreateParams {
-    workspace_id: String,
+    /// Existing workspace, or resolve it from an absolute cwd.
+    #[serde(default)]
+    workspace_id: Option<String>,
     /// Program to run instead of the login shell. Clients only.
     #[serde(default)]
     command: Option<String>,
@@ -255,13 +257,43 @@ fn title_of(program: &str, args: &[String]) -> String {
 async fn create(
     m: &Arc<Manager>,
     caller: &paseo_core::Caller,
-    p: CreateParams,
+    mut p: CreateParams,
 ) -> ApiResult<Terminal> {
-    m.ctx().check_workspace(caller, &p.workspace_id).await?;
+    if p.workspace_id.is_none() {
+        p.cwd = p.cwd.map(|cwd| {
+            paseo_core::services::expand_home(Path::new(cwd.trim()))
+                .to_string_lossy()
+                .into_owned()
+        });
+    }
+    let ws = match p.workspace_id.as_deref() {
+        Some(id) => {
+            m.ctx().check_workspace(caller, id).await?;
+            m.ctx().workspace(id).await?
+        }
+        None => {
+            let cwd = p
+                .cwd
+                .as_deref()
+                .ok_or_else(|| ApiError::bad_request("workspace_id or cwd is required"))?;
+            if !Path::new(cwd).is_absolute() {
+                return Err(ApiError::bad_request(
+                    "cwd must be absolute without workspace_id",
+                ));
+            }
+            let service = m
+                .ctx()
+                .services
+                .get::<dyn paseo_core::services::WorkspaceService>()
+                .ok_or_else(|| ApiError::unavailable("no workspace service"))?;
+            let ws = service.find_for_dir(cwd).await?;
+            m.ctx().check_workspace(caller, &ws.id).await?;
+            ws
+        }
+    };
     let cols = p.cols.unwrap_or(DEFAULT_COLS);
     let rows = p.rows.unwrap_or(DEFAULT_ROWS);
     manager::check_size(cols, rows)?;
-    let ws = m.ctx().workspace(&p.workspace_id).await?;
     if ws.archived {
         return Err(ApiError::conflict("workspace is archived"));
     }
@@ -348,6 +380,7 @@ async fn script_start(m: &Arc<Manager>, p: ScriptParams) -> ApiResult<Terminal> 
 
 /// Register methods and topics, store the manager, install shell integration.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
+    reg.capability("terminal_create_cwd");
     let cfg: TerminalsConfig = ctx.config.section("terminals")?;
     let shell_dir = shell::install(ctx.config.home.join("shell-integration"))
         .inspect_err(|e| tracing::warn!("shell integration not installed: {e}"))

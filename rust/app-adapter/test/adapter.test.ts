@@ -93,6 +93,8 @@ beforeEach(async () => {
       "native_file_targets",
       "attention_mark_read",
       "project_config_edit",
+      "terminal_create_cwd",
+      "project_clone_github",
     ],
   }));
   daemon.methods.set("workspace.list", () => [workspace]);
@@ -2100,6 +2102,45 @@ describe("agent actions", () => {
       expect(calls(name)).toEqual([]);
   });
 
+  it("creates a terminal and clones a project directly on the destination host", async () => {
+    daemon.methods.set("terminal.create", () => ({
+      id: "term-1",
+      title: "build",
+      workspace_id: "w1",
+      created_at: 1,
+      running: true,
+      rows: 24,
+      cols: 80,
+    }));
+    const input = { repo: "org/repo", targetDirectory: "/projects", cloneProtocol: "ssh" as const };
+    const clonedProject = {
+      projectId: "p",
+      projectKey: "root:abc",
+      projectDisplayName: "repo",
+      projectRootPath: "/projects/repo",
+      projectKind: "git",
+    };
+    daemon.methods.set("project.clone.github", () => ({
+      requestId: "clone-1",
+      repo: input.repo,
+      checkoutPath: clonedProject.projectRootPath,
+      project: clonedProject,
+      error: null,
+    }));
+    const c = client();
+    await c.connect();
+    expect((await c.createTerminal("/repo/sub", "build")).terminal?.workspaceId).toBe("w1");
+    expect((await c.cloneGithubProject(input, "clone-1")).project).toEqual(clonedProject);
+    expect(calls("terminal.create").map((m) => m.params)).toEqual([
+      { cwd: "/repo/sub", title: "build" },
+    ]);
+    expect(calls("project.clone.github").map((m) => m.params)).toEqual([
+      { ...input, requestId: "clone-1" },
+    ]);
+    for (const name of ["workspace.list", "project.clone", "project.list"])
+      expect(calls(name)).toEqual([]);
+  });
+
   it("requires a host update for missing native operations", async () => {
     daemon.methods.set("host.info", () => ({
       id: "host-a",
@@ -2115,6 +2156,17 @@ describe("agent actions", () => {
     await expect(c.readProjectConfig("/repo")).rejects.toThrow("Update the host");
     expect(calls("attention.mark_read")).toEqual([]);
     expect(calls("project.config.read")).toEqual([]);
+    expect((await c.createTerminal("/repo")).error).toMatch(/Update the host/);
+    expect(
+      (await c.cloneGithubProject({ repo: "org/repo", targetDirectory: "/projects" })).error,
+    ).toMatch(/Update the host/);
+    for (const method of [
+      "terminal.create",
+      "project.clone.github",
+      "project.clone",
+      "workspace.list",
+    ])
+      expect(calls(method)).toEqual([]);
   });
 
   it("maps refresh, rename, delete, close and history onto agent and terminal calls", async () => {
@@ -2221,6 +2273,7 @@ describe("background work", () => {
             description: "Dev server",
             pid: 7,
             started_at: 1_796_400_481_123,
+            can_stop: true,
           },
         ],
       ],
@@ -2234,6 +2287,7 @@ describe("background work", () => {
       return { tasks: list };
     });
     daemon.methods.set("agent.task.stop", stopTask);
+    daemon.topics.set("agent.tasks", { snapshot: (p) => tasks.get(String(p.id)) ?? [] });
   });
 
   function stopTask(p: Json): unknown {
@@ -2269,7 +2323,7 @@ describe("background work", () => {
     expect(await c.listAgentBackgroundWork("codex")).toEqual([]);
   });
 
-  it("respects provider Stop capability and defaults shells and monitors to stoppable", async () => {
+  it("only exposes Stop when the provider explicitly reports can_stop", async () => {
     tasks.set("codex", [
       { id: "m1", kind: "monitor", command: "tail -f log", started_at: 1 },
       { id: "o1", kind: "other", started_at: 2 },
@@ -2280,7 +2334,7 @@ describe("background work", () => {
     await c.connect();
     const items = await c.listAgentBackgroundWork("codex");
     expect(items.map((i) => [i.id, i.canStop, i.description])).toEqual([
-      ["m1", true, null],
+      ["m1", false, null],
       ["o1", false, null],
       ["m2", false, null],
       ["o2", true, null],
@@ -2297,8 +2351,8 @@ describe("background work", () => {
     ).toBeUndefined();
   });
 
-  it("polls listed agents while observed and sends their lists when they change", async () => {
-    const c = client({ backgroundWorkPollMs: 20 });
+  it("subscribes to listed agents and sends topic snapshots and deltas without polling", async () => {
+    const c = client();
     await c.connect();
     const sub = c.observeAgentBackgroundWork();
     const updates: { agentId: string; items: { id: string }[] }[] = [];
@@ -2312,24 +2366,78 @@ describe("background work", () => {
     expect(snapshots).toBe(1);
     await c.listAgentBackgroundWork("codex");
     await c.listAgentBackgroundWork("claude");
-
+    const second = c.observeAgentBackgroundWork({ agentId: "codex" });
+    second.subscribe({ snapshot: () => {}, update: () => {}, error: () => {} });
+    await until(() => daemon.subscribers("agent.tasks") === 1);
     tasks.get("codex")!.push({ id: "bg2", kind: "shell", started_at: 2 });
-    await until(() => updates.length === 1);
-    expect(updates[0].agentId).toBe("codex");
-    expect(updates[0].items.map((i) => i.id)).toEqual(["bg1", "bg2"]);
+    daemon.publish("agent.tasks", { id: "codex" }, tasks.get("codex")!);
+    await until(() => updates.at(-1)?.items[1]?.id === "bg2");
+    const latest = updates.at(-1)!;
+    expect(latest.agentId).toBe("codex");
+    expect(latest.items.map((i) => i.id)).toEqual(["bg1", "bg2"]);
 
-    // Stopping re-lists right away instead of waiting for the poll.
-    await c.stopAgentBackgroundWork("codex", updates[0].items[0] as never);
+    // Stopping emits the updated list on the same topic.
+    await c.stopAgentBackgroundWork("codex", latest.items[0] as never);
+    tasks.set(
+      "codex",
+      tasks.get("codex")!.filter((task) => task.id !== "bg1"),
+    );
+    daemon.publish("agent.tasks", { id: "codex" }, tasks.get("codex")!);
+    await until(() => updates.at(-1)?.items[0]?.id === "bg2");
     expect(updates.at(-1)?.items.map((i) => i.id)).toEqual(["bg2"]);
-    // An agent without the capability is listed once, then never polled.
+    // An agent without the capability gets no subscription.
     expect(calls("agent.tasks").filter((m) => (m.params as Json).id === "claude")).toHaveLength(1);
 
     await sub.release();
-    const polled = calls("agent.tasks").length;
+    await until(() => daemon.subscribers("agent.tasks") === 1);
+    await second.release();
+    await until(() => daemon.subscribers("agent.tasks") === 0);
+    const listed = calls("agent.tasks").length;
     tasks.get("codex")!.push({ id: "bg3", kind: "shell", started_at: 3 });
-    await new Promise((r) => setTimeout(r, 80));
-    expect(calls("agent.tasks")).toHaveLength(polled);
-    expect(updates).toHaveLength(2);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls("agent.tasks")).toHaveLength(listed);
+    expect(updates.at(-1)?.items.map((i) => i.id)).toEqual(["bg2"]);
+  });
+
+  it("releases each agent topic when its final observer closes", async () => {
+    tasks.set("other", [{ id: "other-task", kind: "other", started_at: 4 }]);
+    agents.upsert({ ...agent("other"), capabilities: ["background_tasks"] }, { skipSend: true });
+    const c = client();
+    await c.connect();
+    const codex = c.observeAgentBackgroundWork({ agentId: "codex" });
+    const other = c.observeAgentBackgroundWork({ agentId: "other" });
+    const codexUpdates: { agentId: string; items: { id: string }[] }[] = [];
+    const otherUpdates: { agentId: string; items: { id: string }[] }[] = [];
+    codex.subscribe({
+      snapshot: () => {},
+      update: (m) => {
+        if (m.type === "agent.background_work.update") codexUpdates.push(m.payload);
+      },
+      error: () => {},
+    });
+    other.subscribe({
+      snapshot: () => {},
+      update: (m) => {
+        if (m.type === "agent.background_work.update") otherUpdates.push(m.payload);
+      },
+      error: () => {},
+    });
+    await until(() => daemon.subscribers("agent.tasks") === 2);
+    await until(() => codexUpdates.length > 0 && otherUpdates.length > 0);
+    const codexCountBeforeRelease = codexUpdates.length;
+
+    await codex.release();
+    await until(() => daemon.subscribers("agent.tasks") === 1);
+    daemon.publish("agent.tasks", { id: "codex" }, [{ id: "late", kind: "shell", started_at: 5 }]);
+    daemon.publish("agent.tasks", { id: "other" }, [
+      { id: "other-task", kind: "other", started_at: 4 },
+    ]);
+    await until(() => otherUpdates.length > 0);
+    expect(codexUpdates).toHaveLength(codexCountBeforeRelease);
+    expect(otherUpdates.every((entry) => entry.agentId === "other")).toBe(true);
+
+    await other.release();
+    await until(() => daemon.subscribers("agent.tasks") === 0);
   });
 });
 

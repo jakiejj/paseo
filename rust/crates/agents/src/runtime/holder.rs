@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod call;
+mod host;
+pub(super) use host::HostChannel;
 
 use anyhow::{Context, ensure};
 use paseo_core::origin::{self, MessageOrigin};
@@ -132,6 +134,8 @@ struct HelloAck {
     refused: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     stop_supported: bool,
+    #[serde(default)]
+    host_calls: bool,
     /// The holder's [`build`]; holders before it send none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build: Option<String>,
@@ -498,6 +502,7 @@ impl Listener {
             call_lease: None,
         };
         fsutil::write_private(&directory.path.join(RECORD), &serde_json::to_vec(&hello)?)?;
+        agents.ctx.services.put(Arc::new(HostChannel::default()));
         Ok(Self {
             listener,
             owner,
@@ -576,6 +581,7 @@ impl Listener {
                     lease: granted,
                     refused,
                     stop_supported: false,
+                    host_calls: true,
                     build: Some(build()),
                 };
                 if ack.refused.is_some() {
@@ -605,6 +611,7 @@ impl Listener {
                     lease: granted,
                     refused,
                     stop_supported: allow_stop,
+                    host_calls: true,
                     build: Some(build()),
                 };
                 let written =
@@ -629,6 +636,12 @@ impl Listener {
             let _ = controller.join_next().await;
             lease = CancellationToken::new();
             granted += 1;
+            // A detached mutation may ask for host work before the new
+            // daemon finishes attaching. Never offer it the previous socket.
+            self.agents
+                .ctx
+                .services
+                .put(Arc::new(HostChannel::new(granted)));
             holder_of_lease = hello.controller.clone();
             tracing::info!(
                 lease = granted,
@@ -661,6 +674,7 @@ async fn serve_controller(
         lease: granted,
         refused: None,
         stop_supported: false,
+        host_calls: true,
         build: Some(build()),
     };
     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE)).await??;
@@ -797,6 +811,8 @@ async fn serve_controller(
 pub struct Controller {
     stream: Option<UnixStream>,
     link: Link,
+    host_calls: bool,
+    host: Option<Ctx>,
 }
 
 struct Link {
@@ -865,6 +881,8 @@ impl Controller {
         let (stream, ack, pid) = say_hello(home, &record).await?;
         Ok(Self {
             stream: Some(stream),
+            host_calls: ack.host_calls,
+            host: None,
             link: Link {
                 id,
                 home: home.to_path_buf(),
@@ -1135,6 +1153,9 @@ impl Controller {
             "reattached to the agent holder"
         );
         self.link.lease = ack.lease;
+        if let Some(ctx) = self.host.clone() {
+            self.serve_host(&ctx).await.map_err(Lost::Transient)?;
+        }
         self.stream = Some(stream);
         Ok(())
     }

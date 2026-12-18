@@ -283,7 +283,11 @@ paseo call project.trust '{"path":"/home/me/code/app","hash":"<hash from status>
 paseo call project.trust '{"path":"/home/me/code/app","revoke":true}'
 ```
 
-Trust covers those sections as you reviewed them (a sha256 of them); if the file changed since you read the status, `project.trust` fails with `conflict`. When any of them changes, for example after a pull, they turn off again until you trust the project again. While something is skipped, the daemon raises a `project_untrusted` attention item for the project. Your own `[projects."<path>"]` overrides in `config.toml` always apply.
+If the gated sections change between review and approval, `project.trust` returns `conflict`. Review them again. A later change disables them together and raises `project_untrusted` for that directory.
+
+Each added jj workspace uses its own file. It can use the main checkout's approval while both copies of the gated sections match the approved hash. Review and trust a divergent checkout at its own path. Revoking trust at that path blocks inheritance until you approve it again. A separate clone needs its own approval.
+
+Host overrides always apply. The daemon applies the main path's `[projects."<path>"]` settings first, then the checkout's overrides.
 
 ## Running as a service
 

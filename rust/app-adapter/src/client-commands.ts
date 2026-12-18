@@ -8,8 +8,10 @@ import type {
   ProjectGithubCloneRequest,
   ProjectGithubCloneResponse,
 } from "@getpaseo/protocol/messages";
-import type { Terminal, Project } from "./wire";
-import { resolveRustFileTarget } from "./file-target";
+import type { Methods } from "../../client-ts/src/generated/api";
+
+type Terminal = Methods["terminal.create"]["result"];
+type Command = Extract<keyof Methods, `terminal.${string}` | "project.clone.github">;
 
 type CreateOptions = Omit<CreateTerminalRequest, "cwd" | "name" | "type" | "requestId">;
 type Created = CreateTerminalResponse["payload"] & { createdTerminal?: Terminal };
@@ -17,7 +19,11 @@ type RenameInput = Pick<RenameTerminalRequest, "title" | "terminalId"> & { reque
 type CloneInput = Omit<ProjectGithubCloneRequest, "type" | "requestId">;
 
 interface Source {
-  call(method: string, params: unknown, options?: { timeoutMs?: number }): Promise<unknown>;
+  call<M extends Command>(
+    method: M,
+    params: Methods[M]["params"],
+    options?: { timeoutMs?: number },
+  ): Promise<unknown>;
 }
 /**
  * `client` for `terminal.resize`, stable for this app's life: an `update` resize applies only
@@ -26,30 +32,15 @@ interface Source {
  */
 const RESIZE_CLIENT_ID = `app-${Math.random().toString(36).slice(2, 12)}`;
 
-/** `owner/repo` becomes a GitHub URL; a URL or scp-style address passes through. */
-export function cloneUrl(repo: string, protocol: "https" | "ssh" | undefined): string {
-  if (/^[\w.-]+\/[\w.-]+$/.test(repo)) {
-    const path = repo.replace(/\.git$/, "");
-    return protocol === "ssh" ? `git@github.com:${path}.git` : `https://github.com/${path}.git`;
-  }
-  return repo;
-}
-
-export function repoName(repo: string): string {
-  return (
-    repo
-      .replace(/[\\/]+$/, "")
-      .split(/[/:]/)
-      .pop()
-      ?.replace(/\.git$/, "") ?? repo
-  );
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function createClientCommands(source: () => Source, requestId: (given?: string) => string) {
+export function createClientCommands(
+  source: () => Source,
+  requestId: (given?: string) => string,
+  supports: (capability: "terminal_create_cwd" | "project_clone_github") => boolean,
+) {
   return {
     async createTerminal(
       cwd: string,
@@ -59,11 +50,12 @@ export function createClientCommands(source: () => Source, requestId: (given?: s
     ): Promise<Created> {
       const rid = requestId(given);
       try {
-        const host = source();
-        const workspaceId =
-          options.workspaceId || (await resolveRustFileTarget(host, { cwd, path: "" })).workspaceId;
-        const terminal = (await host.call("terminal.create", {
-          workspace_id: workspaceId,
+        if (!supports("terminal_create_cwd")) {
+          throw new Error("Update the host to create terminals by working directory.");
+        }
+        const terminal = (await source().call("terminal.create", {
+          cwd,
+          ...(options.workspaceId ? { workspace_id: options.workspaceId } : {}),
           ...(name ? { title: name } : {}),
           ...(options.command ? { command: options.command } : {}),
           ...(options.args ? { args: options.args } : {}),
@@ -128,37 +120,20 @@ export function createClientCommands(source: () => Source, requestId: (given?: s
       given?: string,
     ): Promise<ProjectGithubCloneResponse["payload"]> {
       const rid = requestId(given);
-      const repo = input.repo.trim();
       try {
-        const parent = input.targetDirectory.trim().replace(/[\\/]+$/, "");
-        const { project } = (await source().call(
-          "project.clone",
-          {
-            url: cloneUrl(repo, input.cloneProtocol),
-            ...(parent ? { dir: `${parent}/${repoName(repo)}` } : {}),
-            clone_id: rid,
-          },
+        if (!supports("project_clone_github")) {
+          throw new Error("Update the host to clone projects.");
+        }
+        const result = (await source().call(
+          "project.clone.github",
+          { ...input, requestId: rid },
           { timeoutMs: 5 * 60 * 1000 },
-        )) as { project: Project & { root_commit?: string; git?: boolean } };
-        return {
-          requestId: rid,
-          repo,
-          checkoutPath: project.path,
-          project: {
-            projectId: project.id,
-            projectKey: project.root_commit
-              ? `root:${project.root_commit}`
-              : (project.key ?? project.id),
-            projectDisplayName: project.name || repoName(project.path),
-            projectRootPath: project.path,
-            projectKind: project.jj !== undefined || project.git === true ? "git" : "directory",
-          },
-          error: null,
-        };
+        )) as Methods["project.clone.github"]["result"];
+        return result;
       } catch (error) {
         return {
           requestId: rid,
-          repo,
+          repo: input.repo.trim(),
           checkoutPath: null,
           project: null,
           error: errorMessage(error),

@@ -178,6 +178,85 @@ describe("calls during reconnect", () => {
   });
 });
 
+describe("subscription delta ordering", () => {
+  it("takes a lower fresh snapshot seq as the new baseline after a reset", async () => {
+    daemon.topics.set("agents", { snapshot: () => [{ id: "a1" }] });
+    const conn = connection();
+    await conn.connect();
+    const deltas: unknown[] = [];
+    const sub = conn.subscribe(
+      "agents",
+      {},
+      { snapshot: () => {}, delta: (delta) => deltas.push(delta) },
+      { from: 5 },
+    );
+    await until(() => daemon.subscribers("agents") === 1);
+
+    const delta = { op: "upsert", item: { id: "a2" } };
+    daemon.publish("agents", {}, delta);
+    await until(() => deltas.length === 1);
+    expect(deltas).toEqual([delta]);
+    sub.close();
+  });
+
+  it("drops duplicate and delayed change-log deltas without regressing the resume cursor", async () => {
+    daemon.topics.set("agents", { snapshot: () => [{ id: "a1" }] });
+    const conn = connection();
+    await conn.connect();
+    const deltas: unknown[] = [];
+    let snapshots = 0;
+    const sub = conn.subscribe(
+      "agents",
+      {},
+      { snapshot: () => (snapshots += 1), delta: (delta) => deltas.push(delta) },
+    );
+    await until(() => daemon.subscribers("agents") === 1);
+
+    const first = { op: "upsert", item: { id: "a2" } };
+    daemon.publish("agents", {}, first);
+    await until(() => deltas.length === 1);
+    daemon.publishAt("agents", {}, 1, { op: "remove", id: "a2" });
+    daemon.publishAt("agents", {}, 0, { op: "remove", id: "a1" });
+    await until(() => snapshots === 2);
+    expect(deltas).toEqual([first]);
+
+    daemon.dropClients();
+    await until(() => conn.getState().status !== "connected");
+    daemon.publish("agents", {}, { op: "upsert", item: { id: "a3" } }, { skipSend: true });
+    await until(() => conn.getState().status === "connected");
+    await until(() => deltas.length === 2);
+    const subscribeMessages = daemon.received.filter(
+      (message) => message.sub === "agents" && message.from !== undefined,
+    );
+    expect(subscribeMessages.at(-1)?.from).toBe(1);
+    expect(deltas[1]).toMatchObject({ op: "upsert", item: { id: "a3" } });
+    sub.close();
+  });
+
+  it("keeps repeated and gapped timeline seq values because timeline resumes by revision", async () => {
+    daemon.topics.set("agent.timeline", { snapshot: () => [] });
+    const conn = connection();
+    await conn.connect();
+    const deltas: unknown[] = [];
+    const sub = conn.subscribe(
+      "agent.timeline",
+      { id: "a1" },
+      { snapshot: () => {}, delta: (delta) => deltas.push(delta) },
+      { resume: false },
+    );
+    await until(() => daemon.subscribers("agent.timeline") === 1);
+
+    const first = { op: "upsert", item: { id: "item-1", rev: 1 } };
+    const second = { op: "upsert", item: { id: "item-2", rev: 2 } };
+    daemon.publishAt("agent.timeline", { id: "a1" }, 5, first);
+    daemon.publishAt("agent.timeline", { id: "a1" }, 3, second);
+    await until(() => deltas.length === 2);
+
+    expect(deltas).toEqual([first, second]);
+    sub.close();
+  });
+});
+
 describe("token transport", () => {
   function captured(): {
     factory: DaemonTransportFactory;

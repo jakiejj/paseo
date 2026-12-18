@@ -2675,6 +2675,7 @@ dependencies = [
  "paseo-core",
  "paseo-jj",
  "paseo-protocol",
+ "percent-encoding",
  "reflink-copy",
  "reqwest",
  "rusqlite",
@@ -2689,6 +2690,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "tracing",
+ "url",
 ]
 
 [[package]]

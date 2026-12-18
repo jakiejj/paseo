@@ -2,8 +2,8 @@
 //!
 //! v1 is [`LwwLog`]: last-write-wins entries flooded over links. Raft
 //! (`openraft`) can replace it later: callers only hold an
-//! `Arc<dyn ClusterLog>`, and handle [`ProposeError::Unavailable`] even though
-//! LWW never returns it.
+//! `Arc<dyn ClusterLog>` and already handle [`ProposeError::Unavailable`]
+//! when a local commit fails.
 
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +18,7 @@ use crate::state::{ClusterCmd, ClusterState, Entry};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProposeError {
-    /// No quorum / no route (never returned by LWW, but callers must handle it).
+    /// The log could not commit the change, for example after a storage failure.
     #[error("cluster unavailable: {0}")]
     Unavailable(String),
     #[error("{0}")]
@@ -142,83 +142,82 @@ impl LwwLog {
         ))
     }
 
-    async fn persist(&self, changed: &[Entry]) -> anyhow::Result<()> {
-        if changed.is_empty() {
-            return Ok(());
+    fn persist(
+        c: &mut rusqlite::Connection,
+        next: &ClusterState,
+        changed: &[Entry],
+    ) -> anyhow::Result<()> {
+        let tx = c.transaction()?;
+        for entry in changed {
+            let stored = StoredEntry {
+                entry: entry.clone(),
+                local_dial: next.local_dials.get(&entry.key).cloned(),
+            };
+            tx.execute(
+                "INSERT OR REPLACE INTO cluster_entries (key, entry) VALUES (?1, ?2)",
+                params![entry.key, serde_json::to_string(&stored)?],
+            )?;
         }
-        let keys: Vec<String> = changed.iter().map(|e| e.key.clone()).collect();
-        let inner = self.inner.clone();
-        // Write the entry as it is in memory at write time, so concurrent
-        // commits to one key can never leave an older value on disk.
-        self.db
-            .call(move |c| {
-                let tx = c.transaction()?;
-                for k in keys {
-                    let cur = {
-                        let g = lock(&inner);
-                        g.state.get(&k).map(|entry| StoredEntry {
-                            entry: entry.clone(),
-                            local_dial: g.state.local_dials.get(&k).cloned(),
-                        })
-                    };
-                    if let Some(e) = cur {
-                        tx.execute(
-                            "INSERT OR REPLACE INTO cluster_entries (key, entry) VALUES (?1, ?2)",
-                            params![k, serde_json::to_string(&e)?],
-                        )?;
-                    }
-                }
-                tx.commit()?;
-                Ok(())
-            })
-            .await
+        tx.commit()?;
+        Ok(())
     }
 }
 
 #[async_trait]
 impl ClusterLog for LwwLog {
     async fn propose_all(&self, cmds: Vec<ClusterCmd>) -> Result<Committed, ProposeError> {
-        let changed = {
-            let mut g = lock(&self.inner);
-            let mut next = g.state.clone();
-            let mut last_at = g.last_at;
-            let mut changed = Vec::new();
-            for cmd in cmds {
-                // Monotonic per host, so two writes in one millisecond still order.
-                let at = now_ms().max(last_at + 1);
-                let local_dial = match &cmd {
-                    ClusterCmd::AddLink { dial_address, .. } => dial_address.clone(),
-                    _ => None,
+        let (inner, updates, flood, host) = (
+            self.inner.clone(),
+            self.tx.clone(),
+            self.flood.clone(),
+            self.host_id.clone(),
+        );
+        // The blocking operation owns commit and publication together. Cancelling
+        // its caller cannot leave a durable commit invisible or unflooded.
+        self.db
+            .call(move |c| {
+                // The DB connection serializes writers. Readers can keep using
+                // the committed view while SQLite writes the next one.
+                let (mut next, mut last_at) = {
+                    let g = lock(&inner);
+                    (g.state.clone(), g.last_at)
                 };
-                let entry = cmd
-                    .into_entry(&next, at, &self.host_id)
-                    .map_err(ProposeError::Rejected)?;
-                last_at = at;
-                if next.merge(entry.clone()) {
-                    if let Some(address) = local_dial {
-                        next.local_dials.insert(entry.key.clone(), address);
+                let mut changed = Vec::new();
+                for cmd in cmds {
+                    let at = now_ms().max(last_at + 1);
+                    let local_dial = match &cmd {
+                        ClusterCmd::AddLink { dial_address, .. } => dial_address.clone(),
+                        _ => None,
+                    };
+                    let entry = match cmd.into_entry(&next, at, &host) {
+                        Ok(entry) => entry,
+                        Err(e) => return Ok(Err(ProposeError::Rejected(e))),
+                    };
+                    last_at = at;
+                    if next.merge(entry.clone()) {
+                        if let Some(address) = local_dial {
+                            next.local_dials.insert(entry.key.clone(), address);
+                        }
+                        changed.push(entry);
                     }
-                    changed.push(entry);
                 }
-            }
-            g.last_at = last_at;
-            if !changed.is_empty() {
-                g.state = next;
-                self.tx.send_replace(g.state.clone());
-            }
-            changed
-        };
-        if changed.is_empty() {
-            return Ok(Committed { changed: false });
-        }
-        self.persist(&changed)
+                if changed.is_empty() {
+                    return Ok(Ok(Committed { changed: false }));
+                }
+                Self::persist(c, &next, &changed)?;
+                *lock(&inner) = Inner {
+                    state: next.clone(),
+                    last_at,
+                };
+                updates.send_replace(next);
+                let _ = flood.send(Flood {
+                    entries: changed,
+                    from: None,
+                });
+                Ok(Ok(Committed { changed: true }))
+            })
             .await
-            .map_err(|e| ProposeError::Unavailable(e.to_string()))?;
-        let _ = self.flood.send(Flood {
-            entries: changed,
-            from: None,
-        });
-        Ok(Committed { changed: true })
+            .map_err(|e| ProposeError::Unavailable(e.to_string()))?
     }
 
     async fn merge_remote(
@@ -226,46 +225,39 @@ impl ClusterLog for LwwLog {
         entries: Vec<Entry>,
         from: Option<String>,
     ) -> anyhow::Result<Vec<Entry>> {
-        let changed = {
-            let mut g = lock(&self.inner);
-            let changed: Vec<Entry> = entries
-                .into_iter()
-                .filter(|e| g.state.merge(e.clone()))
-                .collect();
-            if !changed.is_empty() {
-                self.tx.send_replace(g.state.clone());
-            }
-            changed
-        };
-        self.persist(&changed).await?;
-        if !changed.is_empty() {
-            let _ = self.flood.send(Flood {
-                entries: changed.clone(),
-                from,
-            });
-        }
-        Ok(changed)
-    }
-
-    /// Keeps `last_at` so later writes still order after earlier ones.
-    /// Memory and rows are cleared together, holding the connection: a
-    /// [`LwwLog::persist`] queued by a concurrent merge then runs wholly
-    /// before (its rows are deleted) or after (it reads the cleared memory),
-    /// so no old entry comes back on disk.
-    async fn reset(&self) -> anyhow::Result<()> {
-        let inner = self.inner.clone();
+        let (inner, updates, flood) = (self.inner.clone(), self.tx.clone(), self.flood.clone());
         self.db
             .call(move |c| {
-                let mut g = lock(&inner);
+                let mut next = lock(&inner).state.clone();
+                let changed: Vec<Entry> = entries
+                    .into_iter()
+                    .filter(|e| next.merge(e.clone()))
+                    .collect();
+                if !changed.is_empty() {
+                    Self::persist(c, &next, &changed)?;
+                    lock(&inner).state = next.clone();
+                    updates.send_replace(next);
+                    let _ = flood.send(Flood {
+                        entries: changed.clone(),
+                        from,
+                    });
+                }
+                Ok(changed)
+            })
+            .await
+    }
+
+    /// Serialize reset with commits, keeping the host's logical clock.
+    async fn reset(&self) -> anyhow::Result<()> {
+        let (inner, updates) = (self.inner.clone(), self.tx.clone());
+        self.db
+            .call(move |c| {
                 c.execute("DELETE FROM cluster_entries", [])?;
-                g.state = ClusterState::default();
+                lock(&inner).state = ClusterState::default();
+                updates.send_replace(ClusterState::default());
                 Ok(())
             })
-            .await?;
-        // The current state: a merge right after the reset may already be in it.
-        let g = lock(&self.inner);
-        self.tx.send_replace(g.state.clone());
-        Ok(())
+            .await
     }
 
     fn state(&self) -> ClusterState {
@@ -282,6 +274,47 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[tokio::test]
+    async fn failed_writes_never_publish_or_flood() -> anyhow::Result<()> {
+        let db = Db::open_in_memory()?;
+        let (log, mut floods) = LwwLog::open(&db, "h1")?;
+        let updates = log.watch();
+        db.with(|c| {
+            c.execute_batch("CREATE TRIGGER reject_entry BEFORE INSERT ON cluster_entries BEGIN SELECT RAISE(FAIL, 'disk failure'); END;")?;
+            Ok(())
+        })?;
+        let member = || ClusterCmd::AddMember {
+            host_id: "h2".into(),
+            name: "two".into(),
+            address: None,
+        };
+        assert!(matches!(
+            log.propose(member()).await,
+            Err(ProposeError::Unavailable(_))
+        ));
+        let entry = member()
+            .into_entry(&ClusterState::default(), 1, "h2")
+            .map_err(anyhow::Error::msg)?;
+        assert!(
+            log.merge_remote(vec![entry], Some("h2".into()))
+                .await
+                .is_err()
+        );
+        assert_eq!(log.state(), ClusterState::default());
+        assert!(!updates.has_changed()?);
+        assert!(floods.try_recv().is_err());
+        let (reopened, _) = LwwLog::open(&db, "h1")?;
+        assert_eq!(reopened.state(), log.state());
+        db.with(|c| {
+            c.execute_batch("DROP TRIGGER reject_entry")?;
+            Ok(())
+        })?;
+        assert!(log.propose(member()).await?.changed);
+        assert!(updates.has_changed()?);
+        assert_eq!(floods.try_recv()?.entries.len(), 1);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_joined_member_name_survives_a_restart() -> anyhow::Result<()> {

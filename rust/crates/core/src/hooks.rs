@@ -199,7 +199,8 @@ async fn fire(ctx: Ctx, f: Firing) {
         }
     };
     let project = project_dir(&ctx, &ws).await;
-    let trusted = match project_config::load_trusted(&ctx, &project).await {
+    let checkout = PathBuf::from(&ws.path);
+    let trusted = match project_config::load_trusted_checkout(&ctx, &project, &checkout).await {
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(project = %project.display(), "hooks: project config: {e}");
