@@ -143,7 +143,7 @@ async fn drained_copy_reopens_with_exact_queue_retry_records_and_timeline_cursor
             "default"
         );
         assert_eq!(
-            c.query_row("SELECT COUNT(*) FROM legacy.agent_processes", [], |r| r.get::<_, u64>(0))?,
+            c.query_row("SELECT COUNT(*) FROM legacy.agent_processes", [], |r| r.get::<_, i64>(0))?,
             2
         );
         for table in EXCLUDED_TABLES {
