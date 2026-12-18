@@ -2088,8 +2088,7 @@ async fn a_routed_call_keeps_its_device_and_names_the_entry_host() -> anyhow::Re
     Ok(())
 }
 
-#[tokio::test]
-async fn lan_pinned_peer_and_paired_phone_share_the_listener() -> anyhow::Result<()> {
+async fn lan_receiver() -> anyhow::Result<(Host, String, String)> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let dir = tempfile::tempdir()?;
@@ -2117,6 +2116,62 @@ async fn lan_pinned_peer_and_paired_phone_share_the_listener() -> anyhow::Result
         "lan://127.0.0.1:{port}/{}",
         pin.trim().trim_start_matches("lan://")
     );
+    Ok((receiver, endpoint, port))
+}
+
+#[tokio::test]
+async fn lan_saved_link_falls_back_and_prefers_direct_on_recovery() -> anyhow::Result<()> {
+    let (receiver, endpoint, port) = lan_receiver().await?;
+    let hub = host("hub").await?;
+    let peer = host("peer").await?;
+    create(&hub).await?;
+    for member in [&receiver, &peer] {
+        let code = invite(&hub).await?;
+        call(
+            member,
+            "cluster.join",
+            json!({"code":code, "self_address":"none"}),
+        )
+        .await?;
+    }
+    let id = receiver.id();
+    eventually("hub route", || reaches(&peer, &id)).await?;
+    // Pause forwarding to simulate a LAN outage without changing the saved pin or address.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let pin = endpoint.rsplit_once('/').unwrap().1;
+    let address = format!("lan://{}/{pin}", listener.local_addr()?);
+    peer.cluster()?
+        .log
+        .propose(ClusterCmd::AddLink {
+            a: peer.id(),
+            b: id.clone(),
+            dial_address: Some(address),
+        })
+        .await?;
+    let forward = || async {
+        let (mut incoming, _) = listener.accept().await?;
+        let mut outgoing = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")).await?;
+        Ok::<_, std::io::Error>(tokio::spawn(async move {
+            tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await
+        }))
+    };
+    let direct =
+        || async { host_entry(&peer, &id).await["hops"] == 1 && reaches(&peer, &id).await };
+    let link = tokio::time::timeout(Duration::from_secs(10), forward()).await??;
+    eventually("direct LAN route", direct).await?;
+    link.abort();
+    eventually("fallback through hub", || async {
+        host_entry(&peer, &id).await["hops"] == 2 && reaches(&peer, &id).await
+    })
+    .await?;
+    let _restored = tokio::time::timeout(Duration::from_secs(10), forward()).await??;
+    eventually("direct LAN route restored", direct).await
+}
+
+#[tokio::test]
+async fn lan_pinned_peer_and_paired_phone_share_the_listener() -> anyhow::Result<()> {
+    let (receiver, endpoint, port) = lan_receiver().await?;
+    let lan = receiver.ctx.config.home.join("lan");
     let peer = host("peer").await?;
     create(&receiver).await?;
     join(&peer, &receiver).await?;

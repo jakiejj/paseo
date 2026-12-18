@@ -584,15 +584,9 @@ impl Cluster {
             .map(|r| (r.host.clone(), r.up.iter().cloned().collect()))
             .collect();
         let mut routes = state.routes(self.me(), &self.connected(), &reported);
-        // A LAN-only peer must become unreachable while its direct link is down.
-        routes.retain(|peer, (hops, _)| {
-            *hops == 1
-                || !(self.lan_peers.contains_key(peer)
-                    || state
-                        .local_dials
-                        .get(&crate::state::link_key(self.me(), peer))
-                        .is_some_and(|a| a.starts_with("lan://")))
-        });
+        // Only an explicit LAN-only policy excludes indirect routes. A saved
+        // LAN dial is preferred by the shortest-path search while connected.
+        routes.retain(|peer, (hops, _)| *hops == 1 || !self.lan_peers.contains_key(peer));
         routes
     }
 
