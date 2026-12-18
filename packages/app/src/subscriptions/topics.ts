@@ -5,6 +5,7 @@ import { valueTopic } from "./value";
 import {
   wireAgent,
   wireAttention,
+  wireBackgroundWork,
   wireCloneProgress,
   wireFileContent,
   wireHostStatus,
@@ -25,6 +26,8 @@ export const terminalsTopic = collectionTopic("terminals", wireTerminal);
 export const workspaceSetupsTopic = collectionTopic("workspace.setups", wireSetupSummary);
 /** One workspace's setup run, `{workspace_id}`; null before any run. */
 export const workspaceSetupTopic = valueTopic("workspace.setup", wireWorkspaceSetup.nullable());
+/** One agent's background tasks, keyed by `{id}`; snapshots and deltas are full inventories. */
+export const backgroundWorkTopic = valueTopic("agent.tasks", wireBackgroundWork);
 /** One `project.clone`'s progress, `{clone_id}`; subscribe before the call. Ends after done/failed. */
 export const cloneTopic = valueTopic("clone", wireCloneProgress);
 /** One file's content, `{cwd, path}`; closes `not_found` when the file is deleted. */

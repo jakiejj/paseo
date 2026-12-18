@@ -8,10 +8,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use paseo_core::{ApiError, ApiResult, Caller, Ctx, ScopeProvider};
-use serde_json::json;
+use paseo_core::{ApiError, ApiResult, Ctx, ScopeProvider};
 
-use crate::runtime::Agents;
+use crate::runtime::{Agents, Route};
 
 /// Longest chain followed, in case of a corrupt cycle.
 const MAX_DEPTH: usize = 64;
@@ -91,14 +90,13 @@ impl Lineage {
         }
         let parent = match agent.split_once('/') {
             Some((host, id)) => {
-                let call = self.ctx.call(
-                    &Caller::Internal,
-                    Some(host),
-                    "agent.get",
-                    json!({ "id": id }),
-                );
+                let call = Route::Parent {
+                    host: host.into(),
+                    id: id.into(),
+                }
+                .run(&self.ctx);
                 match tokio::time::timeout(REMOTE_HOP, call).await {
-                    Ok(Ok(a)) => a["parent"].as_str().map(String::from),
+                    Ok(Ok(a)) => a.as_str().map(String::from),
                     Ok(Err(e)) => {
                         tracing::debug!("lineage: {agent} on its host: {}", e.message);
                         None

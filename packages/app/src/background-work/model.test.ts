@@ -31,6 +31,27 @@ test("keeps a newer update when an earlier list resolves after it", async () => 
   unsubscribe();
 });
 
+test("accepts the subscription snapshot directly without issuing a list call", () => {
+  const item = { id: "1", kind: "shell", description: "sleep", startedAt: "2026-01-01T00:00:00Z" };
+  let snapshot!: (items?: (typeof item)[]) => void;
+  let lists = 0;
+  const model = createBackgroundWorkModel({
+    list: async () => {
+      lists++;
+      return [];
+    },
+    observe: (callbacks) => {
+      snapshot = callbacks.snapshot;
+      return () => {};
+    },
+  });
+  const unsubscribe = model.subscribe(() => {});
+  snapshot([item]);
+  expect(model.getSnapshot()).toEqual({ status: "ready", items: [item] });
+  expect(lists).toBe(0);
+  unsubscribe();
+});
+
 test("retains the last inventory while reconnecting and replaces it after resync", async () => {
   const item = { id: "1", kind: "shell", description: "sleep", startedAt: "2026-01-01T00:00:00Z" };
   const reads: Array<(value: (typeof item)[]) => void> = [];

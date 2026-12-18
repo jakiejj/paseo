@@ -10,6 +10,7 @@ import { z } from "zod";
 import type {
   Agent,
   Attention,
+  BackgroundTask,
   Choice,
   CloneProgress,
   ConfigOption,
@@ -312,6 +313,21 @@ export const wirePendingPermission = z.object({
   questions: z.array(z.unknown()).optional(),
 }) satisfies z.ZodType<PendingPermission>;
 export type WirePendingPermission = z.infer<typeof wirePendingPermission>;
+
+/** One agent's live background task inventory (`agent.tasks`). */
+export const wireBackgroundWork = z.array(
+  z.object({
+    id: z.string(),
+    kind: z.string(),
+    description: z.string().optional(),
+    command: z.string().optional(),
+    cwd: z.string().optional(),
+    pid: z.number().optional(),
+    started_at: z.number(),
+    output_path: z.string().optional(),
+    can_stop: z.boolean().optional(),
+  }),
+) satisfies z.ZodType<BackgroundTask[]>;
 
 /** One `hosts` topic item (`host.list`): a cluster member as this host sees it. */
 export const wireHostStatus = z.object({

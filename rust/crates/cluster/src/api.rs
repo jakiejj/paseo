@@ -175,6 +175,8 @@ struct LinkStateResult {
 #[derive(Deserialize, JsonSchema)]
 struct ForwardParams {
     target: String,
+    #[serde(default)]
+    dispatch: Option<String>,
     #[schemars(with = "Value")]
     caller: Caller,
     method: String,
@@ -452,6 +454,18 @@ async fn post_accept(
 }
 
 pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
+    let cl = c.clone();
+    reg.method(
+        "cluster.agent_callback",
+        MethodOpts::internal("Complete an in-flight agent seed or handoff"),
+        move |req, p: crate::dispatch::Callback| {
+            let c = cl.clone();
+            async move {
+                let peer = link_peer(&c, &req.caller)?;
+                c.dispatch.complete(&c, &peer, p).await
+            }
+        },
+    );
     reg.http(
         axum::Router::new()
             .route(ACCEPT_PATH, post(accept_http))
@@ -887,7 +901,11 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                 let peer = link_peer(&c, &req.caller)?;
                 check_origin(&c, &peer, &p.caller, p.hops)?;
                 let call = c.forward_call(&p.target, p.caller, &p.method, p.params, p.hops);
-                paseo_core::origin::scope(p.origin, call).await
+                paseo_core::origin::with_dispatch(
+                    p.dispatch,
+                    paseo_core::origin::scope(p.origin, call),
+                )
+                .await
             }
         },
     );

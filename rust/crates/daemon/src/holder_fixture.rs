@@ -508,6 +508,15 @@ impl Front {
                     // Forward the exact workspace authorized by the daemon.
                     let workspace = authorize_create(&req.ctx, &req.caller, requested).await?;
                     params.insert("workspace_id".into(), Value::String(workspace));
+                    // A remote mode check or seed read may call back into a
+                    // daemon doing the same in reverse. Leave the command
+                    // connection free for its reads.
+                    if params.contains_key("seed")
+                        || matches!(&req.caller, paseo_core::Caller::Agent { host, .. } if host != &req.ctx.host_id)
+                    {
+                        let created = holder.forward("agent.create".into(), p, req.caller).await?;
+                        return serde_json::from_value::<Agent>(created).map_err(paseo_core::internal);
+                    }
                     holder
                         .controller()
                         .await?

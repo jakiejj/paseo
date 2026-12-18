@@ -48,6 +48,7 @@ mod control;
 pub mod holder;
 mod host;
 use host::Host;
+pub(crate) use host::Route;
 mod idle;
 mod steer;
 mod tasks;

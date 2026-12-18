@@ -10,7 +10,7 @@ use paseo_plugin::usage::{ProfileTarget, ProfileUsage, ProfileUsageReport};
 use paseo_protocol::types::{Agent, TimelineItem};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
@@ -582,19 +582,25 @@ async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
     })
 }
 
-/// The calling agent's own record, on whichever host it lives.
-async fn caller_agent(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Agent> {
+/// The calling agent's provider and mode, on whichever host it lives.
+async fn caller_mode(
+    ctx: &Ctx,
+    agents: &Agents,
+    caller: &Caller,
+) -> ApiResult<(String, Option<String>)> {
     let Caller::Agent { agent_id, host, .. } = caller else {
-        return None;
+        return Err(ApiError::forbidden("expected an agent caller"));
     };
     if host == &ctx.host_id {
-        return agents.get(agent_id).await.ok();
+        let me = agents.get(agent_id).await?;
+        return Ok((me.provider, me.mode));
     }
-    let v = ctx
-        .call(caller, Some(host), "agent.get", json!({ "id": agent_id }))
-        .await
-        .ok()?;
-    serde_json::from_value(v).ok()
+    let v = crate::runtime::Route::CallerMode {
+        caller: caller.clone(),
+    }
+    .run(ctx)
+    .await?;
+    serde_json::from_value(v).map_err(internal)
 }
 
 /// The mode a new agent starts in. Clients choose freely. An agent's child
@@ -611,13 +617,13 @@ async fn child_mode(
     if !caller.is_agent() {
         return Ok(mode);
     }
-    let Some(me) = caller_agent(ctx, agents, caller).await else {
-        return Err(ApiError::forbidden(
-            "could not look up the calling agent to check the child's mode",
-        ));
-    };
-    let inherited = if me.provider == provider {
-        me.mode
+    let (parent_provider, parent_mode) = caller_mode(ctx, agents, caller).await.map_err(|e| {
+        ApiError::forbidden(format!(
+            "could not look up the calling agent to check the child's mode: {e}"
+        ))
+    })?;
+    let inherited = if parent_provider == provider {
+        parent_mode
     } else {
         None
     };
@@ -1858,6 +1864,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
 mod advisor_profile_tests {
     use super::*;
     use paseo_plugin::usage::ProfileUsageReport;
+    use serde_json::json;
 
     fn profile(name: &str, provider: &str, model: Option<&str>) -> profiles::Profile {
         serde_json::from_value(json!({

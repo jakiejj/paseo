@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::api::{check_descendant, scoped};
 use crate::providers::AgentsConfig;
-use crate::runtime::Agents;
+use crate::runtime::{Agents, Route};
 
 /// `[agents] seed_max_chars` default (about 50k tokens).
 pub const DEFAULT_SEED_MAX_CHARS: usize = 200_000;
@@ -335,9 +335,17 @@ async fn read_items(
         if let Some(b) = before {
             p["before"] = json!(b);
         }
-        let page = ctx
-            .call(caller, Some(host), "agent.timeline.page", p)
-            .await?;
+        let page = if ctx.is_local_host(Some(host)) {
+            ctx.call(caller, None, "agent.timeline.page", p).await?
+        } else {
+            Route::Timeline {
+                caller: caller.clone(),
+                host: host.into(),
+                params: p,
+            }
+            .run(ctx)
+            .await?
+        };
         let items: Vec<TimelineItem> =
             serde_json::from_value(page["items"].clone()).map_err(internal)?;
         let has_more = page["has_more"].as_bool().unwrap_or(false);
@@ -863,7 +871,18 @@ async fn create_from(
     if let Some(t) = n.prompt.filter(|t| !t.trim().is_empty()) {
         p["prompt"] = json!(t);
     }
-    let v = ctx.call(caller, n.host, "agent.create", p).await?;
+    let v = match n.host {
+        Some(host) if !ctx.is_local_host(Some(host)) => {
+            Route::Handoff {
+                caller: caller.clone(),
+                host: host.into(),
+                params: p,
+            }
+            .run(ctx)
+            .await?
+        }
+        _ => ctx.call(caller, None, "agent.create", p).await?,
+    };
     serde_json::from_value(v).map_err(internal)
 }
 
@@ -887,19 +906,14 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         .get::<crate::jj::JjAgents>()
                         .ok_or_else(|| ApiError::internal("paseo-agents: init was not called"))?;
                     let base = jj.fork_base(&ws).await?;
-                    let v = req
-                        .ctx
-                        .call(
-                            &req.caller,
-                            None,
-                            "workspace.create",
-                            json!({
-                                "project_id": ws.project_id,
-                                "on": base,
-                                "from_workspace": ws.id,
-                            }),
-                        )
-                        .await?;
+                    let v = Route::ForkWorkspace {
+                        caller: req.caller.clone(),
+                        project_id: ws.project_id,
+                        base,
+                        workspace: ws.id,
+                    }
+                    .run(&req.ctx)
+                    .await?;
                     serde_json::from_value::<Workspace>(v).map_err(internal)?.id
                 } else {
                     src.workspace_id.clone()

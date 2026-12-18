@@ -209,10 +209,23 @@ fn crashing_candidate(home: &Path) -> anyhow::Result<std::path::PathBuf> {
     Ok(path)
 }
 
+enum Scenario {
+    Handback,
+    AgentScope,
+}
+
 pub async fn routed_timeline_survives_handback() -> anyhow::Result<()> {
+    with_cluster(Scenario::Handback).await
+}
+
+pub async fn routed_agent_scope_and_handoff() -> anyhow::Result<()> {
+    with_cluster(Scenario::AgentScope).await
+}
+
+async fn with_cluster(scenario: Scenario) -> anyhow::Result<()> {
     let mut fixture = Fixture::start("pr", UPGRADE).await?;
     let mut member = Member::start().await?;
-    let result = run(&mut fixture, &member).await;
+    let result = run(&mut fixture, &member, scenario).await;
     if result.is_err() {
         for (who, home) in [("host", &fixture.home), ("member", &member.home)] {
             for log in ["daemon.err", "daemon.log"] {
@@ -232,7 +245,7 @@ pub async fn routed_timeline_survives_handback() -> anyhow::Result<()> {
     result
 }
 
-async fn run(fixture: &mut Fixture, member: &Member) -> anyhow::Result<()> {
+async fn run(fixture: &mut Fixture, member: &Member, scenario: Scenario) -> anyhow::Result<()> {
     let home = fixture.home.clone();
     let home = home.as_path();
     let id = fixture.initial.id.clone();
@@ -269,6 +282,12 @@ async fn run(fixture: &mut Fixture, member: &Member) -> anyhow::Result<()> {
     )
     .await?;
     until_reaches(&app, &host_id).await?;
+
+    if matches!(scenario, Scenario::AgentScope) {
+        return tokio::time::timeout(TIMEOUT, agent_scope(fixture, member, &host, &app, &host_id))
+            .await
+            .context("nested agent routes stalled")?;
+    }
 
     // The member's client follows the agent before the attempt.
     let page = app
@@ -336,5 +355,202 @@ async fn run(fixture: &mut Fixture, member: &Member) -> anyhow::Result<()> {
     ws.shutdown().await;
     host.shutdown().await;
     app.shutdown().await;
+    Ok(())
+}
+
+/// The ancestor and grandchild live on the holder. Only the other host
+/// knows that the middle agent belongs to the ancestor.
+async fn agent_scope(
+    fixture: &Fixture,
+    member: &Member,
+    host: &Client,
+    app: &Client,
+    host_id: &str,
+) -> anyhow::Result<()> {
+    use super::holder_boot::WS_B;
+    let peer = app.call("daemon.status", json!({}), None).await?["host_id"]
+        .as_str()
+        .context("member id")?
+        .to_owned();
+    until_reaches(host, &peer).await?;
+    let remote_ws = super::workspace(app, &member.home.join("repo")).await?;
+    let middle = app
+        .call(
+            "agent.create",
+            json!({
+                "workspace_id": remote_ws, "provider": "codex", "mode": "read-only",
+                "parent": format!("{host_id}/{}", fixture.initial.id)
+            }),
+            None,
+        )
+        .await
+        .context("middle agent")?;
+    let middle_id = middle["id"].as_str().context("middle id")?;
+    let middle_ref = format!("{peer}/{middle_id}");
+    // Give the middle agent scope over WS_B through an existing child.
+    host.call(
+        "agent.create",
+        json!({"workspace_id": WS_B, "provider": "codex", "parent": middle_ref}),
+        None,
+    )
+    .await?;
+    let token = Ctx::open(Config::load(&member.home)?)?
+        .auth
+        .issue_agent("middle", middle_id, &remote_ws)
+        .await?
+        .1;
+    let middle_client = Client::connect(&member.url, &token).await?;
+    let create = json!({"workspace_id": WS_B, "provider": "codex"});
+    let mut wrong_mode = create.clone();
+    wrong_mode["mode"] = json!("full-access");
+    let error = middle_client
+        .call("agent.create", wrong_mode, Some(host_id.into()))
+        .await
+        .expect_err("child mode escalation");
+    ensure!(error.code == "forbidden", "wrong mode: {error:?}");
+    let child = middle_client
+        .call("agent.create", create.clone(), Some(host_id.into()))
+        .await
+        .context("remote caller creates a child on the holder")?;
+    ensure!(
+        child["parent"] == middle_ref && child["mode"] == "read-only",
+        "lost caller: {child}"
+    );
+    let ancestor = Client::connect(
+        &format!("ws://127.0.0.1:{}/ws", fixture.port),
+        &fixture.agent_token,
+    )
+    .await?;
+    ancestor
+        .call(
+            "agent.rename",
+            json!({"id":child["id"],"title":"grandchild"}),
+            None,
+        )
+        .await
+        .context("ancestor controls its grandchild")?;
+    let unrelated = host.call("agent.create", create, None).await?;
+    let error = ancestor
+        .call(
+            "agent.rename",
+            json!({"id":unrelated["id"],"title":"forbidden"}),
+            None,
+        )
+        .await
+        .expect_err("unrelated agent in the same workspace");
+    ensure!(error.code == "forbidden", "unrelated agent: {error:?}");
+
+    agent_handoff(
+        member,
+        app,
+        &middle_client,
+        host_id,
+        &middle_ref,
+        &remote_ws,
+    )
+    .await?;
+
+    // Each handoff makes a nested call back to its source for the seed.
+    let moved = host
+        .call(
+            "agent.handoff",
+            json!({"id":child["id"],"to":{"host":peer,"workspace_id":remote_ws}}),
+            None,
+        )
+        .await
+        .context("handoff from holder")?;
+    ensure!(
+        moved["workspace_id"] == remote_ws,
+        "wrong destination: {moved}"
+    );
+    let returned = app
+        .call(
+            "agent.handoff",
+            json!({"id":moved["id"],"to":{"host":host_id,"workspace_id":WS_B}}),
+            None,
+        )
+        .await
+        .context("handoff to holder")?;
+    ensure!(
+        returned["workspace_id"] == WS_B && returned["parent"] == middle_ref,
+        "wrong return: {returned}"
+    );
+    let page = host
+        .call("agent.timeline.page", json!({"id":returned["id"]}), None)
+        .await?;
+    ensure!(
+        page["items"]
+            .as_array()
+            .context("timeline")?
+            .iter()
+            .any(|i| i["kind"] == "seeded_from"),
+        "missing seed: {page}"
+    );
+    Ok(())
+}
+
+/// The member's agent requests the operation on the holder. The holder must
+/// ask the member for the transcript and for the destination agent, without
+/// gaining access to any workspace outside the caller's scope.
+async fn agent_handoff(
+    member: &Member,
+    app: &Client,
+    caller: &Client,
+    holder: &str,
+    caller_ref: &str,
+    own_ws: &str,
+) -> anyhow::Result<()> {
+    let (peer, _) = caller_ref.split_once('/').context("caller host")?;
+    let other_ws = super::workspace(app, &member.home.join("other")).await?;
+    let private = app
+        .call(
+            "agent.create",
+            json!({"workspace_id":other_ws, "provider":"codex"}),
+            None,
+        )
+        .await?;
+    let private_id = private["id"].as_str().context("private agent id")?;
+    let create = |source: &str| {
+        json!({
+            "workspace_id":super::holder_boot::WS_B, "provider":"codex", "seed":{"agent":source}
+        })
+    };
+    let denied = caller
+        .call(
+            "agent.create",
+            create(&format!("{peer}/{private_id}")),
+            Some(holder.into()),
+        )
+        .await
+        .expect_err("a peer must not read another workspace as the daemon");
+    ensure!(denied.code == "forbidden", "private agent seed: {denied:?}");
+    let child = caller
+        .call("agent.create", create(caller_ref), Some(holder.into()))
+        .await
+        .context("seed child from calling agent's host")?;
+    ensure!(
+        child["parent"] == caller_ref && child["mode"] == "read-only",
+        "lost seed caller: {child}"
+    );
+    let handoff = |workspace: &str| {
+        json!({
+            "id":child["id"], "to":{"host":peer,"workspace_id":workspace}
+        })
+    };
+    let denied = caller
+        .call("agent.handoff", handoff(&other_ws), Some(holder.into()))
+        .await
+        .expect_err("a peer must not create in an unrelated project");
+    ensure!(denied.code == "forbidden", "unrelated handoff: {denied:?}");
+    let returned = caller
+        .call("agent.handoff", handoff(own_ws), Some(holder.into()))
+        .await
+        .context("agent hands child back to its own host")?;
+    ensure!(
+        returned["workspace_id"] == own_ws
+            && returned["parent"] == caller_ref
+            && returned["mode"] == "read-only",
+        "lost handoff caller: {returned}"
+    );
     Ok(())
 }

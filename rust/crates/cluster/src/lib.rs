@@ -52,6 +52,7 @@
 
 pub mod api;
 pub mod code;
+mod dispatch;
 pub mod et;
 #[cfg(all(feature = "et", unix))]
 pub mod et_server;

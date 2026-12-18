@@ -227,6 +227,7 @@ fn timer(value: Option<u64>, key: &str, default: Duration) -> anyhow::Result<Dur
 }
 
 pub struct Cluster {
+    pub(crate) dispatch: crate::dispatch::Pending,
     pub(crate) lan_port: Option<u16>,
     lan_peers: HashMap<String, String>,
     pub ctx: Ctx,
@@ -289,6 +290,7 @@ impl Cluster {
         let (log, flood_rx) = LwwLog::open(&ctx.db, &ctx.host_id)?;
         Ok(Arc::new(Self {
             ctx: ctx.clone(),
+            dispatch: Default::default(),
             log: Arc::new(log),
             default_address,
             lan_port: cfg.lan_port,
@@ -834,6 +836,11 @@ impl Cluster {
         }
         let next = self.next_hop(&target, hops)?;
         let mut fwd = json!({"target": target, "caller": caller, "method": method, "params": params, "hops": hops + 1});
+        if caller.is_agent()
+            && let Some(id) = paseo_core::origin::dispatch_id()
+        {
+            fwd["dispatch"] = json!(id);
+        }
         // The sender of a prompt travels with it; the entry host names itself as `via_host`.
         if let Some(origin) = paseo_core::origin::current() {
             fwd["origin"] = json!(origin.routed_via(self.me()));
@@ -1675,6 +1682,21 @@ impl Router for Cluster {
         method: &str,
         params: Value,
     ) -> ApiResult<Value> {
+        if let Caller::Agent { host: owner, .. } = caller {
+            if owner != self.me() && matches!(method, "agent.timeline.page" | "agent.create") {
+                return crate::dispatch::callback(self, owner, host, method, params).await;
+            }
+            if owner == self.me() {
+                let target = self.resolve_host(host);
+                let grant = self.dispatch.begin(self, caller, &target, method, &params);
+                let call = self.forward_call(&target, caller.clone(), method, params, 0);
+                return paseo_core::origin::with_dispatch(
+                    grant.as_ref().map(|g| g.id.clone()),
+                    call,
+                )
+                .await;
+            }
+        }
         self.forward_call(host, as_sent(caller, self.me()), method, params, 0)
             .await
     }

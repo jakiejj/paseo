@@ -102,6 +102,7 @@ pub(super) fn methods(ctx: &Ctx) -> Vec<RemoteMethod> {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub(super) enum Call {
     Host,
+    Routing,
     Generate {
         agent: String,
         instructions: String,
@@ -115,6 +116,8 @@ pub(super) enum Call {
         /// Who sent the call ([`paseo_core::origin`]); ignored by a holder that predates it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<paseo_core::origin::MessageOrigin>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dispatch: Option<String>,
     },
     Subscribe {
         topic: String,
@@ -171,13 +174,16 @@ async fn serve_call(
     })
     .await??;
     let ctx = agents.ctx.clone();
+    if matches!(request, Call::Routing) {
+        return routing::serve(&ctx, stream, ack.lease).await;
+    }
     if matches!(request, Call::Host) {
         return host::serve(&ctx, stream, ack.lease).await;
     }
     let (mut receiver, mut sender) = stream.split();
     let reply = async {
         match request {
-            Call::Host => unreachable!(),
+            Call::Host | Call::Routing => unreachable!(),
             Call::Generate {
                 agent,
                 instructions,
@@ -208,6 +214,7 @@ async fn serve_call(
                 params,
                 caller,
                 origin,
+                dispatch,
             } => {
                 let result = if READS.contains(&method.as_str()) {
                     ctx.call_local(caller, &method, params, None, None).await
@@ -221,10 +228,13 @@ async fn serve_call(
                     } else {
                         // Detached: finishes even when the daemon goes away.
                         let ctx = ctx.clone();
-                        tokio::spawn(paseo_core::origin::scope(origin, async move {
-                            let _admitted = admitted;
-                            ctx.call_local(caller, &method, params, None, None).await
-                        }))
+                        tokio::spawn(origin::with_dispatch(
+                            dispatch,
+                            origin::scope(origin, async move {
+                                let _admitted = admitted;
+                                ctx.call_local(caller, &method, params, None, None).await
+                            }),
+                        ))
                         .await
                         .unwrap_or_else(|e| Err(internal(e)))
                     }
@@ -373,7 +383,8 @@ impl CallClient {
                 method: method.into(),
                 params,
                 caller: caller.clone(),
-                origin: paseo_core::origin::current(),
+                origin: origin::current(),
+                dispatch: origin::dispatch_id(),
             })
             .await?;
         let reply = read_frame::<ApiResult<Value>>(&mut stream, MAX_CALL_RESPONSE)

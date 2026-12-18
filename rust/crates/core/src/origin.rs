@@ -27,6 +27,20 @@ pub async fn scope<F: Future>(origin: Option<MessageOrigin>, f: F) -> F::Output 
     ORIGIN.scope(origin, f).await
 }
 
+// Private correlation for an agent operation with a nested call. Never
+// include this in MessageOrigin, which is persisted and visible to clients.
+tokio::task_local! {
+    static DISPATCH: Option<String>;
+}
+
+pub fn dispatch_id() -> Option<String> {
+    DISPATCH.try_with(Clone::clone).ok().flatten()
+}
+
+pub async fn with_dispatch<F: Future>(id: Option<String>, f: F) -> F::Output {
+    DISPATCH.scope(id, f).await
+}
+
 /// The device kinds a hello may name.
 const KINDS: &[&str] = &["desktop", "web", "ios", "android", "cli"];
 

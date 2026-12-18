@@ -62,6 +62,9 @@ impl Controller {
             return Ok(());
         }
         let client = CallClient::new(&self.link);
+        if self.routing {
+            routing::connect(ctx, &client, self.link.pid).await?;
+        }
         let mut stream = client.open(&call::Call::Host).await?;
         patiently(
             "the agent holder",

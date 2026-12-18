@@ -1,10 +1,11 @@
 import type { PaseoAgentBackgroundWorkItem as AgentBackgroundWorkItem } from "@getpaseo/client";
 
 interface Port {
-  list(): Promise<AgentBackgroundWorkItem[]>;
+  /** Rust topics deliver their value directly; the TypeScript path still fetches on snapshot. */
+  list?(): Promise<AgentBackgroundWorkItem[]>;
   stop?(item: AgentBackgroundWorkItem): Promise<void>;
   observe(callbacks: {
-    snapshot(): void;
+    snapshot(items?: AgentBackgroundWorkItem[]): void;
     disconnected(): void;
     failed(): void;
     update(items: AgentBackgroundWorkItem[]): void;
@@ -34,6 +35,7 @@ export function createBackgroundWorkModel(port: Port) {
     for (const listener of listeners) listener();
   };
   const refresh = async () => {
+    if (!port.list) return;
     const request = ++sequence;
     publish({ status: state.items === null ? "loading" : "stale", items: state.items });
     try {
@@ -46,8 +48,13 @@ export function createBackgroundWorkModel(port: Port) {
   const start = () => {
     observationFailed = false;
     stop = port.observe({
-      snapshot: () => {
-        void refresh();
+      snapshot: (items) => {
+        if (items) {
+          sequence++;
+          publish({ status: "ready", items });
+        } else if (port.list) {
+          void refresh();
+        }
       },
       disconnected: () => {
         sequence++;

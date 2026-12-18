@@ -9,7 +9,9 @@ use std::time::Duration;
 
 mod call;
 mod host;
+mod routing;
 pub(super) use host::HostChannel;
+pub(super) use routing::RouteChannel;
 
 use anyhow::{Context, ensure};
 use paseo_core::origin::{self, MessageOrigin};
@@ -136,6 +138,8 @@ struct HelloAck {
     stop_supported: bool,
     #[serde(default)]
     host_calls: bool,
+    #[serde(default)]
+    routing: bool,
     /// The holder's [`build`]; holders before it send none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     build: Option<String>,
@@ -503,6 +507,7 @@ impl Listener {
         };
         fsutil::write_private(&directory.path.join(RECORD), &serde_json::to_vec(&hello)?)?;
         agents.ctx.services.put(Arc::new(HostChannel::default()));
+        agents.ctx.services.put(Arc::new(RouteChannel::default()));
         Ok(Self {
             listener,
             owner,
@@ -582,6 +587,7 @@ impl Listener {
                     refused,
                     stop_supported: false,
                     host_calls: true,
+                    routing: true,
                     build: Some(build()),
                 };
                 if ack.refused.is_some() {
@@ -612,6 +618,7 @@ impl Listener {
                     refused,
                     stop_supported: allow_stop,
                     host_calls: true,
+                    routing: true,
                     build: Some(build()),
                 };
                 let written =
@@ -642,6 +649,10 @@ impl Listener {
                 .ctx
                 .services
                 .put(Arc::new(HostChannel::new(granted)));
+            self.agents
+                .ctx
+                .services
+                .put(Arc::new(RouteChannel::new(granted)));
             holder_of_lease = hello.controller.clone();
             tracing::info!(
                 lease = granted,
@@ -675,6 +686,7 @@ async fn serve_controller(
         refused: None,
         stop_supported: false,
         host_calls: true,
+        routing: true,
         build: Some(build()),
     };
     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE)).await??;
@@ -812,6 +824,7 @@ pub struct Controller {
     stream: Option<UnixStream>,
     link: Link,
     host_calls: bool,
+    routing: bool,
     host: Option<Ctx>,
 }
 
@@ -882,6 +895,7 @@ impl Controller {
         Ok(Self {
             stream: Some(stream),
             host_calls: ack.host_calls,
+            routing: ack.routing,
             host: None,
             link: Link {
                 id,
