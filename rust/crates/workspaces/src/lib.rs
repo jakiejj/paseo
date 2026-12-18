@@ -940,6 +940,65 @@ pub(crate) async fn unique_bookmark(
     Ok(slug::unique_branch(&taken, candidate))
 }
 
+async fn check_agent_cleanup(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
+    use paseo_core::agent_api::AgentApi;
+    if setup::running(ctx, &w.id)?
+        || !ctx
+            .agent_list(&Caller::Internal, Some(&w.id), Some(false))
+            .await?
+            .is_empty()
+    {
+        return Err(ApiError::conflict(
+            "Workspace still has setup or unarchived agents",
+        ));
+    }
+    let terminals: Vec<paseo_protocol::types::Terminal> = ctx
+        .call_internal("terminal.list", json!({"workspace_id": w.id}))
+        .await?;
+    if terminals.iter().any(|t| t.running) {
+        return Err(ApiError::conflict("Workspace still has running terminals"));
+    }
+    let root = Path::new(&w.path);
+    let project = store::project(ctx, &w.project_id).await?;
+    let jj = vcs::host_jj().await?;
+    let known = repo::workspaces(&jj, Path::new(&project.path)).await?;
+    if !known
+        .iter()
+        .any(|(name, path)| path == root && w.jj.as_ref().is_some_and(|j| &j.name == name))
+    {
+        return Err(ApiError::conflict(
+            "Workspace checkout no longer matches jj",
+        ));
+    }
+    // Snapshot first. A read alone misses edits since the last jj command.
+    let pending = jj
+        .write(root)
+        .output(&[
+            "log",
+            "--no-graph",
+            "-r",
+            "(::@ ~ ::remote_bookmarks()) & (~empty() | conflicts())",
+            "-T",
+            "commit_id",
+            "--limit",
+            "1",
+        ])
+        .await?;
+    if !pending.stderr.is_empty() {
+        return Err(ApiError::conflict("Could not verify a clean jj snapshot"));
+    }
+    if !pending.stdout.is_empty() {
+        return Err(ApiError::conflict(
+            "Workspace has unpublished changes or conflicts",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
+    archive_as(ctx, &Caller::Internal, id).await
+}
+
 /// Archived first, so the terminals and agents crates refuse new work in it;
 /// then everything running there stops before the directory goes. The archive
 /// records its time, the agents it takes down and, for a daemon-made jj
@@ -949,10 +1008,36 @@ pub(crate) async fn unique_bookmark(
 /// the cleanup runs again. The first archive of a workspace jj forgot outside
 /// Paseo leaves its directory, which may hold the only copy of the edits made
 /// since ([`forgotten`]); archiving it again is that cleanup, and removes it.
-pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
+async fn archive_as(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
     let before = store::workspace(ctx, id).await?;
     let _checkout = create_lock(&before.project_id).lock_owned().await;
     let before = store::workspace(ctx, id).await?;
+    if let Caller::Agent {
+        workspace_id,
+        host,
+        agent_id,
+        ..
+    } = caller
+    {
+        if host != &ctx.host_id
+            || workspace_id == id
+            || before.kind != WorkspaceKind::Added
+            || !before.created_by_daemon
+            || before.jj.is_none()
+            || !store::created_by(ctx, id, &paseo_core::agent_ref(host, agent_id)).await?
+            || store::workspace(ctx, workspace_id).await?.project_id != before.project_id
+        {
+            return Err(ApiError::forbidden(
+                "Agents may archive only jj workspaces they created in their project",
+            ));
+        }
+        if before.archived {
+            return Ok(before);
+        }
+        if before.favorite || has_checkout_peer(ctx, &before).await? {
+            return Err(ApiError::conflict("Workspace is favorite or shared"));
+        }
+    }
     let first = !before.archived;
     let leftover = before.kind == WorkspaceKind::Added
         && before.created_by_daemon
@@ -961,12 +1046,19 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
         return Ok(before);
     }
     if before.created_by_daemon && !has_checkout_peer(ctx, &before).await? {
-        nested::guard(ctx, &before).await?;
+        nested::guard(ctx, &before, caller).await?;
+    }
+    if caller.is_agent() {
+        check_agent_cleanup(ctx, &before).await?;
     }
     let w = if before.archived {
         before
     } else {
-        let agents = live_agents(ctx, id).await;
+        let agents = if caller.is_agent() {
+            Vec::new()
+        } else {
+            live_agents(ctx, id).await
+        };
         let archive = store::WsField::Archive {
             at: now_ms(),
             agents,
@@ -975,25 +1067,27 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
     };
     tracing::info!(workspace_id = %id, kind = ?w.kind, bookmark = ?w.bookmark, path = %w.path, "workspace archive started");
     setup::forget(ctx, id).await;
-    for method in ["terminal.kill_workspace", "agent.archive_workspace"] {
-        let done = if method == "agent.archive_workspace" {
-            // Through the agent interface, wherever this host's agents run.
-            use paseo_core::agent_api::AgentApi;
-            ctx.agent_archive_workspace(&Caller::Internal, id)
-                .await
-                .map(drop)
-        } else {
-            ctx.call_internal::<Value>(method, json!({ "workspace_id": id }))
-                .await
-                .map(drop)
-        };
-        match done {
-            Ok(_) => {}
-            // Stripped builds and tests run without those crates.
-            Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => {}
-            Err(e) => {
-                tracing::warn!(workspace_id = %id, "archive: {method} failed: {}", e.message);
-                return Err(e);
+    if !caller.is_agent() {
+        for method in ["terminal.kill_workspace", "agent.archive_workspace"] {
+            let done = if method == "agent.archive_workspace" {
+                // Through the agent interface, wherever this host's agents run.
+                use paseo_core::agent_api::AgentApi;
+                ctx.agent_archive_workspace(&Caller::Internal, id)
+                    .await
+                    .map(drop)
+            } else {
+                ctx.call_internal::<Value>(method, json!({ "workspace_id": id }))
+                    .await
+                    .map(drop)
+            };
+            match done {
+                Ok(_) => {}
+                // Stripped builds and tests run without those crates.
+                Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => {}
+                Err(e) => {
+                    tracing::warn!(workspace_id = %id, "archive: {method} failed: {}", e.message);
+                    return Err(e);
+                }
             }
         }
     }
@@ -1008,7 +1102,10 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
                 run_teardown(ctx, &project, &w.id, &dir).await;
             }
             // Agents or teardown may have created a checkout during shutdown.
-            nested::guard(ctx, &w).await?;
+            nested::guard(ctx, &w, caller).await?;
+            if caller.is_agent() {
+                check_agent_cleanup(ctx, &w).await?;
+            }
             remove_added(ctx, &project, &w, &dir).await?;
         }
     }
@@ -1876,7 +1973,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 let workspaces = store::workspaces(&req.ctx, Some(p.id.clone()), None).await?;
                 // Check the entire project before stopping even the first workspace.
                 for w in &workspaces {
-                    nested::guard(&req.ctx, w).await?;
+                    nested::guard(&req.ctx, w, &req.caller).await?;
                 }
                 for w in workspaces {
                     archive_workspace(&req.ctx, &w.id).await?;
@@ -1966,10 +2063,10 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.method(
         "workspace.archive",
-        MethodOpts::client(
-            "Archive a workspace and its agents: runs teardown; a daemon-made one is forgotten by jj (its changes stay, and the change to restore it on is recorded) and its directory removed",
-        ),
-        |req, p: IdParams| async move { archive_workspace(&req.ctx, &p.id).await },
+        MethodOpts::agent(
+            "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout.",
+        ).mcp(),
+        |req, p: IdParams| async move { archive_as(&req.ctx, &req.caller, &p.id).await },
     );
     reg.capability("workspace_multiplicity");
     reg.capability("native_file_targets");

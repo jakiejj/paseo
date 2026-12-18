@@ -1,3 +1,8 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { ownerRequest } from "../test-utils/owner-request.js";
+import { workspaceTools } from "./workspace-mcp.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -78,6 +83,40 @@ export async function createTsDriver(): Promise<ParityDriver> {
         title: "parity",
       });
       return agent.id;
+    },
+    async workspaceTools(agentId) {
+      const git = (args: string[]) => promisify(execFile)("git", args, { cwd: workdir });
+      await git(["init", "-q", "-b", "main"]);
+      await git([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "init",
+        "--allow-empty",
+      ]);
+      const url = new URL("/_internal/mcp/agents", `http://127.0.0.1:${daemon.port}`);
+      url.searchParams.set("callerAgentId", agentId);
+      if (!daemon.ownerEndpoint) throw new Error("Missing test owner endpoint");
+      const tools = await workspaceTools(url, ownerRequest(daemon.ownerEndpoint));
+      return {
+        async create() {
+          const w = await tools.call("create_workspace", {
+            isolation: "worktree",
+            path: workdir,
+            baseBranch: "main",
+            branchName: "parity-cleanup",
+          });
+          return { id: z.string().parse(w.workspaceId), path: z.string().parse(w.cwd) };
+        },
+        async archive(id) {
+          const w = await tools.call("archive_workspace", { workspaceId: id });
+          z.literal(true).parse(w.removedDirectory);
+        },
+        close: tools.close,
+      };
     },
     async send(agentId: string, text: string, behavior: SendBehavior) {
       await client.sendAgentMessage(agentId, text, { activeTurnBehavior: behavior });

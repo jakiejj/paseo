@@ -29,6 +29,9 @@ rather than commit hashes.
 - If shell startup shadows the shims, use `"$PASEO_AGENT_SHIMS/jj"` and
   `"$PASEO_AGENT_SHIMS/git"` directly. Never bypass a missing team command.
 - Prefer this checkout for collaborating agents. Use separate jj workspaces for incompatible work.
+- When finished, use `workspace_archive` to clean up temporary workspaces you created
+  after verifying the work landed and nobody still needs the checkout. Leave blocked
+  workspaces for review and report why. Never force cleanup.
 - Use the Paseo shim's `jj team status` to see claims, saved snapshots and verification.
   Before editing, run `jj team claim <paths>`. Coordinate overlaps and run `jj team release`
   when done. A claim signals intent and cannot prevent direct file writes.

@@ -647,11 +647,7 @@ async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
     ] {
         assert!(names.iter().any(|n| n == want), "{want} missing: {names:?}");
     }
-    for never in [
-        "agent_permission_respond",
-        "agent_set_mode",
-        "workspace_archive",
-    ] {
+    for never in ["agent_permission_respond", "agent_set_mode"] {
         assert!(!names.iter().any(|n| n == never), "{never} exposed");
     }
 

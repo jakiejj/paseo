@@ -205,6 +205,12 @@ async fn publish(ctx: &Ctx, tx: &watch::Sender<Option<WorkspaceSetup>>) {
     }
 }
 
+pub(super) fn running(ctx: &Ctx, id: &str) -> ApiResult<bool> {
+    Ok(setups(ctx)?
+        .get(id)
+        .is_some_and(|s| s.status == SetupState::Running))
+}
+
 /// Stop a running setup and forget the workspace's status (`workspace.archive`).
 pub(crate) async fn forget(ctx: &Ctx, ws_id: &str) {
     let Some(all) = ctx.services.get::<Setups>() else {

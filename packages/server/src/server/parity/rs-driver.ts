@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { workspaceTools } from "./workspace-mcp.js";
 import { execFile, type ChildProcess } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -123,6 +125,47 @@ export async function createRsDriver(): Promise<ParityDriver> {
       })) as { id: string };
       agentId = agent.id;
       return agent.id;
+    },
+    async workspaceTools(callerId) {
+      // Use the same scoped credential as the fake provider, never the CLI owner token.
+      await call(rsBin, env, listen, token, "agent.prompt", {
+        id: callerId,
+        text: "workspace cleanup hang",
+      });
+      await waitFor("provider prompt", async () => (await readStartedPrompts(acpLog)).length > 0);
+      // Model discovery also opens sessions, with an empty MCP list.
+      const endpointSchema = z.object({
+        name: z.literal("paseo"),
+        url: z.string(),
+        headers: z.array(z.object({ name: z.string(), value: z.string() })),
+      });
+      const endpoint = (await readFile(acpLog, "utf8"))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { method?: string; params?: { mcpServers?: unknown[] } })
+        .filter((message) => message.method === "session/new")
+        .flatMap((message) => message.params?.mcpServers ?? [])
+        .map((server) => endpointSchema.safeParse(server).data)
+        .find((server) => server !== undefined);
+      if (!endpoint) throw new Error("Missing agent MCP endpoint");
+      const tools = await workspaceTools(new URL(endpoint.url), {
+        headers: Object.fromEntries(endpoint.headers.map(({ name, value }) => [name, value])),
+      });
+      const project = z.object({ project: z.object({ id: z.string() }) }).parse(opened).project;
+      return {
+        async create() {
+          const w = await tools.call("workspace_create", {
+            project_id: project.id,
+            bookmark: "parity-cleanup",
+          });
+          return { id: z.string().parse(w.id), path: z.string().parse(w.path) };
+        },
+        async archive(id) {
+          const w = await tools.call("workspace_archive", { id });
+          z.literal(true).parse(w.archived);
+        },
+        close: tools.close,
+      };
     },
     async send(id, text, behavior: SendBehavior) {
       // The app's Send now: queue the prompt, then promote it. `steer` promotes with the

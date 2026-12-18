@@ -123,8 +123,17 @@ fn inherited(root: &Path, main: &Path, rel: &Path, created_at: i64) -> io::Resul
 }
 
 pub(super) async fn inspect(ctx: &Ctx, w: &Workspace) -> ApiResult<Inspection> {
+    inspect_for_archive(ctx, w, true).await
+}
+
+async fn inspect_for_archive(
+    ctx: &Ctx,
+    w: &Workspace,
+    allow_inherited: bool,
+) -> ApiResult<Inspection> {
     let root = PathBuf::from(&w.path);
-    let main = if w.kind == WorkspaceKind::Added
+    let main = if allow_inherited
+        && w.kind == WorkspaceKind::Added
         && w.created_by_daemon
         && w.populate
             .as_ref()
@@ -158,10 +167,13 @@ pub(super) async fn inspect(ctx: &Ctx, w: &Workspace) -> ApiResult<Inspection> {
     Ok(Inspection { paths })
 }
 
-pub(super) async fn guard(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
+pub(super) async fn guard(ctx: &Ctx, w: &Workspace, caller: &Caller) -> ApiResult<()> {
     if w.kind == WorkspaceKind::Added
         && w.created_by_daemon
-        && let Some(path) = inspect(ctx, w).await?.paths.first()
+        && let Some(path) = inspect_for_archive(ctx, w, !caller.is_agent())
+            .await?
+            .paths
+            .first()
     {
         return Err(ApiError::conflict(format!(
             "Cannot remove {}. Review the nested checkout at {path} and move it outside the workspace before retrying.",

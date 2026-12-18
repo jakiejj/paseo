@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import assert from "node:assert/strict";
 import type { ParityDriver } from "./driver.js";
 
@@ -34,6 +35,23 @@ async function waitForPermissions(d: ParityDriver, id: string, count: number) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  {
+    name: "an agent creates and archives its own clean workspace",
+    mirrors: "mcp-parity.e2e.test.ts: Suite E workspace tools",
+    run: async (d) => {
+      const agent = await d.createAgent();
+      const tools = await d.workspaceTools(agent);
+      try {
+        const workspace = await tools.create();
+        assert.ok((await stat(workspace.path)).isDirectory());
+        await tools.archive(workspace.id);
+        await assert.rejects(stat(workspace.path), { code: "ENOENT" });
+        assert.equal((await d.info(agent)).archived, false);
+      } finally {
+        await tools.close();
+      }
+    },
+  },
   {
     name: "a prompt sent during a running turn is queued until the turn ends",
     mirrors: "agent-manager.test.ts: queue behaviour for a running turn",

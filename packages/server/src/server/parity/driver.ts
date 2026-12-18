@@ -36,6 +36,12 @@ export interface ParityDriver {
   readonly daemon: "ts" | "rs";
   /** Creates the one agent a scenario talks to. Its turns are held until `releaseTurn`. */
   createAgent(): Promise<string>;
+  /** Use the caller agent's MCP connection for both operations. */
+  workspaceTools(agentId: string): Promise<{
+    create(): Promise<{ id: string; path: string }>;
+    archive(id: string): Promise<void>;
+    close(): Promise<void>;
+  }>;
   /** Sends a prompt with the given behaviour when a turn is already running. */
   send(agentId: string, text: string, behavior: SendBehavior): Promise<void>;
   /** Prompts the provider has started a turn for, in start order. */

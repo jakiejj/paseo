@@ -603,6 +603,13 @@ fn agent_archived(agents: &FakeAgents, id: &str) -> Option<bool> {
 
 /// An env whose agent methods are test doubles over `agents`.
 async fn env_with_agents(agents: FakeAgents) -> anyhow::Result<Env> {
+    env_with_activity(agents, Default::default()).await
+}
+
+async fn env_with_activity(
+    agents: FakeAgents,
+    terminals: Arc<std::sync::Mutex<Vec<Value>>>,
+) -> anyhow::Result<Env> {
     Setup {
         name: "myrepo",
         files: &[("a.txt", "one\n"), (".gitignore", "ignored/\n")],
@@ -610,6 +617,14 @@ async fn env_with_agents(agents: FakeAgents) -> anyhow::Result<Env> {
         ..Setup::default()
     }
     .build_with(move |reg| {
+        reg.method(
+            "terminal.list",
+            MethodOpts::internal("test double"),
+            move |_req, _: Value| {
+                let list = paseo_core::lock(&terminals).clone();
+                async move { ApiResult::Ok(json!(list)) }
+            },
+        );
         let a = agents.clone();
         reg.method(
             "agent.list",
@@ -1284,6 +1299,77 @@ fn clone_dir_expands_home() -> anyhow::Result<()> {
     assert_eq!(at(Some("~/src/r"))?, home.join("src/r"));
     assert_eq!(at(Some("/abs/r"))?, PathBuf::from("/abs/r"));
     assert_eq!(at(None)?, home.join("code/r"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_workspace_cleanup() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let terminals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let e = env_with_activity(agents.clone(), terminals.clone()).await?;
+    let (project, main) = e.open().await?;
+    let caller = |id: &str| Caller::Agent {
+        name: id.into(),
+        agent_id: id.into(),
+        workspace_id: main.clone(),
+        host: e.ctx.host_id.clone(),
+    };
+    let w = e
+        .ctx
+        .call_local(
+            caller("creator"),
+            "workspace.create",
+            json!({"project_id":project,"bookmark":"cleanup"}),
+            None,
+            None,
+        )
+        .await?;
+    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    let archive = |who: &str| {
+        e.ctx.call_local(
+            caller(who),
+            "workspace.archive",
+            json!({"id":w["id"]}),
+            None,
+            None,
+        )
+    };
+    assert_eq!(
+        archive("other").await.err().map(|e| e.code).as_deref(),
+        Some("forbidden")
+    );
+    let refused = |result: ApiResult<Value>, reason: &str| {
+        assert!(
+            matches!(&result, Err(e) if e.message.contains(reason)),
+            "{result:?}"
+        );
+    };
+    paseo_core::lock(&terminals).push(json!({"id":"term", "workspace_id":w["id"], "title":"shell", "cols":80, "rows":24, "running":true, "created_at":now_ms()}));
+    refused(archive("creator").await, "running terminals");
+    paseo_core::lock(&terminals).clear();
+    add_agent(
+        &agents,
+        fake_agent("child", &w["id"], "child", now_ms(), None),
+    );
+    refused(archive("creator").await, "unarchived");
+    assert_eq!(agent_archived(&agents, "child"), Some(false));
+    paseo_core::lock(&agents).clear();
+    std::fs::create_dir_all(dir.join("ignored/nested/.git"))?;
+    refused(archive("creator").await, "nested checkout");
+    std::fs::remove_dir_all(dir.join("ignored/nested"))?;
+    std::fs::write(dir.join("a.txt"), "unpublished")?;
+    refused(archive("creator").await, "unpublished");
+    jj(&dir, &["new"]);
+    refused(archive("creator").await, "unpublished");
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "unpublished");
+    assert_eq!(
+        e.call("workspace.get", json!({"id":w["id"]})).await?["archived"],
+        false
+    );
+    jj(&dir, &["new", "trunk()"]);
+    assert_eq!(archive("creator").await?["archived"], true);
+    assert!(!dir.exists());
+    assert_eq!(archive("creator").await?["archived"], true);
     Ok(())
 }
 
