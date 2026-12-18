@@ -2271,6 +2271,8 @@ otool() { return 0; }
 curl() { return 99; }
 jj() { if [ "$3" = log ]; then echo 123456789; fi; }
 lipo() { return 0; }
+osascript() { echo "Update now"; }
+export -f osascript
 export -f ssh shasum ditto otool curl jj lipo
 bash "$1" m1 run
 `;
@@ -2545,6 +2547,74 @@ bash "$1" m2 run
   }
 });
 
+test("Mac CI postpones across revisions until the user approves the latest build", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-mac-prompt-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot);
+  const tick = (target, answer) => {
+    const run = spawnSync(
+      "bash",
+      [
+        "-c",
+        `
+jj() { echo "$REV"; }
+git() {
+  case "$*" in
+    *--format=%cd*) echo 2612181030 ;;
+    *abcdef01.."$REV") echo '• Fix reconnects' ;;
+  esac
+}
+dscacheutil() { return 1; }
+osascript() { echo "$*" >> "$HOME/prompts"; echo "$ANSWER"; }
+export -f jj git dscacheutil osascript
+bash "$1" m2 run
+`,
+        "test",
+        ci.pathname,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          RS_CI_STATE: root,
+          RS_CI_REPO: root,
+          RS_CI_PASEO: join(root, "cli"),
+          RS_CI_DEPLOY: join(root, "deploy"),
+          RS_CI_NTFY: "",
+          REV: target,
+          ANSWER: answer,
+        },
+      },
+    );
+    assert.equal(run.status, 0, run.stderr);
+  };
+  try {
+    writeFileSync(join(root, "cli"), '#!/bin/bash\necho "paseo 2612171010-abcdef01"\n', {
+      mode: 0o755,
+    });
+    writeFileSync(
+      join(root, "deploy"),
+      '#!/bin/bash\necho "$1" >> "$HOME/installed"\necho "SKIPPED $1 fixture"\nexit 4\n',
+      { mode: 0o755 },
+    );
+    tick("123456789", "Later (1 hour)");
+    tick("987654321", "Update now");
+    assert.equal(
+      readFileSync(join(root, "prompts"), "utf8"),
+      "- 2612171010-abcdef01 2612181030-12345678 • Fix reconnects\n",
+    );
+    assert.ok(Number(readFileSync(join(root, "remind_at"), "utf8")) > Date.now() / 1000 + 3500);
+    writeFileSync(join(root, "remind_at"), "0");
+    tick("987654321", "");
+    assert.equal(existsSync(join(root, "installed")), false);
+    writeFileSync(join(root, "remind_at"), "0");
+    tick("987654321", "Update now");
+    assert.equal(readFileSync(join(root, "installed"), "utf8"), "987654321\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("rs-ci reports a failed build with the error from the deploy log", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-rs-ci-build-fail-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
@@ -2569,6 +2639,8 @@ jj() { echo 123456789; }
 dscacheutil() { return 1; }
 open() { echo "$3" >> "$HOME/alerts"; return 1; }
 curl() { echo "$*" >> "$HOME/push"; }
+osascript() { echo "Update now"; }
+export -f osascript
 export -f git jj dscacheutil open curl
 bash "$1" "$2" run
 `;
@@ -2655,6 +2727,8 @@ esac
 git() { return 0; }
 jj() { echo 123456789; }
 ssh() { return 1; }
+osascript() { echo "Update now"; }
+export -f osascript
 export -f git jj ssh
 bash "$1" "$2" run
 `,
@@ -2740,6 +2814,8 @@ ditto() {
 }
 otool() { echo "paseo:"; }
 lipo() { return 0; }
+osascript() { echo "Update now"; }
+export -f osascript
 export -f git jj ssh ditto otool lipo
 bash "$1" "$2" run
 `;

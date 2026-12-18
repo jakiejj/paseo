@@ -235,6 +235,28 @@ mac_alert() {
   open -gn --env "RS_CI_ALERT=$ROLE: $1" "$app" || log "could not launch Paseo CI notification"
 }
 
+confirm_mac_update() {
+  local current stamp next range notes choice
+  current=$("$PASEO" --version 2>/dev/null | awk 'NR==1 {print $2}') || current=
+  stamp=$(TZ=America/Los_Angeles git -C "$REPO" log -1 --format=%cd --date=format-local:%y%m%d%H%M "$TARGET" 2>/dev/null)
+  next=$TARGET
+  if [[ "$stamp" =~ ^[0-9]{10}$ ]]; then next="$stamp-${TARGET:0:8}"; fi
+  range=$TARGET
+  if [[ "$current" =~ -([a-f0-9]{8,9})$ ]]; then
+    range="${BASH_REMATCH[1]}..$TARGET"
+  fi
+  notes=$(git -C "$REPO" log --first-parent -6 --format='• %s' "$range" 2>/dev/null | cut -c1-110)
+  choice=$(osascript - "${current:-Unknown}" "$next" "${notes:-Change summary unavailable.}" <<'APPLESCRIPT'
+on run argv
+  set details to "Current: " & item 1 of argv & return & "New: " & item 2 of argv & return & return & "Recent changes" & return & item 3 of argv & return & return & "Updating may interrupt running turns and will restart Paseo RS."
+  set response to display dialog details with title "Paseo RS update" buttons {"Later (1 hour)", "Update now"} default button 1 cancel button 1 giving up after 120
+  if not (gave up of response) then return button returned of response
+end run
+APPLESCRIPT
+  ) || return 1
+  [ "$choice" = "Update now" ]
+}
+
 notify_failure() { # pause reason, local summary, ntfy details
   local summary="$2 ($TARGET)"
   if [ "$FAILS" -ge "$MAX_FAILS" ]; then
@@ -470,6 +492,10 @@ fi
 
 INPUT=$TARGET
 if [ "$ROLE" != bakery ]; then
+  if [ "$(date +%s)" -lt "$(get remind_at || echo 0)" ]; then
+    put seen "$SEEN"
+    exit 0
+  fi
   export PASEO_DEPLOY_REMOTE="${PASEO_DEPLOY_REMOTE:-$REMOTE}"
   export PASEO_DEPLOY_REPO="${PASEO_DEPLOY_REPO:-$REPO}"
   if bundle=$(pull_bundle "$TARGET"); then
@@ -480,6 +506,15 @@ if [ "$ROLE" != bakery ]; then
     put seen "$SEEN"
     exit 0
   fi
+  # Keep the target eligible if the prompt or login session is interrupted.
+  put seen "$SEEN"
+  if ! confirm_mac_update; then
+    put remind_at "$(( $(date +%s) + 3600 ))"
+    if [ "$INPUT" != "$TARGET" ]; then rm -rf "$STATE/pull-$TARGET"; fi
+    log "postponed $TARGET for one hour"
+    exit 0
+  fi
+  put seen "$TARGET"
 fi
 
 update_providers "$TARGET"

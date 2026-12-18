@@ -10,6 +10,8 @@ Timers on the Macs and Bakery target the newest commit on the fork’s `main` br
 | bakery | Linux daemon and the web bundle                                      | `daemon upgrade` with the binary, web bundle swapped on a pass       | enabled |
 | M1 Pro | Signed Paseo RS A for iFirst                                         | Deploys the M2 desktop bundle and updates iFirst                     | enabled |
 
+Each Mac asks before starting an automatic desktop update. Review the installed and proposed builds and up to six recent first-parent commit summaries. Choose **Update now** to proceed. **Later (1 hour)**, Escape or two minutes without an answer postpones desktop updates on that Mac for an hour, even if main advances. The next eligible tick offers the latest build. Deferring M2 also delays the bundle M1 needs. Manual deploys, rollbacks and iFirst installs run independently.
+
 Before the holder test or app deployment on each host, CI asks the live daemon to update each enabled, installed provider CLI with a built-in updater (currently Claude and Codex). Check `rs-ci.log` for versions and failures. An unavailable daemon or updater leaves deployment running so you can ship fixes during an outage. A rollback rolls back Paseo only. Timer ticks with no deployment and iOS-only jobs leave providers alone.
 
 M2 publishes its last two passed desktop builds in `~/.paseo-rs/ci/mac-bundles/<revision>`. M1 requests the exact nine-character revision from M2. It checks the archive checksum, arm64 support, linked libraries and daemon version before staging it. Each host runs its own upgrade trial.
