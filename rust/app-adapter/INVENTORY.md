@@ -407,6 +407,75 @@ follows the socket, while explicit destinations and entry-scoped requests keep t
       and UI tests, then replay the shared cases on isolated TS and RS daemons. Compare
       the 3.2 measurements, document remaining gaps and run integrated lint and typecheck.
 
+## Phase 4 tasks
+
+Planned. Start with 4.1 and 4.2 in parallel. Use the [TS reference and recorded exceptions](../DAEMON-SPEC.md#ground-rules)
+for shared features. Test RS extensions against their own guarantees. Keep live, replay,
+device and benchmark results separate. For each check record the revisions, environment,
+expected and observed behavior, and a link to evidence. Leave skipped checks open.
+
+### 4.1 Live provider parity (P0)
+
+- [ ] Run the same controlled tasks on isolated TS and RS daemons with live Claude and
+      Codex, matching provider versions, model, settings and initial repository state.
+      Compare tool calls, streaming, context usage, cancellation, failure and resume by
+      observable state transitions. Allow variation in generated text.
+- [ ] Exercise allow, deny, session grants, two approvals answered out of order and a
+      disconnect while answering. Verify the provider honors the next matching request
+      and each decision takes effect once. Follow the [provider transport decisions](../../docs/providers.md#paseo-rs-provider-transports).
+- [ ] Reduce each unexplained difference to a shared scenario or sanitized recording.
+      Show the failure before the fix and replay it afterward. Repeat the live case for
+      behavior that depends on the provider.
+
+### 4.2 Recovery under load (P0)
+
+- [ ] Interrupt a stream during history catch-up, append turns while disconnected and
+      reconnect. Restart the isolated daemon with a pending approval and queued work.
+      Check the final timeline against an authoritative fetch, including order, IDs,
+      terminal states, pending requests and duplicate tool side effects.
+- [ ] On RS, fail over the entry host during a routed session, then restore it. Verify
+      destination identity, capabilities, subscription cursors and terminal output offsets.
+      Confirm no cross-host delivery, lost output or repeated mutations. Record the time
+      to recover and any user action required.
+
+### 4.3 Host updates on devices (P1)
+
+- [ ] Run [3.9](#39-host-update-notifications) on a Mac and a paired mobile device with
+      the app foregrounded, backgrounded and reopened. Cover local and remote initiation,
+      countdown, deferral, installation, failure and retry on disposable hosts.
+- [ ] Capture notification delivery and tap routing. Verify the correct host, one current
+      prompt per update and no stale countdown after completion. Record OS versions,
+      notification permissions and any delivery restrictions in the [QA evidence](../../docs/qa.md).
+
+### 4.4 Remaining feature gaps (P1)
+
+- [ ] Start with raw terminal mouse input from [2.5](#25-send-input-and-resize). Compare
+      TS and RS with mouse reporting on and off. Test press, motion and release after
+      resize, and confirm selection and scrolling still work outside reporting mode.
+- [ ] Verify delivery through the emulator and a real PTY before advertising support.
+      Check old and routed hosts. Keep unavailable features gated. Give each remaining
+      difference a reproduction, a disposition and a verification case.
+
+### 4.5 Upstream regression coverage (P1)
+
+- [ ] Extend the existing [continuous parity checks](../../docs/upstream-sync.md#continuous-parity)
+      with the deterministic cases from 4.1–4.4. Map incoming changes in shared behavior
+      to a test, a recording or a documented exception. Keep account and device requirements
+      out of the unattended suite.
+- [ ] Demonstrate that a deliberate mismatch fails the candidate check and identifies
+      the case, destination and first divergent state. Remove the mismatch and verify
+      the final candidate passes. Report skipped coverage separately from passes.
+
+### 4.6 Performance baseline (P2)
+
+- [ ] Repeat the [3.2 workloads](#32-establish-live-update-tests) on both daemons with
+      matched hardware, fixtures and network conditions. Include cold and warm starts,
+      large timelines, terminal bursts and reconnects.
+- [ ] Record sample counts, RPC and byte counts, median and p95 user-visible latency,
+      CPU time and peak resident memory. Separate daemon and client costs. Repeat noisy
+      runs and set regression budgets from measured variation. Link reproducible regressions
+      to an owning operation before enabling automated thresholds.
+
 ## RS overrides
 
 The app resolves these modules only for RS. Keep shared screens and actions above the

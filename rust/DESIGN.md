@@ -231,6 +231,8 @@ send requests, manage the connection and deliver results. Keep feature decisions
    deletion and out-of-order delivery before retiring a separate store or screen.
    Extend the shared [host update flow](app-adapter/INVENTORY.md#39-host-update-notifications)
    to cover upgrades started on another cluster member.
+4. Follow the [Phase 4 tasks](app-adapter/INVENTORY.md#phase-4-tasks) to verify shared
+   behavior on live providers and devices, then keep regressions covered during upstream sync.
 
 Track each shared caller, native method, capability and remaining difference in the [interface inventory](app-adapter/INVENTORY.md#native-commands).
 Use generated request and result types. Test the handler and the shared app path, including
