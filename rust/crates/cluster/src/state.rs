@@ -7,7 +7,8 @@
 //! That makes merging commutative and idempotent, so hosts can flood entries
 //! in any order and converge.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use paseo_core::auth::ClientTokenRecord;
 use schemars::JsonSchema;
@@ -396,20 +397,20 @@ impl ClusterState {
             .collect()
     }
 
-    /// Rank paths by total RTT, then hop count and first host ID. Each round
-    /// extends paths by one link, so a cheaper detour beyond the forwarding
-    /// budget cannot displace a usable route.
+    /// Cheapest first, then fewest hops and first host ID. With a destination,
+    /// stop as soon as its route wins: every further hop adds positive cost.
     pub fn routes(
         &self,
         me: &str,
         connected: &HashSet<String>,
         reported: &HashMap<String, HashSet<String>>,
+        target: Option<&str>,
         max_hops: u32,
         cost: impl Fn(&str, &str) -> Option<u32>,
     ) -> HashMap<String, (u32, String)> {
         let reports = |x: &str, y: &str| reported.get(x).is_some_and(|up| up.contains(y));
         let links = self.live_links();
-        let mut edges = Vec::new();
+        let mut neighbours: HashMap<&str, Vec<&str>> = HashMap::new();
         for (a, b) in &links {
             let up = if a == me {
                 connected.contains(b)
@@ -419,38 +420,49 @@ impl ClusterState {
                 reports(a, b) && reports(b, a)
             };
             if up {
-                for (from, to) in [(a, b), (b, a)] {
-                    if to != me
-                        && let Some(ms) = cost(from, to)
-                    {
-                        edges.push((from.as_str(), to.as_str(), u64::from(ms)));
-                    }
-                }
+                neighbours.entry(a).or_default().push(b);
+                neighbours.entry(b).or_default().push(a);
             }
         }
-        let mut best = HashMap::new();
-        let mut frontier = HashMap::from([(me, (0_u64, me))]);
-        for hops in 1..=max_hops {
-            let mut next = HashMap::new();
-            for &(from, to, ms) in &edges {
-                let Some(&(total, first)) = frontier.get(from) else {
+
+        // Settle the destination before equally costly partial paths.
+        let mut queue = BinaryHeap::from([Reverse((0_u64, true, 0_u32, me, me))]);
+        let mut routes = HashMap::new();
+        let mut expanded = HashMap::new();
+        while let Some(Reverse((total, _, hops, first, host))) = queue.pop() {
+            // A costlier but shorter prefix can still reach peers beyond the
+            // cheaper prefix's remaining hop budget.
+            if expanded.get(host).is_some_and(|&depth| depth <= hops) {
+                continue;
+            }
+            expanded.insert(host, hops);
+            if host != me {
+                routes
+                    .entry(host.to_owned())
+                    .or_insert_with(|| (hops, first.to_owned()));
+                if Some(host) == target {
+                    break;
+                }
+            }
+            if hops == max_hops {
+                continue;
+            }
+            for &next in neighbours.get(host).into_iter().flatten() {
+                if expanded.get(next).is_some_and(|&depth| depth <= hops + 1) {
                     continue;
-                };
-                let first = if from == me { to } else { first };
-                let candidate = (total + ms, hops, first);
-                if best.get(to).is_none_or(|current| candidate < *current) {
-                    best.insert(to, candidate);
-                    next.insert(to, (total + ms, first));
                 }
+                let Some(ms) = cost(host, next) else { continue };
+                let first = if host == me { next } else { first };
+                queue.push(Reverse((
+                    total + u64::from(ms.max(1)),
+                    Some(next) != target,
+                    hops + 1,
+                    first,
+                    next,
+                )));
             }
-            if next.is_empty() {
-                break;
-            }
-            frontier = next;
         }
-        best.into_iter()
-            .map(|(host, (_, hops, first))| (host.to_owned(), (hops, first.to_owned())))
-            .collect()
+        routes
     }
 }
 
@@ -758,32 +770,41 @@ mod tests {
             ("d".to_string(), set(&["a", "c"])),
         ]);
         let all = set(&["b", "d"]);
-        let r = s.routes("a", &all, &reported, 8, |_, _| Some(1));
+        let r = s.routes("a", &all, &reported, None, 8, |_, _| Some(1));
         assert_eq!(r.get("c").map(|x| x.0), Some(2));
         assert_eq!(r.get("b"), Some(&(1, "b".to_string())));
         // A slow direct link loses to three faster links, unless the remaining
         // hop budget is too small. Equal costs favor the shorter path.
         let delay = |from: &str, to: &str| Some(if (from, to) == ("a", "d") { 80 } else { 5 });
-        let r = s.routes("a", &all, &reported, 8, delay);
+        let r = s.routes("a", &all, &reported, None, 8, delay);
         assert_eq!(r["d"], (3, "b".into()));
-        let r = s.routes("a", &all, &reported, 2, delay);
+        let r = s.routes("a", &all, &reported, Some("d"), 2, delay);
         assert_eq!(r["d"], (1, "d".into()));
-        let r = s.routes("a", &all, &reported, 8, |from, to| {
+        let r = s.routes("a", &all, &reported, None, 8, |from, to| {
             Some(if (from, to) == ("a", "d") { 15 } else { 5 })
         });
         assert_eq!(r["d"], (1, "d".into()));
+        // Once the direct path wins, even an equally expensive first hop
+        // cannot improve it. Never evaluate that neighbour's onward links.
+        for first_hop in [5, 80] {
+            let r = s.routes("a", &all, &reported, Some("d"), 8, |from, to| {
+                assert_eq!(from, "a");
+                Some(if to == "d" { 5 } else { first_hop })
+            });
+            assert_eq!(r["d"], (1, "d".into()));
+        }
         // a-d down: d is reached through b and c.
         let only_b = set(&["b"]);
-        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
         assert_eq!(r.get("d"), Some(&(3, "b".to_string())));
         // A link counts only when both ends report it: c says c-d is down,
         // whatever d's stale report says.
         reported.insert("c".into(), set(&["b"]));
-        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
         assert!(!r.contains_key("d"));
         // No report from a host: none of its far links count.
         reported.remove("c");
-        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
         assert_eq!(r.keys().collect::<Vec<_>>(), vec!["b"]);
         reported.insert("c".into(), set(&["b", "d"]));
         // A removed member drops out of routing.
@@ -795,7 +816,7 @@ mod tests {
             2,
             "a",
         );
-        let r = s.routes("a", &only_b, &reported, 8, |_, _| Some(1));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
         assert!(!r.contains_key("d"));
         assert!(
             ClusterCmd::AddLink {

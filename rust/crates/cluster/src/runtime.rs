@@ -583,7 +583,12 @@ impl Cluster {
             .collect()
     }
 
-    fn routes(&self, state: &ClusterState, max_hops: u32) -> HashMap<String, (u32, String)> {
+    fn routes(
+        &self,
+        state: &ClusterState,
+        target: Option<&str>,
+        max_hops: u32,
+    ) -> HashMap<String, (u32, String)> {
         let reports = lock(&self.reports);
         let reported = reports
             .values()
@@ -594,6 +599,7 @@ impl Cluster {
             self.me(),
             &self.connected(),
             &reported,
+            target,
             max_hops,
             |from, to| {
                 if from != self.me() && self.lan_peers.contains_key(to) {
@@ -604,8 +610,7 @@ impl Cluster {
                 Some(
                     measured(from, to)
                         .or_else(|| measured(to, from))
-                        .unwrap_or(UNMEASURED_RTT_MS)
-                        .max(1),
+                        .unwrap_or(UNMEASURED_RTT_MS),
                 )
             },
         )
@@ -804,7 +809,7 @@ impl Cluster {
             )));
         }
         let state = self.log.state();
-        self.routes(&state, MAX_HOPS - hops)
+        self.routes(&state, Some(target), MAX_HOPS - hops)
             .remove(target)
             .map(|(_, first)| first)
             .ok_or_else(|| ApiError::unavailable(format!("host {target} is not reachable")))
@@ -895,7 +900,7 @@ impl Cluster {
                 (r.host.clone(), build)
             })
             .collect();
-        let routes = self.routes(&state, MAX_HOPS);
+        let routes = self.routes(&state, None, MAX_HOPS);
         let slots = lock(&self.links).clone();
         let reverse = lock(&self.reverse).clone();
         for m in state
