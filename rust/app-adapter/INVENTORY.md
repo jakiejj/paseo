@@ -31,8 +31,8 @@ subscription. The CLI can still pass a full destination to `project.clone`.
 ## Phase 3 tasks
 
 Planned. Start with 3.1 as the first end-to-end case. Use its fixtures to establish 3.2.
-Then split 3.3–3.8 by data owner. Agree on agent and workspace IDs, event ordering and
-deletion semantics before integrating the feeds. Finish with 3.9. Follow
+Then split 3.3–3.9 by data owner. Agree on agent and workspace IDs, event ordering and
+deletion semantics before integrating the feeds. Finish with 3.10. Follow
 [D10](../DESIGN.md#migration-and-acceptance) and the
 [parity scenarios](../../docs/parity-scenarios.md) throughout.
 
@@ -144,7 +144,61 @@ The shared composer reads `agent.lastUsage`. Keep the existing meter and its “
       Keep jj changes, bookmarks and operation history explicit. Verify that a jj operation
       refreshes the relevant view even when the Git branch name stays unchanged.
 
-### 3.9 Integrate and retire duplicate paths
+### 3.9 Host update notifications
+
+Keep one update flow in **Settings → Hosts → [host]**. A notification opens that host's
+update details, even if you reached it through another member.
+
+#### Shared behavior
+
+- [ ] Pin the TS behavior in `screens/settings/host-page.tsx` and
+      `screens/settings/daemon-lifecycle.ts`. Preserve the version mismatch check, desktop
+      management guidance, confirmation, progress, reconnect and failure states. For a
+      self-update, verify the same server ID, a replacement worker and the requested
+      version before reporting success. Keep the desktop app updater separate.
+- [ ] When a host offers a newer build, show **Update available** once per host and
+      target. A version mismatch alone can mean the app is older. Keep the host name,
+      current version and offered version visible. Dismissing the notice leaves the
+      update in Settings. Suppress the extra notice for a local Mac already showing
+      its countdown.
+- [ ] Keep tracking the attempt when you leave Settings. Use the same state for the host
+      card and the notification. Show the host name, previous and target versions and
+      **View host**. Show progress in place. On completion show the confirmed build or
+      explain what failed and which build is still running, when known. Avoid a second
+      alert when the host card already shows the result.
+- [ ] Show an in-app notice while Paseo is active and a Mac notification when it is in
+      the background. Keep the result in Settings if notifications are disabled.
+      Test a direct TS host and a standalone RS host before adding routed cases.
+
+#### RS cluster extension
+
+- [ ] Include reachable members without a direct app session. Extend the existing
+      `runtime/host-discovery.rust.ts` projection of the `hosts` topic. Use the destination's
+      stable ID across direct and routed connections. A version change is a reason to
+      reconcile. The cluster's `update_required` compares package versions among peers.
+      It cannot tell you a release is available or a trial passed. RS builds can share
+      a package version, so show both build labels and compare revisions.
+- [ ] Check the destination's capability and authority before offering an action. Use
+      the release feed for supported self-updates. A holder-managed host rejects
+      `daemon.update.apply`. Follow its [upgrade](../../docs/rs-deploy.md) instead.
+      Opening a notice must never start `cluster.update` or bypass the destination's
+      [local countdown and postponement](../../docs/rs-ci.md#hosts).
+- [ ] Include upgrades started outside the app. Use the destination's `daemon.status`
+      build and `last_upgrade` as evidence. Deliver attempt changes through the existing
+      host feed so a verdict arrives even when the trial and installed revision match.
+      Reconcile on reconnect or a gap. Avoid polling every member. During a trial show
+      **Updating**. Announce **Updated** only after a matching pass and running build.
+      Distinguish a failed trial, an aborted attempt and a confirmed rollback. Show
+      actual provider holder replacement or reuse when recorded. Keep unknown outcomes
+      unconfirmed.
+- [ ] Remember the last confirmed attempt per destination across app restarts. Seed the
+      first snapshot silently. Test an offline update, identical builds on two hosts,
+      duplicate routes, entry-host failover, late events, a trial that hands back and a
+      rollback to a previously seen revision. Verify one result per host and attempt,
+      no alert for a plain reconnect and no cross-host actions. Exercise older members
+      without verdict data and record RS-only cases in the [parity scenarios](../../docs/parity-scenarios.md).
+
+### 3.10 Integrate and retire duplicate paths
 
 - [ ] Test `runtime/host-discovery.rust.ts` with a standalone host, a routed member and
       entry-host failover. Check destination capabilities and subscription identity after

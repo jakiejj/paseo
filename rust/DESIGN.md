@@ -230,6 +230,8 @@ send requests, manage the connection and deliver results. Keep feature decisions
    already knows the target or result. Keep RS-only choices explicit.
 3. Review live subscriptions separately. Exercise initial load, deltas, disconnect, resume,
    deletion and out-of-order delivery before retiring a separate store or screen.
+   Extend the shared [host update flow](app-adapter/INVENTORY.md#39-host-update-notifications)
+   to cover upgrades started on another cluster member.
 
 Track each shared caller, native method, capability and remaining difference in the [interface inventory](app-adapter/INVENTORY.md#native-commands).
 Use generated request and result types. Test the handler and the shared app path, including
