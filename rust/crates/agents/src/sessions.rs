@@ -1123,6 +1123,9 @@ fn cap_title(t: &str) -> String {
 #[derive(Default)]
 struct ClaudeAcc {
     session_id: Option<String>,
+    /// `session_id` came from the transcript's UUID file name, so records
+    /// do not change it.
+    file_session_id: bool,
     cwd: Option<String>,
     custom_title: Option<String>,
     ai_title: Option<String>,
@@ -1148,7 +1151,15 @@ impl ClaudeAcc {
         if ty == Some("user") && e.synthetic {
             return;
         }
-        if unset(&self.session_id) && e.session_id.is_some() {
+        // Claude Code names a transcript `<sessionId>.jsonl`. A fork's
+        // transcript starts with lines copied from the parent, which carry
+        // the parent's `sessionId`, so a UUID file name decides; otherwise
+        // the latest non-blank `sessionId` does.
+        if !self.file_session_id
+            && e.session_id
+                .as_deref()
+                .is_some_and(|s| !js_trim(s).is_empty())
+        {
             self.session_id = e.session_id;
         }
         if unset(&self.cwd) && e.cwd.is_some() {
@@ -1246,7 +1257,7 @@ impl ClaudeAcc {
                 .any(|t| v.starts_with(t))
         };
         after_key(line, b"type").any(titled)
-            || (unset(&self.session_id) && after_key(line, b"sessionId").next().is_some())
+            || (!self.file_session_id && after_key(line, b"sessionId").next().is_some())
             || (unset(&self.cwd) && after_key(line, b"cwd").next().is_some())
     }
 }
@@ -1296,9 +1307,28 @@ fn parse_claude(path: &Path, _cwd: &Path) -> Option<ProviderSession> {
     claude_session(path, false)
 }
 
+/// The session id a transcript's file name gives: its stem, when that is a
+/// UUID (`resolveClaudeSessionIdFromFilePath`).
+fn claude_file_session_id(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".jsonl").unwrap_or(name);
+    let groups: Vec<&str> = stem.split('-').collect();
+    let uuid = groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()));
+    uuid.then(|| stem.to_string())
+}
+
 fn claude_session(path: &Path, discovery: bool) -> Option<ProviderSession> {
     let mut r = BufReader::with_capacity(64 * 1024, std::fs::File::open(path).ok()?);
-    let mut acc = ClaudeAcc::default();
+    let session_id = claude_file_session_id(path);
+    let mut acc = ClaudeAcc {
+        file_session_id: session_id.is_some(),
+        session_id,
+        ..ClaudeAcc::default()
+    };
     claude_entries(&mut r, &mut acc, discovery);
     acc.finish()
 }
@@ -1690,6 +1720,10 @@ mod tests {
         assert!(acc.wants(br#"{"type":"summary","cwd" :"/p"}"#));
         acc.session_id = Some("s".into());
         acc.cwd = Some("/p".into());
+        // Without a UUID file name the latest `sessionId` wins, so every
+        // line carrying one is read.
+        assert!(acc.wants(br#"{"type":"assistant","sessionId":"s","cwd":"/p"}"#));
+        acc.file_session_id = true;
         assert!(!acc.wants(br#"{"type":"assistant","sessionId":"s","cwd":"/p"}"#));
         assert!(!acc.wants(br#"{"type":"assistant","text":"\"type\":\"user\""}"#));
         assert!(acc.wants(br#"{"type":"custom-title","customTitle":"t"}"#));
@@ -1791,6 +1825,215 @@ mod tests {
         let key = (dir, canonical(cwd.path()));
         let cache = paseo_core::lock(&CACHE);
         assert!(cache.iter().any(|(k, c)| *k == key && c.is_empty()));
+        Ok(())
+    }
+
+    /// Lines of a transcript, one JSON record each.
+    fn jsonl(records: &[Value]) -> String {
+        records.iter().map(|r| format!("{r}\n")).collect()
+    }
+
+    /// A Claude transcript `<name>.jsonl` in `cwd`'s project folder, with
+    /// mtime `secs` after the epoch.
+    fn write_claude(
+        state: &Path,
+        cwd: &Path,
+        name: &str,
+        records: &[Value],
+        secs: u64,
+    ) -> std::io::Result<PathBuf> {
+        let dir = state.join("projects").join(encode(&canonical(cwd)));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{name}.jsonl"));
+        std::fs::write(&path, jsonl(records))?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))?;
+        Ok(path)
+    }
+
+    fn claude_user(session: &str, cwd: &str, text: &str) -> Value {
+        serde_json::json!({"type": "user", "isSidechain": false, "sessionId": session,
+            "cwd": cwd, "message": {"role": "user", "content": text}})
+    }
+
+    fn claude_title(session: &str, title: &str) -> Value {
+        serde_json::json!({"type": "custom-title", "customTitle": title, "sessionId": session})
+    }
+
+    fn queued(session: &str, text: &str) -> Value {
+        serde_json::json!({"type": "queue-operation", "operation": "enqueue",
+            "timestamp": "2026-06-12T10:00:00.000Z", "sessionId": session, "content": text})
+    }
+
+    /// Upstream `claude/agent.test.ts` "lists and imports a forked Claude
+    /// session when its parent is already imported": the fork is listed
+    /// under its own id, so hiding the adopted parent leaves it.
+    #[test]
+    fn a_forked_session_is_listed_under_its_own_id() -> std::io::Result<()> {
+        let (state, cwd) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let c = canonical(cwd.path()).to_string_lossy().into_owned();
+        let parent = "11111111-2222-4333-8444-555555555555";
+        let fork = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let shared = claude_user(parent, &c, "Parent initial prompt");
+        write_claude(
+            state.path(),
+            cwd.path(),
+            parent,
+            &[shared.clone(), claude_title(parent, "Parent session")],
+            1_000,
+        )?;
+        write_claude(
+            state.path(),
+            cwd.path(),
+            fork,
+            &[
+                queued(parent, "Parent initial prompt"),
+                shared,
+                claude_user(fork, &c, "Fork follow-up prompt"),
+                claude_title(fork, "Parent session (fork)"),
+            ],
+            2_000,
+        )?;
+        let listed = Claude.list(state.path(), cwd.path(), 10);
+        let got: Vec<_> = listed
+            .iter()
+            .map(|s| {
+                (
+                    s.session_id.as_str(),
+                    s.title.as_deref(),
+                    s.first_prompt.as_deref(),
+                    s.last_prompt.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    fork,
+                    Some("Parent session (fork)"),
+                    Some("Parent initial prompt"),
+                    Some("Fork follow-up prompt"),
+                ),
+                (
+                    parent,
+                    Some("Parent session"),
+                    Some("Parent initial prompt"),
+                    Some("Parent initial prompt"),
+                ),
+            ]
+        );
+        // `agent.sessions.list` hides the adopted parent by id.
+        let unadopted: Vec<_> = listed.iter().filter(|s| s.session_id != parent).collect();
+        assert_eq!(unadopted.len(), 1);
+        assert_eq!(unadopted[0].session_id, fork);
+        Ok(())
+    }
+
+    /// Upstream "imports a forked Claude session's own transcript rather
+    /// than its unimported parent": the import's check finds the fork under
+    /// its own id, and it resolves to the fork's own transcript.
+    #[test]
+    fn a_forked_session_imports_from_its_own_transcript() -> std::io::Result<()> {
+        let (state, cwd) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let c = canonical(cwd.path()).to_string_lossy().into_owned();
+        let parent = "22222222-3333-4444-8555-666666666666";
+        let fork = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
+        write_claude(
+            state.path(),
+            cwd.path(),
+            parent,
+            &[
+                claude_user(parent, &c, "Shared parent prompt"),
+                claude_user(parent, &c, "Parent-only later turn"),
+                claude_title(parent, "Parent session"),
+            ],
+            1_000,
+        )?;
+        let fork_file = write_claude(
+            state.path(),
+            cwd.path(),
+            fork,
+            &[
+                queued(parent, "Shared parent prompt"),
+                claude_user(parent, &c, "Shared parent prompt"),
+                claude_user(fork, &c, "Fork-specific prompt"),
+                claude_title(fork, "Forked session"),
+            ],
+            2_000,
+        )?;
+        let listed = Claude.list(state.path(), cwd.path(), 10);
+        let found = listed
+            .iter()
+            .find(|s| s.title.as_deref() == Some("Forked session"));
+        assert_eq!(found.map(|s| s.session_id.as_str()), Some(fork));
+        assert!(Claude.ran_in(state.path(), cwd.path(), fork));
+        assert!(Claude.ran_in(state.path(), cwd.path(), parent));
+        assert_eq!(
+            Claude
+                .path(state.path(), cwd.path(), fork)
+                .map(|p| canonical(&p)),
+            Some(canonical(&fork_file))
+        );
+        let texts: Vec<String> = Claude
+            .items(&std::fs::read(&fork_file)?)
+            .into_iter()
+            .filter(|i| i.kind == "user_message")
+            .filter_map(|i| i.data["text"].as_str().map(str::to_string))
+            .collect();
+        assert!(texts.iter().any(|t| t == "Fork-specific prompt"));
+        assert!(!texts.iter().any(|t| t == "Parent-only later turn"));
+        Ok(())
+    }
+
+    /// Upstream "derives providerHandleId from UUID filename even when all
+    /// transcript entries carry parent sessionId, and falls back on non-UUID
+    /// filenames".
+    #[test]
+    fn a_uuid_file_name_decides_else_the_latest_session_id() -> std::io::Result<()> {
+        let (state, cwd) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let c = canonical(cwd.path()).to_string_lossy().into_owned();
+        let parent = "33333333-4444-4555-8666-777777777777";
+        let fork = "cccccccc-dddd-4eee-8fff-000000000000";
+        write_claude(
+            state.path(),
+            cwd.path(),
+            fork,
+            &[claude_user(parent, &c, "Copied parent prompt")],
+            3_000,
+        )?;
+        write_claude(
+            state.path(),
+            cwd.path(),
+            "custom-fork",
+            &[
+                serde_json::json!({"type": "queue-operation", "operation": "enqueue",
+                    "sessionId": "custom-parent-id"}),
+                claude_user("custom-parent-id", &c, "Custom fork prompt"),
+                serde_json::json!({"type": "assistant", "isSidechain": false,
+                    "sessionId": "custom-fork-id", "cwd": c, "message": {"role": "assistant",
+                    "content": [{"type": "text", "text": "Custom fork reply"}]}}),
+            ],
+            2_000,
+        )?;
+        let ids: Vec<_> = Claude
+            .list(state.path(), cwd.path(), 10)
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert_eq!(ids, [fork, "custom-fork-id"]);
+        assert_eq!(
+            claude_file_session_id(Path::new("/x/CCCCCCCC-dddd-4eee-8fff-000000000000.jsonl"))
+                .as_deref(),
+            Some("CCCCCCCC-dddd-4eee-8fff-000000000000")
+        );
+        assert_eq!(
+            claude_file_session_id(Path::new("/x/cccccccc-dddd-4eee-8fff-00000000000.jsonl")),
+            None
+        );
+        assert_eq!(claude_file_session_id(Path::new("/x/s.jsonl")), None);
         Ok(())
     }
 
