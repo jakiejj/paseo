@@ -343,8 +343,19 @@ function run(args) {
   button("Not now", 0, 250);
   button("Update now", 1, 390);
   let seconds = 10;
-  function render() {
-    countdown.stringValue = "Updating automatically in " + seconds + (seconds === 1 ? " second" : " seconds");
+  function render(paused = false) {
+    countdown.stringValue = paused
+      ? "Countdown paused while this prompt is focused or hovered"
+      : "Updating automatically in " + seconds + (seconds === 1 ? " second" : " seconds");
+  }
+  function pointerIsOverPanel() {
+    const mouse = $.NSEvent?.mouseLocation;
+    const frame = panel.frame;
+    if (!mouse || !frame) return false;
+    const origin = frame.origin;
+    const size = frame.size;
+    return mouse.x >= origin.x && mouse.x <= origin.x + size.width &&
+      mouse.y >= origin.y && mouse.y <= origin.y + size.height;
   }
   function visible() {
     const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()));
@@ -374,6 +385,10 @@ function run(args) {
       const now = Date.now();
       if (!visible() || now - previous > 2000) return "Hidden";
       previous = now;
+      if (panel.isKeyWindow || pointerIsOverPanel()) {
+        render(true);
+        continue;
+      }
       if (--seconds === 0) return "Automatic";
       render();
     }
