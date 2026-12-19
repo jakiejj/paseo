@@ -284,52 +284,86 @@ ObjC.import("CoreGraphics");
 function run(args) {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
-  const alert = $.NSAlert.alloc.init;
-  alert.messageText = "Paseo RS update";
-  alert.informativeText = "Current: " + args[0] + "\nNew: " + args[1] + "\n\n" + args[3] + "\n\nRecent changes\n" + args[2];
-  alert.addButtonWithTitle("Update now");
-  alert.addButtonWithTitle("Later (1 hour)").keyEquivalent = "\x1b";
+  const details = $.NSTextField.wrappingLabelWithString(
+    "Current: " + args[0] + "\nNew: " + args[1] + "\n\n" + args[3] + "\n\nRecent changes\n" + args[2]
+  );
+  details.preferredMaxLayoutWidth = 500;
+  const height = Math.ceil(details.intrinsicContentSize.height);
+  details.frame = $.NSMakeRect(20, 94, 500, height);
+  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
+    $.NSMakeRect(0, 0, 540, height + 114),
+    $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskNonactivatingPanel,
+    $.NSBackingStoreBuffered, false
+  );
+  panel.title = "Paseo RS update";
+  panel.becomesKeyOnlyIfNeeded = true;
+  panel.hidesOnDeactivate = false;
+  panel.level = $.NSFloatingWindowLevel;
+  panel.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces |
+    $.NSWindowCollectionBehaviorFullScreenAuxiliary;
+  panel.contentView.addSubview(details);
   const countdown = $.NSTextField.labelWithString("");
-  countdown.frame = $.NSMakeRect(0, 0, 410, 22);
+  countdown.frame = $.NSMakeRect(20, 56, 500, 22);
   countdown.font = $.NSFont.boldSystemFontOfSize(13);
-  alert.accessoryView = countdown;
+  panel.contentView.addSubview(countdown);
+  let outcome;
+  ObjC.registerSubclass({
+    name: "PaseoUpdateActions",
+    methods: {
+      "choose:": {
+        types: ["void", ["id"]],
+        implementation: function(sender) {
+          outcome = sender.tag === 1 ? "Update now" : "Not now";
+        }
+      }
+    }
+  });
+  const actions = $.PaseoUpdateActions.alloc.init;
+  function button(title, tag, x) {
+    const control = $.NSButton.buttonWithTitleTargetAction(title, actions, "choose:");
+    control.tag = tag;
+    control.frame = $.NSMakeRect(x, 12, 134, 32);
+    panel.contentView.addSubview(control);
+  }
+  button("Not now", 0, 250);
+  button("Update now", 1, 390);
   let seconds = 10;
   function render() {
     countdown.stringValue = "Updating automatically in " + seconds + (seconds === 1 ? " second" : " seconds");
   }
-  render();
-  const panel = alert.window;
-  panel.level = $.NSFloatingWindowLevel;
-  panel.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces |
-    $.NSWindowCollectionBehaviorFullScreenAuxiliary;
-  app.activateIgnoringOtherApps(true);
-  let outcome;
-  let previous = Date.now();
-  function stop(reason) {
-    outcome = reason;
-    app.stopModalWithCode($.NSAlertFirstButtonReturn);
-  }
   function visible() {
     const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()));
     return session && session.kCGSSessionOnConsoleKey && !session.CGSSessionScreenIsLocked &&
-      !$.CGDisplayIsAsleep($.CGMainDisplayID()) && app.isActive && panel.isKeyWindow &&
+      !$.CGDisplayIsAsleep($.CGMainDisplayID()) &&
       (panel.occlusionState & $.NSWindowOcclusionStateVisible);
   }
-  // A modal alert runs its own event loop. Default-mode timers pause here.
-  const timer = $.NSTimer.timerWithTimeIntervalRepeatsBlock(1, true, () => {
-    if (!$.NSFileManager.defaultManager.fileExistsAtPath(args[4])) return stop("Cancelled");
-    const now = Date.now();
-    if (!visible() || now - previous > 2000) return stop("Hidden");
-    previous = now;
-    if (--seconds === 0) stop("Automatic");
-    else render();
-  });
-  $.NSRunLoop.currentRunLoop.addTimerForMode(timer, $.NSModalPanelRunLoopMode);
+  render();
+  panel.center;
+  panel.orderFrontRegardless;
+  let previous = Date.now();
   try {
-    const button = alert.runModal;
-    return outcome || (button === $.NSAlertFirstButtonReturn ? "Update now" : "Later");
+    // Dispatch clicks without running a modal session or making the panel key.
+    while (!outcome) {
+      const remaining = previous + 1000 - Date.now();
+      if (remaining > 0) {
+        const event = app.nextEventMatchingMaskUntilDateInModeDequeue(
+          $.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(remaining / 1000),
+          $.NSDefaultRunLoopMode, true
+        );
+        if (!event.isNil()) app.sendEvent(event);
+        app.updateWindows;
+        continue;
+      }
+      if (!$.NSFileManager.defaultManager.fileExistsAtPath(args[4])) return "Cancelled";
+      const now = Date.now();
+      if (!visible() || now - previous > 2000) return "Hidden";
+      previous = now;
+      if (--seconds === 0) return "Automatic";
+      render();
+    }
+    return outcome;
   } finally {
-    timer.invalidate;
+    panel.orderOut(null);
   }
 }
 JXA
@@ -338,7 +372,6 @@ JXA
   if ! rm "$marker" 2>/dev/null; then choice=Cancelled; fi
   case "$choice" in
     "Update now"|Automatic) log "$TARGET update confirmed: $choice"; return 0 ;;
-    Later) put remind_at "$(( $(date +%s) + 3600 ))"; log "postponed $TARGET for one hour" ;;
     *) log "$TARGET countdown stopped: ${choice:-dialog unavailable}; retry next tick" ;;
   esac
   return 1
@@ -613,10 +646,6 @@ fi
 
 INPUT=$TARGET
 if [ "$ROLE" != bakery ]; then
-  if [ "$(date +%s)" -lt "$(get remind_at || echo 0)" ]; then
-    put seen "$SEEN"
-    exit 0
-  fi
   export PASEO_DEPLOY_REMOTE="${PASEO_DEPLOY_REMOTE:-$REMOTE}"
   export PASEO_DEPLOY_REPO="${PASEO_DEPLOY_REPO:-$REPO}"
   if bundle=$(pull_bundle "$TARGET"); then

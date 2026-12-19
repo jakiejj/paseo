@@ -2719,51 +2719,72 @@ bash "$1" m2 run
   }
 });
 
-test("Mac update dialog counts down once and respects either button before expiry", () => {
+test("Mac update panel counts down and accepts clicks without keyboard focus", () => {
   const source = readFileSync(new URL("scripts/rs-ci.sh", repoRoot), "utf8");
   const script = source.split("<<'JXA'\n")[1].split("\nJXA\n")[0];
   function dialog(button, hiddenAt = -1, cancelAt = -1, locked = false) {
     let elapsed = 0;
     const labels = [];
     const buttons = [];
-    let tick;
-    let result;
-    let invalidated = false;
-    const alert = {
-      window: { isKeyWindow: true, occlusionState: 2 },
-      addButtonWithTitle(title) {
-        const control = { title };
-        buttons.push(control);
-        return control;
+    const countdown = {};
+    let choose;
+    let shown = false;
+    let closed = false;
+    const panel = {
+      isKeyWindow: false,
+      contentView: { addSubview() {} },
+      get occlusionState() {
+        return elapsed === hiddenAt ? 0 : 2;
       },
-      get runModal() {
-        for (; elapsed < 18; elapsed++) {
-          labels.push(this.accessoryView.stringValue);
-          if (elapsed === 3 && button !== undefined) return button;
-          tick();
-          if (result !== undefined) break;
-        }
-        return result;
+      get orderFrontRegardless() {
+        shown = true;
+        return true;
+      },
+      orderOut() {
+        closed = true;
+      },
+    };
+    const app = {
+      isActive: false,
+      setActivationPolicy() {},
+      nextEventMatchingMaskUntilDateInModeDequeue() {
+        assert.ok(shown);
+        assert.ok(elapsed < 18);
+        labels.push(countdown.stringValue);
+        elapsed++;
+        return { isNil: () => elapsed !== 3 || !button };
+      },
+      sendEvent() {
+        choose(buttons.find((control) => control.title === button));
       },
     };
     const $ = {
-      NSApplication: {
-        sharedApplication: {
-          setActivationPolicy() {},
-          get isActive() {
-            return elapsed !== hiddenAt;
-          },
-          activateIgnoringOtherApps() {},
-          stopModalWithCode(code) {
-            result = code;
+      NSApplication: { sharedApplication: app },
+      NSWindowStyleMaskNonactivatingPanel: 128,
+      NSPanel: {
+        alloc: {
+          initWithContentRectStyleMaskBackingDefer(_, style) {
+            assert.ok(style & 128);
+            return panel;
           },
         },
       },
-      NSAlert: { alloc: { init: alert } },
-      NSTextField: { labelWithString: () => ({}) },
+      PaseoUpdateActions: { alloc: { init: {} } },
+      NSButton: {
+        buttonWithTitleTargetAction(title, target, action) {
+          assert.equal(action, "choose:");
+          const control = { title, target };
+          buttons.push(control);
+          return control;
+        },
+      },
+      NSTextField: {
+        wrappingLabelWithString: () => ({ intrinsicContentSize: { height: 200 } }),
+        labelWithString: () => countdown,
+      },
+      NSDate: { dateWithTimeIntervalSinceNow: (seconds) => seconds },
       NSMakeRect() {},
       NSFont: { boldSystemFontOfSize() {} },
-      NSAlertFirstButtonReturn: 1000,
       NSWindowOcclusionStateVisible: 2,
       NSFileManager: { defaultManager: { fileExistsAtPath: () => elapsed !== cancelAt } },
       CGMainDisplayID: () => 1,
@@ -2772,37 +2793,24 @@ test("Mac update dialog counts down once and respects either button before expir
         kCGSSessionOnConsoleKey: true,
         CGSSessionScreenIsLocked: locked,
       }),
-      NSModalPanelRunLoopMode: "modal",
-      NSTimer: {
-        timerWithTimeIntervalRepeatsBlock(interval, repeats, callback) {
-          assert.equal(interval, 1);
-          assert.equal(repeats, true);
-          tick = callback;
-          return {
-            get invalidate() {
-              invalidated = true;
-              return true;
-            },
-          };
-        },
-      },
-      NSRunLoop: {
-        currentRunLoop: {
-          addTimerForMode(_, mode) {
-            assert.equal(mode, "modal");
-          },
-        },
-      },
     };
     const answer = runInNewContext(
       script + '\nrun(["old", "new", "notes", "impact", "/test/update-countdown"])',
       {
         $,
-        ObjC: { import() {}, castRefToObject: (x) => x, deepUnwrap: (x) => x },
+        Date: { now: () => elapsed * 1000 },
+        ObjC: {
+          import() {},
+          castRefToObject: (x) => x,
+          deepUnwrap: (x) => x,
+          registerSubclass({ methods }) {
+            choose = methods["choose:"].implementation;
+          },
+        },
       },
     );
-    assert.equal(buttons[1].keyEquivalent, "\x1b");
-    assert.equal(invalidated, true);
+    assert.equal(panel.becomesKeyOnlyIfNeeded, true);
+    assert.ok(closed);
     return { answer, labels };
   }
   const automatic = dialog();
@@ -2814,11 +2822,11 @@ test("Mac update dialog counts down once and respects either button before expir
     automatic.labels.map((label) => Number(label.match(/\d+/)[0])),
     [10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
   );
-  assert.equal(dialog(1001).answer, "Later");
-  assert.equal(dialog(1000).answer, "Update now");
+  assert.equal(dialog("Not now").answer, "Not now");
+  assert.equal(dialog("Update now").answer, "Update now");
 });
 
-test("Mac CI postpones across revisions until the user approves the latest build", () => {
+test("Mac CI offers the same build again after Not now and follows newer revisions", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-prompt-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
   const tick = (target, answer) => {
@@ -2887,8 +2895,8 @@ esac
       assert.equal(existsSync(join(root, "installed")), false);
       assert.equal(existsSync(join(root, "remind_at")), false);
     }
-    tick("123456789", "Later");
-    tick("987654321", "Update now");
+    tick("123456789", "Not now");
+    assert.equal(existsSync(join(root, "installed")), false);
     const prompts = () => readFileSync(join(root, "prompts"), "utf8");
     assert.match(
       prompts(),
@@ -2896,16 +2904,14 @@ esac
     );
     assert.match(prompts(), /Provider holder — Updates when idle/);
     assert.match(prompts(), /New terminals use v0\.2\.0\. Existing shells and jobs keep running/);
-    assert.doesNotMatch(prompts(), /98765432/);
-    assert.ok(Number(readFileSync(join(root, "remind_at"), "utf8")) > Date.now() / 1000 + 3500);
-    writeFileSync(join(root, "remind_at"), "0");
+    const beforeRetry = prompts();
+    tick("123456789", "Not now");
+    assert.match(prompts().slice(beforeRetry.length), /2612181030-12345678/);
     tick("987654321", "");
     assert.match(prompts(), /Protocol 13 → 14 requires a restart.*may be interrupted/);
-    writeFileSync(join(root, "remind_at"), "0");
     tick("aaaaaaaaa", "");
     assert.match(prompts(), /Compatibility unknown/);
     assert.equal(existsSync(join(root, "installed")), false);
-    writeFileSync(join(root, "remind_at"), "0");
     rmSync(join(root, "agent-store.owner"));
     tick("987654321", "Update now");
     assert.match(prompts(), /Agents — The daemon waits for running turns/);
