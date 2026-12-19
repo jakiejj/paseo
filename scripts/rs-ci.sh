@@ -313,7 +313,8 @@ function run(args) {
       "choose:": {
         types: ["void", ["id"]],
         implementation: function(sender) {
-          outcome = sender.tag === 1 ? "Update now" : "Not now";
+          // JXA can bridge NSInteger tags as strings.
+          outcome = Number(sender.tag) === 1 ? "Update now" : "Not now";
         }
       }
     }
@@ -347,7 +348,8 @@ function run(args) {
       const remaining = previous + 1000 - Date.now();
       if (remaining > 0) {
         const event = app.nextEventMatchingMaskUntilDateInModeDequeue(
-          $.NSEventMaskAny, $.NSDate.dateWithTimeIntervalSinceNow(remaining / 1000),
+          // JXA rounds the 64-bit NSEventMaskAny and loses the mouse bits.
+          0xffffffff, $.NSDate.dateWithTimeIntervalSinceNow(remaining / 1000),
           $.NSDefaultRunLoopMode, true
         );
         if (!event.isNil()) app.sendEvent(event);

@@ -2826,6 +2826,51 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
   assert.equal(dialog("Update now").answer, "Update now");
 });
 
+test(
+  "Mac update buttons receive native clicks without taking focus",
+  { skip: process.platform !== "darwin" },
+  () => {
+    const source = readFileSync(new URL("scripts/rs-ci.sh", repoRoot), "utf8");
+    const script = source.split("<<'JXA'\n")[1].split("\nJXA\n")[0];
+    // Keep the test invisible and post only to this process's AppKit event queue.
+    const probe = script
+      .replace(
+        "panel.orderFrontRegardless;",
+        `
+    panel.alphaValue = 0;
+    panel.orderFrontRegardless;
+    const point = $.NSMakePoint(Number(args[5]), 28);
+    for (const type of [$.NSEventTypeLeftMouseDown, $.NSEventTypeLeftMouseUp]) {
+      const event = $.NSEvent.mouseEventWithTypeLocationModifierFlagsTimestampWindowNumberContextEventNumberClickCountPressure(
+        type, point, 0, $.NSProcessInfo.processInfo.systemUptime, panel.windowNumber, null, type, 1, 1
+      );
+      app.postEventAtStart(event, false);
+    }
+  `,
+      )
+      .replace(
+        "return outcome;",
+        'return panel.isKeyWindow || app.isActive ? "Took focus" : outcome;',
+      );
+    for (const [x, expected] of [
+      ["457", "Update now"],
+      ["317", "Not now"],
+    ]) {
+      const result = spawnSync(
+        "osascript",
+        ["-l", "JavaScript", "-", "old", "new", "notes", "impact", "/tmp", x],
+        {
+          input: probe,
+          encoding: "utf8",
+          timeout: 5000,
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), expected);
+    }
+  },
+);
+
 test("Mac CI offers the same build again after Not now and follows newer revisions", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-prompt-"));
   const ci = new URL("scripts/rs-ci.sh", repoRoot);
