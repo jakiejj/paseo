@@ -334,14 +334,25 @@ function run(args) {
     }
   });
   const actions = $.PaseoUpdateActions.alloc.init;
-  function button(title, tag, x) {
+  function button(title, tag, x, primary = false) {
     const control = $.NSButton.buttonWithTitleTargetAction(title, actions, "choose:");
     control.tag = tag;
     control.frame = $.NSMakeRect(x, 12, 134, 32);
+    if (primary) {
+      // The panel never becomes key, so a tinted bezel renders gray. Paint the
+      // fill on a layer so the primary action stays blue.
+      control.frame = $.NSMakeRect(x + 6, 16, 122, 24);
+      control.bordered = false;
+      control.wantsLayer = true;
+      control.layer.backgroundColor = $.NSColor.systemBlueColor.CGColor;
+      control.layer.cornerRadius = 6;
+      control.font = $.NSFont.boldSystemFontOfSize(13);
+      control.contentTintColor = $.NSColor.whiteColor;
+    }
     panel.contentView.addSubview(control);
   }
   button("Not now", 0, 250);
-  button("Update now", 1, 390);
+  button("Update now", 1, 390, true);
   let seconds = 10;
   function render(paused = false) {
     countdown.stringValue = paused

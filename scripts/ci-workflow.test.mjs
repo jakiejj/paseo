@@ -2603,7 +2603,7 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
       NSButton: {
         buttonWithTitleTargetAction(title, target, action) {
           assert.equal(action, "choose:");
-          const control = { title, target };
+          const control = { title, target, layer: {} };
           buttons.push(control);
           return control;
         },
@@ -2615,7 +2615,11 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
       NSDate: { dateWithTimeIntervalSinceNow: (seconds) => seconds },
       NSMakeRect() {},
       NSFont: { boldSystemFontOfSize: (size) => size },
-      NSColor: { systemRedColor: "red" },
+      NSColor: {
+        systemRedColor: "red",
+        systemBlueColor: { CGColor: "blue" },
+        whiteColor: "white",
+      },
       NSWindowOcclusionStateVisible: 2,
       NSFileManager: { defaultManager: { fileExistsAtPath: () => elapsed !== cancelAt } },
       CGMainDisplayID: () => 1,
@@ -2643,9 +2647,12 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
     );
     assert.equal(panel.becomesKeyOnlyIfNeeded, true);
     assert.ok(closed);
-    return { answer, labels, views };
+    return { answer, buttons, labels, views };
   }
   const automatic = dialog();
+  const update = automatic.buttons.find((control) => control.title === "Update now");
+  assert.equal(update.layer.backgroundColor, "blue");
+  assert.equal(update.contentTintColor, "white");
   assert.match(automatic.views[0].text, /^Current/);
   const warning =
     "⚠ Agent holder restart required (protocol 13 → 14). Active work may be interrupted.";
