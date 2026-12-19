@@ -470,11 +470,9 @@ impl Inner {
         p["threadId"] = json!(sid);
         let resp = self.app()?.request("thread/resume", p).await?;
         self.adopt(&resp);
-        for turn in resp["thread"]["turns"].as_array().into_iter().flatten() {
-            for item in turn["items"].as_array().into_iter().flatten() {
-                for u in items::replay(item) {
-                    self.update(u).await;
-                }
+        for (item, in_flight) in items::history(&resp["thread"]) {
+            for u in items::replay(item, in_flight) {
+                self.update(u).await;
             }
         }
         Ok(json!({"configOptions": self.config_options()}))

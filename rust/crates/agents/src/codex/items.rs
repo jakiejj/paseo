@@ -35,9 +35,17 @@ fn change_kind(c: &Value) -> &str {
 /// `tool_call_update`); `None` for messages, reasoning and other items the
 /// timeline gets another way.
 pub fn tool_call(item: &Value, started: bool) -> Option<Value> {
+    tool_update(item, started, started)
+}
+
+/// [`tool_call`] with whether Codex has finished the item said apart from
+/// whether this is its first update: a replayed item is a `tool_call` and
+/// only some are still running. Items with their own status ignore
+/// `in_flight`.
+fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
     let id = item["id"].as_str()?;
     let ty = item["type"].as_str()?;
-    let st = status(item, started);
+    let mut st = status(item, started);
     let mut u = match ty {
         "commandExecution" => {
             let command = item["command"].as_str().unwrap_or_default();
@@ -136,6 +144,14 @@ pub fn tool_call(item: &Value, started: bool) -> Option<Value> {
         }),
         // The timeline shows this title as a compaction notice.
         "contextCompaction" => json!({"title": "Compact conversation", "kind": "other"}),
+        "sleep" => {
+            st = if in_flight {
+                "in_progress"
+            } else {
+                "completed"
+            };
+            sleep(item, in_flight)
+        }
         _ => return None,
     };
     // A running command can outlive the turn that started it; the timeline keeps its row open.
@@ -150,6 +166,51 @@ pub fn tool_call(item: &Value, started: bool) -> Option<Value> {
     u["toolCallId"] = json!(id);
     u["status"] = json!(st);
     Some(u)
+}
+
+/// Codex's `clock.sleep` item (`id`, `durationMs`, no status) as TS's
+/// `mapCodexSleepItem`: a `sleep` call labelled with the duration, whose
+/// text is what opening the row shows.
+fn sleep(item: &Value, in_flight: bool) -> Value {
+    let duration = item["durationMs"]
+        .as_f64()
+        .filter(|ms| ms.is_finite() && *ms > 0.0)
+        .map(|ms| sleep_duration(ms as u64));
+    let verb = if in_flight { "Sleeping" } else { "Slept" };
+    let text = match &duration {
+        Some(d) => format!("{verb} for {d}"),
+        None => verb.to_string(),
+    };
+    json!({
+        // The label of the row's plain_text detail; TS omits it without a duration.
+        "title": duration.as_deref().unwrap_or("Sleep"),
+        "kind": "other",
+        "content": text_content(&text),
+        // The timeline's tool name, so the row reads "Sleep" as TS's `name: "sleep"`.
+        "_meta": {"claudeCode": {"toolName": "sleep"}},
+    })
+}
+
+/// TS `formatSleepDuration`.
+fn sleep_duration(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs < 1 {
+        return "<1s".into();
+    }
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let mins = secs / 60;
+    if mins < 60 {
+        return match secs % 60 {
+            0 => format!("{mins}m"),
+            s => format!("{mins}m {s}s"),
+        };
+    }
+    match mins % 60 {
+        0 => format!("{}h", mins / 60),
+        m => format!("{}h {m}m", mins / 60),
+    }
 }
 
 /// The text of a reasoning item: its summary, else its raw content.
@@ -168,7 +229,8 @@ pub fn reasoning_text(item: &Value) -> String {
 }
 
 /// A past item as ACP updates (`session/load` replays the thread).
-pub fn replay(item: &Value) -> Vec<Value> {
+/// `in_flight`: Codex has not finished it (TS `CodexHistoryRow.inFlight`).
+pub fn replay(item: &Value, in_flight: bool) -> Vec<Value> {
     match item["type"].as_str() {
         Some("userMessage") => {
             let text: Vec<&str> = item["content"]
@@ -186,8 +248,26 @@ pub fn replay(item: &Value) -> Vec<Value> {
             )]
         }
         Some("reasoning") => vec![text_chunk("agent_thought_chunk", &reasoning_text(item))],
-        _ => tool_call(item, true).into_iter().collect(),
+        _ => tool_update(item, true, in_flight).into_iter().collect(),
     }
+}
+
+/// A past thread's items, each with whether Codex is still on it. A turn
+/// carries no per-item completion, so its last item is in flight while the
+/// turn has no `completedAt` (TS `readLegacyRows`).
+pub fn history(thread: &Value) -> impl Iterator<Item = (&Value, bool)> {
+    thread["turns"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|turn| {
+            let items = turn["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let open = turn["completedAt"].is_null();
+            items
+                .iter()
+                .enumerate()
+                .map(move |(i, item)| (item, open && i + 1 == items.len()))
+        })
 }
 
 /// `turn/plan/updated` as an ACP `plan`.
@@ -707,10 +787,13 @@ mod tests {
         );
         let r = replay(
             &json!({"type": "userMessage", "id": "u", "content": [{"type": "text", "text": "hi"}]}),
+            false,
         );
         assert_eq!(r, vec![text_chunk("user_message_chunk", "hi")]);
-        let r =
-            replay(&json!({"type": "reasoning", "id": "r", "summary": ["a", "b"], "content": []}));
+        let r = replay(
+            &json!({"type": "reasoning", "id": "r", "summary": ["a", "b"], "content": []}),
+            false,
+        );
         assert_eq!(r, vec![text_chunk("agent_thought_chunk", "a\n\nb")]);
     }
 
@@ -800,5 +883,151 @@ mod tests {
                 "fs": {"command": "fs-mcp", "args": ["-v"], "env": {"A": "1"}},
             })
         );
+    }
+
+    /// Feeds ACP updates through the daemon's timeline and returns each tool call's
+    /// `(tool_call_id, name, status, detail, error)` as the app reads them.
+    fn tool_rows(updates: &[Value]) -> Vec<(String, String, String, Value, Option<String>)> {
+        let mut tl = crate::timeline::Timeline::new("agt", 0);
+        let now = std::time::Instant::now();
+        let mut rows: Vec<paseo_protocol::types::TimelineItem> = vec![];
+        for e in updates.iter().flat_map(|u| tl.apply(u, now)) {
+            match rows.iter_mut().find(|i| i.id == e.item.id) {
+                Some(i) => *i = e.item,
+                None => rows.push(e.item),
+            }
+        }
+        rows.iter()
+            .filter(|i| i.kind == paseo_protocol::types::TimelineKind::ToolCall)
+            .map(|i| {
+                let d = &i.data;
+                let name = d["tool_name"]
+                    .as_str()
+                    .or(d["title"].as_str())
+                    .unwrap_or_default();
+                (
+                    d["tool_call_id"].as_str().unwrap_or_default().to_string(),
+                    name.to_string(),
+                    d["status"].as_str().unwrap_or_default().to_string(),
+                    d["detail"].clone(),
+                    d["error"].as_str().map(String::from),
+                )
+            })
+            .collect()
+    }
+
+    fn sleep_detail(label: &str, text: &str) -> Value {
+        json!({"type": "plain_text", "label": label, "icon": "wrench", "text": text})
+    }
+
+    /// TS: "emits a Codex sleep item as a running tool call and settles it on completion".
+    #[test]
+    fn a_sleep_item_runs_then_settles() {
+        let item = json!({"type": "sleep", "id": "sleep-live", "durationMs": 300_000});
+        let started = tool_call(&item, true).expect("sleep is a tool call");
+        assert_eq!(started["status"], "in_progress");
+        let rows = tool_rows(&[started.clone()]);
+        assert_eq!(
+            rows,
+            vec![(
+                "sleep-live".into(),
+                "sleep".into(),
+                "in_progress".into(),
+                sleep_detail("5m", "Sleeping for 5m"),
+                None
+            )]
+        );
+        let done = tool_call(&item, false).expect("sleep is a tool call");
+        assert_eq!(done["sessionUpdate"], "tool_call_update");
+        assert_eq!(
+            tool_rows(&[started, done]),
+            vec![(
+                "sleep-live".into(),
+                "sleep".into(),
+                "completed".into(),
+                sleep_detail("5m", "Slept for 5m"),
+                None
+            )]
+        );
+    }
+
+    /// TS: "replays Codex sleep items from history, leaving an unfinished sleep running".
+    #[test]
+    fn replayed_sleeps_stay_running_only_while_their_turn_is_on_them() {
+        let thread = json!({"turns": [
+            {"id": "turn-done", "completedAt": 1_780_000_000,
+             "items": [{"type": "sleep", "id": "sleep-done", "durationMs": 90_000}]},
+            {"id": "turn-active", "completedAt": null, "items": [
+                {"type": "sleep", "id": "sleep-woke", "durationMs": 60_000},
+                {"type": "agentMessage", "id": "after-sleep", "text": "Back."},
+                {"type": "sleep", "id": "sleep-active", "durationMs": 3_600_000},
+            ]},
+        ]});
+        let updates: Vec<Value> = history(&thread)
+            .flat_map(|(item, in_flight)| replay(item, in_flight))
+            .collect();
+        let rows: Vec<_> = tool_rows(&updates)
+            .into_iter()
+            .map(|(id, _, status, detail, _)| (id, status, detail))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "sleep-done".into(),
+                    "completed".into(),
+                    sleep_detail("1m 30s", "Slept for 1m 30s")
+                ),
+                (
+                    "sleep-woke".into(),
+                    "completed".into(),
+                    sleep_detail("1m", "Slept for 1m")
+                ),
+                (
+                    "sleep-active".into(),
+                    "in_progress".into(),
+                    sleep_detail("1h", "Sleeping for 1h")
+                ),
+            ]
+        );
+    }
+
+    /// TS: "describes a Codex sleep item %j as %j".
+    #[test]
+    fn sleep_durations_read_as_ts_formats_them() {
+        for (fields, label, text) in [
+            (json!({"durationMs": 30_000}), "30s", "Slept for 30s"),
+            (json!({"durationMs": 900}), "<1s", "Slept for <1s"),
+            (
+                json!({"durationMs": 3_599_000}),
+                "59m 59s",
+                "Slept for 59m 59s",
+            ),
+            (
+                json!({"durationMs": 9_000_000}),
+                "2h 30m",
+                "Slept for 2h 30m",
+            ),
+            (json!({"durationMs": 7_200_000}), "2h", "Slept for 2h"),
+            (json!({"durationMs": 0}), "Sleep", "Slept"),
+            (json!({}), "Sleep", "Slept"),
+        ] {
+            let mut item = json!({"type": "sleep", "id": "sleep-1"});
+            item.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            let rows = tool_rows(&replay(&item, false));
+            assert_eq!(
+                rows,
+                vec![(
+                    "sleep-1".into(),
+                    "sleep".into(),
+                    "completed".into(),
+                    sleep_detail(label, text),
+                    None
+                )],
+                "{item}"
+            );
+        }
     }
 }
