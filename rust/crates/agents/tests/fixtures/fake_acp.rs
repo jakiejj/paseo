@@ -725,14 +725,20 @@ impl Fake {
                         continue;
                     }
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
+                    // A prompt the provider marks hidden (`_meta.hideFromScrollback`) sits
+                    // between the question and the answer; replay must not show it.
+                    let msg = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
+                    let mut hidden = msg("user_message_chunk", "hidden reminder");
+                    hidden["_meta"] = json!({"hideFromScrollback": true});
                     let history = [
-                        ("user_message_chunk", "earlier question"),
-                        ("agent_message_chunk", "earlier answer"),
+                        msg("user_message_chunk", "earlier question"),
+                        hidden,
+                        msg("agent_message_chunk", "earlier answer"),
                     ];
                     let after = std::env::var_os("FAKE_ACP_REPLAY_AFTER_LOAD").is_some();
                     if !after {
-                        for (kind, text) in history {
-                            chunk(&sid, kind, text);
+                        for u in &history {
+                            update(&sid, u.clone());
                         }
                     }
                     commands(&sid);
@@ -740,10 +746,11 @@ impl Fake {
                     if after {
                         let pause =
                             std::env::var("FAKE_ACP_REPLAY_AFTER_LOAD").is_ok_and(|v| v == "pause");
-                        for (i, (kind, text)) in history.into_iter().enumerate() {
-                            let ms = if pause && i > 0 { 500 } else { 50 };
+                        for (i, u) in history.into_iter().enumerate() {
+                            // `pause` holds back everything after the first item.
+                            let ms = if pause && i == 1 { 500 } else { 50 };
                             std::thread::sleep(Duration::from_millis(ms));
-                            chunk(&sid, kind, text);
+                            update(&sid, u);
                         }
                     }
                     if std::env::var_os("FAKE_ACP_STATUS_AFTER_LOAD").is_some() {

@@ -251,6 +251,12 @@ impl Timeline {
         match kind {
             "agent_message_chunk" => self.chunk(TimelineKind::AssistantMessage, update, now),
             "agent_thought_chunk" => self.chunk(TimelineKind::Thought, update, now),
+            // A prompt the provider sent itself (a reminder, a synthetic follow-up) and marks
+            // hidden stays out of the timeline, live and in `session/load` replay alike. It
+            // still ends the open message, so the text around it does not merge.
+            "user_message_chunk" if update["_meta"]["hideFromScrollback"] == true => {
+                self.close_open()
+            }
             "user_message_chunk" => self.chunk(TimelineKind::UserMessage, update, now),
             "tool_call" | "tool_call_update" => self.tool(update),
             "plan" => self.plan(update),
@@ -1021,6 +1027,93 @@ mod tests {
         let own =
             json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "status": "pending"});
         assert_eq!(tl.apply(&own, later).len(), 1);
+    }
+
+    /// The final state of each item `updates` produce, in timeline order.
+    fn replay(updates: &[Value]) -> Vec<TimelineItem> {
+        let mut tl = Timeline::new("agt", 0);
+        let now = Instant::now();
+        let mut effects: Vec<Effect> = updates.iter().flat_map(|u| tl.apply(u, now)).collect();
+        effects.extend(tl.end_turn());
+        let mut items: Vec<TimelineItem> = vec![];
+        for e in effects {
+            match items.iter_mut().find(|i| i.id == e.item.id) {
+                Some(i) => *i = e.item,
+                None => items.push(e.item),
+            }
+        }
+        items
+    }
+
+    fn hidden(t: &str) -> Value {
+        let mut u = chunk("user_message_chunk", t);
+        u["_meta"] = json!({"hideFromScrollback": true, "syntheticPrompt": true});
+        u
+    }
+
+    fn kinds_and_texts(items: &[TimelineItem]) -> Vec<(TimelineKind, String)> {
+        items
+            .iter()
+            .map(|i| (i.kind, i.data["text"].as_str().unwrap_or_default().into()))
+            .collect()
+    }
+
+    /// TS: "hides provider-marked prompts while preserving adjacent user messages".
+    #[test]
+    fn hides_provider_marked_prompts_and_keeps_adjacent_user_messages() {
+        let mut shown = chunk("user_message_chunk", "Last");
+        shown["_meta"] = json!({"hideFromScrollback": false});
+        let items = replay(&[
+            chunk("user_message_chunk", "First"),
+            hidden("hidden"),
+            shown,
+            chunk("agent_message_chunk", "Response"),
+        ]);
+        assert_eq!(
+            kinds_and_texts(&items),
+            vec![
+                (TimelineKind::UserMessage, "First".into()),
+                (TimelineKind::UserMessage, "Last".into()),
+                (TimelineKind::AssistantMessage, "Response".into()),
+            ]
+        );
+        assert!(items.iter().all(|i| i.done));
+    }
+
+    /// TS: "omits hidden provider prompts during loadSession replay". Replay goes through
+    /// the same `apply`.
+    #[test]
+    fn omits_hidden_prompts_from_replay() {
+        let items = replay(&[
+            chunk("user_message_chunk", "Hello"),
+            hidden("reminder"),
+            chunk("agent_message_chunk", "Done"),
+        ]);
+        assert_eq!(
+            kinds_and_texts(&items),
+            vec![
+                (TimelineKind::UserMessage, "Hello".into()),
+                (TimelineKind::AssistantMessage, "Done".into()),
+            ]
+        );
+    }
+
+    /// TS: "separates ID-less assistant replies around hidden prompts".
+    #[test]
+    fn hidden_prompt_separates_the_replies_around_it() {
+        let items = replay(&[
+            chunk("agent_message_chunk", "First"),
+            hidden("reminder"),
+            chunk("agent_message_chunk", "Second"),
+        ]);
+        assert_eq!(
+            kinds_and_texts(&items),
+            vec![
+                (TimelineKind::AssistantMessage, "First".into()),
+                (TimelineKind::AssistantMessage, "Second".into()),
+            ]
+        );
+        assert_ne!(items[0].id, items[1].id);
     }
 
     #[test]

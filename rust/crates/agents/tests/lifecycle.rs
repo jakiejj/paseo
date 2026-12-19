@@ -3504,6 +3504,9 @@ async fn import_replays_history() -> anyhow::Result<()> {
         kinds,
         vec![TimelineKind::UserMessage, TimelineKind::AssistantMessage]
     );
+    // The prompt the adapter marks `hideFromScrollback` between them is not shown, nor
+    // appended to the question.
+    assert_eq!(items[0].data["text"], "earlier question");
     assert_eq!(items[1].data["text"], "earlier answer");
     assert!(items.iter().all(|i| i.done));
     Ok(())
