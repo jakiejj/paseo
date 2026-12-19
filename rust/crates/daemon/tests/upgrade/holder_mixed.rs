@@ -472,11 +472,20 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             && read["posts"][0]["author_id"] == me.as_str(),
         "{read}"
     );
-    // Scope: the agent cannot add an agent that is not its descendant.
-    let denied = tool(
+    // Scope: the agent adds an agent that is not its descendant, but may
+    // not remove it again.
+    let joined = tool(
         &url,
         &bearer,
         "thread_join",
+        json!({"id": thread, "agent": outsider}),
+    )
+    .await?;
+    ensure!(joined["isError"] != true, "{joined}");
+    let denied = tool(
+        &url,
+        &bearer,
+        "thread_leave",
         json!({"id": thread, "agent": outsider}),
     )
     .await?;

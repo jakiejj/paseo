@@ -15,6 +15,7 @@ pub mod ctx;
 pub mod db;
 pub mod events;
 pub mod fsutil;
+pub mod grants;
 pub mod hooks;
 pub mod ids;
 pub mod origin;

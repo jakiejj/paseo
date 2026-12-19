@@ -105,7 +105,7 @@ export interface Methods {
     params: T.PermissionDecisionParams;
     result: T.TimelineItem;
   };
-  /** Answer a permission request with one of its options */
+  /** Answer a permission request with one of its options (agents: only with the user's grant) */
   "agent.permission.respond": {
     params: T.RespondParams;
     result: T.TimelineItem;
@@ -660,6 +660,21 @@ export interface Methods {
     params: T.Empty;
     result: T.TestResult;
   };
+  /** Let an agent answer permission requests for the named agents until it is archived */
+  "permission.grant.create": {
+    params: T.PermissionGrantCreateParams;
+    result: T.PermissionGrant;
+  };
+  /** Live permission grants of agents on this host */
+  "permission.grant.list": {
+    params: T.PermissionGrantListParams;
+    result: T.PermissionGrant[];
+  };
+  /** Revoke a permission grant */
+  "permission.grant.revoke": {
+    params: T.PermissionGrantRevokeParams;
+    result: T.PermissionGrant;
+  };
   /** Turn a plugin off and stop its process (saved in the daemon's db) */
   "plugin.disable": {
     params: T.IdParams;
@@ -990,7 +1005,7 @@ export interface Methods {
     params: T.IdParams;
     result: T.Thread;
   };
-  /** Create a shared thread; agents may add only themselves and their descendants as members */
+  /** Create a shared thread with any agents as members */
   "thread.create": {
     params: T.ThreadCreateParams;
     result: T.Thread;
@@ -1005,7 +1020,7 @@ export interface Methods {
     params: T.MemberParams;
     result: T.Thread;
   };
-  /** Remove an agent from a thread */
+  /** Remove an agent from a thread; agents may remove only themselves and their descendants */
   "thread.leave": {
     params: T.MemberParams;
     result: T.Thread;
@@ -1037,7 +1052,7 @@ export interface Methods {
   };
   /** Revoke a token by id or name */
   "token.revoke": {
-    params: T.RevokeParams;
+    params: T.TokenRevokeParams;
     result: T.RevokeResult;
   };
   /** One-time browser login code for a new client token */
@@ -1351,7 +1366,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.options.list": { perm: "client", mcp: false, doc: "The session config options the agent's adapter offers" },
   "agent.origin": { perm: "agent", mcp: true, doc: "Who sent a user message: the device (name, kind, platform, app version), or the schedule or agent. Default: the calling agent's latest user message" },
   "agent.permission.decide": { perm: "client", mcp: false, doc: "Answer a pending permission by action or behavior" },
-  "agent.permission.respond": { perm: "client", mcp: false, doc: "Answer a permission request with one of its options" },
+  "agent.permission.respond": { perm: "agent", mcp: true, doc: "Answer a permission request with one of its options (agents: only with the user's grant)" },
   "agent.permissions": { perm: "agent", mcp: true, doc: "Permission requests waiting for an answer, oldest first: of one agent, or of all" },
   "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt; queued while a turn runs" },
   "agent.provider.switch": { perm: "client", mcp: false, doc: "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt" },
@@ -1462,6 +1477,9 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "notify.config.set": { perm: "client", mcp: false, doc: "Turn notifications on or off and set the ntfy topic or server, here and on every reachable cluster host" },
   "notify.subscribe_url": { perm: "client", mcp: false, doc: "ntfy subscribe URLs for this host's topic, for a QR code or link" },
   "notify.test": { perm: "client", mcp: false, doc: "Send a test notification; returns the ntfy topic to subscribe to" },
+  "permission.grant.create": { perm: "client", mcp: false, doc: "Let an agent answer permission requests for the named agents until it is archived" },
+  "permission.grant.list": { perm: "client", mcp: false, doc: "Live permission grants of agents on this host" },
+  "permission.grant.revoke": { perm: "client", mcp: false, doc: "Revoke a permission grant" },
   "plugin.disable": { perm: "client", mcp: false, doc: "Turn a plugin off and stop its process (saved in the daemon's db)" },
   "plugin.enable": { perm: "client", mcp: false, doc: "Turn a plugin on (saved in the daemon's db)" },
   "plugin.list": { perm: "client", mcp: false, doc: "Built-in and external plugins with their state and contributions" },
@@ -1528,10 +1546,10 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "terminal.session.create": { perm: "client", mcp: false, doc: "Create a terminal and return its launch directory and directory row" },
   "terminal.session.rename": { perm: "client", mcp: false, doc: "Rename a terminal tab" },
   "thread.archive": { perm: "agent", mcp: true, doc: "Archive a thread; it takes no more posts" },
-  "thread.create": { perm: "agent", mcp: true, doc: "Create a shared thread; agents may add only themselves and their descendants as members" },
+  "thread.create": { perm: "agent", mcp: true, doc: "Create a shared thread with any agents as members" },
   "thread.get": { perm: "agent", mcp: true, doc: "A thread and its posts: the latest `limit`, or those after `after_seq`" },
   "thread.join": { perm: "agent", mcp: true, doc: "Add an agent to a thread" },
-  "thread.leave": { perm: "agent", mcp: true, doc: "Remove an agent from a thread" },
+  "thread.leave": { perm: "agent", mcp: true, doc: "Remove an agent from a thread; agents may remove only themselves and their descendants" },
   "thread.list": { perm: "agent", mcp: true, doc: "Threads on this host (agents: those they are members of)" },
   "thread.post": { perm: "agent", mcp: true, doc: "Post in a thread; mentioned agents get a queued prompt, nobody is interrupted" },
   "thread.wait": { perm: "agent", mcp: true, doc: "Wait for posts after `after_seq` (or the timeout); returns them" },

@@ -475,8 +475,25 @@ pub(crate) async fn scoped(
     Ok(agent)
 }
 
-/// `agent.prompt` after the caller's workspace scope check: the lineage
-/// check, the sender and source, then the runtime's op-keyed admission. The
+/// Any agent, for the methods every caller may use on every agent: get,
+/// wait, the timeline, prompt and steer. Agents message and read each other
+/// across workspaces and hosts, as in the TypeScript daemon; the narrower
+/// [`scoped`] and [`check_descendant`] keep the destructive methods.
+pub(crate) async fn open(agents: &Agents, id: &str) -> ApiResult<Agent> {
+    agents.get(id).await
+}
+
+/// An agent may not prompt or steer itself.
+pub(crate) fn check_not_self(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
+    match caller {
+        Caller::Agent { agent_id, host, .. } if agent_id == target && *host == ctx.host_id => Err(
+            ApiError::forbidden(format!("agent {target} cannot prompt itself")),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// `agent.prompt` after the target lookup: the self check, the sender and source, then the runtime's op-keyed admission. The
 /// holder runs this for a marked daemon, so both routes keep one order.
 pub(crate) async fn prompt_as(
     ctx: &Ctx,
@@ -487,7 +504,7 @@ pub(crate) async fn prompt_as(
     images: Vec<Image>,
     op: Option<String>,
 ) -> ApiResult<crate::PromptResult> {
-    check_descendant(ctx, caller, id).await?;
+    check_not_self(ctx, caller, id)?;
     let prompt = Prompt {
         text,
         images,
@@ -733,9 +750,8 @@ async fn check_unarchivable_workspace(ctx: &Ctx, workspace_id: &str) -> ApiResul
     Ok(())
 }
 
-/// Agents may prompt, cancel, rename, archive, unarchive or delete only
-/// their own descendants: a sibling or a parent may run in a more
-/// permissive mode than the caller.
+/// Agents may cancel, rename, archive, unarchive, reload or delete only their
+/// own descendants: these stop or remove another agent's work.
 pub(crate) async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
     let Some(me) = caller.agent_ref() else {
         return Ok(());
@@ -1248,9 +1264,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.get",
         MethodOpts::agent("One agent: its status, provider, model, mode and title").mcp(),
-        move |req, p: IdParams| {
+        move |_req, p: IdParams| {
             let a = a.clone();
-            async move { scoped(&req.ctx, &a, &req.caller, &p.id).await }
+            async move { open(&a, &p.id).await }
         },
     );
 
@@ -1264,7 +1280,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if p.text.trim().is_empty() && p.images.is_empty() {
                     return Err(ApiError::bad_request("empty prompt"));
                 }
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                open(&a, &p.id).await?;
                 prompt_as(&req.ctx, &a, &req.caller, &p.id, p.text, p.images, p.op).await
             }
         },
@@ -1419,10 +1435,14 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.permission.respond",
-        MethodOpts::client("Answer a permission request with one of its options"),
+        MethodOpts::agent(
+            "Answer a permission request with one of its options (agents: only with the user's grant)",
+        )
+        .mcp(),
         move |req, p: RespondParams| {
             let a = a.clone();
             async move {
+                paseo_core::grants::check_answer(&req.ctx, &req.caller, &p.id).await?;
                 a.respond(
                     &p.id,
                     &p.request_id,
@@ -1675,10 +1695,10 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             "Wait until the agent is not running (or the timeout passes); returns it",
         )
         .mcp(),
-        move |req, p: WaitParams| {
+        move |_req, p: WaitParams| {
             let a = a.clone();
             async move {
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                open(&a, &p.id).await?;
                 let timeout = p
                     .timeout_ms
                     .map(Duration::from_millis)
@@ -1695,10 +1715,10 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             "Timeline items of an agent, oldest first: the latest `limit`, or those after `after`",
         )
         .mcp(),
-        move |req, p: TimelineParams| {
+        move |_req, p: TimelineParams| {
             let a = a.clone();
             async move {
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                open(&a, &p.id).await?;
                 let limit = p.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT).clamp(1, MAX_PAGE);
                 let page = match p.after {
                     Some(after) => Page::After(Some(after), Some(limit)),
@@ -1725,10 +1745,10 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::agent(
             "Page back through a timeline: up to `limit` items before index `before`, oldest first",
         ),
-        move |req, p: PageParams| {
+        move |_req, p: PageParams| {
             let a = a.clone();
             async move {
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                open(&a, &p.id).await?;
                 let limit = p.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT).clamp(1, MAX_PAGE);
                 a.timeline(
                     &p.id,
@@ -1755,7 +1775,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let pending: Vec<PendingPermission> = match &p.id {
                     Some(id) => {
-                        scoped(&req.ctx, &a, &req.caller, id).await?;
+                        open(&a, id).await?;
                         a.permissions(id).await?
                     }
                     None => {
@@ -1842,8 +1862,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if p.text.trim().is_empty() && p.images.is_empty() {
                     return Err(ApiError::bad_request("empty prompt"));
                 }
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                open(&a, &p.id).await?;
+                check_not_self(&req.ctx, &req.caller, &p.id)?;
                 let r: SteerResult = a
                     .steer(&p.id, Prompt {
                         text: p.text,

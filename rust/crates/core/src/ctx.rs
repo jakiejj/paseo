@@ -174,6 +174,7 @@ impl Ctx {
     pub fn new_registry(&self) -> Registry {
         let mut reg = Registry::default();
         crate::attention::register(&mut reg);
+        crate::grants::register(&mut reg);
         crate::usage::register(&mut reg);
         crate::project_config::register(&mut reg);
         crate::server::register_core(&mut reg);

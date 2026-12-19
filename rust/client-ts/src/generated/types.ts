@@ -2166,6 +2166,35 @@ export interface PermissionDecisionParams {
   selected_action_id?: string | null;
 }
 
+export interface PermissionGrant {
+  /** The granted agent, `<host>/<agent id>`. */
+  agent: string;
+  created_at: number;
+  /** `pgr_…`, on the granted agent's host. */
+  id: string;
+  /** The agents whose permission requests it may answer, `<host>/<agent id>`. */
+  targets: string[];
+}
+
+export interface PermissionGrantCreateParams {
+  /** The agent to grant, an id on the host called or `<host>/<agent id>`. */
+  agent: string;
+  /**
+   * Agents whose permission requests it may answer, ids on the host called
+   * or `<host>/<agent id>`.
+   */
+  targets: string[];
+}
+
+export interface PermissionGrantListParams {
+  /** Only this agent's grants. */
+  agent?: string | null;
+}
+
+export interface PermissionGrantRevokeParams {
+  id: string;
+}
+
 export interface PermissionOption {
   id: string;
   /** ACP option kind: `allow_once`, `allow_always`, `reject_once`, `reject_always`. */
@@ -2891,11 +2920,6 @@ export interface RestoreParams {
 
 export type ReviewDecision = "approved" | "changes_requested" | "review_required";
 
-export interface RevokeParams {
-  /** Token id or name. */
-  token: string;
-}
-
 export interface RevokeResult {
   /** Tokens revoked (a name can match several). */
   revoked: number;
@@ -3573,9 +3597,8 @@ export type ThreadChange =
 
 export interface ThreadCreateParams {
   /**
-   * Agent ids or refs (`<host>/agt_…`; a bare id is on this host). Agents
-   * may list only themselves and their descendants; the creating agent is
-   * always a member.
+   * Agent ids or refs (`<host>/agt_…`; a bare id is on this host). The
+   * creating agent is always a member.
    */
   members?: string[];
   title: string;
@@ -3762,6 +3785,11 @@ export interface TokenParams {
   path: string;
   /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
   workspace_id?: string | null;
+}
+
+export interface TokenRevokeParams {
+  /** Token id or name. */
+  token: string;
 }
 
 export interface TopicParams {

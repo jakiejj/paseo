@@ -144,13 +144,35 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     );
 
     let outside = Client::connect(&ws_url, &outside_token).await?;
-    for method in [
-        "agent.cancel",
-        "agent.rename",
-        "agent.timeline.get",
-        "agent.timeline.page",
-        "agent.wait",
-    ] {
+    // Reads are open to every agent; mutations stay in scope.
+    for method in ["agent.get", "agent.timeline.get", "agent.timeline.page"] {
+        outside
+            .call(method, json!({"id": agent_id}), None)
+            .await
+            .with_context(|| format!("{method} from outside the workspace"))?;
+    }
+    outside
+        .call("agent.wait", json!({"id": agent_id, "timeout_ms": 0}), None)
+        .await
+        .context("agent.wait from outside the workspace")?;
+    // Answering a permission request needs the user's grant: the front
+    // refuses before it looks for the request.
+    let ungranted = outside
+        .call(
+            "agent.permission.respond",
+            json!({"id": agent_id, "request_id": "req_none", "option_id": "allow"}),
+            None,
+        )
+        .await
+        .expect_err("no grant");
+    assert_eq!(ungranted.code, "forbidden", "{ungranted:?}");
+    assert!(
+        ungranted
+            .message
+            .contains("may not answer permission requests"),
+        "{ungranted:?}"
+    );
+    for method in ["agent.cancel", "agent.rename"] {
         let params = json!({"id": agent_id, "title": "outside"});
         let error = outside
             .call(method, params, None)

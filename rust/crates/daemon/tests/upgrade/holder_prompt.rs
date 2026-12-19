@@ -225,7 +225,8 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     );
     assert_eq!(blocked[0]["text"], "queued while blocked");
 
-    // The holder owns lineage: an agent may prompt only its descendants.
+    // The holder owns the self check: an agent may prompt any agent but
+    // itself.
     let agent = Client::connect(&ws_url, &agent_token).await?;
     let denied = agent
         .call(
@@ -234,10 +235,10 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
             None,
         )
         .await
-        .expect_err("an agent is not its own child");
+        .expect_err("an agent cannot prompt itself");
     assert_eq!(denied.code, "forbidden");
     assert!(
-        denied.message.contains("not one of your child agents"),
+        denied.message.contains("cannot prompt itself"),
         "{denied:?}"
     );
     agent.shutdown().await;

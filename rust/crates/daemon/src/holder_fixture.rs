@@ -377,6 +377,13 @@ impl Front {
         Ok(agents)
     }
 
+    /// Any agent, for the routes every caller may use on every agent: get,
+    /// prompt, pending permissions and the grant-checked permission answer
+    /// (`paseo_agents::api::open`).
+    async fn open_get(&self, id: &str) -> ApiResult<Agent> {
+        self.controller().await?.get(id).await.map_err(holder_error)
+    }
+
     async fn scoped_get(&self, req: &Req, id: &str) -> ApiResult<Agent> {
         let agent = self
             .controller()
@@ -420,9 +427,9 @@ impl Front {
         reg.method(
             "agent.get",
             MethodOpts::agent("Read an agent in the holder"),
-            move |req, p: IdParams| {
+            move |_req, p: IdParams| {
                 let holder = holder.clone();
-                async move { holder.scoped_get(&req, &p.id).await }
+                async move { holder.open_get(&p.id).await }
             },
         );
         let holder = self.clone();
@@ -445,7 +452,7 @@ impl Front {
                             )
                             .await;
                     };
-                    holder.scoped_get(&req, &id).await?;
+                    holder.open_get(&id).await?;
                     let pending = holder
                         .controller()
                         .await?
@@ -476,11 +483,15 @@ impl Front {
         let holder = self.clone();
         reg.method(
             "agent.permission.respond",
-            MethodOpts::client("Answer a permission request with one of its options"),
+            MethodOpts::agent(
+                "Answer a permission request with one of its options (agents: only with the user's grant)",
+            )
+            .mcp(),
             move |req, p: RespondParams| {
                 let holder = holder.clone();
                 async move {
-                    holder.scoped_get(&req, &p.id).await?;
+                    holder.open_get(&p.id).await?;
+                    paseo_core::grants::check_answer(&req.ctx, &req.caller, &p.id).await?;
                     holder
                         .controller()
                         .await?
@@ -536,10 +547,10 @@ impl Front {
                     if p.text.trim().is_empty() && p.images.is_empty() {
                         return Err(ApiError::bad_request("empty prompt"));
                     }
-                    // The daemon authorizes the workspace; the holder owns
-                    // lineage, attribution and the op record, and is the only
-                    // provider owner for this home.
-                    holder.scoped_get(&req, &p.id).await?;
+                    // Any agent may prompt any other; the holder owns the
+                    // self check, attribution and the op record, and is the
+                    // only provider owner for this home.
+                    holder.open_get(&p.id).await?;
                     holder
                         .controller()
                         .await?

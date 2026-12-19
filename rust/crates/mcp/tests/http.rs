@@ -644,10 +644,13 @@ async fn agent_tools_from_the_real_registry() -> anyhow::Result<()> {
         "agent_prompt",
         "agent_wait",
         "agent_timeline_get",
+        "agent_permission_respond",
     ] {
         assert!(names.iter().any(|n| n == want), "{want} missing: {names:?}");
     }
-    for never in ["agent_permission_respond", "agent_set_mode"] {
+    // Answering is exposed but needs the user's grant (paseo_core::grants);
+    // setting another agent's mode stays client-only.
+    for never in ["agent_set_mode", "permission_grant_create"] {
         assert!(!names.iter().any(|n| n == never), "{never} exposed");
     }
 

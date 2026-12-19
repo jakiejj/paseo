@@ -43,9 +43,8 @@ struct CreateParams {
     /// Workspace on this host the thread belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace: Option<String>,
-    /// Agent ids or refs (`<host>/agt_…`; a bare id is on this host). Agents
-    /// may list only themselves and their descendants; the creating agent is
-    /// always a member.
+    /// Agent ids or refs (`<host>/agt_…`; a bare id is on this host). The
+    /// creating agent is always a member.
     #[serde(default)]
     members: Vec<String>,
 }
@@ -223,6 +222,8 @@ async fn in_scope(ctx: &Ctx, me: &str, target: &str) -> bool {
     false
 }
 
+/// Agents may remove only themselves and their descendants from a thread;
+/// anyone may add any agent.
 async fn check_scope(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
     let Some(me) = caller.agent_ref() else {
         return Ok(());
@@ -364,7 +365,6 @@ async fn create(req: Req, p: CreateParams) -> ApiResult<Thread> {
     let now = paseo_core::ids::now_ms();
     let mut members = vec![];
     for r in refs {
-        check_scope(ctx, &req.caller, &r).await?;
         let info = agent_info(ctx, &r).await?;
         members.push(Member {
             agent: r,
@@ -453,13 +453,8 @@ async fn post(req: Req, p: PostParams) -> ApiResult<PostResult> {
             Mention::Agent(r) => r,
         };
         if !thread.members.iter().any(|x| x.agent == r) {
-            // A mentioned non-member joins, so it can reply. Agents may add
-            // only themselves and their descendants.
-            let joined = match check_scope(&ctx, &req.caller, &r).await {
-                Ok(()) => agent_info(&ctx, &r).await,
-                Err(e) => Err(e),
-            };
-            match joined {
+            // A mentioned non-member joins, so it can reply.
+            match agent_info(&ctx, &r).await {
                 Ok(info) => joins.push(Member {
                     agent: r.clone(),
                     name: info.title,
@@ -546,7 +541,6 @@ async fn join(req: Req, mut p: MemberParams) -> ApiResult<Thread> {
     }
     check_member(&req.caller, &thread.members)?;
     let agent = mentions::agent_ref(&ctx.host_id, p.agent.trim());
-    check_scope(&ctx, &req.caller, &agent).await?;
     let info = agent_info(&ctx, &agent).await?;
     let m = Member {
         agent,
@@ -666,7 +660,7 @@ async fn subscribe_thread(req: SubReq) -> ApiResult<Subscription> {
 pub fn register(reg: &mut Registry) {
     reg.method(
         "thread.create",
-        MethodOpts::agent("Create a shared thread; agents may add only themselves and their descendants as members").mcp(),
+        MethodOpts::agent("Create a shared thread with any agents as members").mcp(),
         create,
     );
     reg.method(
@@ -695,7 +689,7 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "thread.leave",
-        MethodOpts::agent("Remove an agent from a thread").mcp(),
+        MethodOpts::agent("Remove an agent from a thread; agents may remove only themselves and their descendants").mcp(),
         leave,
     );
     reg.method(

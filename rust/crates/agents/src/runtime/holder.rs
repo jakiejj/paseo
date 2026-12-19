@@ -972,8 +972,7 @@ impl Controller {
         .await
     }
 
-    /// Forward `agent.prompt` for `caller`, whose workspace scope the daemon
-    /// has checked. A retry with the same `op` returns the stored result.
+    /// Forward `agent.prompt` for `caller`. A retry with the same `op` returns the stored result.
     pub async fn prompt(
         &mut self,
         id: &str,

@@ -39,10 +39,10 @@ Restoring operations, abandoning them, and adding or forgetting workspaces belon
 - `agent_wait` — `{id, timeout_ms?}` blocks until the agent is idle (default 10 minutes). Wait again on timeout; do not send hurry-up prompts.
 - `agent_timeline_get` — `{id, limit?}` reads its latest output. The last assistant item is its answer.
 - `agent_get` — `{id}` one agent's status, provider, model, mode and title, without waiting.
-- `agent_permissions` — `{id?}` permission requests your agents are blocked on. You cannot answer them: the user does, in the Paseo app.
+- `agent_permissions` — `{id?}` permission requests an agent is blocked on. The user answers them in the Paseo app. `agent_permission_respond` (`{id, request_id, option_id}`) answers one only when the user has granted you that agent; otherwise it is refused. You cannot grant yourself. To ask for a grant, give the user your agent id, the target agent ids and this command to run in their own terminal: `paseo call permission.grant.create '{"agent":"<your id>","targets":["<id or host/id>"]}'`. The grant ends when you are archived.
 - `agent_list`, `agent_cancel`, `agent_rename` (`{id, title}`), `agent_archive` — archive agents when their work is done. `agent_delete` removes an archived agent and its timeline.
 
-You may prompt, cancel, rename, archive and delete only agents you started (and theirs). Messages you send arrive wrapped in a `<paseo-system kind="agent-message">` envelope naming you as the source. Agents you start cannot prompt you back: they report by finishing their turn, so read their answer with `agent_wait` then `agent_timeline_get`.
+You may read and prompt any agent on any host in the cluster, and add any agent to a thread. You may cancel, rename, archive and delete only agents you started (and theirs). Messages you send arrive wrapped in a `<paseo-system kind="agent-message">` envelope naming you as the source. Agents you start report by finishing their turn, so read their answer with `agent_wait` then `agent_timeline_get`.
 
 ## Terminals and scripts
 

@@ -388,7 +388,7 @@ Fill this in. The IDs refer to the sections below. "later" in the DROP column me
   - Tool groups: agents, permissions, providers, workspaces, scripts, terminals, schedules, heartbeats, change-request subscribe, `list_hosts`, and browser tools when enabled. The tools live in `agent/tools/paseo-tools.ts` (3.5k LOC).
 - **This is what makes agents orchestrate other agents.** Each tool group is only exposed when its owning feature is kept.
 - **Rust:** the `rmcp` crate with streamable-HTTP server transport, mounted in axum.
-- **Built:** `crates/mcp` serves `POST /mcp` itself, with tools generated from the registry (DESIGN D2) and agent tokens instead of capability UUIDs. Tool names follow the method names, so they differ from Paseo's. There is no permissions tool group, on purpose: an agent must not approve permissions for its own children, so answering a child's permission and setting its mode are client-only (`crates/mcp/tests/http.rs` checks they are not exposed).
+- **Built:** `crates/mcp` serves `POST /mcp` itself, with tools generated from the registry (DESIGN D2) and agent tokens instead of capability UUIDs. Tool names follow the method names, so they differ from Paseo's. There is no permissions tool group, on purpose: an agent must not approve permissions for its own children. `agent_permission_respond` is exposed but refused unless the user granted the caller that target agent (`paseo_core::grants`); setting another agent's mode is client-only (`crates/mcp/tests/http.rs` checks both).
 
 ### 2.13 Subagents
 

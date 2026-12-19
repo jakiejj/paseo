@@ -329,16 +329,15 @@ async fn agent_tokens_stay_in_scope() -> anyhow::Result<()> {
     let b = agent(&f.ctx, "agt_b");
     let forbidden = |r: ApiResult<Value>| r.err().map(|e| e.code) == Some(code::FORBIDDEN.into());
 
-    // Members must be the agent itself or its descendants.
-    assert!(forbidden(
-        call(
-            &f,
-            &a,
-            "thread.create",
-            json!({"title": "x", "members": ["agt_b"]})
-        )
-        .await
-    ));
+    // Members may be any agents, not only the creator's descendants.
+    let pair = call(
+        &f,
+        &a,
+        "thread.create",
+        json!({"title": "Pair", "members": ["agt_b"]}),
+    )
+    .await?;
+    assert_eq!(pair["members"].as_array().map(Vec::len), Some(2));
     let t = call(
         &f,
         &a,
@@ -373,50 +372,21 @@ async fn agent_tokens_stay_in_scope() -> anyhow::Result<()> {
     assert!(forbidden(
         call(&f, &b, "thread.join", json!({"id": id, "agent": "agt_b"})).await
     ));
-    assert_eq!(call(&f, &b, "thread.list", json!({})).await?, json!([]));
     assert_eq!(
-        call(&f, &a, "thread.list", json!({}))
+        call(&f, &b, "thread.list", json!({}))
             .await?
             .as_array()
             .map(Vec::len),
         Some(1)
     );
-
-    // A member cannot pull in an agent outside its scope, explicitly or not.
+    // Only the creator archives.
     let c = agent(&f.ctx, "agt_c");
-    assert!(forbidden(
-        call(&f, &c, "thread.join", json!({"id": id, "agent": "agt_b"})).await
-    ));
-    assert!(forbidden(
-        call(
-            &f,
-            &c,
-            "thread.post",
-            json!({"id": id, "text": "x", "mentions": ["agt_b"]})
-        )
-        .await
-    ));
-    let r = call(
-        &f,
-        &c,
-        "thread.post",
-        json!({"id": id, "text": "ping @agt_b"}),
-    )
-    .await?;
-    assert_eq!(r["delivered"], json!([]));
-    assert!(prompts(&f).is_empty());
     assert!(forbidden(
         call(&f, &c, "thread.archive", json!({"id": id})).await
     ));
 
-    // The user can add anyone; then that agent may read and post.
-    call(
-        &f,
-        &client(),
-        "thread.join",
-        json!({"id": id, "agent": "agt_b"}),
-    )
-    .await?;
+    // A member adds any agent; that agent may then read and post.
+    call(&f, &c, "thread.join", json!({"id": id, "agent": "agt_b"})).await?;
     call(&f, &b, "thread.post", json!({"id": id, "text": "joined"})).await?;
     // It may leave by itself, but not remove others.
     assert!(forbidden(
@@ -426,6 +396,16 @@ async fn agent_tokens_stay_in_scope() -> anyhow::Result<()> {
     assert!(forbidden(
         call(&f, &b, "thread.get", json!({"id": id})).await
     ));
+    // Mentioning a non-member pulls it back in.
+    let r = call(
+        &f,
+        &c,
+        "thread.post",
+        json!({"id": id, "text": "x", "mentions": ["agt_b"]}),
+    )
+    .await?;
+    assert_eq!(r["delivered"], json!([format!("{host}/agt_b")]));
+    call(&f, &b, "thread.get", json!({"id": id})).await?;
     call(&f, &a, "thread.archive", json!({"id": id})).await?;
     Ok(())
 }
