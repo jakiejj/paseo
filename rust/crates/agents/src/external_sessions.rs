@@ -451,7 +451,7 @@ pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
     let content = &v["message"]["content"];
     match v["type"].as_str() {
         Some("user") => {
-            if v["isMeta"] == true {
+            if is_synthetic_user(v) {
                 return;
             }
             let mut texts = vec![];
@@ -515,6 +515,28 @@ pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
         }
         _ => {}
     }
+}
+
+/// `isSyntheticHistoryUserEntry`: a user record Claude Code wrote itself
+/// (`isMeta`, `isSynthetic`, tool output, or the `/model` command row with
+/// `noCommandRan` that a model switch through the SDK leaves) and that
+/// carries no `tool_result` block, which still settles a tool call.
+fn is_synthetic_user(v: &Value) -> bool {
+    let truthy = |v: &Value| match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    };
+    let synthetic = v["isSynthetic"] == true
+        || v["isMeta"] == true
+        || v["noCommandRan"] == true
+        || truthy(&v["toolUseResult"]);
+    let tool_result = v["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_result"));
+    synthetic && !tool_result
 }
 
 /// A background task's `<task-notification>` as a compact tool call row:
@@ -756,6 +778,29 @@ mod tests {
         assert_eq!(d["status"], "failed");
         assert_eq!(d["detail"]["label"], "Background task failed");
         assert!(d["detail"].get("text").is_none());
+    }
+
+    /// Upstream `claude/agent.model-switch-history.test.ts`: a model switch
+    /// through the SDK journals a `/model` command row with `noCommandRan`
+    /// (as Claude Code 2.1.337 writes it). It is not a prompt anyone sent.
+    #[test]
+    fn a_model_switch_is_not_a_prompt() {
+        let switched = include_str!("../tests/fixtures/claude_model_switch.jsonl");
+        let prompts: Vec<_> = parse(&sessions::Claude, switched.as_bytes())
+            .into_iter()
+            .filter(|(k, _)| *k == TimelineKind::UserMessage)
+            .map(|(_, d)| d["text"].clone())
+            .collect();
+        assert_eq!(prompts, ["first", "second", "third"]);
+        // A synthetic record's tool result still settles its tool call.
+        let failed = [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"false"}}]}}"#,
+            r#"{"type":"user","isMeta":true,"toolUseResult":"error","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]}}"#,
+        ]
+        .join("\n");
+        let items = parse(&sessions::Claude, failed.as_bytes());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].1["status"], "failed");
     }
 
     #[test]

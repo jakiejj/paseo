@@ -1054,7 +1054,8 @@ impl<'de> Deserialize<'de> for Entry {
                     is_object: true,
                     ..Entry::default()
                 };
-                let (mut meta, mut synth, mut tool_result) = (false, false, false);
+                let (mut meta, mut synth, mut no_command, mut tool_result) =
+                    (false, false, false, false);
                 while let Some(key) = map.next_key::<KeyName>()? {
                     let peek = |map: &mut A| map.next_value::<Peek>();
                     match key.0.as_str() {
@@ -1062,6 +1063,9 @@ impl<'de> Deserialize<'de> for Entry {
                         "type" => e.ty = peek(&mut map)?.into_string(),
                         "isMeta" => meta = matches!(peek(&mut map)?, Peek::Bool(true)),
                         "isSynthetic" => synth = matches!(peek(&mut map)?, Peek::Bool(true)),
+                        "noCommandRan" => {
+                            no_command = matches!(peek(&mut map)?, Peek::Bool(true));
+                        }
                         "toolUseResult" => tool_result = peek(&mut map)?.truthy(),
                         "sessionId" => e.session_id = peek(&mut map)?.into_string(),
                         "cwd" => e.cwd = peek(&mut map)?.into_string(),
@@ -1077,7 +1081,7 @@ impl<'de> Deserialize<'de> for Entry {
                         }
                     }
                 }
-                e.synthetic = meta || synth || tool_result;
+                e.synthetic = meta || synth || no_command || tool_result;
                 Ok(e)
             }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Entry, A::Error> {
@@ -1141,8 +1145,8 @@ fn unset(v: &Option<String>) -> bool {
 
 impl ClaudeAcc {
     /// `applyClaudeSessionEntryToAccumulator`: sidechain and synthetic
-    /// (`isMeta`, tool result) user records count for nothing, not even
-    /// their cwd.
+    /// (`isMeta`, `isSynthetic`, a `/model` switch's `noCommandRan`, tool
+    /// result) user records count for nothing, not even their cwd.
     fn apply(&mut self, e: Entry) {
         if !e.is_object || e.sidechain {
             return;
@@ -1620,6 +1624,20 @@ mod tests {
             strip_reminders("<div>x</div> <system-reminder>"),
             "<div>x</div> <system-reminder>"
         );
+        Ok(())
+    }
+
+    /// Upstream `claude/agent.model-switch-history.test.ts`: the `/model`
+    /// row a model switch leaves (`noCommandRan`) is not the last prompt.
+    #[test]
+    fn a_model_switch_is_not_a_prompt() -> std::io::Result<()> {
+        let switched = include_str!("../tests/fixtures/claude_model_switch.jsonl");
+        let lines: Vec<String> = switched.lines().map(str::to_string).collect();
+        let got = claude_json(&lines[..lines.len() - 3])?;
+        assert_eq!(got["firstPromptPreview"], "first");
+        assert_eq!(got["lastPromptPreview"], "second");
+        let got = claude_json(&lines)?;
+        assert_eq!(got["lastPromptPreview"], "third");
         Ok(())
     }
 
