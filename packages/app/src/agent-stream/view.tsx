@@ -138,7 +138,7 @@ import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
 import { dispatchComposerAgentMessage, enqueueComposerAgentMessage } from "@/composer/actions";
-import { resolveActiveSendBehavior } from "@/composer/input/state";
+import { resolveActiveSendBehavior, resolveAlternateSendAction } from "@/composer/input/state";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
@@ -484,13 +484,10 @@ function useQuoteSelection(
   const sendBehavior = useSettings((settings) => settings.sendBehavior);
   const supportsQueue = useHostFeature(serverId, "agentMessageQueue");
   const rustSource = useRustSource(serverId);
-  const behavior = resolveActiveSendBehavior(
-    sendBehavior,
-    hasPendingPermission,
-    supportsQueue || rustSource !== null,
-  );
+  const canQueue = supportsQueue || rustSource !== null;
+  const behavior = resolveActiveSendBehavior(sendBehavior, hasPendingPermission, canQueue);
   return useCallback<QuoteSelection>(
-    async (markdown, reply, destination) => {
+    async (markdown, reply, destination, sendAction = "default") => {
       if (reply === undefined || destination === "composer") {
         quoteIntoComposer(agentComposer(serverId, agentId), markdown, reply);
         return;
@@ -502,17 +499,29 @@ function useQuoteSelection(
         text: appendQuoteReply("", markdown, reply),
         attachments: [],
       };
-      if (isTurnActive && behavior === "queue") {
+      const alternateAction =
+        sendAction === "alternate"
+          ? resolveAlternateSendAction({
+              defaultSendBehavior: behavior,
+              isAgentRunning: isTurnActive,
+              onQueue: canQueue ? () => undefined : undefined,
+            })
+          : null;
+      const shouldQueue =
+        isTurnActive && (alternateAction === "queue" || (!alternateAction && behavior === "queue"));
+      if (shouldQueue) {
         await enqueueComposerAgentMessage(message);
         return;
       }
+      const activeTurnBehavior =
+        (alternateAction === "send" ? sendBehavior : behavior) === "steer" ? "steer" : "interrupt";
       await dispatchComposerAgentMessage({
         ...message,
         submission: createMessageSubmissionWriter(serverId),
-        activeTurnBehavior: behavior === "steer" ? "steer" : "interrupt",
+        activeTurnBehavior,
       });
     },
-    [agentId, serverId, quoteClient, isTurnActive, behavior],
+    [agentId, serverId, quoteClient, isTurnActive, behavior, canQueue, sendBehavior],
   );
 }
 

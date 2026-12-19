@@ -5,7 +5,11 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { z } from "zod";
-import { normalizeQuoteText, type QuoteSelection } from "@/assistant-selection-copy/quote";
+import {
+  normalizeQuoteText,
+  type QuoteReplySendAction,
+  type QuoteSelection,
+} from "@/assistant-selection-copy/quote";
 import { useToast } from "@/contexts/toast-context";
 import type { ReplyReaction } from "@/types/stream";
 import { addPendingReaction, dropPendingReaction } from "./reaction-state";
@@ -19,13 +23,27 @@ export function useReactToReply(input: {
   agentId: string;
   readOnly: boolean;
   onQuote: QuoteSelection;
-}): ((messageId: string, emoji: string, markdown: string, occurrence?: number) => void) | null {
+}):
+  | ((
+      messageId: string,
+      emoji: string,
+      markdown: string,
+      occurrence?: number,
+      sendAction?: QuoteReplySendAction,
+    ) => void)
+  | null {
   const { serverId, agentId, readOnly, onQuote } = input;
   const { t } = useTranslation();
   const toast = useToast();
   const source = useRustSource(serverId);
   const react = useCallback(
-    (messageId: string, emoji: string, markdown: string, occurrence?: number) => {
+    (
+      messageId: string,
+      emoji: string,
+      markdown: string,
+      occurrence?: number,
+      sendAction: QuoteReplySendAction = "default",
+    ) => {
       if (!source) return;
       const quote = normalizeQuoteText(markdown);
       const reaction: ReplyReaction = quote
@@ -43,7 +61,11 @@ export function useReactToReply(input: {
         },
         reactionResultSchema,
       )
-        .then(() => onQuote(markdown, emoji))
+        .then(() =>
+          sendAction === "alternate"
+            ? onQuote(markdown, emoji, undefined, sendAction)
+            : onQuote(markdown, emoji),
+        )
         .catch((error: unknown) => {
           dropPendingReaction(serverId, agentId, messageId, reaction);
           toast.error(t("rustV2.reaction.failed", { message: toRustCallError(error).message }));

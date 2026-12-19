@@ -1,6 +1,6 @@
 import { TOOLBAR_DISC_SIZE } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { View, Text, Pressable } from "react-native";
+import { View, Text, Pressable, type GestureResponderEvent } from "react-native";
 import { useId } from "react";
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -65,7 +65,7 @@ export function DictationMicButton({
   disabled,
   isDictating = false,
 }: {
-  onPress: () => void;
+  onPress: (event: GestureResponderEvent) => void;
   disabled: boolean;
   isDictating?: boolean;
 }) {

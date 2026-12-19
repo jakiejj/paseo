@@ -1,10 +1,34 @@
 import type { ComposerFocusOptions } from "@/composer/model";
 
-export type SubmitQuoteReply = (reply: string, destination?: "composer") => void | Promise<void>;
+export type QuoteReplySendAction = "default" | "alternate";
+
+/** Command/Ctrl-click uses the same alternate action as Mod+Enter in the composer. */
+export function quoteReplySendActionFromPress(event?: unknown): QuoteReplySendAction {
+  const press = event as
+    | {
+        shiftKey?: boolean;
+        metaKey?: boolean;
+        ctrlKey?: boolean;
+        nativeEvent?: { shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean };
+      }
+    | null
+    | undefined;
+  const shiftKey = press?.shiftKey ?? press?.nativeEvent?.shiftKey ?? false;
+  const metaKey = press?.metaKey ?? press?.nativeEvent?.metaKey;
+  const ctrlKey = press?.ctrlKey ?? press?.nativeEvent?.ctrlKey;
+  return !shiftKey && (metaKey || ctrlKey) ? "alternate" : "default";
+}
+
+export type SubmitQuoteReply = (
+  reply: string,
+  destination?: "composer",
+  sendAction?: QuoteReplySendAction,
+) => void | Promise<void>;
 export type QuoteSelection = (
   markdown: string,
   reply?: string,
   destination?: "composer",
+  sendAction?: QuoteReplySendAction,
 ) => void | Promise<void>;
 
 /** The selection's Markdown as a blockquote: `> ` before every line, `>` alone on a blank one. */

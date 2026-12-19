@@ -5,7 +5,13 @@ import type {
   TextContextMenuItem as ContextMenuItem,
   TextSelectionChangeEvent,
 } from "react-native-enriched-markdown";
-import { occurrenceAtOffset, QUICK_EMOJIS, type QuoteDraft, type SubmitQuoteReply } from "./quote";
+import {
+  occurrenceAtOffset,
+  QUICK_EMOJIS,
+  type QuoteDraft,
+  type QuoteReplySendAction,
+  type SubmitQuoteReply,
+} from "./quote";
 
 /** What selecting text in an agent's reply can do. A missing action is not offered. */
 export interface AssistantSelectionActions {
@@ -15,7 +21,13 @@ export interface AssistantSelectionActions {
    * Reply to the message the selection is in with an emoji and the quoted text. `occurrence` is
    * which match of the quote the selection is, when the surface could tell.
    */
-  onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
+  onReact?: (
+    messageId: string,
+    emoji: string,
+    markdown: string,
+    occurrence?: number,
+    sendAction?: QuoteReplySendAction,
+  ) => void;
 }
 
 export const AssistantSelectionActionsContext = createContext<AssistantSelectionActions | null>(

@@ -18,6 +18,7 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
+import type { QuoteReplySendAction } from "./quote";
 
 export function useQuoteReplyDictation({
   serverId,
@@ -31,7 +32,7 @@ export function useQuoteReplyDictation({
   /** The reply as typed so far. The transcript is appended to it. */
   replyRef: RefObject<string>;
   /** Sends the reply, after the mic's insert-and-send. */
-  send: (reply: string) => void;
+  send: (reply: string, sendAction: QuoteReplySendAction) => void;
 }) {
   const toast = useToast();
   const client = useHostRuntimeClient(serverId);
@@ -40,17 +41,17 @@ export function useQuoteReplyDictation({
   const isReady = useIsDictationReady({ serverId, isConnected, agentDirectoryStatus });
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const unavailableMessage = resolveVoiceUnavailableMessage({ serverInfo, mode: "dictation" });
-  const sendAfterTranscriptRef = useRef(false);
+  const sendActionAfterTranscriptRef = useRef<QuoteReplySendAction | null>(null);
 
   const handleTranscript = useCallback(
     (text: string) => {
-      const autoSend = sendAfterTranscriptRef.current;
-      sendAfterTranscriptRef.current = false;
+      const sendAction = sendActionAfterTranscriptRef.current;
+      sendActionAfterTranscriptRef.current = null;
       if (!text) return;
       const next = appendDictationTranscript(replyRef.current, text);
       replyRef.current = next;
       inputRef.current?.replaceText(next, { start: next.length, end: next.length });
-      if (autoSend) send(next);
+      if (sendAction) send(next, sendAction);
     },
     [inputRef, replyRef, send],
   );
@@ -91,17 +92,23 @@ export function useQuoteReplyDictation({
     await startDictation();
   }, [canStart, clearStartError, startDictation, toast, unavailableMessage]);
   const insert = useCallback(async () => {
-    sendAfterTranscriptRef.current = false;
+    sendActionAfterTranscriptRef.current = null;
     await confirmDictation();
   }, [confirmDictation]);
-  const insertAndSend = useCallback(async () => {
-    sendAfterTranscriptRef.current = true;
-    await confirmDictation();
-  }, [confirmDictation]);
+  const insertAndSend = useCallback(
+    async (sendAction: QuoteReplySendAction) => {
+      sendActionAfterTranscriptRef.current = sendAction;
+      await confirmDictation();
+    },
+    [confirmDictation],
+  );
   /** The mic: start recording, or while recording insert the transcript and send. */
-  const pressMic = useCallback(() => {
-    void (isRecording ? insertAndSend() : start());
-  }, [insertAndSend, isRecording, start]);
+  const pressMic = useCallback(
+    (sendAction: QuoteReplySendAction = "default") => {
+      void (isRecording ? insertAndSend(sendAction) : start());
+    },
+    [insertAndSend, isRecording, start],
+  );
 
   return {
     ...dictation,

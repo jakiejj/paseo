@@ -18,7 +18,12 @@ import {
   type NativeReplySelection,
   type ReportReplySelection,
 } from "./actions";
-import { reduceQuoteDraft, type QuoteSelection, type SubmitQuoteReply } from "./quote";
+import {
+  reduceQuoteDraft,
+  type QuoteReplySendAction,
+  type QuoteSelection,
+  type SubmitQuoteReply,
+} from "./quote";
 import {
   DICTATE_BUTTON_HALF_WIDTH,
   QUOTE_BAR_HALF_WIDTH,
@@ -89,7 +94,13 @@ interface AssistantSelectionCopySurfaceProps {
    */
   onQuote?: QuoteSelection;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
-  onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
+  onReact?: (
+    messageId: string,
+    emoji: string,
+    markdown: string,
+    occurrence?: number,
+    sendAction?: QuoteReplySendAction,
+  ) => void;
 }
 
 /**
@@ -241,12 +252,13 @@ export function AssistantSelectionCopySurface({
     hideBar();
   }, [bar, hideBar, openQuote]);
   const reactToSelection = useCallback(
-    (emoji: string) => {
+    (emoji: string, sendAction?: QuoteReplySendAction) => {
       if (!bar || !onReact) return;
       reactedSelectionRef.current = bar.selection;
       const { messageId, markdown, occurrence } = bar.selection;
       hideBar();
-      onReact(messageId, emoji, markdown, occurrence);
+      if (sendAction === "alternate") onReact(messageId, emoji, markdown, occurrence, sendAction);
+      else onReact(messageId, emoji, markdown, occurrence);
     },
     [bar, hideBar, onReact],
   );
@@ -261,9 +273,15 @@ export function AssistantSelectionCopySurface({
     touchInsideDraftRef.current = true;
   }, []);
   const submit = useCallback<SubmitQuoteReply>(
-    async (reply) => {
+    async (reply, destination, sendAction) => {
       if (!draft || !onQuote) return;
-      await onQuote(draft.markdown, reply);
+      if (sendAction === "alternate") {
+        await onQuote(draft.markdown, reply, destination, sendAction);
+      } else if (destination) {
+        await onQuote(draft.markdown, reply, destination);
+      } else {
+        await onQuote(draft.markdown, reply);
+      }
       dispatch({ type: "submitted", draft });
     },
     [draft, onQuote],

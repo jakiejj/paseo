@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Text,
   View,
+  type GestureResponderEvent,
   type StyleProp,
   type TextInputKeyPressEvent,
   type ViewStyle,
@@ -14,7 +15,11 @@ import { FormTextInput } from "@/components/ui/form-field";
 import { DictationControls, DictationMicButton } from "@/components/dictation-controls";
 import { isWeb } from "@/constants/platform";
 import { recordFeatureUse } from "@/feature-usage";
-import type { SubmitQuoteReply } from "./quote";
+import {
+  quoteReplySendActionFromPress,
+  type QuoteReplySendAction,
+  type SubmitQuoteReply,
+} from "./quote";
 import { useQuoteReplyDictation } from "./quote-reply-dictation";
 
 const styles = StyleSheet.create((theme) => ({
@@ -56,6 +61,7 @@ export function QuoteReplyInput({
   const replyRef = useRef("");
   const dictationActiveRef = useRef(false);
   const submittingRef = useRef(false);
+  const retrySendActionRef = useRef<QuoteReplySendAction>("default");
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState(false);
   const { t } = useTranslation();
@@ -64,15 +70,17 @@ export function QuoteReplyInput({
     if (!dictationActiveRef.current && !submittingRef.current && !submitError) onCancel();
   }, [onCancel, submitError]);
   const submit = useCallback<SubmitQuoteReply>(
-    async (text, destination) => {
+    async (text, destination, sendAction = "default") => {
       if (!destination && !text.trim()) return;
       if (submittingRef.current) return;
+      retrySendActionRef.current = sendAction;
       submittingRef.current = true;
       setSubmitting(true);
       setSubmitError(false);
       recordFeatureUse("composer.quoteReply");
       try {
-        if (destination) await onSubmit(text, destination);
+        if (sendAction === "alternate") await onSubmit(text, destination, sendAction);
+        else if (destination) await onSubmit(text, destination);
         else await onSubmit(text);
       } catch {
         setSubmitError(true);
@@ -83,15 +91,28 @@ export function QuoteReplyInput({
     },
     [onSubmit],
   );
-  const send = useCallback((reply: string) => void submit(reply), [submit]);
+  const send = useCallback(
+    (reply: string, sendAction: QuoteReplySendAction) => void submit(reply, undefined, sendAction),
+    [submit],
+  );
   const dictation = useQuoteReplyDictation({ serverId, inputRef, replyRef, send });
   dictationActiveRef.current = dictation.active;
   const { cancelDictation, retryFailedDictation, discardFailedDictation, insert } = dictation;
+  const pressMic = dictation.pressMic;
   const handleChangeText = useCallback((text: string) => {
     replyRef.current = text;
   }, []);
   const submitEditing = useCallback(() => {
     if (!dictationActiveRef.current) void submit(inputRef.current?.getText() ?? replyRef.current);
+  }, [submit]);
+  const retrySubmit = useCallback(() => {
+    if (!dictationActiveRef.current) {
+      void submit(
+        inputRef.current?.getText() ?? replyRef.current,
+        undefined,
+        retrySendActionRef.current,
+      );
+    }
   }, [submit]);
   const handleKeyPress = useCallback(
     (event: TextInputKeyPressEvent) => {
@@ -133,6 +154,10 @@ export function QuoteReplyInput({
   const cancelRecording = useCallback(() => void cancelDictation(), [cancelDictation]);
   const insertRecording = useCallback(() => void insert(), [insert]);
   const retryRecording = useCallback(() => void retryFailedDictation(), [retryFailedDictation]);
+  const handleMicPress = useCallback(
+    (event: GestureResponderEvent) => pressMic(quoteReplySendActionFromPress(event)),
+    [pressMic],
+  );
   return (
     <View style={[styles.container, style]} onTouchStart={onTouchStart}>
       <View style={styles.row}>
@@ -155,7 +180,7 @@ export function QuoteReplyInput({
         />
         <View style={styles.controls}>
           <DictationMicButton
-            onPress={dictation.pressMic}
+            onPress={handleMicPress}
             disabled={submitting || !dictation.micEnabled}
             isDictating={dictation.isRecording}
           />
@@ -192,7 +217,7 @@ export function QuoteReplyInput({
           <Text accessibilityRole="alert" style={styles.errorText}>
             {t("composer.errors.failedToSend")}
           </Text>
-          <Button size="sm" variant="ghost" onPress={submitEditing} disabled={submitting}>
+          <Button size="sm" variant="ghost" onPress={retrySubmit} disabled={submitting}>
             {t("common.actions.retry")}
           </Button>
         </View>

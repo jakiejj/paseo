@@ -1,11 +1,11 @@
 import { useCallback } from "react";
-import { View } from "react-native";
+import { View, type GestureResponderEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import Mic from "lucide-react-native/icons/mic";
 import TextQuote from "lucide-react-native/icons/text-quote";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { QUICK_EMOJIS } from "./quote";
+import { QUICK_EMOJIS, quoteReplySendActionFromPress, type QuoteReplySendAction } from "./quote";
 
 /** The bar's height, for placing it against the selection. */
 export const SELECTION_BAR_HEIGHT = 32;
@@ -19,8 +19,21 @@ const styles = StyleSheet.create({
   bar: { flexDirection: "row", alignItems: "center", gap: 2 },
 });
 
-function EmojiButton({ emoji, onReact }: { emoji: string; onReact: (emoji: string) => void }) {
-  const press = useCallback(() => onReact(emoji), [emoji, onReact]);
+function EmojiButton({
+  emoji,
+  onReact,
+}: {
+  emoji: string;
+  onReact: (emoji: string, sendAction?: QuoteReplySendAction) => void;
+}) {
+  const press = useCallback(
+    (event: GestureResponderEvent) => {
+      const sendAction = quoteReplySendActionFromPress(event);
+      if (sendAction === "alternate") onReact(emoji, sendAction);
+      else onReact(emoji);
+    },
+    [emoji, onReact],
+  );
   return (
     <Button size="sm" variant="ghost" onPress={press} accessibilityLabel={emoji}>
       {emoji}
@@ -32,7 +45,7 @@ interface SelectionActionBarProps {
   /** Quote the selection. Without it no Quote action shows. */
   onQuote?: () => void;
   /** Reply with an emoji and the selection. Without it no emoji shows. */
-  onReact?: (emoji: string) => void;
+  onReact?: (emoji: string, sendAction?: QuoteReplySendAction) => void;
   /** Quote the selection and dictate the reply. Without it no mic shows. */
   onDictate?: () => void;
 }

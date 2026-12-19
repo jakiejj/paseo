@@ -12,7 +12,7 @@ import {
 import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { QuoteReplyInput } from "./quote-reply-input";
-import type { QuoteSelection, SubmitQuoteReply } from "./quote";
+import type { QuoteReplySendAction, QuoteSelection, SubmitQuoteReply } from "./quote";
 import { createAssistantSelectionClipboardContent } from "./content.web";
 import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
 import {
@@ -53,7 +53,13 @@ interface AssistantSelectionCopySurfaceProps {
    */
   onQuote?: QuoteSelection;
   /** Reply to the message the selection is in with an emoji and the quoted text. */
-  onReact?: (messageId: string, emoji: string, markdown: string, occurrence?: number) => void;
+  onReact?: (
+    messageId: string,
+    emoji: string,
+    markdown: string,
+    occurrence?: number,
+    sendAction?: QuoteReplySendAction,
+  ) => void;
 }
 
 interface QuoteAnchor {
@@ -334,18 +340,28 @@ export function AssistantSelectionCopySurface({
 
   const cancelDraft = useCallback(() => setDraft(null), []);
   const submitDraft = useCallback<SubmitQuoteReply>(
-    async (reply, destination) => {
+    async (reply, destination, sendAction) => {
       if (!draft || !onQuote) return;
-      await onQuote(draft.markdown, reply, destination);
+      if (sendAction === "alternate") {
+        await onQuote(draft.markdown, reply, destination, sendAction);
+      } else if (destination) {
+        await onQuote(draft.markdown, reply, destination);
+      } else {
+        await onQuote(draft.markdown, reply);
+      }
       setDraft((current) => (current?.range === draft.range ? null : current));
     },
     [draft, onQuote],
   );
 
   const handleReact = useCallback(
-    (emoji: string) => {
+    (emoji: string, sendAction?: QuoteReplySendAction) => {
       if (!anchor?.messageId || !onReact) return;
-      onReact(anchor.messageId, emoji, anchor.markdown, anchor.occurrence);
+      if (sendAction === "alternate") {
+        onReact(anchor.messageId, emoji, anchor.markdown, anchor.occurrence, sendAction);
+      } else {
+        onReact(anchor.messageId, emoji, anchor.markdown, anchor.occurrence);
+      }
       window.getSelection()?.removeAllRanges();
       setAnchor(null);
     },
