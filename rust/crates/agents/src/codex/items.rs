@@ -59,6 +59,23 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
             if !item["exitCode"].is_null() {
                 u["rawOutput"] = json!({"exitCode": item["exitCode"]});
             }
+            // The timeline's failure message (TS `commandExitMessage`): Codex's own
+            // error, else the exit code. Codex reports a command that could not start
+            // as exit code -1, which keeps the generic message.
+            if st == "failed" {
+                let message = item["error"]["message"]
+                    .as_str()
+                    .map(String::from)
+                    .or_else(|| {
+                        item["exitCode"]
+                            .as_i64()
+                            .filter(|code| *code >= 0)
+                            .map(|code| format!("Command exited with code {code}"))
+                    });
+                if let Some(message) = message {
+                    u["rawOutput"]["message"] = json!(message);
+                }
+            }
             u
         }
         "fileChange" => {
@@ -1029,5 +1046,84 @@ mod tests {
                 "{item}"
             );
         }
+    }
+
+    /// TS tool-call-mapper: "reports command exit code %i without changing failed status".
+    #[test]
+    fn a_failed_command_reports_its_exit_code() {
+        for code in [1, 127] {
+            let item = json!({"type": "commandExecution", "id": "failed-search", "status": "failed",
+                "command": "rg missing existing.txt", "aggregatedOutput": "diagnostic output",
+                "exitCode": code});
+            let rows = tool_rows(&[tool_call(&item, false).unwrap()]);
+            let (id, _, status, detail, error) = &rows[0];
+            assert_eq!((id.as_str(), status.as_str()), ("failed-search", "failed"));
+            assert_eq!(
+                error.as_deref(),
+                Some(format!("Command exited with code {code}").as_str())
+            );
+            assert_eq!(detail["type"], "shell");
+            assert_eq!(detail["command"], "rg missing existing.txt");
+            assert_eq!(detail["output"], "diagnostic output");
+            assert_eq!(detail["exit_code"], code);
+        }
+    }
+
+    /// TS: "keeps generic failure for an invocation failure" and "preserves an explicit
+    /// command error even with an exit code".
+    #[test]
+    fn a_command_that_could_not_start_keeps_the_generic_failure() {
+        for code in [json!(-1), Value::Null] {
+            let item = json!({"type": "commandExecution", "id": "invocation-failure",
+                "status": "failed", "command": "pwd", "exitCode": code});
+            let rows = tool_rows(&[tool_call(&item, false).unwrap()]);
+            assert_eq!(rows[0].4.as_deref(), Some("Tool call failed"), "{code}");
+        }
+        let item = json!({"type": "commandExecution", "id": "invocation-failure", "status": "failed",
+            "command": "pwd", "exitCode": 1, "error": {"message": "Invocation denied", "code": "DENIED"}});
+        let rows = tool_rows(&[tool_call(&item, false).unwrap()]);
+        assert_eq!(rows[0].4.as_deref(), Some("Invocation denied"));
+        // A command that exits 0 is not failed and carries no message.
+        let ok = json!({"type": "commandExecution", "id": "ok", "status": "completed",
+            "command": "true", "exitCode": 0});
+        assert_eq!(
+            tool_call(&ok, false).unwrap()["rawOutput"],
+            json!({"exitCode": 0})
+        );
+    }
+
+    /// TS: "replays failed command exit codes and invocation errors from Codex history".
+    #[test]
+    fn replayed_failed_commands_keep_their_exit_codes() {
+        let thread = json!({"turns": [{"completedAt": 1, "items": [
+            {"type": "commandExecution", "id": "history-exit", "status": "failed",
+             "command": "rg missing existing.txt", "exitCode": 1},
+            {"type": "commandExecution", "id": "history-invocation", "status": "failed",
+             "command": "pwd", "exitCode": -1},
+        ]}]});
+        let updates: Vec<Value> = history(&thread)
+            .flat_map(|(item, in_flight)| replay(item, in_flight))
+            .collect();
+        let rows: Vec<_> = tool_rows(&updates)
+            .into_iter()
+            .map(|(id, _, status, detail, error)| (id, status, detail["exit_code"].clone(), error))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "history-exit".into(),
+                    "failed".into(),
+                    json!(1),
+                    Some("Command exited with code 1".into())
+                ),
+                (
+                    "history-invocation".into(),
+                    "failed".into(),
+                    json!(-1),
+                    Some("Tool call failed".into())
+                ),
+            ]
+        );
     }
 }
