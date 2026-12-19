@@ -629,6 +629,56 @@ async fn command_approval_round_trip() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Deny the agent's one pending permission and wait for its turn to end.
+async fn deny_pending(e: &Env, id: &str) -> anyhow::Result<()> {
+    assert_eq!(e.wait(id).await?.status, AgentStatus::Blocked);
+    let items = e.items(id).await?;
+    let perm = of_kind(&items, TimelineKind::Permission)[0].clone();
+    e.call(
+        "agent.permission.respond",
+        json!({"id": id, "request_id": perm.data["request_id"], "option_id": "decline"}),
+    )
+    .await?;
+    assert_eq!(e.wait(id).await?.status, AgentStatus::Idle);
+    Ok(())
+}
+
+/// TS: "denying a $kind leaves one failed row". Codex settles the declined item without a
+/// reason, so the row keeps the denial's.
+#[tokio::test]
+async fn denying_a_command_or_patch_leaves_one_failed_row() -> anyhow::Result<()> {
+    for (prompt, id) in [("deny me", "cmd-deny"), ("deny me a patch", "patch-deny")] {
+        let e = env().await?;
+        let a = e.create(prompt).await?;
+        deny_pending(&e, &a.id).await?;
+        let items = e.items(&a.id).await?;
+        let calls = of_kind(&items, TimelineKind::ToolCall);
+        assert_eq!(calls.len(), 1, "{prompt}: {calls:?}");
+        assert_eq!(calls[0].data["tool_call_id"], id);
+        assert_eq!(calls[0].data["status"], "failed");
+        assert_eq!(calls[0].data["error"], "Permission denied", "{prompt}");
+    }
+    Ok(())
+}
+
+/// TS: "an unsettled denial reason does not carry into the next turn".
+#[tokio::test]
+async fn an_unsettled_denial_does_not_carry_into_the_next_turn() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("deny me but leave it").await?;
+    deny_pending(&e, &a.id).await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "settle it"}))
+        .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let items = e.items(&a.id).await?;
+    let calls = of_kind(&items, TimelineKind::ToolCall);
+    let settled = calls.last().expect("the declined command's row");
+    assert_eq!(settled.data["tool_call_id"], "cmd-deny");
+    assert_eq!(settled.data["status"], "failed");
+    assert_eq!(settled.data["error"], "Tool call failed");
+    Ok(())
+}
+
 #[tokio::test]
 async fn user_input_questions_round_trip() -> anyhow::Result<()> {
     let e = env().await?;

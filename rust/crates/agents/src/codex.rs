@@ -89,6 +89,9 @@ struct St {
     fg_procs: HashSet<String>,
     /// Running commands' output so far and when it was last sent.
     output: HashMap<String, (String, Instant)>,
+    /// Commands and file changes the user denied, by item id, until Codex
+    /// settles them as `declined` (TS `deniedItemErrors`).
+    denied: HashSet<String>,
 }
 
 impl St {
@@ -598,6 +601,7 @@ impl Inner {
             st.fg_items.clear();
             st.fg_procs.clear();
             st.output.clear();
+            st.denied.clear();
             st.turn.take()
         };
         let Some(t) = t else { return };
@@ -875,6 +879,12 @@ impl Handler for AppSide {
                 if let Some(id) = request_id {
                     paseo_core::lock(&i.pending_approvals).remove(&id);
                 }
+                if method != "item/permissions/requestApproval"
+                    && items::picked(&outcome) == Some("decline")
+                    && let Some(item) = params["itemId"].as_str()
+                {
+                    i.st().denied.insert(item.to_owned());
+                }
                 Ok(items::approval_reply(
                     method,
                     &params,
@@ -1048,10 +1058,16 @@ impl Inner {
                         st.fg_procs.insert(p.to_string());
                     }
                 }
-                if !started {
-                    self.st().output.remove(id);
-                }
-                if let Some(u) = items::tool_call(item, started) {
+                let denied = !started && {
+                    let mut st = self.st();
+                    st.output.remove(id);
+                    st.denied.remove(id)
+                };
+                if let Some(mut u) = items::tool_call(item, started) {
+                    // Codex settles a declined item without a reason; keep the denial's.
+                    if denied && u["status"] == "failed" {
+                        u["rawOutput"]["message"] = json!(items::DENIED);
+                    }
                     self.update(u).await;
                 }
             }

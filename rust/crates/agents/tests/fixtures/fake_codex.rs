@@ -3,6 +3,9 @@
 //! calls. What `turn/start` does depends on the input text:
 //! - contains "permission": asks `item/commandExecution/requestApproval`,
 //!   then says `decision: <decision>`
+//! - contains "deny me": starts a command (or with "patch", a file change),
+//!   asks to approve it and settles it `declined` when declined. "leave it"
+//!   leaves it unsettled; a later "settle it" settles it `declined`
 //! - contains "question": asks `item/tool/requestUserInput` (one question
 //!   with options and "other", one free text), then says
 //!   `answers: <json>`
@@ -204,6 +207,47 @@ impl Fake {
                 );
             }
             self.ask(method, request("remaining"));
+        } else if text.contains("deny me") || text.contains("settle it") {
+            let patch = text.contains("patch");
+            let (id, method, item) = if patch {
+                (
+                    "patch-deny",
+                    "item/fileChange/requestApproval",
+                    json!({"type": "fileChange", "id": "patch-deny", "status": "inProgress",
+                        "changes": [{"path": "/tmp/a.txt", "kind": {"type": "update"}, "diff": "-a\n+b"}]}),
+                )
+            } else {
+                (
+                    "cmd-deny",
+                    "item/commandExecution/requestApproval",
+                    json!({"type": "commandExecution", "id": "cmd-deny", "status": "inProgress",
+                        "command": "rm -rf build", "cwd": "/tmp"}),
+                )
+            };
+            let declined = |item: &Value| {
+                let mut item = item.clone();
+                item["status"] = json!("declined");
+                notify(
+                    "item/completed",
+                    json!({"threadId": th, "turnId": turn, "item": item}),
+                );
+            };
+            if text.contains("settle it") {
+                declined(&item);
+            } else {
+                notify(
+                    "item/started",
+                    json!({"threadId": th, "turnId": turn, "item": item}),
+                );
+                let r = self.ask(
+                    method,
+                    json!({"threadId": th, "turnId": turn, "itemId": id,
+                    "command": "rm -rf build", "cwd": "/tmp", "reason": "clean"}),
+                );
+                if r["decision"] == "decline" && !text.contains("leave it") {
+                    declined(&item);
+                }
+            }
         } else if text.contains("permission") {
             let r = self.ask(
                 "item/commandExecution/requestApproval",
