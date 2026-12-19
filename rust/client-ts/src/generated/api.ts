@@ -1550,7 +1550,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.archive": { perm: "agent", mcp: true, doc: "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout." },
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
-  "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)" },
+  "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished." },
   "workspace.create_local": { perm: "client", mcp: false, doc: "Create a separate workspace at a project checkout" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },

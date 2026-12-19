@@ -40,6 +40,26 @@ pub struct BackgroundTask {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct BackgroundTasks {
     pub tasks: Vec<BackgroundTask>,
+    /// Claude sessions run by the SDK worker only: how this session's runtime safety decisions
+    /// in Rust compared with the worker's. Absent for other sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_safety: Option<RuntimeSafetyComparison>,
+}
+
+/// Counts of the Rust shadow's runtime safety decisions (background inventory, pending wakeup,
+/// can stop the runtime) checked against the TypeScript worker's, since the session started.
+/// A frame can disagree on more than one kind.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RuntimeSafetyComparison {
+    /// Frames replayed and compared.
+    pub compared: u64,
+    pub matched: u64,
+    pub mismatched: u64,
+    pub can_stop_mismatches: u64,
+    pub pending_wakeup_mismatches: u64,
+    pub inventory_mismatches: u64,
+    /// Frames that could not be parsed, so were not compared.
+    pub invalid: u64,
 }
 
 /// A live session's watch. Dropping it stops reporting and clears the agent's task list.
@@ -121,7 +141,12 @@ impl AgentRt {
             })
         };
         if conn.sdk_worker {
-            let worker = Arc::new(worker::Worker::new(conn.clone(), session_id.into(), sink));
+            let worker = Arc::new(worker::Worker::new(
+                conn.clone(),
+                &agent.id,
+                session_id.into(),
+                sink,
+            ));
             return Some(guard(worker.clone(), Some(worker)));
         }
         let provider = self.providers.tasks(&agent.provider)?;
@@ -226,9 +251,10 @@ impl AgentRt {
 
     /// The agent's background tasks (`agent.tasks`); empty without a live session.
     pub async fn tasks(&self) -> ApiResult<BackgroundTasks> {
-        self.task_watch().await?;
+        let guard = self.task_watch().await?;
         Ok(BackgroundTasks {
             tasks: self.tasks_tx.borrow().clone(),
+            runtime_safety: guard.and_then(|g| g.worker.as_ref().map(|w| w.runtime_safety())),
         })
     }
 

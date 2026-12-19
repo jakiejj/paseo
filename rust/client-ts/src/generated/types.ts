@@ -394,6 +394,11 @@ export interface BackgroundTask {
 
 /** `agent.tasks`'s result. */
 export interface BackgroundTasks {
+  /**
+   * Claude sessions run by the SDK worker only: how this session's runtime safety decisions
+   * in Rust compared with the worker's. Absent for other sessions.
+   */
+  runtime_safety?: RuntimeSafetyComparison;
   tasks: BackgroundTask[];
 }
 
@@ -2118,7 +2123,10 @@ export interface PageParams {
 }
 
 export interface PatchParams {
-  /** A `SpeechSettingsPatch`: `{voiceMode: {enabled?, stt?, tts?, ...}}`; `null` deletes a field. */
+  /**
+   * A `SpeechSettingsPatch`: `{dictation?: {enabled?, stt?}, voiceMode?: {enabled?, stt?, tts?, ...}}`;
+   * `null` deletes a field.
+   */
   patch: unknown;
 }
 
@@ -2958,6 +2966,23 @@ export interface Run {
   id: string;
   started_at: number;
   status: string;
+}
+
+/**
+ * Counts of the Rust shadow's runtime safety decisions (background inventory, pending wakeup,
+ * can stop the runtime) checked against the TypeScript worker's, since the session started.
+ * A frame can disagree on more than one kind.
+ */
+export interface RuntimeSafetyComparison {
+  can_stop_mismatches: number;
+  /** Frames replayed and compared. */
+  compared: number;
+  /** Frames that could not be parsed, so were not compared. */
+  invalid: number;
+  inventory_mismatches: number;
+  matched: number;
+  mismatched: number;
+  pending_wakeup_mismatches: number;
 }
 
 export interface Schedule {

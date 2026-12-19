@@ -7314,7 +7314,8 @@ async fn a_turn_the_adapter_starts_runs_the_agent() -> anyhow::Result<()> {
 async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
     use paseo_agents::{Agents, holder};
     let home = e.dir.path();
-    let store = home.join("paseo.db");
+    // The holder records the canonical store; macOS temp dirs sit behind /var.
+    let store = home.join("paseo.db").canonicalize()?;
     std::fs::create_dir_all(home.join("agent-runtime"))?;
     let owner = holder::OwnerLock::claim(home)?;
     let agents = e.ctx.services.get::<Agents>().expect("agent runtime");
@@ -7395,6 +7396,18 @@ async fn claude_worker_resume(e: &Env) -> anyhow::Result<()> {
         assert_eq!(actual, expected, "step {step}: {items:?}");
         assert_eq!(row["pending"], permissions.as_array().unwrap().len());
         assert_eq!(row["tasks"], json!(ids), "step {step}");
+        // A disconnected observer would also report zero mismatches. Require
+        // positive evidence through the real SDK, worker and daemon dispatch.
+        let safety = &tasks["runtime_safety"];
+        assert!(
+            safety["compared"].as_u64() > Some(0),
+            "step {step}: {tasks}"
+        );
+        assert_eq!(
+            safety["matched"], safety["compared"],
+            "step {step}: {tasks}"
+        );
+        assert_eq!(safety["invalid"], 0, "step {step}: {tasks}");
         assert_eq!(
             state.status,
             if row["pending"] == 1 {
@@ -7508,20 +7521,26 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
                         "{phase} launches: {launches:?}"
                     );
                 }
-                // A disconnected observer would also report zero mismatches. Require
-                // positive evidence through the real SDK, worker and daemon dispatch.
+                assert!(!logs.contains("WARN"), "{logs}");
+                // The reload ends the first worker, which logs its counts.
+                let summaries: Vec<_> = logs
+                    .lines()
+                    .filter(|l| l.contains("runtime safety shadow summary"))
+                    .collect();
                 assert!(
-                    logs.matches("shadow matched TypeScript").count() >= 5,
+                    !summaries.is_empty()
+                        && summaries
+                            .iter()
+                            .all(|l| !l.contains("compared=0 ") && l.contains(" mismatched=0 ")),
                     "{logs}"
                 );
-                assert!(!logs.contains("WARN"), "{logs}");
             }
         }
         return Ok(());
     };
     if mode == "smoke" {
         tracing_subscriber::fmt()
-            .with_env_filter("paseo_agents::runtime::tasks::worker::safety=debug")
+            .with_env_filter("paseo_agents::runtime::tasks::worker=info")
             .with_writer(std::io::stderr)
             .with_ansi(false)
             .init();

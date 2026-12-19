@@ -45,6 +45,7 @@ impl From<WorkerTask> for Task {
 }
 
 pub(in crate::runtime) struct Worker {
+    agent_id: String,
     session_id: String,
     conn: Arc<Conn>,
     sink: TaskSink,
@@ -53,9 +54,10 @@ pub(in crate::runtime) struct Worker {
 }
 
 impl Worker {
-    pub(super) fn new(conn: Arc<Conn>, session_id: String, sink: TaskSink) -> Self {
+    pub(super) fn new(conn: Arc<Conn>, agent_id: &str, session_id: String, sink: TaskSink) -> Self {
         Self {
             conn,
+            agent_id: agent_id.into(),
             session_id,
             sink,
             shadow: Mutex::default(),
@@ -92,6 +94,28 @@ impl Worker {
 
     pub(in crate::runtime) fn subagents(&self) -> Vec<Subagent> {
         paseo_core::lock(&self.state).subagents.clone()
+    }
+
+    pub(super) fn runtime_safety(&self) -> RuntimeSafetyComparison {
+        paseo_core::lock(&self.shadow).counts()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let c = paseo_core::lock(&self.shadow).counts();
+        tracing::info!(
+            agent = %self.agent_id,
+            session = %self.session_id,
+            compared = c.compared,
+            matched = c.matched,
+            mismatched = c.mismatched,
+            can_stop_mismatches = c.can_stop_mismatches,
+            pending_wakeup_mismatches = c.pending_wakeup_mismatches,
+            inventory_mismatches = c.inventory_mismatches,
+            invalid = c.invalid,
+            "Claude runtime safety shadow summary"
+        );
     }
 }
 
