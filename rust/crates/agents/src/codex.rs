@@ -444,6 +444,19 @@ impl Inner {
             .or(fallback);
     }
 
+    /// Keep a resumed thread's Plan mode, as TS `applyImportedThreadSettings`
+    /// does on import ([`Self::adopt`] keeps its model and effort). The runtime
+    /// then applies the agent's saved options over them and saves what the
+    /// session reports.
+    fn restore(&self, resp: &Value) {
+        let mut st = self.st();
+        match resp["collaborationMode"]["mode"].as_str() {
+            Some("plan") if st.modes.available() => st.modes.enabled = true,
+            Some("default") => st.modes.enabled = false,
+            _ => {}
+        }
+    }
+
     async fn new_session(&self, params: &Value) -> Result<Value, RpcError> {
         self.st().mode = items::DEFAULT_MODE.to_string();
         self.load_models().await;
@@ -473,6 +486,7 @@ impl Inner {
         p["threadId"] = json!(sid);
         let resp = self.app()?.request("thread/resume", p).await?;
         self.adopt(&resp);
+        self.restore(&resp);
         for (item, in_flight) in items::history(&resp["thread"]) {
             for u in items::replay(item, in_flight) {
                 self.update(u).await;

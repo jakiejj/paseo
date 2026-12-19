@@ -896,6 +896,88 @@ async fn a_failed_turn_is_an_error() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// TS codex-custom-provider-import e2e: "import preserves the Codex thread model, reasoning
+/// effort, and Plan mode".
+#[tokio::test]
+async fn import_keeps_the_codex_thread_model_effort_and_plan_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    std::fs::write(repo.join("plan-thread"), "")?;
+    let codex_home = home.join("codex-home");
+    let day = codex_home.join("sessions/2026/12/19");
+    std::fs::create_dir_all(&day)?;
+    let meta = json!({"type": "session_meta",
+        "payload": {"id": "thread-plan", "cwd": std::fs::canonicalize(&repo)?}});
+    let prompt =
+        json!({"type": "event_msg", "payload": {"type": "user_message", "message": "plan it"}});
+    std::fs::write(
+        day.join("rollout-2026-12-19T00-00-00-thread-plan.jsonl"),
+        format!("{meta}\n{prompt}\n"),
+    )?;
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n[agents.providers.codex]\nenv = {{ CODEX_PATH = {:?}, FAKE_CODEX_LOG = {:?}, CODEX_HOME = {:?} }}\n",
+            env!("CARGO_BIN_EXE_paseo-fake-codex"),
+            home.join("codex.log").to_string_lossy(),
+            codex_home.to_string_lossy(),
+        ),
+    )?;
+    let e = boot(dir, Db::open_in_memory()?).await?;
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.import",
+            json!({"provider": "codex", "session_id": "thread-plan", "workspace_id": WS}),
+        )
+        .await?,
+    )?;
+    assert_eq!(a.model.as_deref(), Some("gpt-big"));
+    let current = |options: &Value, id: &str| {
+        options["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|o| o["id"] == id)
+            .map(|o| o["current"].clone())
+            .unwrap_or_default()
+    };
+    let options = e.call("agent.options.list", json!({"id": a.id})).await?;
+    assert_eq!(current(&options, "plan_mode"), "true", "{options}");
+    assert_eq!(current(&options, "reasoning_effort"), "high", "{options}");
+
+    e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+        .await?;
+    e.wait(&a.id).await?;
+    e.call(
+        "agent.set_option",
+        json!({"id": a.id, "key": "plan_mode", "value": "false"}),
+    )
+    .await?;
+    let options = e.call("agent.options.list", json!({"id": a.id})).await?;
+    assert_eq!(current(&options, "plan_mode"), "false", "{options}");
+    assert_eq!(current(&options, "reasoning_effort"), "high", "{options}");
+    e.call("agent.prompt", json!({"id": a.id, "text": "more"}))
+        .await?;
+    e.wait(&a.id).await?;
+    let log = e.log();
+    let turns = sent(&log, "turn/start");
+    assert_eq!(turns.len(), 2);
+    let mode = &turns[0]["params"]["collaborationMode"];
+    assert_eq!(mode["mode"], "plan");
+    assert_eq!(mode["settings"]["model"], "gpt-big");
+    assert_eq!(mode["settings"]["reasoning_effort"], "high");
+    // gpt-big offers no Speed, so none is asked for (TS `service_tier: "default"`).
+    assert_eq!(turns[0]["params"]["serviceTier"], "default");
+    assert_eq!(turns[1]["params"]["collaborationMode"]["mode"], "default");
+    assert_eq!(
+        turns[1]["params"]["collaborationMode"]["settings"]["model"],
+        "gpt-big"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn failed_codex_resume_keeps_the_original_thread_for_retry() -> anyhow::Result<()> {
     let e = env().await?;

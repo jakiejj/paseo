@@ -947,7 +947,7 @@ mod tests {
         let item = json!({"type": "sleep", "id": "sleep-live", "durationMs": 300_000});
         let started = tool_call(&item, true).expect("sleep is a tool call");
         assert_eq!(started["status"], "in_progress");
-        let rows = tool_rows(&[started.clone()]);
+        let rows = tool_rows(std::slice::from_ref(&started));
         assert_eq!(
             rows,
             vec![(

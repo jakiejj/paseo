@@ -22,7 +22,9 @@
 //! - anything else: reasoning, a streamed `echo: <text>`, a `ls` command
 //!   with output, a file change and a plan
 //!
-//! `thread/resume` returns a thread with one past turn. `model/list` pages
+//! `thread/resume` returns a thread with one past turn; with a `plan-thread`
+//! file in the working directory, one Codex last ran in Plan mode on
+//! `gpt-big` at `high` effort. `model/list` pages
 //! two models over two pages. Every message received is appended to
 //! `$FAKE_CODEX_LOG` when set.
 
@@ -474,6 +476,17 @@ impl Fake {
             Some("thread/resume") if std::path::Path::new("fail-resume").exists() => {
                 send(
                     &json!({"id": id, "error": {"code": -32000, "message": "cannot read thread"}}),
+                );
+            }
+            Some("thread/resume") if std::path::Path::new("plan-thread").exists() => {
+                self.thread = p["threadId"].as_str().map(String::from);
+                reply(
+                    &id,
+                    json!({"thread": {"id": p["threadId"], "turns": []},
+                        "model": "gpt-big", "reasoningEffort": "high",
+                        "collaborationMode": {"mode": "plan", "settings": {
+                            "model": "gpt-big", "reasoning_effort": "high",
+                            "developer_instructions": "from an earlier launch"}}}),
                 );
             }
             Some("thread/resume") => {
