@@ -28,6 +28,7 @@ import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
 import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
 import Copy from "lucide-react-native/icons/copy";
 import Pencil from "lucide-react-native/icons/pencil";
+import ShieldCheck from "lucide-react-native/icons/shield-check";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
 import Columns2 from "lucide-react-native/icons/columns-2";
 import Rows2 from "lucide-react-native/icons/rows-2";
@@ -39,6 +40,7 @@ import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
+import { useOpenGrantPicker } from "@/permission-grants";
 import { SortableInlineList } from "@/components/sortable-inline-list";
 import type {
   DraggableListDragHandleProps,
@@ -154,6 +156,7 @@ const ThemedArrowLeftToLine = withUnistyles(ArrowLeftToLine);
 const ThemedArrowRightToLine = withUnistyles(ArrowRightToLine);
 const ThemedCopyX = withUnistyles(CopyX);
 const ThemedPencil = withUnistyles(Pencil);
+const ThemedShieldCheck = withUnistyles(ShieldCheck);
 const ThemedPlus = withUnistyles(Plus);
 const ThemedColumns2 = withUnistyles(Columns2);
 const ThemedRows2 = withUnistyles(Rows2);
@@ -490,6 +493,8 @@ function TabContextMenuItem({
         return <ThemedCopyX size={16} uniProps={mutedColorMapping} />;
       case "pencil":
         return <ThemedPencil size={16} uniProps={mutedColorMapping} />;
+      case "shield-check":
+        return <ThemedShieldCheck size={16} uniProps={mutedColorMapping} />;
       case "x":
         return <ThemedX size={16} uniProps={mutedColorMapping} />;
       default:
@@ -1425,6 +1430,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       copyAgentId: t("workspace.tabs.menu.copyAgentId"),
       copyTerminalId: t("workspace.tabs.menu.copyTerminalId"),
       rename: t("workspace.tabs.menu.rename"),
+      answerPermissions: t("permissionGrants.menuItem"),
       closeAbove: t("workspace.tabs.menu.closeAbove"),
       closeBelow: t("workspace.tabs.menu.closeBelow"),
       closeLeft: t("workspace.tabs.menu.closeLeft"),
@@ -1774,6 +1780,7 @@ function ResolvedDesktopTabChip({
 }) {
   const { t } = useTranslation();
   const presentation = item.presentation;
+  const onAnswerPermissions = useOpenGrantPicker(workspace.serverId);
   const resolvedTab = useMemo(
     () =>
       buildWorkspaceDesktopTabActions({
@@ -1785,6 +1792,7 @@ function ResolvedDesktopTabChip({
         onCopyTerminalId,
         onReloadAgent,
         onRenameTab,
+        onAnswerPermissions,
         onCloseTab,
         onCloseTabsToLeft,
         onCloseTabsToRight,
@@ -1793,6 +1801,7 @@ function ResolvedDesktopTabChip({
       }),
     [
       index,
+      onAnswerPermissions,
       item.tab,
       onCloseOtherTabs,
       onCloseTab,

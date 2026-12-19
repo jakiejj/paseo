@@ -209,7 +209,12 @@ pub async fn check_answer(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult
     }
 }
 
+/// Advertised in `welcome` so clients show the grant controls only on hosts
+/// that serve `permission.grant.*`.
+pub const CAPABILITY: &str = "permission_grants";
+
 pub(crate) fn register(reg: &mut Registry) {
+    reg.capability(CAPABILITY);
     reg.method(
         "permission.grant.create",
         MethodOpts::client(

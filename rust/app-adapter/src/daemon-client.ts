@@ -49,6 +49,7 @@ import type {
 import type {
   ForgeReference,
   PermissionDecisionParams,
+  PermissionGrant,
   PromptResult,
   WorkspaceRecoveryInspection,
 } from "../../client-ts/src/generated/types";
@@ -1097,6 +1098,9 @@ class AdapterDaemonClient {
         // project.trust* with `project_untrusted` attention; see getNotifyConfig, trustProject.
         ntfyNotifications: true,
         projectTrust: true,
+        // permission.grant.*: let an agent answer permission requests for agents the user names;
+        // see createPermissionGrant.
+        permissionGrants: info.capabilities.includes("permission_grants"),
         // daemon.status formatted as text; see collectDiagnostics.
         daemonDiagnostics: true,
         // workspace.setups / workspace.setup / workspace.setup.run; the app holds the topics
@@ -3202,6 +3206,30 @@ class AdapterDaemonClient {
     if ("revoke" in options)
       return this.call<ProjectTrust>("project.trust", { path, revoke: true });
     return this.call<ProjectTrust>("project.trust", { path, hash: options.hash });
+  }
+
+  // Permission grants (`permission.grant.*`). A grant lives on the granted agent's host, so call
+  // these on the client for that host. Agent ids are bare ids on this host or `<host>/<agent id>`
+  // refs; grants name agents by ref.
+
+  /** Let `agentId` answer permission requests for `targets` until it is archived. */
+  async createPermissionGrant(agentId: string, targets: string[]): Promise<PermissionGrant> {
+    return this.call<PermissionGrant>("permission.grant.create", {
+      agent: agentId,
+      targets,
+    } satisfies Methods["permission.grant.create"]["params"]);
+  }
+
+  /** This host's live grants, or only `agentId`'s. */
+  async listPermissionGrants(agentId?: string): Promise<PermissionGrant[]> {
+    const params: Methods["permission.grant.list"]["params"] = agentId ? { agent: agentId } : {};
+    return this.call<PermissionGrant[]>("permission.grant.list", params);
+  }
+
+  async revokePermissionGrant(id: string): Promise<PermissionGrant> {
+    return this.call<PermissionGrant>("permission.grant.revoke", {
+      id,
+    } satisfies Methods["permission.grant.revoke"]["params"]);
   }
 
   // Daemon status. `daemon.status` answers both the settings page's status read and the

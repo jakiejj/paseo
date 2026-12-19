@@ -10,6 +10,7 @@ export interface WorkspaceTabMenuLabels {
   copyAgentId: string;
   copyTerminalId: string;
   rename: string;
+  answerPermissions: string;
   closeAbove: string;
   closeBelow: string;
   closeLeft: string;
@@ -25,6 +26,7 @@ export const DEFAULT_WORKSPACE_TAB_MENU_LABELS: WorkspaceTabMenuLabels = {
   copyAgentId: i18n.t("workspace.tabs.menu.copyAgentId"),
   copyTerminalId: i18n.t("workspace.tabs.menu.copyTerminalId"),
   rename: i18n.t("workspace.tabs.menu.rename"),
+  answerPermissions: i18n.t("permissionGrants.menuItem"),
   closeAbove: i18n.t("workspace.tabs.menu.closeAbove"),
   closeBelow: i18n.t("workspace.tabs.menu.closeBelow"),
   closeLeft: i18n.t("workspace.tabs.menu.closeLeft"),
@@ -47,6 +49,7 @@ export type WorkspaceTabMenuEntry =
         | "arrow-right-to-line"
         | "copy-x"
         | "pencil"
+        | "shield-check"
         | "x";
       hint?: string;
       tooltip?: string;
@@ -81,6 +84,8 @@ interface BuildWorkspaceTabMenuEntriesInput {
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
+  /** Opens the permission grant picker; absent when the agent's host does not serve grants. */
+  onAnswerPermissions?: (agentId: string) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsBefore: (tabId: string) => Promise<void> | void;
   onCloseTabsAfter: (tabId: string) => Promise<void> | void;
@@ -97,6 +102,7 @@ interface BuildWorkspaceDesktopTabActionsInput {
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
+  onAnswerPermissions?: (agentId: string) => void;
   onCloseTab: (tabId: string) => Promise<void> | void;
   onCloseTabsToLeft: (tabId: string) => Promise<void> | void;
   onCloseTabsToRight: (tabId: string) => Promise<void> | void;
@@ -186,6 +192,7 @@ export function buildWorkspaceTabMenuEntries(
     onCopyTerminalId,
     onReloadAgent,
     onRenameTab,
+    onAnswerPermissions,
     onCloseTab,
     onCloseTabsBefore,
     onCloseTabsAfter,
@@ -254,6 +261,19 @@ export function buildWorkspaceTabMenuEntries(
         onRenameTab(tab);
       },
     });
+    if (tab.target.kind === "agent" && onAnswerPermissions) {
+      const { agentId } = tab.target;
+      entries.push({
+        kind: "item",
+        key: "answer-permissions",
+        label: labels.answerPermissions,
+        icon: "shield-check",
+        testID: `${menuTestIDBase}-answer-permissions`,
+        onSelect: () => {
+          onAnswerPermissions(agentId);
+        },
+      });
+    }
     entries.push({
       kind: "separator",
       key: "rename-separator",
@@ -338,6 +358,7 @@ export function buildWorkspaceDesktopTabActions(
       onCopyTerminalId: input.onCopyTerminalId,
       onReloadAgent: input.onReloadAgent,
       onRenameTab: input.onRenameTab,
+      onAnswerPermissions: input.onAnswerPermissions,
       onCloseTab: input.onCloseTab,
       onCloseTabsBefore: input.onCloseTabsToLeft,
       onCloseTabsAfter: input.onCloseTabsToRight,

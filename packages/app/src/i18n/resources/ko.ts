@@ -2,6 +2,7 @@ import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
+import { permissionGrants } from "./permission-grants";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
@@ -4590,4 +4591,5 @@ export const ko: TranslationResources = {
     retry: "다시 시도",
   },
   mcpServer: mcpServer.ko,
+  permissionGrants: permissionGrants.ko,
 };

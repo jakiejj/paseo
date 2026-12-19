@@ -20,6 +20,7 @@ import {
   useSubagentSheetTab,
   useSubagentsForParent,
 } from "@/subagents";
+import { PermissionGrantsTrack } from "@/permission-grants";
 import { ParentAgentPill } from "@/subagents/parent";
 import { SubagentsTrack } from "@/subagents/track";
 import { isInOtherWorkspace } from "@/subagents/workspace-meta";
@@ -141,6 +142,7 @@ export const AgentTracks = memo(function AgentTracks({
         bucket={backgroundWorkBucket}
       />
       <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
+      <PermissionGrantsTrack serverId={serverId} agentId={agentId} />
       {parentAddress ? <ParentAgentPill parent={parentAddress} /> : null}
       <AgentTaskList tasks={tasks} />
       <SubagentsTrack

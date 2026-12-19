@@ -22,7 +22,8 @@ export type RustHostFeature =
   | "projectTrust"
   | "groqTextToSpeech"
   | "groqSpeechToText"
-  | "nativePluginManagement";
+  | "nativePluginManagement"
+  | "permissionGrants";
 
 export function hostHasRustFeature(
   serverInfo: DaemonServerInfo | null | undefined,
@@ -108,6 +109,15 @@ const ProjectTrustSchema = z.object({
 });
 export type ProjectTrust = z.infer<typeof ProjectTrustSchema>;
 
+// `permission.grant.*`: agents are `<host>/<agent id>` refs.
+const PermissionGrantSchema = z.object({
+  id: z.string(),
+  agent: z.string(),
+  targets: z.array(z.string()),
+  created_at: z.number(),
+});
+export type PermissionGrant = z.infer<typeof PermissionGrantSchema>;
+
 export interface RustHostClient {
   listPlugins(): Promise<PluginListItem[]>;
   enablePlugin(pluginId: string): Promise<PluginListItem>;
@@ -127,6 +137,14 @@ export interface RustHostClient {
   setGroqKey(key: string): Promise<GroqKeyStatus>;
   getProjectTrustStatus(path: string): Promise<ProjectTrust>;
   trustProject(path: string, hash: string): Promise<ProjectTrust>;
+  /**
+   * Let `agentId` (on this host) answer permission requests for `targets` until it is archived.
+   * Call it on the granted agent's host; targets are `<host>/<agent id>` refs.
+   */
+  createPermissionGrant(agentId: string, targets: string[]): Promise<PermissionGrant>;
+  /** This host's live grants held by `agentId`. */
+  listPermissionGrants(agentId: string): Promise<PermissionGrant[]>;
+  revokePermissionGrant(id: string): Promise<PermissionGrant>;
 }
 
 interface RustHostMethods {
@@ -144,6 +162,9 @@ interface RustHostMethods {
   setGroqKey(key: string): Promise<unknown>;
   getProjectTrustStatus(path: string): Promise<unknown>;
   trustProject(path: string, options: { hash: string }): Promise<unknown>;
+  createPermissionGrant(agentId: string, targets: string[]): Promise<unknown>;
+  listPermissionGrants(agentId: string): Promise<unknown>;
+  revokePermissionGrant(id: string): Promise<unknown>;
 }
 
 const RUST_HOST_METHODS = [
@@ -161,6 +182,9 @@ const RUST_HOST_METHODS = [
   "setGroqKey",
   "getProjectTrustStatus",
   "trustProject",
+  "createPermissionGrant",
+  "listPermissionGrants",
+  "revokePermissionGrant",
 ] as const satisfies readonly (keyof RustHostMethods)[];
 
 function hasRustHostMethods(client: object): client is RustHostMethods {
@@ -191,5 +215,11 @@ export function getRustHostClient(client: object | null): RustHostClient | null 
       ProjectTrustSchema.parse(await client.getProjectTrustStatus(path)),
     trustProject: async (path, hash) =>
       ProjectTrustSchema.parse(await client.trustProject(path, { hash })),
+    createPermissionGrant: async (agentId, targets) =>
+      PermissionGrantSchema.parse(await client.createPermissionGrant(agentId, targets)),
+    listPermissionGrants: async (agentId) =>
+      z.array(PermissionGrantSchema).parse(await client.listPermissionGrants(agentId)),
+    revokePermissionGrant: async (id) =>
+      PermissionGrantSchema.parse(await client.revokePermissionGrant(id)),
   };
 }

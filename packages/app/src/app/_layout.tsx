@@ -81,6 +81,7 @@ import { WorkspaceOpenReporter } from "@/components/workspace-open-reporter";
 import { SidebarFoldShortcutHandler } from "@/components/sidebar-fold-shortcut-handler";
 import { WorkspaceArchiveShortcutHandler } from "@/components/workspace-archive-shortcut-handler";
 import { WorkspaceRenameHost } from "@/components/workspace-rename-host";
+import { PermissionGrantPickerHost } from "@/permission-grants";
 import { WorkspaceArchiveUndoShortcutHost } from "@/workspace/archive-undo";
 import { WorkspaceExplorerOpenGesture } from "@/mobile-panels/explorer-open-gesture";
 import { WorkspaceSwitchDeck } from "@/mobile-panels/switch-cover";
@@ -598,6 +599,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspaceOpenReporter />
         <SidebarFoldShortcutHandler />
         <WorkspaceRenameHost />
+        <PermissionGrantPickerHost />
         <WorkspaceArchiveUndoShortcutHost />
         <CommandCenter />
         <WorkspaceSwitcherHud />

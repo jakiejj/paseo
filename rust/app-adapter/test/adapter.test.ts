@@ -1003,6 +1003,66 @@ describe("workspace recovery", () => {
   });
 });
 
+describe("permission grants", () => {
+  it("leaves grants off when the host does not advertise them", async () => {
+    const c = client();
+    await c.connect();
+    expect(
+      (c.getLastServerInfoMessage()?.features as Record<string, unknown>)?.permissionGrants,
+    ).toBe(false);
+  });
+
+  it("creates, lists and revokes grants with permission.grant.*", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["permission_grants"],
+    }));
+    const grant = {
+      id: "pgr_1",
+      agent: "host-a/a1",
+      targets: ["host-a/a2", "host-b/a3"],
+      created_at: 5,
+    };
+    let live = [grant];
+    // The daemon names agents `<host id>/<agent id>` with host.info's id.
+    daemon.methods.set("permission.grant.create", (p) => ({
+      ...grant,
+      agent: `host-a/${String(p.agent)}`,
+    }));
+    daemon.methods.set("permission.grant.list", () => live);
+    daemon.methods.set("permission.grant.revoke", () => {
+      live = [];
+      return grant;
+    });
+    const c = client();
+    await c.connect();
+    expect(
+      (c.getLastServerInfoMessage()?.features as Record<string, unknown>)?.permissionGrants,
+    ).toBe(true);
+    // The app keys hosts by server_info's serverId and builds agent refs from it, so it must be
+    // the daemon's host id for refs to match the grants' agents and targets.
+    const serverId = c.getLastServerInfoMessage()?.serverId;
+    expect(serverId).toBe("host-a");
+    expect(await c.createPermissionGrant("a1", [`${serverId}/a2`, "host-b/a3"])).toEqual({
+      ...grant,
+      agent: `${serverId}/a1`,
+    });
+    expect(calls("permission.grant.create")[0]?.params).toEqual({
+      agent: "a1",
+      targets: ["host-a/a2", "host-b/a3"],
+    });
+    expect(await c.listPermissionGrants("a1")).toEqual([grant]);
+    expect(calls("permission.grant.list")[0]?.params).toEqual({ agent: "a1" });
+    expect(await c.revokePermissionGrant("pgr_1")).toEqual(grant);
+    expect(calls("permission.grant.revoke")[0]?.params).toEqual({ id: "pgr_1" });
+    expect(await c.listPermissionGrants()).toEqual([]);
+    expect(calls("permission.grant.list")[1]?.params).toEqual({});
+  });
+});
+
 describe("archived workspaces", () => {
   function advertise(capabilities: string[]) {
     daemon.methods.set("host.info", () => ({

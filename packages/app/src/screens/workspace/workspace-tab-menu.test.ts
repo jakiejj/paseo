@@ -173,6 +173,52 @@ describe("buildWorkspaceTabMenuEntries", () => {
     expect(onRenameTab).toHaveBeenCalledWith(tab);
   });
 
+  it("offers answering permissions on agent tabs only when the host serves grants", () => {
+    const onAnswerPermissions = vi.fn();
+    const build = (tab: WorkspaceTabDescriptor, answer?: (agentId: string) => void) =>
+      buildWorkspaceTabMenuEntries({
+        surface: "desktop",
+        tab,
+        index: 0,
+        tabCount: 1,
+        menuTestIDBase: "workspace-tab-context-agent_123",
+        onCopyResumeCommand: vi.fn(),
+        onCopyAgentId: vi.fn(),
+        onCopyTerminalId: vi.fn(),
+        onReloadAgent: vi.fn(),
+        onRenameTab: vi.fn(),
+        onAnswerPermissions: answer,
+        onCloseTab: vi.fn(),
+        onCloseTabsBefore: vi.fn(),
+        onCloseTabsAfter: vi.fn(),
+        onCloseOtherTabs: vi.fn(),
+      });
+    const labels = (entries: ReturnType<typeof build>) =>
+      entries.filter((entry) => entry.kind === "item").map((entry) => entry.label);
+    const terminalTab: WorkspaceTabDescriptor = {
+      key: "terminal_1",
+      tabId: "terminal_1",
+      kind: "terminal",
+      target: { kind: "terminal", terminalId: "term-1" },
+    };
+
+    expect(labels(build(createAgentTab()))).not.toContain("Answer permissions for…");
+    expect(labels(build(terminalTab, onAnswerPermissions))).not.toContain(
+      "Answer permissions for…",
+    );
+    const entries = build(createAgentTab(), onAnswerPermissions);
+    expect(labels(entries).slice(0, 4)).toEqual([
+      "Copy resume command",
+      "Copy agent id",
+      "Rename",
+      "Answer permissions for…",
+    ]);
+    const entry = entries.find((item) => item.kind === "item" && item.key === "answer-permissions");
+    if (!entry || entry.kind !== "item") throw new Error("Answer permissions entry missing");
+    entry.onSelect();
+    expect(onAnswerPermissions).toHaveBeenCalledWith("agent-123");
+  });
+
   it("includes copy id and rename for terminal tabs", () => {
     const onRenameTab = vi.fn();
     const onCopyTerminalId = vi.fn();
