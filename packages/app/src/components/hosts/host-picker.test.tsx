@@ -13,7 +13,7 @@ it.each([
   [ALL_HOSTS_OPTION_ID, { includeAllHost: true }, "All hosts"],
   ["missing", { includeAllHost: true }, "All hosts"],
   [ALL_HOSTS_OPTION_ID, undefined, "Host"],
-  [ADD_HOST_OPTION_ID, { includeAddHost: true }, "Add host"],
+  [ADD_HOST_OPTION_ID, { includeAddHost: true }, "Connect to a host…"],
 ])("resolves %s", (value, config, expected) => {
   expect(getHostPickerLabel(hosts, value, config)).toBe(expected);
 });

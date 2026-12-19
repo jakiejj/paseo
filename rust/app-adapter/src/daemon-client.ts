@@ -2797,6 +2797,11 @@ class AdapterDaemonClient {
     };
   }
 
+  async getClusterIdentity(): Promise<{ id: string; name: string }> {
+    const { id, name } = await this.call<Methods["cluster.get"]["result"]>("cluster.get", {});
+    return { id, name };
+  }
+
   async listHosts(): Promise<HostDirectory> {
     const self = this.selfIdentity();
     let hosts: HostInfo[] = [];

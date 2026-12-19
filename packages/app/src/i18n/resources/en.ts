@@ -2328,7 +2328,8 @@ export const en = {
       },
     },
     connectionMethods: {
-      title: "Add connection",
+      title: "Connect to a host",
+      manual: "Enter connection details",
       direct: {
         title: "Direct connection",
         description: "Local network or VPN.",
@@ -2347,11 +2348,11 @@ export const en = {
       },
       scanQr: {
         title: "Scan QR code",
-        description: "Encrypted relay connection.",
+        description: "Use a pairing code or connection link from your host.",
       },
       pasteLink: {
-        title: "Paste pairing link",
-        description: "Encrypted relay connection.",
+        title: "Paste connection link",
+        description: "Use a pairing code or connection link from your host.",
       },
     },
     direct: {
@@ -2877,7 +2878,7 @@ export const en = {
       local: "Local",
     },
     backToWorkspace: "Back",
-    addHost: "Add host",
+    addHost: "Connect to a host…",
     manageHosts: "Manage hosts",
     enableBuiltInDaemon: "Enable built-in daemon",
     projects: "Projects",
@@ -2888,7 +2889,7 @@ export const en = {
     groupInfo: "About {{title}}",
     sections: {
       general: "General",
-      hosts: "Hosts",
+      hosts: "Hosts & clusters",
       chat: "Chat",
       chatAndPanes: "Chat & panes",
       appearance: "Appearance",
@@ -2948,13 +2949,14 @@ export const en = {
       saving: "Saving…",
     },
     clientHosts: {
-      title: "Saved and discovered hosts",
+      connectionsTitle: "Connections",
+      title: "Hosts",
       info: "See the hosts saved in this app and the hosts it discovers through connected daemons.",
       backToHosts: "Back to hosts",
       routesTitle: "How this device connects",
       routesInfo:
         "Connections saved in this app or discovered through a daemon. Paseo picks the fastest available route.",
-      addRoute: "Add route",
+      addRoute: "Add connection…",
       activeRoute: "Active",
       savedInApp: "Saved in this app",
       discoveredVia: "Discovered via {{host}}",
@@ -4281,12 +4283,13 @@ export const en = {
     clusters: {
       trigger: "Clusters",
       allClusters: "All clusters",
-      addCluster: "Add cluster",
+      addCluster: "Save cluster access…",
+      addEntry: "Add entry host…",
       needsAttention: "Needs attention",
       editCluster: "Edit {{name}}",
       offline: "Offline",
       form: {
-        addTitle: "Add cluster",
+        addTitle: "Save cluster access",
         editTitle: "Edit cluster",
         helper:
           "Paste addresses of hosts in the cluster. Paseo tries them in order and uses the first that answers.",
@@ -4301,8 +4304,8 @@ export const en = {
         cancel: "Cancel",
         save: "Save",
         saving: "Connecting...",
-        remove: "Remove cluster",
-        removeConfirmTitle: "Remove {{name}}?",
+        remove: "Forget cluster on this device",
+        removeConfirmTitle: "Forget {{name}} on this device?",
         removeConfirmMessage:
           "Paseo forgets its addresses and token and stops showing its agents. The hosts keep running.",
         removeConfirm: "Remove",

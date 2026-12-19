@@ -469,7 +469,7 @@ function NoHosts({ onClose }: { onClose: () => void }) {
         onPress={handleAddHost}
         testID="add-project-flow-add-host"
       >
-        Add host
+        Connect to a host…
       </Button>
     </View>
   );

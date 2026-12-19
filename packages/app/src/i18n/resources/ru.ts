@@ -2344,7 +2344,8 @@ export const ru: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "Добавить подключение",
+      title: "Подключиться к хосту",
+      manual: "Ввести данные подключения",
       direct: {
         title: "Прямое подключение",
         description: "Локальная сеть или VPN.",
@@ -2899,7 +2900,7 @@ export const ru: TranslationResources = {
       local: "Локальный",
     },
     backToWorkspace: "Назад",
-    addHost: "Добавить хост",
+    addHost: "Подключиться к хосту…",
     manageHosts: "Управление хостами",
     enableBuiltInDaemon: "Включить встроенный демон",
     projects: "Проекты",
@@ -2970,13 +2971,14 @@ export const ru: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "Подключения",
       title: "Сохранённые и обнаруженные хосты",
       info: "Здесь показаны хосты, сохранённые в этом приложении, и хосты, обнаруженные через подключённые демоны.",
       backToHosts: "Назад к хостам",
       routesTitle: "Как подключается это устройство",
       routesInfo:
         "Подключения, сохранённые в этом приложении или обнаруженные через демон. Paseo выбирает самый быстрый из доступных маршрутов.",
-      addRoute: "Добавить маршрут",
+      addRoute: "Добавить подключение…",
       activeRoute: "Активный",
       savedInApp: "Сохранено в этом приложении",
       discoveredVia: "Обнаружено через {{host}}",
@@ -4199,7 +4201,8 @@ export const ru: TranslationResources = {
     clusters: {
       trigger: "Кластеры",
       allClusters: "Все кластеры",
-      addCluster: "Добавить кластер",
+      addCluster: "Сохранить доступ к кластеру…",
+      addEntry: "Добавить входной хост…",
       needsAttention: "Требует внимания",
       editCluster: "Изменить {{name}}",
       offline: "Не в сети",

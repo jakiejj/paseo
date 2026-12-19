@@ -10,7 +10,11 @@ appId: ${PASEO_MAESTRO_APP_ID}
         id: "welcome-screen"
     commands:
       - tapOn:
-          id: "welcome-direct-connection"
+          id: "welcome-connect-to-host"
+      - tapOn:
+          id: "add-host-method-manual"
+      - tapOn:
+          id: "add-host-method-direct"
 
       - extendedWaitUntil:
           visible:

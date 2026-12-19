@@ -11,7 +11,7 @@ export function getHostPickerLabel(
     return "All hosts";
   }
   if (config?.includeAddHost && value === ADD_HOST_OPTION_ID) {
-    return "Add host";
+    return "Connect to a host…";
   }
   return (
     hosts.find((host) => host.serverId === value)?.label ??

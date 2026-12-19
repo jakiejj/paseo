@@ -1,6 +1,7 @@
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { ClusterUnreachableError } from "./connector";
 import type { ClusterFormMode, ClusterFormSaveResult, ClusterFormSubmission } from "./form-model";
-import type { Cluster } from "./model";
+import { sameAddress, type Cluster } from "./model";
 import { getClusterConnector, getClusterList, removeClusterAndHosts } from "./runtime";
 
 function errorDetail(error: unknown): string {
@@ -9,6 +10,23 @@ function errorDetail(error: unknown): string {
     return last instanceof Error ? last.message : error.message;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+async function verifyNewAddresses(
+  cluster: Cluster,
+  addresses: ClusterFormSubmission["addresses"],
+  replacementToken: string | null,
+): Promise<void> {
+  if (addresses.length === 0) return;
+  const store = getHostRuntimeStore();
+  const token = replacementToken ?? (await getClusterList().getToken(cluster.id));
+  if (!token) throw new Error("Enter the cluster client token.");
+  const existingClient = cluster.entryHostId ? store.getClient(cluster.entryHostId) : null;
+  const expectedId = await store.readClusterIdentity(existingClient);
+  for (const address of addresses) {
+    const id = await store.probeClusterIdentity(address.endpoint, address.useTls, token);
+    if (id !== expectedId) throw new Error("This address reaches a different cluster.");
+  }
 }
 
 /**
@@ -21,6 +39,14 @@ export async function saveClusterForm(
 ): Promise<ClusterFormSaveResult> {
   const list = getClusterList();
   if (mode.kind === "edit") {
+    const addedAddresses = submission.addresses.filter(
+      (address) => !mode.cluster.addresses.some((existing) => sameAddress(address, existing)),
+    );
+    try {
+      await verifyNewAddresses(mode.cluster, addedAddresses, submission.token);
+    } catch (error) {
+      return { status: "failed", reason: "unreachable", detail: errorDetail(error) };
+    }
     try {
       await list.update({ id: mode.cluster.id, ...submission });
     } catch (error) {

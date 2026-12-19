@@ -2321,7 +2321,8 @@ export const ja: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "接続を追加",
+      title: "ホストに接続",
+      manual: "接続情報を入力",
       direct: {
         title: "直接接続",
         description: "ローカルネットワークまたはVPN。",
@@ -2875,7 +2876,7 @@ export const ja: TranslationResources = {
       local: "ローカル",
     },
     backToWorkspace: "戻る",
-    addHost: "ホストを追加",
+    addHost: "ホストに接続…",
     manageHosts: "ホストを管理",
     enableBuiltInDaemon: "組み込みデーモンを有効にする",
     projects: "プロジェクト",
@@ -2947,13 +2948,14 @@ export const ja: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "接続",
       title: "保存済みと検出済みのホスト",
       info: "このアプリに保存したホストと、接続済みのデーモン経由で検出したホストを確認できます。",
       backToHosts: "ホスト一覧に戻る",
       routesTitle: "このデバイスの接続経路",
       routesInfo:
         "このアプリに保存した接続と、デーモン経由で検出した接続です。Paseo は利用可能な最速のルートを選びます。",
-      addRoute: "経路を追加",
+      addRoute: "接続を追加…",
       activeRoute: "接続中",
       savedInApp: "このアプリに保存済み",
       discoveredVia: "{{host}} 経由で検出",
@@ -4163,7 +4165,8 @@ export const ja: TranslationResources = {
     clusters: {
       trigger: "クラスター",
       allClusters: "すべてのクラスター",
-      addCluster: "クラスターを追加",
+      addCluster: "クラスターへのアクセスを保存…",
+      addEntry: "接続先ホストを追加…",
       needsAttention: "対応が必要",
       editCluster: "{{name}} を編集",
       offline: "オフライン",

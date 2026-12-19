@@ -2743,10 +2743,60 @@ export class HostRuntimeStore {
     });
   }
 
+  async probeClusterIdentity(endpoint: string, useTls: boolean, token: string): Promise<string> {
+    const connection: HostConnection = {
+      id: `direct:${endpoint}`,
+      type: "directTcp",
+      endpoint,
+      useTls,
+    };
+    const { client } = await this.deps.connectToDaemon({
+      host: {
+        serverId: "",
+        password: token,
+        label: endpoint,
+        appearance: defaultHostAppearance(),
+        lifecycle: {},
+        connections: [connection],
+        preferredConnectionId: connection.id,
+        createdAt: new Date(0).toISOString(),
+        updatedAt: new Date(0).toISOString(),
+      },
+      connection,
+    });
+    try {
+      return await this.readClusterIdentity(client);
+    } finally {
+      await client.close().catch(() => undefined);
+    }
+  }
+
+  async readClusterIdentity(client: DaemonClient | null): Promise<string> {
+    if (
+      !client ||
+      !("getClusterIdentity" in client) ||
+      typeof client.getClusterIdentity !== "function"
+    ) {
+      throw new Error("Connect to an existing cluster entry before changing its addresses.");
+    }
+    const result: unknown = await client.getClusterIdentity();
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("id" in result) ||
+      typeof result.id !== "string" ||
+      !result.id
+    ) {
+      throw new Error("The host did not report a cluster identity.");
+    }
+    return result.id;
+  }
+
   async probeAndUpsertConnection(input: {
     connection: HostConnection;
     password?: string;
     label?: string;
+    expectedServerId?: string;
     timeoutMs?: number;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     if (input.connection.type === "relay") {
@@ -2768,6 +2818,10 @@ export class HostRuntimeStore {
       connection: input.connection,
       ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
     });
+    if (input.expectedServerId && serverId !== input.expectedServerId) {
+      await client.close().catch(() => undefined);
+      throw new Error("This connection reaches a different host.");
+    }
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? hostname ?? undefined,
@@ -2783,11 +2837,13 @@ export class HostRuntimeStore {
     useTls?: boolean;
     password?: string;
     label?: string;
+    expectedServerId?: string;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     const endpoint = normalizeDirectEndpoint(input.endpoint);
     const password = input.password?.trim();
     return this.probeAndUpsertConnection({
       label: input.label,
+      expectedServerId: input.expectedServerId,
       password,
       connection: {
         id: `direct:${endpoint}`,
@@ -2804,9 +2860,11 @@ export class HostRuntimeStore {
     daemonPort?: number;
     password?: string;
     label?: string;
+    expectedServerId?: string;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     return this.probeAndUpsertConnection({
       label: input.label,
+      expectedServerId: input.expectedServerId,
       // The daemon hashes and compares the password verbatim (`paseo daemon
       // set-password` keeps what it reads), so whitespace is significant here.
       password: input.password ? input.password : undefined,
@@ -2818,6 +2876,7 @@ export class HostRuntimeStore {
     input: EtTransportTarget & {
       password?: string;
       label?: string;
+      expectedServerId?: string;
       nativeIdentity?: NativeEtIdentity;
     },
   ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
@@ -2827,6 +2886,7 @@ export class HostRuntimeStore {
     }
     return this.probeAndUpsertConnection({
       label: input.label,
+      expectedServerId: input.expectedServerId,
       password: connection.nativeIdentity ? undefined : input.password || undefined,
       connection,
     });
@@ -2836,9 +2896,11 @@ export class HostRuntimeStore {
   async probeAndUpsertEtConnection(input: {
     address: string;
     label?: string;
+    expectedServerId?: string;
   }): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
     return this.probeAndUpsertConnection({
       label: input.label,
+      expectedServerId: input.expectedServerId,
       connection: createEtHostConnection(input.address),
     });
   }
@@ -2895,7 +2957,7 @@ export class HostRuntimeStore {
    * confirms a link, submitting the same link again in this flow (the
    * password retry) does not ask again. A new flow asks again.
    */
-  beginLinkPairing(): LinkPairing {
+  beginLinkPairing(expectedServerId?: string): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
     let approvedDirect: DirectConnectionLink | null = null;
     return {
@@ -2919,10 +2981,14 @@ export class HostRuntimeStore {
             endpoint: direct.endpoint,
             useTls: direct.useTls,
             password: directPassword,
+            expectedServerId,
           });
           return { status: "connected", ...result };
         }
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
+        if (expectedServerId && offer.serverId !== expectedServerId) {
+          throw new Error("This connection reaches a different host.");
+        }
         if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
           if (!(await this.confirmLink(offer))) return { status: "cancelled" };
           approvedOffer = offer;
@@ -2936,16 +3002,17 @@ export class HostRuntimeStore {
   async importConnectionLink(
     url: string,
     target: PairingNavigationTarget,
+    expectedServerId?: string,
   ): Promise<ConnectionLinkImport> {
     // A direct link has no server id until the app connects, so it always
     // goes through the probing flow below.
-    if (target === "openProject" && !parseDirectConnectionLink(url)) {
+    if (!expectedServerId && target === "openProject" && !parseDirectConnectionLink(url)) {
       const { offer, password } = parseOfferConnectionUrl(url);
       if (!(await this.confirmLink(offer))) return { status: "cancelled" };
       const profile = await this.upsertConnectionFromOffer(offer, undefined, password);
       return { status: "connected", serverId: profile.serverId };
     }
-    const pairing = this.beginLinkPairing();
+    const pairing = this.beginLinkPairing(expectedServerId);
     try {
       const result = await pairing.submit(url);
       if (result.status === "cancelled") return result;
@@ -4102,16 +4169,23 @@ export interface HostMutations {
   removeConnection: (serverId: string, connectionId: string) => Promise<void>;
 }
 
+export const ExpectedConnectionHostContext = createContext<string | undefined>(undefined);
+
 export function useHostMutations(): HostMutations {
+  const expectedServerId = useContext(ExpectedConnectionHostContext);
   const store = getHostRuntimeStore();
   return useMemo(
     () => ({
       upsertDirectConnection: (input) => store.upsertDirectConnection(input),
-      probeAndUpsertDirectConnection: (input) => store.probeAndUpsertDirectConnection(input),
-      probeAndUpsertRemoteSshConnection: (input) => store.probeAndUpsertRemoteSshConnection(input),
-      probeAndUpsertRemoteEtConnection: (input) => store.probeAndUpsertRemoteEtConnection(input),
-      probeAndUpsertEtConnection: (input) => store.probeAndUpsertEtConnection(input),
-      beginLinkPairing: () => store.beginLinkPairing(),
+      probeAndUpsertDirectConnection: (input) =>
+        store.probeAndUpsertDirectConnection({ ...input, expectedServerId }),
+      probeAndUpsertRemoteSshConnection: (input) =>
+        store.probeAndUpsertRemoteSshConnection({ ...input, expectedServerId }),
+      probeAndUpsertRemoteEtConnection: (input) =>
+        store.probeAndUpsertRemoteEtConnection({ ...input, expectedServerId }),
+      probeAndUpsertEtConnection: (input) =>
+        store.probeAndUpsertEtConnection({ ...input, expectedServerId }),
+      beginLinkPairing: () => store.beginLinkPairing(expectedServerId),
       renameHost: (serverId, label) => store.renameHost(serverId, label),
       setHostPassword: (serverId, password) => store.setHostPassword(serverId, password),
       submitHostPassword: (serverId, password) => store.submitHostPassword(serverId, password),
@@ -4122,6 +4196,6 @@ export function useHostMutations(): HostMutations {
       removeHost: (serverId) => store.removeHost(serverId),
       removeConnection: (serverId, connectionId) => store.removeConnection(serverId, connectionId),
     }),
-    [store],
+    [store, expectedServerId],
   );
 }

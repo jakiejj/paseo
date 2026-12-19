@@ -2326,7 +2326,8 @@ export const ko: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "연결 추가",
+      title: "호스트에 연결",
+      manual: "연결 정보 입력",
       direct: {
         title: "직접 연결",
         description: "로컬 네트워크 또는 VPN.",
@@ -2874,7 +2875,7 @@ export const ko: TranslationResources = {
       local: "로컬",
     },
     backToWorkspace: "뒤로",
-    addHost: "호스트 추가",
+    addHost: "호스트에 연결…",
     manageHosts: "호스트 관리",
     enableBuiltInDaemon: "내장 데몬 활성화",
     projects: "프로젝트",
@@ -2945,13 +2946,14 @@ export const ko: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "연결",
       title: "저장된 호스트와 검색된 호스트",
       info: "이 앱에 저장한 호스트와 연결된 데몬을 통해 검색된 호스트를 확인할 수 있습니다.",
       backToHosts: "호스트로 돌아가기",
       routesTitle: "이 기기의 연결 방식",
       routesInfo:
         "이 앱에 저장했거나 데몬을 통해 검색된 연결입니다. Paseo는 사용 가능한 가장 빠른 경로를 선택합니다.",
-      addRoute: "경로 추가",
+      addRoute: "연결 추가…",
       activeRoute: "활성",
       savedInApp: "이 앱에 저장됨",
       discoveredVia: "{{host}}을(를) 통해 검색됨",
@@ -4200,7 +4202,8 @@ export const ko: TranslationResources = {
     clusters: {
       trigger: "클러스터",
       allClusters: "모든 클러스터",
-      addCluster: "클러스터 추가",
+      addCluster: "클러스터 액세스 저장…",
+      addEntry: "진입 호스트 추가…",
       needsAttention: "확인 필요",
       editCluster: "{{name}} 편집",
       offline: "오프라인",

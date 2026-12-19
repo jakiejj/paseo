@@ -10,7 +10,6 @@ import {
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Eye from "lucide-react-native/icons/eye";
 import EyeOff from "lucide-react-native/icons/eye-off";
-import { create } from "zustand";
 import type { TFunction } from "i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -30,34 +29,10 @@ import {
   type ClusterFormState,
   openClusterForm,
 } from "./form-model";
-import type { ClusterId } from "./model";
+import { formatEntryAddress } from "./model";
+import { useClusterFormRequest } from "./cluster-form-request";
 import { getClusterList, removeClusterAndHosts } from "./runtime";
 import { saveClusterForm } from "./save";
-
-type ClusterFormRequest = { kind: "create" } | { kind: "edit"; id: ClusterId };
-
-interface ClusterFormRequestStore {
-  request: ClusterFormRequest | null;
-  /** Bumped on every open so the sheet mounts a fresh form. */
-  openCount: number;
-  open: (request: ClusterFormRequest) => void;
-  close: () => void;
-}
-
-const useClusterFormRequest = create<ClusterFormRequestStore>()((set) => ({
-  request: null,
-  openCount: 0,
-  open: (request) => set((state) => ({ request, openCount: state.openCount + 1 })),
-  close: () => set({ request: null }),
-}));
-
-export function openAddClusterSheet(): void {
-  useClusterFormRequest.getState().open({ kind: "create" });
-}
-
-export function openEditClusterSheet(id: ClusterId): void {
-  useClusterFormRequest.getState().open({ kind: "edit", id });
-}
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 const ThemedEye = withUnistyles(Eye, (theme) => ({ color: theme.colors.foregroundMuted }));
@@ -77,7 +52,14 @@ export function ClusterFormSheetHost() {
     if (!cluster) return null;
     mode = { kind: "edit", cluster };
   }
-  return <ClusterFormSheet key={openCount} mode={mode} onClose={close} />;
+  return (
+    <ClusterFormSheet
+      key={openCount}
+      mode={mode}
+      addEntry={request.kind === "addEntry"}
+      onClose={close}
+    />
+  );
 }
 
 function fieldError(
@@ -108,7 +90,15 @@ function submitError(state: ClusterFormState, t: TFunction): string | null {
     : t("rustHost.clusters.form.errors.save");
 }
 
-function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: () => void }) {
+function ClusterFormSheet({
+  mode,
+  addEntry,
+  onClose,
+}: {
+  mode: ClusterFormMode;
+  addEntry: boolean;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const openEtHost = useOpenEtHost();
   const [form] = useState<ClusterFormModel>(() =>
@@ -126,13 +116,20 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
   const [isRemoving, setIsRemoving] = useState(false);
   const isPending = state.submit.status === "pending" || isRemoving;
   const isEdit = mode.kind === "edit";
-
-  const header = useMemo<SheetHeader>(
-    () => ({
-      title: isEdit ? t("rustHost.clusters.form.editTitle") : t("rustHost.clusters.form.addTitle"),
-    }),
-    [isEdit, t],
+  const existingAddresses = isEdit ? mode.cluster.addresses.map(formatEntryAddress).join("\n") : "";
+  const [entryAddress, setEntryAddress] = useState("");
+  const handleEntryChange = useCallback(
+    (value: string) => {
+      setEntryAddress(value);
+      form.setAddressesText(`${existingAddresses}\n${value}`);
+    },
+    [existingAddresses, form],
   );
+
+  let title = t("rustHost.clusters.form.addTitle");
+  if (addEntry) title = t("rustHost.clusters.addEntry");
+  else if (isEdit) title = t("rustHost.clusters.form.editTitle");
+  const header = useMemo<SheetHeader>(() => ({ title }), [title]);
 
   const handleClose = useCallback(() => {
     if (isPending) return;
@@ -140,13 +137,14 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
   }, [isPending, onClose]);
 
   const handleSubmit = useCallback(() => {
+    if (addEntry && !entryAddress.trim()) return;
     void form
       .submit((submission) => saveClusterForm(mode, submission))
       .then((saved) => {
         if (saved) onClose();
         return saved;
       });
-  }, [form, mode, onClose]);
+  }, [addEntry, entryAddress, form, mode, onClose]);
 
   const handleRemove = useCallback(async () => {
     if (mode.kind !== "edit" || isPending) return;
@@ -197,22 +195,26 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
 
   return (
     <AdaptiveModalSheet header={header} visible onClose={handleClose} testID="cluster-form-sheet">
-      <Text style={styles.helper}>{t("rustHost.clusters.form.helper")}</Text>
-      <Field
-        label={t("rustHost.clusters.form.name")}
-        error={fieldError(state.errors, "name", t)}
-        testID="cluster-form-name"
-      >
-        <FormTextInput
-          testID="cluster-form-name-input"
-          accessibilityLabel={t("rustHost.clusters.form.name")}
-          initialValue={state.name}
-          onChangeText={form.setName}
-          placeholder={t("rustHost.clusters.form.namePlaceholder")}
-          autoCorrect={false}
-          editable={!isPending}
-        />
-      </Field>
+      {!addEntry ? (
+        <>
+          <Text style={styles.helper}>{t("rustHost.clusters.form.helper")}</Text>
+          <Field
+            label={t("rustHost.clusters.form.name")}
+            error={fieldError(state.errors, "name", t)}
+            testID="cluster-form-name"
+          >
+            <FormTextInput
+              testID="cluster-form-name-input"
+              accessibilityLabel={t("rustHost.clusters.form.name")}
+              initialValue={state.name}
+              onChangeText={form.setName}
+              placeholder={t("rustHost.clusters.form.namePlaceholder")}
+              autoCorrect={false}
+              editable={!isPending}
+            />
+          </Field>
+        </>
+      ) : null}
       <Field
         label={t("rustHost.clusters.form.addresses")}
         hint={t("rustHost.clusters.form.addressesHint")}
@@ -222,8 +224,8 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
         <FormTextInput
           testID="cluster-form-addresses-input"
           accessibilityLabel={t("rustHost.clusters.form.addresses")}
-          initialValue={state.addressesText}
-          onChangeText={form.setAddressesText}
+          initialValue={addEntry ? "" : state.addressesText}
+          onChangeText={addEntry ? handleEntryChange : form.setAddressesText}
           placeholder={"laptop.local:6866\nwss://paseo.example.com"}
           autoCapitalize="none"
           autoCorrect={false}
@@ -231,43 +233,45 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
           editable={!isPending}
         />
       </Field>
-      <Field
-        label={tokenLabel}
-        hint={isEdit ? t("rustHost.clusters.form.tokenKeepHint") : undefined}
-        error={fieldError(state.errors, "token", t)}
-        testID="cluster-form-token"
-      >
-        <View style={styles.tokenRow}>
-          <View style={styles.tokenInputWrap}>
-            <FormTextInput
-              testID="cluster-form-token-input"
-              accessibilityLabel={tokenLabel}
-              initialValue=""
-              onChangeText={form.setToken}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry={!isTokenVisible}
-              editable={!isPending}
-              returnKeyType="done"
-              onSubmitEditing={handleSubmit}
-            />
+      {!addEntry ? (
+        <Field
+          label={tokenLabel}
+          hint={isEdit ? t("rustHost.clusters.form.tokenKeepHint") : undefined}
+          error={fieldError(state.errors, "token", t)}
+          testID="cluster-form-token"
+        >
+          <View style={styles.tokenRow}>
+            <View style={styles.tokenInputWrap}>
+              <FormTextInput
+                testID="cluster-form-token-input"
+                accessibilityLabel={tokenLabel}
+                initialValue=""
+                onChangeText={form.setToken}
+                autoCapitalize="none"
+                autoCorrect={false}
+                secureTextEntry={!isTokenVisible}
+                editable={!isPending}
+                returnKeyType="done"
+                onSubmitEditing={handleSubmit}
+              />
+            </View>
+            <PressHighlight
+              style={iconButtonStyle}
+              onPress={handleToggleToken}
+              disabled={isPending}
+              accessibilityRole="button"
+              accessibilityLabel={
+                isTokenVisible
+                  ? t("rustHost.clusters.form.hideToken")
+                  : t("rustHost.clusters.form.showToken")
+              }
+              testID="cluster-form-token-visibility"
+            >
+              {isTokenVisible ? <ThemedEyeOff size={18} /> : <ThemedEye size={18} />}
+            </PressHighlight>
           </View>
-          <PressHighlight
-            style={iconButtonStyle}
-            onPress={handleToggleToken}
-            disabled={isPending}
-            accessibilityRole="button"
-            accessibilityLabel={
-              isTokenVisible
-                ? t("rustHost.clusters.form.hideToken")
-                : t("rustHost.clusters.form.showToken")
-            }
-            testID="cluster-form-token-visibility"
-          >
-            {isTokenVisible ? <ThemedEyeOff size={18} /> : <ThemedEye size={18} />}
-          </PressHighlight>
-        </View>
-      </Field>
+        </Field>
+      ) : null}
       {error ? (
         <Text style={styles.error} testID="cluster-form-error">
           {error}
@@ -286,7 +290,7 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
           style={FLEX_ONE_STYLE}
           variant="default"
           onPress={handleSubmit}
-          disabled={isPending}
+          disabled={isPending || (addEntry && !entryAddress.trim())}
           testID="cluster-form-submit"
         >
           {state.submit.status === "pending"
@@ -294,7 +298,7 @@ function ClusterFormSheet({ mode, onClose }: { mode: ClusterFormMode; onClose: (
             : t("rustHost.clusters.form.save")}
         </Button>
       </View>
-      {isEdit ? (
+      {isEdit && !addEntry ? (
         <Button
           variant="outline"
           onPress={handleRemovePress}

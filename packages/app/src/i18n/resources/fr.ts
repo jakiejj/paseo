@@ -2355,7 +2355,8 @@ export const fr: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "Ajouter une connexion",
+      title: "Se connecter à un hôte",
+      manual: "Saisir les détails de connexion",
       direct: {
         title: "Connexion directe",
         description: "Réseau local ou VPN.",
@@ -2911,7 +2912,7 @@ export const fr: TranslationResources = {
       local: "Local",
     },
     backToWorkspace: "Retour",
-    addHost: "Ajouter un hôte",
+    addHost: "Se connecter à un hôte…",
     manageHosts: "Gérer les hôtes",
     enableBuiltInDaemon: "Activer le daemon intégré",
     projects: "Projets",
@@ -2982,13 +2983,14 @@ export const fr: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "Connexions",
       title: "Hôtes enregistrés et découverts",
       info: "Consultez les hôtes enregistrés dans cette application et ceux qu’elle découvre via les daemons connectés.",
       backToHosts: "Retour aux hôtes",
       routesTitle: "Comment cet appareil se connecte",
       routesInfo:
         "Connexions enregistrées dans cette application ou découvertes via un daemon. Paseo choisit la route disponible la plus rapide.",
-      addRoute: "Ajouter une route",
+      addRoute: "Ajouter une connexion…",
       activeRoute: "Active",
       savedInApp: "Enregistré dans cette application",
       discoveredVia: "Découvert via {{host}}",
@@ -4220,7 +4222,8 @@ export const fr: TranslationResources = {
     clusters: {
       trigger: "Clusters",
       allClusters: "Tous les clusters",
-      addCluster: "Ajouter un cluster",
+      addCluster: "Enregistrer l’accès au cluster…",
+      addEntry: "Ajouter un hôte d’accès…",
       needsAttention: "Requiert votre attention",
       editCluster: "Modifier {{name}}",
       offline: "Hors ligne",

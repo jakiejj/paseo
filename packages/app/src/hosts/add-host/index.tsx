@@ -1,5 +1,8 @@
 import { createContext, useCallback, useContext, useState, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { openAddClusterSheet } from "@/clusters/cluster-form-request";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import { ExpectedConnectionHostContext } from "@/runtime/host-runtime";
 import { useStore } from "zustand";
 import { AddHostMethodModal } from "./internal/add-host-method-modal";
 import { AddHostModal } from "./internal/add-host-modal";
@@ -53,6 +56,10 @@ export function useOpenEtHost() {
 function AddHostSessionView({ session }: { session: AddHostSession }) {
   const { t } = useTranslation();
   const method = useStore(session.step, (state) => state.method);
+  const saveClusterAccess = useCallback(() => {
+    session.close();
+    openAddClusterSheet();
+  }, [session]);
   const back = useCallback(() => session.choose(null), [session]);
   const direct = useCallback(() => session.choose("direct"), [session]);
   const ssh = useCallback(() => session.choose("ssh"), [session]);
@@ -66,9 +73,10 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
     [t, back],
   );
   return (
-    <>
+    <ExpectedConnectionHostContext.Provider value={session.expectedServerId}>
       <AddHostMethodModal
         visible={method === null}
+        forExistingHost={!!session.expectedServerId}
         onClose={session.close}
         onDirectConnection={direct}
         onRemoteSsh={ssh}
@@ -76,6 +84,9 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
         onEtTunnel={etTunnel}
         onPasteLink={link}
         onScanQr={scan}
+        onSaveClusterAccess={
+          isRustDaemonAdapterBuild && !session.expectedServerId ? saveClusterAccess : undefined
+        }
       />
       <AddHostModal
         visible={method === "direct"}
@@ -115,10 +126,15 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
           snapPoints={SCAN_SNAP_POINTS}
           desktopHeight="85%"
         >
-          <PairScanContent onConnected={scanned} onEtPairing={session.pairEt} onClose={back} />
+          <PairScanContent
+            expectedServerId={session.expectedServerId}
+            onConnected={scanned}
+            onEtPairing={session.pairEt}
+            onClose={back}
+          />
         </AdaptiveModalSheet>
       ) : null}
-    </>
+    </ExpectedConnectionHostContext.Provider>
   );
 }
 const SCAN_SNAP_POINTS = ["90%"];

@@ -2270,7 +2270,8 @@ export const zhCN: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "添加连接",
+      title: "连接到主机",
+      manual: "输入连接信息",
       direct: {
         title: "直接连接",
         description: "本地网络或 VPN。",
@@ -2812,7 +2813,7 @@ export const zhCN: TranslationResources = {
       local: "本机",
     },
     backToWorkspace: "返回",
-    addHost: "添加主机",
+    addHost: "连接到主机…",
     manageHosts: "管理主机",
     enableBuiltInDaemon: "启用内置 daemon",
     projects: "项目",
@@ -2879,12 +2880,13 @@ export const zhCN: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "连接",
       title: "已保存和已发现的主机",
       info: "查看保存在此应用中的主机，以及通过已连接的守护进程发现的主机。",
       backToHosts: "返回主机",
       routesTitle: "此设备的连接方式",
       routesInfo: "此应用中保存的连接或通过守护进程发现的连接。Paseo 会选择最快的可用路径。",
-      addRoute: "添加路径",
+      addRoute: "添加连接…",
       activeRoute: "当前使用",
       savedInApp: "已保存在此应用中",
       discoveredVia: "通过 {{host}} 发现",
@@ -4057,7 +4059,8 @@ export const zhCN: TranslationResources = {
     clusters: {
       trigger: "集群",
       allClusters: "所有集群",
-      addCluster: "添加集群",
+      addCluster: "保存集群访问…",
+      addEntry: "添加入口主机…",
       needsAttention: "需要处理",
       editCluster: "编辑 {{name}}",
       offline: "离线",

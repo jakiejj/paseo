@@ -4,13 +4,9 @@ import { useTranslation } from "react-i18next";
 import { Pressable, Text, View, ScrollView } from "react-native";
 import { useRouter } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import Boxes from "lucide-react-native/icons/boxes";
-import QrCode from "lucide-react-native/icons/qr-code";
 import Link2 from "lucide-react-native/icons/link-2";
-import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
 import ExternalLink from "lucide-react-native/icons/external-link";
 import Settings from "lucide-react-native/icons/settings";
-import Terminal from "lucide-react-native/icons/terminal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getHostRuntimeStore, isHostRuntimeConnected, useHosts } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
@@ -19,33 +15,7 @@ import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { openExternalUrl } from "@/utils/open-external-url";
-import { isFdroidBuild } from "@/constants/build-profile";
-import { getSupportsDesktopEt, isWeb, isNative } from "@/constants/platform";
-import { isElectronRuntime } from "@/desktop/host";
-import { isNativeEtAvailable } from "@/hosts/native-et";
-import { openAddClusterSheet } from "@/clusters/cluster-form-sheet";
-import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
-import {
-  resolveWelcomeActions,
-  type WelcomeActionKey,
-  type WelcomeActionSpec,
-} from "./welcome-actions";
-
-interface WelcomeAction extends WelcomeActionSpec {
-  label: string;
-  icon: typeof QrCode;
-  onPress: () => void;
-}
-
-const WELCOME_ACTION_ICONS: Record<WelcomeActionKey, typeof QrCode> = {
-  "add-cluster": Boxes,
-  "scan-qr": QrCode,
-  "direct-connection": Link2,
-  "remote-ssh": Terminal,
-  "remote-et": Terminal,
-  "paste-pairing-link": ClipboardPaste,
-};
-
+import { isNative } from "@/constants/platform";
 const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
@@ -202,42 +172,7 @@ export function WelcomeScreen() {
     router.push("/settings");
   }, [router]);
 
-  const handleOpenDirect = useAddHost({ method: "direct", onAdded: finishOnboarding });
-  const handleOpenRemoteSsh = useAddHost({ method: "ssh", onAdded: finishOnboarding });
-  const handleOpenRemoteEt = useAddHost({ method: "et", onAdded: finishOnboarding });
-  const handleOpenPasteLink = useAddHost({ method: "link", onAdded: finishOnboarding });
-  const handleScanQr = useAddHost({ method: "scan", onAdded: finishOnboarding });
-
-  const handlers: Record<WelcomeActionKey, () => void> = {
-    "add-cluster": openAddClusterSheet,
-    "scan-qr": handleScanQr,
-    "direct-connection": handleOpenDirect,
-    "remote-ssh": handleOpenRemoteSsh,
-    "remote-et": handleOpenRemoteEt,
-    "paste-pairing-link": handleOpenPasteLink,
-  };
-  const labels: Record<WelcomeActionKey, string> = {
-    "add-cluster": t("rustHost.clusters.addCluster"),
-    "scan-qr": t("pairing.connectionMethods.scanQr.title"),
-    "direct-connection": t("pairing.connectionMethods.direct.title"),
-    "remote-ssh": t("pairing.connectionMethods.remoteSsh.title"),
-    "remote-et": t("pairing.connectionMethods.remoteEt.title"),
-    "paste-pairing-link": t("pairing.connectionMethods.pasteLink.title"),
-  };
-  const actions: WelcomeAction[] = resolveWelcomeActions({
-    canScanQr: !(isWeb || isFdroidBuild),
-    isElectron: isElectronRuntime(),
-    canUseEt: getSupportsDesktopEt() || isNativeEtAvailable(),
-    isRustBuild: isRustDaemonAdapterBuild,
-  }).map((spec) => ({
-    key: spec.key,
-    testID: spec.testID,
-    primary: spec.primary,
-    label: labels[spec.key],
-    icon: WELCOME_ACTION_ICONS[spec.key],
-    onPress: handlers[spec.key],
-  }));
-
+  const connectToHost = useAddHost({ onAdded: finishOnboarding });
   const scrollContentContainerStyle = useMemo(
     () => [styles.container, { paddingBottom: theme.spacing[6] + insets.bottom }],
     [theme.spacing, insets.bottom],
@@ -265,9 +200,16 @@ export function WelcomeScreen() {
           </View>
 
           <View style={styles.actions}>
-            {actions.map((action) => (
-              <WelcomeActionButton key={action.key} action={action} />
-            ))}
+            <Pressable
+              style={[styles.actionButton, styles.actionButtonPrimary]}
+              onPress={connectToHost}
+              testID="welcome-connect-to-host"
+            >
+              <Link2 size={18} color={theme.colors.accentForeground} />
+              <Text style={[styles.actionText, styles.actionTextPrimary]}>
+                {t("pairing.connectionMethods.title")}
+              </Text>
+            </Pressable>
           </View>
 
           <Button
@@ -283,31 +225,5 @@ export function WelcomeScreen() {
         <Text style={styles.versionLabel}>{appVersionText}</Text>
       </ScrollView>
     </View>
-  );
-}
-
-interface WelcomeActionButtonProps {
-  action: WelcomeAction;
-}
-
-function WelcomeActionButton({ action }: WelcomeActionButtonProps) {
-  const { theme } = useUnistyles();
-  const Icon = action.icon;
-  const buttonStyle = useMemo(
-    () => [styles.actionButton, action.primary ? styles.actionButtonPrimary : null],
-    [action.primary],
-  );
-  const textStyle = useMemo(
-    () => [styles.actionText, action.primary ? styles.actionTextPrimary : null],
-    [action.primary],
-  );
-  return (
-    <Pressable style={buttonStyle} onPress={action.onPress} testID={action.testID}>
-      <Icon
-        size={18}
-        color={action.primary ? theme.colors.accentForeground : theme.colors.foreground}
-      />
-      <Text style={textStyle}>{action.label}</Text>
-    </Pressable>
   );
 }

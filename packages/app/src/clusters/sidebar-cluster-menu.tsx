@@ -13,13 +13,14 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import { useAddHost } from "@/hosts/add-host";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { deriveClusterAttention } from "./cluster-attention";
 import { useHostsNeedingAttention } from "./use-hosts-needing-attention";
-import { openAddClusterSheet, openEditClusterSheet } from "./cluster-form-sheet";
+import { openEditClusterSheet } from "./cluster-form-request";
 import type { Cluster } from "./model";
 import { clusterHostIds, useClusterListState } from "./runtime";
 
@@ -96,6 +97,7 @@ function sameMembers(filter: readonly string[], ids: readonly string[]): boolean
  * the filter. Shared by the switcher and the footer's overflow page for it.
  */
 export function SidebarClusterMenuItems(): ReactElement {
+  const connectToHost = useAddHost();
   const { t } = useTranslation();
   const rows = useClusterRows();
   const { clusterIds: attentionClusterIds } = useClusterAttention();
@@ -129,12 +131,8 @@ export function SidebarClusterMenuItems(): ReactElement {
       {rows.map(({ cluster }) => (
         <EditClusterRow key={cluster.id} cluster={cluster} />
       ))}
-      <DropdownMenuItem
-        testID="sidebar-clusters-add"
-        leading={addLeading}
-        onSelect={openAddClusterSheet}
-      >
-        {t("rustHost.clusters.addCluster")}
+      <DropdownMenuItem testID="sidebar-clusters-add" leading={addLeading} onSelect={connectToHost}>
+        {t("pairing.connectionMethods.title")}
       </DropdownMenuItem>
     </>
   );

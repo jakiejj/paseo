@@ -1,3 +1,7 @@
+import { openAddClusterEntrySheet, openEditClusterSheet } from "@/clusters/cluster-form-request";
+import type { Cluster } from "@/clusters/model";
+import { clusterHostIds, useClusterListState } from "@/clusters/runtime";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import Trash2 from "lucide-react-native/icons/trash";
@@ -193,35 +197,85 @@ export function ClientHostsSection({
   );
 
   return (
-    <SettingsSection
-      title={t("settings.clientHosts.title")}
-      info={t("settings.clientHosts.info")}
-      testID="client-hosts-section"
-    >
-      <SettingsCard testID="client-hosts-card">
-        {sortedHosts.map((host) => (
+    <>
+      <SettingsSection title={t("settings.clientHosts.connectionsTitle")}>
+        <SettingsCard>
+          <SettingsAddRow
+            label={t("settings.addHost")}
+            onPress={onAddHost}
+            testID="client-hosts-add-row"
+          />
+          {enableBuiltInDaemonOption.visible ? (
+            <SettingsDetailRow
+              label={t("settings.enableBuiltInDaemon")}
+              leading={enableDaemonIcon}
+              onPress={enableBuiltInDaemonOption.onPress}
+              testID="client-hosts-enable-built-in-daemon"
+            />
+          ) : null}
+        </SettingsCard>
+      </SettingsSection>
+      <SettingsSection
+        title={t("settings.clientHosts.title")}
+        info={t("settings.clientHosts.info")}
+        testID="client-hosts-section"
+      >
+        <SettingsCard testID="client-hosts-card">
+          {sortedHosts.map((host) => (
+            <ClientHostListRow
+              key={host.serverId}
+              host={host}
+              isLocalHost={host.serverId === localServerId}
+              onSelectHost={onSelectHost}
+            />
+          ))}
+        </SettingsCard>
+      </SettingsSection>
+      {isRustDaemonAdapterBuild ? <SavedClustersSection onSelectHost={onSelectHost} /> : null}
+    </>
+  );
+}
+
+function SavedClustersSection({ onSelectHost }: { onSelectHost: (serverId: string) => void }) {
+  const { t } = useTranslation();
+  const { clusters } = useClusterListState();
+  if (clusters.length === 0) return null;
+  return (
+    <SettingsSection title={t("rustHost.clusters.trigger")}>
+      {clusters.map((cluster) => (
+        <SavedClusterCard key={cluster.id} cluster={cluster} onSelectHost={onSelectHost} />
+      ))}
+    </SettingsSection>
+  );
+}
+
+function SavedClusterCard({
+  cluster,
+  onSelectHost,
+}: {
+  cluster: Cluster;
+  onSelectHost: (serverId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const hosts = useHosts();
+  const memberIds = new Set(clusterHostIds(cluster, hosts));
+  const edit = useCallback(() => openEditClusterSheet(cluster.id), [cluster.id]);
+  const addEntry = useCallback(() => openAddClusterEntrySheet(cluster.id), [cluster.id]);
+  return (
+    <SettingsCard>
+      <SettingsDetailRow label={cluster.name} onPress={edit} />
+      {hosts
+        .filter((host) => memberIds.has(host.serverId))
+        .map((host) => (
           <ClientHostListRow
             key={host.serverId}
             host={host}
-            isLocalHost={host.serverId === localServerId}
+            isLocalHost={false}
             onSelectHost={onSelectHost}
           />
         ))}
-        <SettingsAddRow
-          label={t("settings.addHost")}
-          onPress={onAddHost}
-          testID="client-hosts-add-row"
-        />
-        {enableBuiltInDaemonOption.visible ? (
-          <SettingsDetailRow
-            label={t("settings.enableBuiltInDaemon")}
-            leading={enableDaemonIcon}
-            onPress={enableBuiltInDaemonOption.onPress}
-            testID="client-hosts-enable-built-in-daemon"
-          />
-        ) : null}
-      </SettingsCard>
-    </SettingsSection>
+      <SettingsAddRow label={t("rustHost.clusters.addEntry")} onPress={addEntry} />
+    </SettingsCard>
   );
 }
 

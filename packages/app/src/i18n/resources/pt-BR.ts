@@ -2333,7 +2333,8 @@ export const ptBR: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "Adicionar conexão",
+      title: "Conectar a um host",
+      manual: "Inserir detalhes da conexão",
       direct: {
         title: "Conexão direta",
         description: "Rede local ou VPN.",
@@ -2885,7 +2886,7 @@ export const ptBR: TranslationResources = {
       local: "Local",
     },
     backToWorkspace: "Voltar",
-    addHost: "Adicionar host",
+    addHost: "Conectar a um host…",
     manageHosts: "Gerenciar hosts",
     enableBuiltInDaemon: "Ativar o daemon integrado",
     projects: "Projetos",
@@ -2957,13 +2958,14 @@ export const ptBR: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "Conexões",
       title: "Hosts salvos e descobertos",
       info: "Veja os hosts salvos neste app e os que ele descobre por meio de daemons conectados.",
       backToHosts: "Voltar para hosts",
       routesTitle: "Como este dispositivo se conecta",
       routesInfo:
         "Conexões salvas neste app ou descobertas por meio de um daemon. O Paseo escolhe a rota disponível mais rápida.",
-      addRoute: "Adicionar rota",
+      addRoute: "Adicionar conexão…",
       activeRoute: "Ativa",
       savedInApp: "Salvo neste app",
       discoveredVia: "Descoberto via {{host}}",
@@ -4181,7 +4183,8 @@ export const ptBR: TranslationResources = {
     clusters: {
       trigger: "Clusters",
       allClusters: "Todos os clusters",
-      addCluster: "Adicionar cluster",
+      addCluster: "Salvar acesso ao cluster…",
+      addEntry: "Adicionar host de entrada…",
       needsAttention: "Requer atenção",
       editCluster: "Editar {{name}}",
       offline: "Offline",

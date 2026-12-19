@@ -176,6 +176,7 @@ export function openRemoteHostForm(options: {
 }
 
 export interface AddHostOptions {
+  expectedServerId?: string;
   method?: AddHostMethod;
   onAdded?: (serverId: string) => void;
   onDismiss?: () => void;
@@ -184,6 +185,7 @@ export interface AddHostOptions {
 }
 
 export interface AddHostSession {
+  expectedServerId?: string;
   id: number;
   etAddress: string | null;
   /** A `paseo-et` QR code, once scanned: the ET step prefills from it and pins its host key. */
@@ -204,6 +206,7 @@ export function createAddHostFlow() {
     }));
     const session = {
       id: ++nextId,
+      expectedServerId: options.expectedServerId,
       etAddress: options.etAddress ?? null,
       etPairing: null as EtPairing | null,
       step,

@@ -2,7 +2,7 @@ import { useSettingsContentPresented } from "@/navigation/settings-presentation"
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
-import { useAddHost } from "@/hosts/add-host";
+import { useAddHost, useOpenAddHost } from "@/hosts/add-host";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import {
@@ -1606,6 +1606,11 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   );
 
   const handleAddHost = useAddHost({ onAdded: handleHostAdded });
+  const openAddHost = useOpenAddHost();
+  const connectionHostId = view.kind === "clientHost" ? view.serverId : undefined;
+  const handleAddConnection = useCallback(() => {
+    if (connectionHostId) openAddHost({ expectedServerId: connectionHostId });
+  }, [connectionHostId, openAddHost]);
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
   const { registerBeforeLeave, guardNavigation } = useSettingsBeforeLeaveGuard();
   // Back and Forward leave Settings like its own links do, so unsaved edits get the same prompt.
@@ -1779,7 +1784,7 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
         <ClientHostDetailPage
           serverId={view.serverId}
           onBack={handleBackFromDetail}
-          onAddHost={handleAddHost}
+          onAddHost={handleAddConnection}
           onHostRemoved={handleHostRemoved}
         />
       );

@@ -2315,7 +2315,8 @@ export const ar: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "إضافة اتصال",
+      title: "الاتصال بمضيف",
+      manual: "إدخال تفاصيل الاتصال",
       direct: {
         title: "اتصال مباشر",
         description: "الشبكة المحلية أو VPN.",
@@ -2898,7 +2899,7 @@ export const ar: TranslationResources = {
       local: "محلي",
     },
     backToWorkspace: "خلف",
-    addHost: "أضف مضيفًا",
+    addHost: "الاتصال بمضيف…",
     manageHosts: "إدارة المضيفين",
     enableBuiltInDaemon: "تفعيل البرنامج الخفي المدمج",
     projects: "المشاريع",
@@ -2969,13 +2970,14 @@ export const ar: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "الاتصالات",
       title: "المضيفون المحفوظون والمكتشفون",
       info: "اعرض المضيفين المحفوظين في هذا التطبيق والمضيفين الذين يكتشفهم عبر الخدمات المتصلة.",
       backToHosts: "العودة إلى المضيفين",
       routesTitle: "كيف يتصل هذا الجهاز",
       routesInfo:
         "الاتصالات المحفوظة في هذا التطبيق أو المكتشفة عبر خدمة daemon. يختار Paseo أسرع مسار متاح.",
-      addRoute: "إضافة مسار",
+      addRoute: "إضافة اتصال…",
       activeRoute: "نشط",
       savedInApp: "محفوظ في هذا التطبيق",
       discoveredVia: "مكتشف عبر {{host}}",
@@ -4166,7 +4168,8 @@ export const ar: TranslationResources = {
     clusters: {
       trigger: "المجموعات",
       allClusters: "كل المجموعات",
-      addCluster: "إضافة مجموعة",
+      addCluster: "حفظ الوصول إلى المجموعة…",
+      addEntry: "إضافة مضيف دخول…",
       needsAttention: "يحتاج إلى انتباه",
       editCluster: "تعديل {{name}}",
       offline: "غير متصل",

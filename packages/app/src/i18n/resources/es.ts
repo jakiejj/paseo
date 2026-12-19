@@ -2359,7 +2359,8 @@ export const es: TranslationResources = {
       },
     },
     connectionMethods: {
-      title: "Agregar conexión",
+      title: "Conectar a un host",
+      manual: "Introducir los datos de conexión",
       direct: {
         title: "Conexión directa",
         description: "Red local o VPN.",
@@ -2912,7 +2913,7 @@ export const es: TranslationResources = {
       local: "Local",
     },
     backToWorkspace: "Atrás",
-    addHost: "Agregar anfitrión",
+    addHost: "Conectar a un host…",
     manageHosts: "Administrar anfitriones",
     enableBuiltInDaemon: "Activar el demonio integrado",
     projects: "Proyectos",
@@ -2983,13 +2984,14 @@ export const es: TranslationResources = {
       },
     },
     clientHosts: {
+      connectionsTitle: "Conexiones",
       title: "Hosts guardados y descubiertos",
       info: "Consulta los hosts guardados en esta app y los que descubre a través de daemons conectados.",
       backToHosts: "Volver a hosts",
       routesTitle: "Cómo se conecta este dispositivo",
       routesInfo:
         "Conexiones guardadas en esta app o descubiertas a través de un daemon. Paseo elige la ruta disponible más rápida.",
-      addRoute: "Añadir ruta",
+      addRoute: "Añadir conexión…",
       activeRoute: "Activa",
       savedInApp: "Guardado en esta app",
       discoveredVia: "Descubierto a través de {{host}}",
@@ -4208,7 +4210,8 @@ export const es: TranslationResources = {
     clusters: {
       trigger: "Clústeres",
       allClusters: "Todos los clústeres",
-      addCluster: "Añadir clúster",
+      addCluster: "Guardar acceso al clúster…",
+      addEntry: "Añadir host de entrada…",
       needsAttention: "Requiere atención",
       editCluster: "Editar {{name}}",
       offline: "Sin conexión",

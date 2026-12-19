@@ -1,5 +1,5 @@
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -49,6 +49,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 export interface AddHostMethodModalProps {
+  forExistingHost?: boolean;
   visible: boolean;
   onClose: () => void;
   onDirectConnection: () => void;
@@ -58,9 +59,11 @@ export interface AddHostMethodModalProps {
   onEtTunnel?: () => void;
   onScanQr: () => void;
   onPasteLink: () => void;
+  onSaveClusterAccess?: () => void;
 }
 
 export function AddHostMethodModal({
+  forExistingHost,
   visible,
   onClose,
   onDirectConnection,
@@ -69,9 +72,26 @@ export function AddHostMethodModal({
   onEtTunnel,
   onScanQr,
   onPasteLink,
+  onSaveClusterAccess,
 }: AddHostMethodModalProps) {
   const { t } = useTranslation();
-  const header = useMemo<SheetHeader>(() => ({ title: t("pairing.connectionMethods.title") }), [t]);
+  const supportsEtTunnel = !!onEtTunnel && isEtTunnelSupported();
+  const [manual, setManual] = useState(false);
+  const backToMethods = useCallback(() => setManual(false), []);
+  const showManual = useCallback(() => setManual(true), []);
+  let titleKey:
+    | "pairing.connectionMethods.title"
+    | "pairing.connectionMethods.manual"
+    | "settings.clientHosts.addRoute" = "pairing.connectionMethods.title";
+  if (manual) titleKey = "pairing.connectionMethods.manual";
+  else if (forExistingHost) titleKey = "settings.clientHosts.addRoute";
+  const header = useMemo<SheetHeader>(
+    () => ({
+      title: t(titleKey),
+      ...(manual ? { back: { onPress: backToMethods } } : {}),
+    }),
+    [backToMethods, manual, t, titleKey],
+  );
 
   const handleDirect = useCallback(() => {
     onDirectConnection();
@@ -96,77 +116,108 @@ export function AddHostMethodModal({
       onClose={onClose}
       testID="add-host-method-modal"
     >
-      <PressHighlight
-        style={styles.option}
-        onPress={handleDirect}
-        accessibilityRole="button"
-        accessibilityLabel={t("pairing.connectionMethods.direct.title")}
-        testID="add-host-method-direct"
-      >
-        <ThemedLink2 size={18} uniProps={foregroundIconMapping} />
-        <View style={styles.optionBody}>
-          <Text style={styles.optionText}>{t("pairing.connectionMethods.direct.title")}</Text>
-          <Text style={styles.optionSubtext}>
-            {t("pairing.connectionMethods.direct.description")}
-          </Text>
-        </View>
-      </PressHighlight>
+      {manual ? (
+        <>
+          <PressHighlight
+            style={styles.option}
+            onPress={handleDirect}
+            accessibilityRole="button"
+            accessibilityLabel={t("pairing.connectionMethods.direct.title")}
+            testID="add-host-method-direct"
+          >
+            <ThemedLink2 size={18} uniProps={foregroundIconMapping} />
+            <View style={styles.optionBody}>
+              <Text style={styles.optionText}>{t("pairing.connectionMethods.direct.title")}</Text>
+              <Text style={styles.optionSubtext}>
+                {t("pairing.connectionMethods.direct.description")}
+              </Text>
+            </View>
+          </PressHighlight>
 
-      {getIsElectron() ? <RemoteHostMethodRow method="ssh" onPress={onRemoteSsh} /> : null}
-      {getSupportsDesktopEt() || isNativeEtAvailable() ? (
-        <RemoteHostMethodRow method="et" onPress={onRemoteEt} />
-      ) : null}
+          {getIsElectron() ? <RemoteHostMethodRow method="ssh" onPress={onRemoteSsh} /> : null}
+          {!supportsEtTunnel && (getSupportsDesktopEt() || isNativeEtAvailable()) ? (
+            <RemoteHostMethodRow method="et" onPress={onRemoteEt} />
+          ) : null}
 
-      {onEtTunnel && isEtTunnelSupported() ? (
-        <PressHighlight
-          style={styles.option}
-          onPress={handleEtTunnel}
-          accessibilityRole="button"
-          accessibilityLabel={t("pairing.connectionMethods.et.title")}
-          testID="add-host-method-et"
-        >
-          <ThemedCable size={18} uniProps={foregroundIconMapping} />
-          <View style={styles.optionBody}>
-            <Text style={styles.optionText}>{t("pairing.connectionMethods.et.title")}</Text>
-            <Text style={styles.optionSubtext}>
-              {t("pairing.connectionMethods.et.description")}
-            </Text>
-          </View>
-        </PressHighlight>
-      ) : null}
+          {supportsEtTunnel ? (
+            <PressHighlight
+              style={styles.option}
+              onPress={handleEtTunnel}
+              accessibilityRole="button"
+              accessibilityLabel={t("pairing.connectionMethods.et.title")}
+              testID="add-host-method-et"
+            >
+              <ThemedCable size={18} uniProps={foregroundIconMapping} />
+              <View style={styles.optionBody}>
+                <Text style={styles.optionText}>{t("pairing.connectionMethods.et.title")}</Text>
+                <Text style={styles.optionSubtext}>
+                  {t("pairing.connectionMethods.et.description")}
+                </Text>
+              </View>
+            </PressHighlight>
+          ) : null}
 
-      {isNative && !isFdroidBuild ? (
-        <PressHighlight
-          style={styles.option}
-          onPress={handleScan}
-          accessibilityRole="button"
-          accessibilityLabel={t("pairing.connectionMethods.scanQr.title")}
-        >
-          <ThemedQrCode size={18} uniProps={foregroundIconMapping} />
-          <View style={styles.optionBody}>
-            <Text style={styles.optionText}>{t("pairing.connectionMethods.scanQr.title")}</Text>
-            <Text style={styles.optionSubtext}>
-              {t("pairing.connectionMethods.scanQr.description")}
-            </Text>
-          </View>
-        </PressHighlight>
-      ) : null}
+          {onSaveClusterAccess ? (
+            <PressHighlight
+              style={styles.option}
+              onPress={onSaveClusterAccess}
+              accessibilityRole="button"
+              testID="add-host-method-save-cluster"
+            >
+              <ThemedLink2 size={18} uniProps={foregroundIconMapping} />
+              <View style={styles.optionBody}>
+                <Text style={styles.optionText}>{t("rustHost.clusters.addCluster")}</Text>
+              </View>
+            </PressHighlight>
+          ) : null}
+        </>
+      ) : (
+        <>
+          {isNative && !isFdroidBuild ? (
+            <PressHighlight
+              style={styles.option}
+              onPress={handleScan}
+              accessibilityRole="button"
+              accessibilityLabel={t("pairing.connectionMethods.scanQr.title")}
+            >
+              <ThemedQrCode size={18} uniProps={foregroundIconMapping} />
+              <View style={styles.optionBody}>
+                <Text style={styles.optionText}>{t("pairing.connectionMethods.scanQr.title")}</Text>
+                <Text style={styles.optionSubtext}>
+                  {t("pairing.connectionMethods.scanQr.description")}
+                </Text>
+              </View>
+            </PressHighlight>
+          ) : null}
 
-      <PressHighlight
-        style={styles.option}
-        onPress={handlePaste}
-        accessibilityRole="button"
-        accessibilityLabel={t("pairing.connectionMethods.pasteLink.title")}
-        testID="add-host-method-pair-link"
-      >
-        <ThemedClipboardPaste size={18} uniProps={foregroundIconMapping} />
-        <View style={styles.optionBody}>
-          <Text style={styles.optionText}>{t("pairing.connectionMethods.pasteLink.title")}</Text>
-          <Text style={styles.optionSubtext}>
-            {t("pairing.connectionMethods.pasteLink.description")}
-          </Text>
-        </View>
-      </PressHighlight>
+          <PressHighlight
+            style={styles.option}
+            onPress={handlePaste}
+            accessibilityRole="button"
+            accessibilityLabel={t("pairing.connectionMethods.pasteLink.title")}
+            testID="add-host-method-pair-link"
+          >
+            <ThemedClipboardPaste size={18} uniProps={foregroundIconMapping} />
+            <View style={styles.optionBody}>
+              <Text style={styles.optionText}>
+                {t("pairing.connectionMethods.pasteLink.title")}
+              </Text>
+              <Text style={styles.optionSubtext}>
+                {t("pairing.connectionMethods.pasteLink.description")}
+              </Text>
+            </View>
+          </PressHighlight>
+          <PressHighlight
+            style={styles.option}
+            onPress={showManual}
+            accessibilityRole="button"
+            testID="add-host-method-manual"
+          >
+            <ThemedLink2 size={18} uniProps={foregroundIconMapping} />
+            <Text style={styles.optionText}>{t("pairing.connectionMethods.manual")}</Text>
+          </PressHighlight>
+        </>
+      )}
     </AdaptiveModalSheet>
   );
 }

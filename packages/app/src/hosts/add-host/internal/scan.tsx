@@ -121,10 +121,12 @@ const styles = StyleSheet.create((theme) => ({
 
 export function PairScanContent({
   onConnected,
+  expectedServerId,
   onEtPairing,
   onClose,
 }: {
   onConnected: (serverId: string) => void;
+  expectedServerId?: string;
   onEtPairing: (pairing: EtPairing) => void;
   onClose: () => void;
 }) {
@@ -134,7 +136,8 @@ export function PairScanContent({
 
   const [scan] = useState(() =>
     openPairScan({
-      importConnectionLink: (link) => getHostRuntimeStore().importConnectionLink(link, "hostRoot"),
+      importConnectionLink: (link) =>
+        getHostRuntimeStore().importConnectionLink(link, "hostRoot", expectedServerId),
       onConnected,
       onEtPairing,
     }),
