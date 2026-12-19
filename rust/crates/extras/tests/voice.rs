@@ -93,16 +93,24 @@ async fn host(
     host_with(agent, cluster_name, test_engines()).await
 }
 
+const NO_KEYS: &str = "[dictation]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n[llm]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n";
+
 async fn host_with(
     agent: Option<Agent>,
     cluster_name: Option<&str>,
     engines: Vec<Arc<dyn SpeechEngine>>,
 ) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
+    host_with_config(agent, cluster_name, engines, NO_KEYS).await
+}
+
+async fn host_with_config(
+    agent: Option<Agent>,
+    cluster_name: Option<&str>,
+    engines: Vec<Arc<dyn SpeechEngine>>,
+    toml: &str,
+) -> anyhow::Result<(tempfile::TempDir, Ctx)> {
     let dir = tempfile::tempdir()?;
-    std::fs::write(
-        dir.path().join("config.toml"),
-        "[dictation]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n[llm]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n",
-    )?;
+    std::fs::write(dir.path().join("config.toml"), toml)?;
     let mut config = Config::load(dir.path())?;
     if let Some(name) = cluster_name {
         config.host_name = Some(name.into());
@@ -1367,6 +1375,222 @@ async fn groq_speech_to_text_rate_limited_without_a_local_model() -> anyhow::Res
         err["content"],
         "Transcription error: Groq speech-to-text is rate limited; try again in 30s \
          (Rate limit reached for model canopylabs/orpheus-v1-english)"
+    );
+    // As in TS, the failed turn still ends with an empty transcript, so the app listens again.
+    let t = next_event(&mut h.rx, "transcription_result").await?;
+    assert_eq!(t["text"], "");
+    Ok(())
+}
+
+/// A turn detector error is logged and the session keeps listening, as in TS.
+#[tokio::test]
+async fn a_turn_detection_error_keeps_the_session() -> anyhow::Result<()> {
+    let mut h = groq_stt_host(Arc::new(energy_vad::LocalEngineFlakyVad)).await?;
+    upload(&h.upload, h.channel, &utterance()).await?;
+    let err = loop {
+        let log = next_event(&mut h.rx, "activity_log").await?;
+        if log["type"] == "error" {
+            break log;
+        }
+    };
+    assert_eq!(
+        err["content"],
+        "Voice turn detection failed: detector hiccup"
+    );
+    let t = next_event(&mut h.rx, "transcription_result").await?;
+    assert_eq!(t["text"], "hello groq");
+    Ok(())
+}
+
+/// Records one dictation clip on `client` and returns `dictation.finish`'s text.
+async fn dictate(client: &Client, mime: &str, audio: &[u8]) -> anyhow::Result<String> {
+    let s = client
+        .call("dictation.start", json!({"mime": mime}), None)
+        .await?;
+    let channel = s["channel"]
+        .as_u64()
+        .and_then(|c| u16::try_from(c).ok())
+        .ok_or_else(|| anyhow::anyhow!("no channel"))?;
+    upload(client, channel, audio).await?;
+    client.upload(channel, bytes::Bytes::new(), true).await?;
+    let r = client
+        .call("dictation.finish", json!({"session": s["session"]}), None)
+        .await?;
+    Ok(r["text"].as_str().unwrap_or_default().to_string())
+}
+
+/// Dictation follows `features.dictation`, like TS: Groq by default (a fork choice) on the
+/// host's key; the stored provider's engine otherwise, with no call to Groq; off when disabled.
+#[tokio::test]
+async fn dictation_uses_the_selected_speech_engine() -> anyhow::Result<()> {
+    let (groq, groq_hits) = mock().await?;
+    let (openai, openai_hits) = mock().await?;
+    let engines: Vec<Arc<dyn SpeechEngine>> = vec![
+        Arc::new(paseo_plugins::builtin::speech::openai::OpenAiEngine::new(
+            reqwest::Client::new(),
+        )),
+        Arc::new(energy_vad::LocalEngineWithStt),
+    ];
+    let toml = format!(
+        "[dictation]\nurl = \"{groq}/groq/audio/transcriptions\"\napi_key = \"gsk_test\"\n[llm]\napi_key_env = \"PASEO_TEST_NO_SUCH_KEY\"\n"
+    );
+    let (_dir, ctx) = host_with_config(None, None, engines, &toml).await?;
+    let (_, token) = ctx.auth.issue_client("test").await?;
+    let client = Client::connect(&serve(&ctx).await?, &token).await?;
+    let pcm = "audio/pcm;rate=16000;bits=16";
+    let clip = tone(500, 0.3);
+
+    // The default: Groq, on the host's key, with config.toml's endpoint.
+    let s = client.call("speech.settings.get", json!({}), None).await?;
+    let d = &s["features"]["dictation"];
+    assert_eq!(d["enabled"], true, "{s}");
+    assert_eq!(d["stt"]["provider"], "groq", "{s}");
+    assert_eq!(d["stt"]["hasApiKey"], true, "{s}");
+    let overrides = s["envOverrides"].as_object().cloned().unwrap_or_default();
+    assert!(
+        !overrides.contains_key("features.dictation.stt.provider")
+            && !overrides.contains_key("features.dictation.enabled"),
+        "{s}"
+    );
+    assert_eq!(
+        overrides.get("features.dictation.stt.baseUrl"),
+        Some(&json!("config.toml [dictation]"))
+    );
+    assert!(client.welcome.capabilities.iter().any(|c| c == "dictation"));
+    assert_eq!(dictate(&client, pcm, &clip).await?, "hello world");
+    assert_eq!(
+        paseo_core::lock(&groq_hits)
+            .pop()
+            .map(|h| h.path)
+            .as_deref(),
+        Some("/groq/audio/transcriptions")
+    );
+
+    // A stored provider: its engine transcribes, and Groq hears nothing.
+    let s = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"dictation": {"stt": {"provider": "local", "language": "de"}}}}),
+            None,
+        )
+        .await?;
+    assert_eq!(s["features"]["dictation"]["stt"]["provider"], "local");
+    assert_eq!(s["features"]["dictation"]["stt"]["language"], "de");
+    assert_eq!(s["features"]["voiceMode"]["stt"]["provider"], "local");
+    assert_eq!(
+        dictate(&client, "audio/pcm;rate=48000;bits=16", &clip).await?,
+        energy_vad::LOCAL_TRANSCRIPT
+    );
+    // An engine that takes PCM needs a PCM clip.
+    let e = dictate(&client, "audio/ogg", b"OggS")
+        .await
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(e.contains("audio/pcm"), "{e}");
+    assert!(paseo_core::lock(&groq_hits).is_empty());
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["dictation"]["reasonCode"], "ready", "{r}");
+
+    // OpenAI with a key of dictation's own; voice mode's site keeps none.
+    let base = format!("{openai}/v1");
+    let s = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"dictation": {"stt": {"provider": "openai", "apiKey": "sk-dictation", "baseUrl": base}}}}),
+            None,
+        )
+        .await?;
+    assert_eq!(s["features"]["dictation"]["stt"]["hasApiKey"], true, "{s}");
+    assert!(s["features"]["dictation"]["stt"].get("apiKey").is_none());
+    assert_eq!(s["features"]["voiceMode"]["stt"]["provider"], "local");
+    assert_eq!(dictate(&client, pcm, &clip).await?, "hello world");
+    // Ogg goes to the same endpoint as it is.
+    assert_eq!(
+        dictate(&client, "audio/ogg", b"OggS-clip").await?,
+        "hello world"
+    );
+    let hits = paseo_core::lock(&openai_hits).clone();
+    assert_eq!(hits.len(), 2);
+    for h in &hits {
+        assert_eq!(h.path, "/v1/audio/transcriptions");
+        assert_eq!(
+            h.headers.get("authorization").and_then(|v| v.to_str().ok()),
+            Some("Bearer sk-dictation")
+        );
+    }
+    assert!(String::from_utf8_lossy(&hits[1].body).contains("OggS-clip"));
+    assert!(paseo_core::lock(&groq_hits).is_empty());
+
+    // Off: no capability, readiness says so, and clips are refused.
+    client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"dictation": {"enabled": false}}}),
+            None,
+        )
+        .await?;
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["dictation"]["reasonCode"], "disabled", "{r}");
+    assert_eq!(r["dictation"]["enabled"], false);
+    assert!(!ctx.capabilities().await.iter().any(|c| c == "dictation"));
+    let e = dictate(&client, pcm, &clip)
+        .await
+        .err()
+        .map(|e| e.to_string());
+    assert!(e.is_some_and(|e| e.contains("Dictation is off")));
+    Ok(())
+}
+
+/// Dictation on the built-in `local` engine needs its model: it is required, downloads in the
+/// background, cannot be deleted, and a clip before it is installed says so.
+#[tokio::test]
+async fn local_dictation_requires_its_model() -> anyhow::Result<()> {
+    let (archives, _open) = archive_server().await?;
+    let (_dir, _ctx, client) = local_host(&archives).await?;
+    const STT: &str = "parakeet-tdt-0.6b-v2-int8";
+    client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"dictation": {"stt": {"provider": "local"}}}}),
+            None,
+        )
+        .await?;
+    let r = client.call("speech.readiness", json!({}), None).await?;
+    assert_eq!(r["requiredLocalModelIds"], json!([STT]), "{r}");
+    assert_eq!(r["missingLocalModelIds"], json!([STT]));
+    assert_eq!(r["download"]["inProgress"], true);
+    assert_eq!(r["realtimeVoice"]["reasonCode"], "disabled");
+    let e = client
+        .call("speech.local_models.delete", json!({"modelId": STT}), None)
+        .await
+        .err()
+        .map(|e| e.message);
+    assert_eq!(
+        e.as_deref(),
+        Some(
+            "parakeet-tdt-0.6b-v2-int8 is selected for dictation or voice mode. Choose another model first."
+        )
+    );
+    let e = dictate(&client, "audio/pcm;rate=16000;bits=16", &tone(300, 0.3))
+        .await
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(e.contains(STT), "{e}");
+    // Model ids are checked against the catalog.
+    let e = client
+        .call(
+            "speech.settings.patch",
+            json!({"patch": {"dictation": {"stt": {"model": "nope"}}}}),
+            None,
+        )
+        .await
+        .err()
+        .map(|e| e.message);
+    assert_eq!(
+        e.as_deref(),
+        Some("Unknown local speech-to-text model: nope")
     );
     Ok(())
 }

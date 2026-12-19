@@ -24,15 +24,14 @@ export const SPEECH_SITE_KIND: Record<SpeechSiteId, SpeechModelKind> = {
 export interface SpeechHostFeatures {
   /** Groq for voice mode text-to-speech, on the host's own Groq key. Only Rust hosts set it. */
   groqTextToSpeech: boolean;
-  /** Groq for voice mode speech-to-text, on the host's own Groq key. Only Rust hosts set it. */
+  /** Groq for dictation and voice mode speech-to-text, on the host's own Groq key. Only Rust hosts set it. */
   groqSpeechToText: boolean;
 }
 
-// Groq serves voice mode only; dictation's Groq path is set in the host's config.
+// FORK(speech-groq): Rust hosts offer Groq on the host key for every speech-to-text site. Upstream: none.
 function siteOffersGroq(siteId: SpeechSiteId, host: SpeechHostFeatures): boolean {
   if (siteId === "voiceMode.tts") return host.groqTextToSpeech;
-  if (siteId === "voiceMode.stt") return host.groqSpeechToText;
-  return false;
+  return host.groqSpeechToText;
 }
 
 export function getSpeechProviders(

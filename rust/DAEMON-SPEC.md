@@ -817,11 +817,11 @@ Replaced by clusters (DESIGN D11; README "Clusters"). The notes below describe P
 - **Providers:** OpenAI STT, or local (§7.3).
 - **WS messages:** `dictation_stream_{start,chunk,finish,cancel}`, `dictation_stream_{ack,partial,final,error,finish_accepted}`.
 - **Config:** `features.dictation`.
-- **New design (decided 2026-11-29): Groq, no self-hosting.**
-  - The app streams audio to its entry host on a binary channel. On stop, the daemon sends the whole clip to the configured transcription endpoint. The returned text is authoritative for Insert and Send.
-  - Default endpoint: Groq, `https://api.groq.com/openai/v1/audio/transcriptions`, model `whisper-large-v3-turbo`. Config is `[dictation] url, model, api_key_env`, so another OpenAI-compatible endpoint is a config change.
-  - The key lives on any host in the cluster that has it; a host without a key forwards the clip to one that does (D11 routing). `dictation` is in the capability list only when some host can transcribe.
-  - Live preview uses short, overlapping windows of the recent PCM audio. It reuses the configured endpoint and its cluster routing. Preview requests are spaced out and stop when the upload ends, so a slow preview cannot hold up the final transcript. The client opts in at the start of the clip. See [the extras API](API.md#extras-paseo-extras).
+- **New design (decided 2026-11-29, engines 2026-12-19):**
+  - The app streams audio to its entry host on a binary channel. On stop, the daemon transcribes the whole clip with the speech-to-text engine `features.dictation.stt` selects (`groq`, `local` or `openai`, as voice mode's engines), resampling PCM to its rate. The returned text is authoritative for Insert and Send. Settings, env variables, readiness and required local models follow TS (`speech-settings.ts`, `speech-runtime.ts`).
+  - Default engine: Groq, a fork choice (TS defaults to `local`). Endpoint `https://api.groq.com/openai/v1/audio/transcriptions`, model `whisper-large-v3-turbo`; `[dictation] url, model, api_key_env` change them, and a value set there wins over the app.
+  - On Groq, the key lives on any host in the cluster that has it; a host without a key forwards the clip to one that does (D11 routing). `dictation` is in the capability list while dictation is on and its engine can run here, or, on Groq, some host has a key.
+  - Live preview uses short, overlapping windows of the recent PCM audio. It reuses the selected engine and its cluster routing. Preview requests are spaced out and stop when the upload ends, so a slow preview cannot hold up the final transcript. The client opts in at the start of the clip. See [the extras API](API.md#extras-paseo-extras).
 
 ### 7.2 Voice mode
 

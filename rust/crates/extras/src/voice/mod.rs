@@ -40,8 +40,6 @@ pub mod settings;
 
 use settings::Settings;
 
-use crate::keys::GroqKeys;
-
 /// The app records 16 kHz PCM16 mono (`voice-runtime.ts`).
 const DEFAULT_MIME: &str = "audio/pcm;rate=16000;bits=16";
 /// Segments synthesized ahead of the one playing (`TTS_PREFETCH_SEGMENTS`).
@@ -113,7 +111,7 @@ fn pcm_rate(mime: &str) -> ApiResult<u32> {
 }
 
 /// Linear resampling, enough for speech detection and transcription input.
-fn resample(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
+pub(crate) fn resample(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
     if from == to || samples.is_empty() {
         return samples.to_vec();
     }
@@ -131,7 +129,7 @@ fn resample(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
         .collect()
 }
 
-fn to_bytes(samples: &[i16]) -> Vec<u8> {
+pub(crate) fn to_bytes(samples: &[i16]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_le_bytes()).collect()
 }
 
@@ -306,6 +304,13 @@ impl Session {
                 self.emit(
                     "activity_log",
                     activity("error", &format!("Transcription error: {e:#}"), None),
+                )
+                .await;
+                // An empty transcript ends the turn, so the app listens again (TS commits the
+                // turn and times out to an empty final transcript).
+                self.emit(
+                    "transcription_result",
+                    json!({"text": "", "requestId": paseo_core::ids::new_id("vtr")}),
                 )
                 .await;
                 return;
@@ -561,6 +566,7 @@ async fn run(
     let mut audio: Vec<i16> = Vec::new();
     let mut capturing = false;
     let mut pending = FuturesOrdered::new();
+    let mut detector_failed = false;
     loop {
         tokio::select! {
             _ = s.stop.cancelled() => break,
@@ -581,14 +587,17 @@ async fn run(
                 audio.extend_from_slice(&samples);
                 let events = match detector.push(&resample(&samples, rate, detector_rate)).await {
                     Ok(events) => events,
+                    // As in TS, the session keeps listening; the user hears of it once.
                     Err(e) => {
                         tracing::warn!(session = %s.id, "voice turn detection failed: {e:#}");
-                        s.emit(
-                            "activity_log",
-                            activity("error", &format!("Voice turn detection failed: {e:#}"), None),
-                        )
-                        .await;
-                        break;
+                        if !std::mem::replace(&mut detector_failed, true) {
+                            s.emit(
+                                "activity_log",
+                                activity("error", &format!("Voice turn detection failed: {e:#}"), None),
+                            )
+                            .await;
+                        }
+                        Vec::new()
                     }
                 };
                 for event in events {
@@ -719,7 +728,8 @@ struct SpeakParams {
 
 #[derive(Deserialize, JsonSchema)]
 struct PatchParams {
-    /// A `SpeechSettingsPatch`: `{voiceMode: {enabled?, stt?, tts?, ...}}`; `null` deletes a field.
+    /// A `SpeechSettingsPatch`: `{dictation?: {enabled?, stt?}, voiceMode?: {enabled?, stt?, tts?, ...}}`;
+    /// `null` deletes a field.
     patch: Value,
 }
 
@@ -913,7 +923,6 @@ impl Voice {
 
 pub struct Deps {
     pub settings: Arc<Settings>,
-    pub keys: Arc<GroqKeys>,
 }
 
 pub fn register(reg: &mut Registry, deps: Deps) {
@@ -1036,32 +1045,29 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         },
     );
 
-    let keys = deps.keys;
     let v = voice.clone();
-    let k = keys.clone();
     reg.method(
         "speech.settings.get",
         MethodOpts::client(
             "Speech settings as config.json `features` carries them, and which come from the environment",
         ),
         move |_req, _: Empty| {
-            let (v, k) = (v.clone(), k.clone());
-            async move { Ok(v.settings.read(k.dictation().is_some())) }
+            let v = v.clone();
+            async move { Ok(v.settings.read()) }
         },
     );
 
     let v = voice.clone();
-    let k = keys;
     reg.method(
         "speech.settings.patch",
         MethodOpts::client("Change speech settings; answers like speech.settings.get"),
         move |_req, p: PatchParams| {
-            let (v, k) = (v.clone(), k.clone());
+            let v = v.clone();
             async move {
                 v.settings.patch(&p.patch).await?;
                 tracing::info!("speech settings changed");
                 v.settings.fetch_missing_models().await;
-                Ok(v.settings.read(k.dictation().is_some()))
+                Ok(v.settings.read())
             }
         },
     );

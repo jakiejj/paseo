@@ -102,7 +102,7 @@ describe("voice settings", () => {
     });
   });
 
-  it("offers Groq only for voice mode, on a host that has it", () => {
+  it("offers Groq on a host that has it", () => {
     expect(getSpeechProviders("voiceMode.tts", withGroq)).toEqual(["local", "openai", "groq"]);
     expect(getSpeechProviders("voiceMode.tts", noGroq)).toEqual(["local", "openai"]);
     expect(getSpeechProviders("voiceMode.stt", withGroq)).toEqual(["local", "openai", "groq"]);
@@ -110,7 +110,8 @@ describe("voice settings", () => {
     expect(
       getSpeechProviders("voiceMode.stt", { groqTextToSpeech: true, groqSpeechToText: false }),
     ).toEqual(["local", "openai"]);
-    expect(getSpeechProviders("dictation.stt", withGroq)).toEqual(["local", "openai"]);
+    expect(getSpeechProviders("dictation.stt", withGroq)).toEqual(["local", "openai", "groq"]);
+    expect(getSpeechProviders("dictation.stt", noGroq)).toEqual(["local", "openai"]);
   });
 
   it("reads a Groq site where Groq is offered and leaves it unknown elsewhere", () => {
@@ -135,6 +136,11 @@ describe("voice settings", () => {
       model: "canopylabs/orpheus-arabic-saudi",
     });
     expect(getSpeechSite(features, "dictation.stt", withGroq)).toEqual({
+      provider: "groq",
+      hasApiKey: true,
+      model: "canopylabs/orpheus-arabic-saudi",
+    });
+    expect(getSpeechSite(features, "dictation.stt", noGroq)).toEqual({
       provider: "unknown",
       id: "groq",
     });

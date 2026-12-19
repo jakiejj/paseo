@@ -1,4 +1,4 @@
-//! Dictation (Groq), voice mode, structured generation, the Groq key and ntfy notifications (spec 7.1, 7.2, 2.17, 5.5). Method names: API.md.
+//! Dictation, voice mode, structured generation, the Groq key and ntfy notifications (spec 7.1, 7.2, 2.17, 5.5). Method names: API.md.
 
 use std::time::Duration;
 
@@ -43,9 +43,14 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         secrets,
         engines,
         std::env::vars().collect(),
-        voice::settings::DictationInfo {
-            model: dictation_cfg.model.clone(),
-            url: dictation_cfg.url.clone(),
+        {
+            let default = config::DictationConfig::default();
+            voice::settings::DictationInfo {
+                model: dictation_cfg.model.clone(),
+                url: dictation_cfg.url.clone(),
+                model_set: dictation_cfg.model != default.model,
+                url_set: dictation_cfg.url != default.url,
+            }
         },
         {
             let keys = keys.clone();
@@ -53,14 +58,14 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         },
     )
     .await?;
+    let speech = std::sync::Arc::new(speech);
     voice::register(
         reg,
         voice::Deps {
-            settings: std::sync::Arc::new(speech),
-            keys: keys.clone(),
+            settings: speech.clone(),
         },
     );
-    dictation::register(ctx, reg, http.clone(), dictation_cfg, keys.clone())?;
+    dictation::register(ctx, reg, http.clone(), dictation_cfg, speech, keys.clone())?;
     llm::register(ctx, reg, http.clone(), llm_cfg, keys)?;
     ctx.services.put(notify::register(ctx, reg, http)?);
     Ok(())

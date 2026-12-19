@@ -95,11 +95,6 @@ impl GroqKeys {
         self.llm_cfg.clone().or_else(|| self.stored())
     }
 
-    /// Fixed for the daemon's lifetime, so a static capability.
-    pub fn dictation_in_config(&self) -> bool {
-        self.dictation_cfg.is_some()
-    }
-
     pub fn llm_in_config(&self) -> bool {
         self.llm_cfg.is_some()
     }

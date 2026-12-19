@@ -1,9 +1,10 @@
 //! Dictation (spec 7.1): the app streams one clip on an upload channel.
-//! PCM clients can request a rolling preview; on finish the whole clip goes to an OpenAI-compatible
-//! transcription endpoint (Groq by default). A host without a key forwards
-//! the clip to a cluster host that has one, and advertises `dictation` while
-//! such a host exists (or `via_host` is set). The key is read per clip, so one
-//! stored with `groq.key.set` works at once.
+//! PCM clients can request a rolling preview; on finish the whole clip goes to the speech-to-text
+//! engine `features.dictation.stt` selects (the TS `resolveDictationStt`), resampled to its rate.
+//! The default is Groq's transcription endpoint on the host's Groq key (config.toml
+//! `[dictation]`), which takes any audio format. On Groq, a host without a key forwards the clip
+//! to a cluster host that has one, and advertises `dictation` while such a host exists (or
+//! `via_host` is set). Settings and keys are read per clip, so a change works at once.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,7 @@ use tokio::task::JoinHandle;
 use crate::config::DictationConfig;
 use crate::keys::GroqKeys;
 use crate::peers::{self, PeerCache};
+use crate::voice::settings::{DICTATION_OFF, DictationRoute, Settings};
 
 /// Groq's upload limit on the free tier.
 const MAX_AUDIO: usize = 25 << 20;
@@ -38,6 +40,9 @@ const PCM_BYTES_PER_SECOND: usize = 16_000 * 2;
 const PREVIEW_MIN_NEW_BYTES: usize = PCM_BYTES_PER_SECOND * 2;
 const PREVIEW_WINDOW_BYTES: usize = PCM_BYTES_PER_SECOND * 12;
 const PREVIEW_INTERVAL: Duration = Duration::from_secs(4);
+/// The OpenAI engine's defaults, for clips it gets as a file rather than PCM.
+const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+const OPENAI_STT_MODEL: &str = "whisper-1";
 
 struct Session {
     mime: String,
@@ -87,6 +92,7 @@ impl Preview {
 
 struct Dictation {
     cfg: DictationConfig,
+    settings: Arc<Settings>,
     keys: Arc<GroqKeys>,
     http: reqwest::Client,
     sessions: Mutex<HashMap<String, Session>>,
@@ -140,10 +146,80 @@ impl Dictation {
     }
 
     async fn transcribe(&self, ctx: &Ctx, audio: Vec<u8>, mime: &str) -> ApiResult<String> {
-        if let Some(key) = self.keys.dictation() {
-            return self.post(key.expose(), audio, mime).await;
+        match self.settings.dictation_route() {
+            DictationRoute::Off => Err(ApiError::failed_precondition(DICTATION_OFF)),
+            DictationRoute::Groq {
+                url,
+                model,
+                key: Some(key),
+                language,
+            } => {
+                let endpoint = Endpoint {
+                    url: &url,
+                    key: &key,
+                    model: &model,
+                    language: language.as_deref(),
+                };
+                self.post(endpoint, audio, mime).await
+            }
+            DictationRoute::Groq { key: None, .. } => self.forward(ctx, audio, mime).await,
+            DictationRoute::Engine {
+                provider,
+                site,
+                stt,
+                language,
+            } => {
+                let Some(rate) = pcm_rate(mime) else {
+                    // OpenAI's endpoint takes a media file as well.
+                    if let ("openai", Some(key)) = (provider.as_str(), &site.api_key) {
+                        let base = site.str("baseUrl").unwrap_or(OPENAI_BASE_URL);
+                        let endpoint = Endpoint {
+                            url: &format!("{}/audio/transcriptions", base.trim_end_matches('/')),
+                            key,
+                            model: site.str("model").unwrap_or(OPENAI_STT_MODEL),
+                            language: language.as_deref(),
+                        };
+                        return self.post(endpoint, audio, mime).await;
+                    }
+                    return Err(ApiError::bad_request(format!(
+                        "{provider} dictation takes audio/pcm, got {mime}"
+                    )));
+                };
+                let stt = stt.ok_or_else(|| {
+                    ApiError::unavailable(
+                        "Dictation is unavailable: speech-to-text service is not ready.",
+                    )
+                })?;
+                let missing = self.settings.dictation_missing_models().await;
+                if !missing.is_empty() {
+                    self.settings.fetch_missing_models().await;
+                    return Err(ApiError::unavailable(format!(
+                        "Dictation is unavailable until its model is installed ({}).",
+                        missing.join(", ")
+                    )));
+                }
+                let samples: Vec<i16> = audio
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|b| i16::from_le_bytes(*b))
+                    .collect();
+                let pcm = crate::voice::to_bytes(&crate::voice::resample(
+                    &samples,
+                    rate,
+                    stt.sample_rate(),
+                ));
+                let heard = stt
+                    .transcribe(pcm, language.as_deref(), None)
+                    .await
+                    .map_err(|e| ApiError::unavailable(format!("transcription failed: {e:#}")))?;
+                Ok(heard.text.trim().to_string())
+            }
         }
-        // `via_host`, else the first reachable cluster host with a key.
+    }
+
+    /// Groq without a key here: `via_host`, else the first reachable cluster host with a key.
+    async fn forward(&self, ctx: &Ctx, audio: Vec<u8>, mime: &str) -> ApiResult<String> {
         let host = match &self.cfg.via_host {
             Some(h) => h.clone(),
             None => peers::find(ctx, "dictation").await.ok_or_else(|| {
@@ -175,21 +251,24 @@ impl Dictation {
         });
     }
 
-    async fn post(&self, key: &str, audio: Vec<u8>, mime: &str) -> ApiResult<String> {
+    async fn post(&self, to: Endpoint<'_>, audio: Vec<u8>, mime: &str) -> ApiResult<String> {
         let (audio, mime) = as_media_file(audio, mime);
         let mime = mime.as_str();
         let part = reqwest::multipart::Part::bytes(audio)
             .file_name(format!("audio.{}", extension(mime)))
             .mime_str(mime)
             .map_err(|e| ApiError::bad_request(format!("bad mime {mime}: {e}")))?;
-        let form = reqwest::multipart::Form::new()
+        let mut form = reqwest::multipart::Form::new()
             .part("file", part)
-            .text("model", self.cfg.model.clone())
+            .text("model", to.model.to_string())
             .text("response_format", "json");
+        if let Some(language) = to.language {
+            form = form.text("language", language.to_string());
+        }
         let resp = self
             .http
-            .post(&self.cfg.url)
-            .bearer_auth(key)
+            .post(to.url)
+            .bearer_auth(to.key)
             .multipart(form)
             .send()
             .await
@@ -209,6 +288,28 @@ impl Dictation {
             .map_err(|e| ApiError::internal(format!("transcription response: {e}")))?;
         Ok(r.text.trim().to_string())
     }
+}
+
+/// An OpenAI-compatible `/audio/transcriptions` endpoint.
+struct Endpoint<'a> {
+    url: &'a str,
+    key: &'a str,
+    model: &'a str,
+    language: Option<&'a str>,
+}
+
+/// The rate of a `audio/pcm` clip; `None` for other formats.
+fn pcm_rate(mime: &str) -> Option<u32> {
+    let mut parts = mime.split(';').map(str::trim);
+    if parts.next() != Some("audio/pcm") {
+        return None;
+    }
+    let rate = parts
+        .filter_map(|p| p.split_once('='))
+        .find(|(k, _)| *k == "rate")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(16_000);
+    (rate > 0).then_some(rate)
 }
 
 /// Collect one upload. The receiver closes both on the END frame and when the
@@ -290,35 +391,38 @@ pub fn register(
     reg: &mut Registry,
     http: reqwest::Client,
     cfg: DictationConfig,
+    settings: Arc<Settings>,
     keys: Arc<GroqKeys>,
 ) -> anyhow::Result<()> {
     let d = Arc::new(Dictation {
         cfg,
+        settings,
         keys,
         http,
         sessions: Mutex::new(HashMap::new()),
         peer: PeerCache::new("dictation"),
     });
-    if d.keys.dictation_in_config() {
-        reg.capability("dictation");
-    } else {
-        // Spec 7.1: listed while this host has a stored key, or some host
-        // in the cluster can transcribe.
-        let st = d.clone();
-        reg.dynamic_capability(move |ctx| {
-            let st = st.clone();
-            async move {
-                let can = st.keys.dictation().is_some()
-                    || st.cfg.via_host.is_some()
-                    || st.peer.get(&ctx).await.is_some();
-                if can {
-                    vec!["dictation".to_string()]
-                } else {
-                    Vec::new()
+    // Spec 7.1: listed while dictation is on and its engine can run here; on Groq, while this
+    // host has a key or some host in the cluster can transcribe.
+    let st = d.clone();
+    reg.dynamic_capability(move |ctx| {
+        let st = st.clone();
+        async move {
+            let can = match st.settings.dictation_route() {
+                DictationRoute::Off => false,
+                DictationRoute::Groq { key: Some(_), .. } => true,
+                DictationRoute::Groq { key: None, .. } => {
+                    st.cfg.via_host.is_some() || st.peer.get(&ctx).await.is_some()
                 }
+                DictationRoute::Engine { stt, .. } => stt.is_some(),
+            };
+            if can {
+                vec!["dictation".to_string()]
+            } else {
+                Vec::new()
             }
-        });
-    }
+        }
+    });
     let st = d.clone();
     let cancel = ctx.cancel.clone();
     tokio::spawn(async move {
@@ -341,6 +445,9 @@ pub fn register(
                 let conn = req.conn.ok_or_else(|| {
                     ApiError::bad_request("dictation needs a WebSocket connection")
                 })?;
+                if !st.settings.dictation_enabled() {
+                    return Err(ApiError::failed_precondition(DICTATION_OFF));
+                }
                 let (channel, rx) = conn.open_upload();
                 let (_, canary) = conn.open_upload();
                 let session = paseo_core::ids::new_id("dct");
@@ -440,11 +547,13 @@ pub fn register(
     let st = d;
     reg.method(
         "dictation.transcribe",
-        MethodOpts::internal("Transcribe a clip forwarded from a host without a key"),
+        MethodOpts::internal("Transcribe a clip forwarded from a host without a Groq key"),
         move |_req, p: TranscribeParams| {
             let st = st.clone();
             async move {
-                // Never forwards again, so a misconfigured `via_host` cannot loop.
+                // The sender chose Groq and this host for its key (`groq.key.own`), so this
+                // transcribes on Groq whatever this host dictates with. Never forwards again, so
+                // a misconfigured `via_host` cannot loop.
                 let key = st
                     .keys
                     .dictation()
@@ -454,7 +563,14 @@ pub fn register(
                     .map_err(|e| ApiError::bad_request(e.to_string()))?;
                 let mime = p.mime.unwrap_or_else(|| DEFAULT_MIME.into());
                 let bytes = audio.len();
-                let res = st.post(key.expose(), audio, &mime).await;
+                let (url, model) = st.settings.dictation_groq();
+                let endpoint = Endpoint {
+                    url: &url,
+                    key: key.expose(),
+                    model: &model,
+                    language: None,
+                };
+                let res = st.post(endpoint, audio, &mime).await;
                 match &res {
                     Ok(_) => tracing::info!(bytes, mime = %mime, "dictation transcribed for a peer"),
                     Err(e) => tracing::warn!(bytes, mime = %mime, "dictation for a peer failed: {}", e.message),

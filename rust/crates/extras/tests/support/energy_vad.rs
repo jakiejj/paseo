@@ -246,3 +246,70 @@ impl TurnDetection for EnergyVadSession {
         Ok(())
     }
 }
+
+/// [`LocalEngineWithStt`] whose turn detector fails its first push, as a crashed worker would.
+pub struct LocalEngineFlakyVad;
+
+impl SpeechEngine for LocalEngineFlakyVad {
+    fn id(&self) -> &str {
+        "local"
+    }
+
+    fn turn_detector(&self, _site: &SpeechSite) -> anyhow::Result<Option<Arc<dyn TurnDetector>>> {
+        Ok(Some(Arc::new(FlakyVad)))
+    }
+
+    fn text_to_speech(
+        &self,
+        site: &SpeechSite,
+    ) -> anyhow::Result<Option<Arc<dyn paseo_plugin::TextToSpeech>>> {
+        LocalEngine.text_to_speech(site)
+    }
+
+    fn speech_to_text(
+        &self,
+        site: &SpeechSite,
+    ) -> anyhow::Result<Option<Arc<dyn paseo_plugin::SpeechToText>>> {
+        LocalEngineWithStt.speech_to_text(site)
+    }
+}
+
+struct FlakyVad;
+
+#[async_trait::async_trait]
+impl TurnDetector for FlakyVad {
+    fn id(&self) -> &str {
+        "local"
+    }
+
+    fn sample_rate(&self) -> u32 {
+        SAMPLE_RATE
+    }
+
+    async fn session(&self) -> anyhow::Result<Box<dyn TurnDetection>> {
+        Ok(Box::new(FlakySession {
+            failed: false,
+            inner: EnergyVadSession::default(),
+        }))
+    }
+}
+
+struct FlakySession {
+    failed: bool,
+    inner: EnergyVadSession,
+}
+
+#[async_trait::async_trait]
+impl TurnDetection for FlakySession {
+    async fn push(&mut self, samples: &[i16]) -> anyhow::Result<Vec<TurnEvent>> {
+        if !self.failed {
+            self.failed = true;
+            anyhow::bail!("detector hiccup");
+        }
+        self.inner.push(samples).await
+    }
+
+    async fn reset(&mut self) -> anyhow::Result<()> {
+        self.inner.reset().await
+    }
+}

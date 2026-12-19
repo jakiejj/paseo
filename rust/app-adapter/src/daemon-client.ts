@@ -1022,7 +1022,7 @@ class AdapterDaemonClient {
         voice: {
           dictation: {
             enabled: dictation,
-            reason: dictation ? "" : "No dictation key is set on this host",
+            reason: dictation ? "" : "Dictation is off or cannot transcribe on this host",
           },
           voice,
         },
@@ -1099,8 +1099,8 @@ class AdapterDaemonClient {
         connectedClients: true,
         // speech.settings.* through get/patchDaemonConfig `features`; see voiceCapability.
         ...(info.capabilities.includes("speech") ? { speechSettings: true } : {}),
-        // Rust-only: the Voice page offers Groq for voice mode speaking and listening, using the
-        // host's Groq key (`groq.key.*`).
+        // Rust-only: the Voice page offers Groq for dictation and voice mode speaking and
+        // listening, using the host's Groq key (`groq.key.*`).
         ...(info.capabilities.includes("speech.groq")
           ? { groqTextToSpeech: true, groqSpeechToText: true }
           : {}),

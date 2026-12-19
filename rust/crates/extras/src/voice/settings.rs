@@ -1,13 +1,13 @@
 //! Speech settings and readiness: the TS `speech-settings.ts`, `speech-config-resolver.ts` and
-//! `speech-runtime.ts` readiness rules, over the same `features.voiceMode` tree and environment
-//! variables. The tree is kept in `kv` (`speech.settings`), API keys in the secret store.
+//! `speech-runtime.ts` readiness rules, over the same `features.dictation` and
+//! `features.voiceMode` trees and environment variables. The trees are kept in `kv`
+//! (`speech.settings`), API keys in the secret store.
 //!
-//! Dictation stays the Groq path configured in config.toml `[dictation]` (spec 7.1); the settings
-//! report it read-only.
-//!
-//! Every voice mode part defaults to the `local` engine, as in TS. An engine that runs downloaded
-//! models names the model each part needs ([`SpeechEngine::model_for`]); while voice mode is on,
-//! missing ones download in the background and readiness reports them (`speech-runtime.ts`).
+//! Every voice mode part defaults to the `local` engine, as in TS. Dictation defaults to `groq`
+//! on the host's Groq key (a fork choice, see [`DEFAULT_DICTATION_STT_PROVIDER`]); config.toml
+//! `[dictation]` supplies its endpoint. An engine that runs downloaded models names the model each
+//! site needs ([`SpeechEngine::model_for`]); while dictation or voice mode uses it, a missing one
+//! downloads in the background and readiness reports it (`speech-runtime.ts`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -26,53 +26,120 @@ const VOICE_MODE_ENABLED_BY_DEFAULT: bool = false;
 const DEFAULT_TURN_PROVIDER: &str = "local";
 const DEFAULT_STT_PROVIDER: &str = "local";
 const DEFAULT_TTS_PROVIDER: &str = "local";
+// FORK(dictation-groq-default): TS defaults dictation to `local`. Hosts here dictate with one
+// Groq key for dictation and voice mode, so dictation keeps Groq until someone picks another.
+const DEFAULT_DICTATION_STT_PROVIDER: &str = "groq";
+/// Dictation is on unless turned off, as in TS (`DICTATION_ENABLED_BY_DEFAULT`).
+const DICTATION_ENABLED_BY_DEFAULT: bool = true;
 const DEFAULT_LANGUAGE: &str = "en";
 const DICTATION_SOURCE: &str = "config.toml [dictation]";
+pub const DICTATION_OFF: &str = "Dictation is off. Turn it on in Settings > Voice.";
 
+/// A settings site: `features.dictation.stt`, `features.voiceMode.stt` or `features.voiceMode.tts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    Dictation,
     Stt,
     Tts,
 }
 
 impl Kind {
+    const ALL: [Kind; 3] = [Kind::Dictation, Kind::Stt, Kind::Tts];
+
+    /// The site's field in its feature tree.
     fn key(self) -> &'static str {
         match self {
-            Kind::Stt => "stt",
+            Kind::Dictation | Kind::Stt => "stt",
             Kind::Tts => "tts",
         }
     }
+    /// The feature tree the site is in.
+    fn feature(self) -> &'static str {
+        match self {
+            Kind::Dictation => "dictation",
+            Kind::Stt | Kind::Tts => "voiceMode",
+        }
+    }
+    fn path(self) -> String {
+        format!("features.{}.{}", self.feature(), self.key())
+    }
+    fn is_stt(self) -> bool {
+        self != Kind::Tts
+    }
     fn default_provider(self) -> &'static str {
         match self {
+            Kind::Dictation => DEFAULT_DICTATION_STT_PROVIDER,
             Kind::Stt => DEFAULT_STT_PROVIDER,
             Kind::Tts => DEFAULT_TTS_PROVIDER,
         }
     }
     fn secret(self) -> &'static str {
         match self {
+            Kind::Dictation => "speech.dictation.stt.api_key",
             Kind::Stt => "speech.voice_mode.stt.api_key",
             Kind::Tts => "speech.voice_mode.tts.api_key",
         }
     }
     fn env_provider(self) -> &'static str {
         match self {
+            Kind::Dictation => "PASEO_DICTATION_STT_PROVIDER",
             Kind::Stt => "PASEO_VOICE_STT_PROVIDER",
             Kind::Tts => "PASEO_VOICE_TTS_PROVIDER",
         }
     }
-    fn part(self) -> SpeechPart {
+    fn env_local_model(self) -> &'static str {
         match self {
-            Kind::Stt => SpeechPart::SpeechToText,
-            Kind::Tts => SpeechPart::TextToSpeech,
+            Kind::Dictation => "PASEO_DICTATION_LOCAL_STT_MODEL",
+            Kind::Stt => "PASEO_VOICE_LOCAL_STT_MODEL",
+            Kind::Tts => "PASEO_VOICE_LOCAL_TTS_MODEL",
+        }
+    }
+    fn env_language(self) -> &'static [&'static str] {
+        match self {
+            Kind::Dictation => &["PASEO_DICTATION_LANGUAGE"],
+            Kind::Stt | Kind::Tts => &["PASEO_VOICE_LANGUAGE", "PASEO_DICTATION_LANGUAGE"],
+        }
+    }
+    /// `STT` or `TTS`, in the OpenAI variable names (`OPENAI_STT_API_KEY`, `STT_MODEL`).
+    fn openai_env(self) -> &'static str {
+        if self.is_stt() { "STT" } else { "TTS" }
+    }
+    fn part(self) -> SpeechPart {
+        if self.is_stt() {
+            SpeechPart::SpeechToText
+        } else {
+            SpeechPart::TextToSpeech
         }
     }
 }
 
-/// How dictation looks from config.toml, for the read-only `features.dictation` entry.
+/// Dictation's Groq endpoint from config.toml `[dictation]`. A field set there (not left at its
+/// default) wins over the stored site and shows as an override.
 #[derive(Debug, Clone)]
 pub struct DictationInfo {
     pub model: String,
     pub url: String,
+    pub model_set: bool,
+    pub url_set: bool,
+}
+
+/// How dictation transcribes now, from `features.dictation`.
+pub enum DictationRoute {
+    Off,
+    /// Groq's `/audio/transcriptions` on the host's Groq key (`None`: this host has none).
+    Groq {
+        url: String,
+        model: String,
+        key: Option<String>,
+        language: Option<String>,
+    },
+    /// Another engine's speech-to-text (`None`: it cannot run with these settings).
+    Engine {
+        provider: String,
+        site: SpeechSite,
+        stt: Option<Arc<dyn SpeechToText>>,
+        language: Option<String>,
+    },
 }
 
 /// One readiness state (`SpeechReadinessState`).
@@ -270,7 +337,7 @@ impl Settings {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| json!({}));
         let mut keys = HashMap::new();
-        for kind in [Kind::Stt, Kind::Tts] {
+        for kind in Kind::ALL {
             match secrets.get(kind.secret()).await {
                 Ok(Some(k)) if !k.trim().is_empty() => {
                     keys.insert(kind.secret(), k);
@@ -303,20 +370,51 @@ impl Settings {
         names.iter().find_map(|n| self.env(n).map(|v| (*n, v)))
     }
 
+    fn tree(&self, feature: &str) -> Map<String, Value> {
+        obj(paseo_core::lock(&self.stored).get(feature))
+    }
+
     fn voice_mode(&self) -> Map<String, Value> {
-        obj(paseo_core::lock(&self.stored).get("voiceMode"))
+        self.tree("voiceMode")
+    }
+
+    pub fn dictation_enabled(&self) -> bool {
+        self.enabled_flag(
+            "PASEO_DICTATION_ENABLED",
+            "dictation",
+            DICTATION_ENABLED_BY_DEFAULT,
+        )
+    }
+
+    /// `resolveOptionalBooleanFlag`: a set variable wins, and one it cannot read gives `default`.
+    fn enabled_flag(&self, env: &str, feature: &str, default: bool) -> bool {
+        match self.env(env) {
+            Some(v) => flag(v).unwrap_or(default),
+            None => self
+                .tree(feature)
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(default),
+        }
+    }
+
+    fn enabled(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Dictation => self.dictation_enabled(),
+            Kind::Stt | Kind::Tts => self.voice_enabled(),
+        }
     }
 
     pub fn voice_enabled(&self) -> bool {
-        let vm = self.voice_mode();
-        self.env("PASEO_VOICE_MODE_ENABLED")
-            .and_then(flag)
-            .or_else(|| vm.get("enabled").and_then(Value::as_bool))
-            .unwrap_or(VOICE_MODE_ENABLED_BY_DEFAULT)
+        self.enabled_flag(
+            "PASEO_VOICE_MODE_ENABLED",
+            "voiceMode",
+            VOICE_MODE_ENABLED_BY_DEFAULT,
+        )
     }
 
     fn provider(&self, kind: Kind) -> String {
-        let stored = self.voice_mode();
+        let stored = self.tree(kind.feature());
         self.env(kind.env_provider())
             .map(|p| p.to_ascii_lowercase())
             .or_else(|| {
@@ -343,7 +441,7 @@ impl Settings {
 
     /// The stored fields of a site when it is for `provider`.
     fn stored_site(&self, kind: Kind, provider: &str) -> Map<String, Value> {
-        let site = obj(self.voice_mode().get(kind.key()));
+        let site = obj(self.tree(kind.feature()).get(kind.key()));
         if site.get("provider").and_then(Value::as_str) == Some(provider) {
             site
         } else {
@@ -376,7 +474,7 @@ impl Settings {
         let mut fields = self.stored_site(kind, &provider);
         let mut api_key = None;
         if provider == "openai" {
-            let k = kind.key().to_ascii_uppercase();
+            let k = kind.openai_env();
             api_key = self.stored_key(kind).or_else(|| {
                 self.first_env(&[&format!("OPENAI_{k}_API_KEY"), "OPENAI_API_KEY"])
                     .map(|(_, v)| v.to_string())
@@ -387,16 +485,11 @@ impl Settings {
             {
                 fields.insert("baseUrl".into(), v.into());
             }
-            let model_env = if kind == Kind::Stt {
-                "STT_MODEL"
-            } else {
-                "TTS_MODEL"
-            };
-            if let Some(v) = self.env(model_env) {
+            if let Some(v) = self.env(&format!("{k}_MODEL")) {
                 fields.insert("model".into(), v.into());
             }
             match kind {
-                Kind::Stt => {
+                Kind::Dictation | Kind::Stt => {
                     if let Some(v) = self
                         .env("STT_CONFIDENCE_THRESHOLD")
                         .and_then(|v| v.parse::<f64>().ok())
@@ -413,11 +506,7 @@ impl Settings {
             }
         }
         if provider == "local" {
-            let model_env = match kind {
-                Kind::Stt => "PASEO_VOICE_LOCAL_STT_MODEL",
-                Kind::Tts => "PASEO_VOICE_LOCAL_TTS_MODEL",
-            };
-            if let Some(v) = self.env(model_env) {
+            if let Some(v) = self.env(kind.env_local_model()) {
                 fields.insert("model".into(), v.into());
             }
             if kind == Kind::Tts {
@@ -437,7 +526,11 @@ impl Settings {
         }
         if provider == "groq" {
             api_key = (self.groq_key)();
-            if fields.get("baseUrl").and_then(Value::as_str).is_none() {
+            if kind == Kind::Dictation {
+                let (url, model) = self.dictation_groq_endpoint(&fields);
+                fields.insert("model".into(), model.into());
+                fields.insert("url".into(), url.into());
+            } else if fields.get("baseUrl").and_then(Value::as_str).is_none() {
                 fields.insert("baseUrl".into(), self.groq_base_url().into());
             }
         }
@@ -445,16 +538,90 @@ impl Settings {
         SpeechSite { fields, api_key }
     }
 
+    /// Dictation's Groq transcription URL and model: a field set in config.toml `[dictation]`,
+    /// else the stored site's (`baseUrl`, `model`), else config.toml's default.
+    fn dictation_groq_endpoint(&self, stored: &Map<String, Value>) -> (String, String) {
+        let text = |k: &str| {
+            stored
+                .get(k)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        let url = match text("baseUrl") {
+            Some(base) if !self.dictation.url_set => {
+                format!("{}/audio/transcriptions", base.trim_end_matches('/'))
+            }
+            _ => self.dictation.url.clone(),
+        };
+        let model = match text("model") {
+            Some(m) if !self.dictation.model_set => m.to_string(),
+            _ => self.dictation.model.clone(),
+        };
+        (url, model)
+    }
+
+    /// Dictation's Groq URL and model, for clips other hosts forward here.
+    pub fn dictation_groq(&self) -> (String, String) {
+        self.dictation_groq_endpoint(&self.stored_site(Kind::Dictation, "groq"))
+    }
+
+    /// The stored `language` of a site, whichever provider is in effect (as TS reads it).
+    fn stored_language(&self, kind: Kind) -> Option<String> {
+        obj(self.tree(kind.feature()).get(kind.key()))
+            .get("language")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// Voice mode's language: its variables, its site, dictation's site, then English (TS
+    /// `voiceLanguage`).
     pub fn language(&self) -> String {
-        self.first_env(&["PASEO_VOICE_LANGUAGE", "PASEO_DICTATION_LANGUAGE"])
+        self.first_env(Kind::Stt.env_language())
             .map(|(_, v)| v.to_string())
-            .or_else(|| {
-                self.stored_site(Kind::Stt, &self.provider(Kind::Stt))
-                    .get("language")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
+            .or_else(|| self.stored_language(Kind::Stt))
+            .or_else(|| self.stored_language(Kind::Dictation))
             .unwrap_or_else(|| DEFAULT_LANGUAGE.into())
+    }
+
+    /// Dictation's language, when one is set (TS `dictationLanguage`); else the engine detects it.
+    pub fn dictation_language(&self) -> Option<String> {
+        self.first_env(Kind::Dictation.env_language())
+            .map(|(_, v)| v.to_string())
+            .or_else(|| self.stored_language(Kind::Dictation))
+    }
+
+    /// How dictation transcribes with the settings now.
+    pub fn dictation_route(&self) -> DictationRoute {
+        if !self.dictation_enabled() {
+            return DictationRoute::Off;
+        }
+        let language = self.dictation_language();
+        let (provider, site) = self.site(Kind::Dictation);
+        if provider == "groq" {
+            let text = |k: &str| site.str(k).unwrap_or_default().to_string();
+            return DictationRoute::Groq {
+                url: text("url"),
+                model: text("model"),
+                key: site.api_key.clone(),
+                language,
+            };
+        }
+        let stt = self
+            .engine(&provider)
+            .and_then(|e| log_err(e.speech_to_text(&site), "dictation speech-to-text"));
+        DictationRoute::Engine {
+            provider,
+            site,
+            stt,
+            language,
+        }
+    }
+
+    /// The models dictation's engine needs and does not have.
+    pub async fn dictation_missing_models(&self) -> Vec<String> {
+        let required = self.required_for(&[Kind::Dictation]);
+        Self::missing_models(&required).await
     }
 
     fn engine(&self, id: &str) -> Option<&Arc<dyn SpeechEngine>> {
@@ -468,23 +635,27 @@ impl Settings {
         }
     }
 
-    /// The models the voice mode parts need from their engines, while voice mode is on
+    /// The models dictation and the voice mode parts need from their engines, while each is on
     /// (`computeRequiredLocalModelIds`).
     fn required_models(&self) -> Vec<(Arc<dyn SpeechModels>, String)> {
-        if !self.voice_enabled() {
-            return Vec::new();
-        }
-        let (stt, stt_site) = self.site(Kind::Stt);
-        let (tts, tts_site) = self.site(Kind::Tts);
-        let parts = [
-            (
+        self.required_for(&Kind::ALL)
+    }
+
+    fn required_for(&self, kinds: &[Kind]) -> Vec<(Arc<dyn SpeechModels>, String)> {
+        let mut parts = Vec::new();
+        if kinds.contains(&Kind::Stt) && self.voice_enabled() {
+            parts.push((
                 SpeechPart::TurnDetection,
                 self.turn_provider(),
                 self.turn_site(),
-            ),
-            (SpeechPart::SpeechToText, stt, stt_site),
-            (SpeechPart::TextToSpeech, tts, tts_site),
-        ];
+            ));
+        }
+        for &kind in kinds {
+            if self.enabled(kind) {
+                let (provider, site) = self.site(kind);
+                parts.push((kind.part(), provider, site));
+            }
+        }
         let mut out: Vec<(Arc<dyn SpeechModels>, String)> = Vec::new();
         for (part, provider, site) in parts {
             let Some(engine) = self.engine(&provider) else {
@@ -545,7 +716,7 @@ impl Settings {
         });
     }
 
-    /// The engines with downloadable models, and the model ids voice mode needs now.
+    /// The engines with downloadable models, and the model ids dictation and voice mode need now.
     pub fn model_sources(&self) -> (Vec<Arc<dyn SpeechModels>>, Vec<String>) {
         let sources = self.engines.iter().filter_map(|e| e.models()).collect();
         let in_use = self
@@ -662,14 +833,17 @@ impl Settings {
         State::new(true, true, "ready", "Realtime voice is ready.")
     }
 
-    /// The `SpeechReadinessSnapshot`. Dictation readiness comes from the `dictation` capability.
+    /// The `SpeechReadinessSnapshot` (`buildDictationReadiness`). `dictation_available` is the
+    /// `dictation` capability: this host's engine can transcribe, or a cluster host can for Groq.
     pub async fn readiness(&self, dictation_available: bool) -> Readiness {
         let services = self.services();
         let voice = self.voice_readiness(&services);
         let required = self.required_models();
         let missing = Self::missing_models(&required).await;
         let download = paseo_core::lock(&self.download).clone();
-        let dictation = if dictation_available {
+        let dictation = if !self.dictation_enabled() {
+            State::new(false, false, "disabled", DICTATION_OFF)
+        } else if dictation_available {
             State::new(true, true, "ready", "Dictation is ready.")
         } else {
             State::new(
@@ -692,7 +866,7 @@ impl Settings {
     }
 
     /// `{features, envOverrides}` as `get_daemon_config` carries them (`readSpeechSettings`).
-    pub fn read(&self, dictation_has_key: bool) -> Value {
+    pub fn read(&self) -> Value {
         let mut overrides = BTreeMap::new();
         let mut record = |path: String, names: &[&str], fallback: bool| {
             if fallback {
@@ -702,6 +876,11 @@ impl Settings {
                 overrides.insert(path, name.to_string());
             }
         };
+        record(
+            "features.dictation.enabled".into(),
+            &["PASEO_DICTATION_ENABLED"],
+            false,
+        );
         record(
             "features.voiceMode.enabled".into(),
             &["PASEO_VOICE_MODE_ENABLED"],
@@ -723,31 +902,28 @@ impl Settings {
             td.insert("provider".into(), self.turn_provider().into());
             voice_mode.insert("turnDetection".into(), Value::Object(td));
         }
-        for kind in [Kind::Stt, Kind::Tts] {
+        let mut dictation = Map::new();
+        dictation.insert("enabled".into(), self.dictation_enabled().into());
+        let mut from_config = Vec::new();
+        for kind in Kind::ALL {
             let provider = self.provider(kind);
-            let path = format!("features.voiceMode.{}", kind.key());
+            let path = kind.path();
             record(format!("{path}.provider"), &[kind.env_provider()], false);
             let mut site = self.stored_site(kind, &provider);
             site.remove("apiKey");
-            let model_env = match (provider.as_str(), kind) {
-                ("openai", Kind::Stt) => Some("STT_MODEL"),
-                ("openai", Kind::Tts) => Some("TTS_MODEL"),
-                ("local", Kind::Stt) => Some("PASEO_VOICE_LOCAL_STT_MODEL"),
-                ("local", Kind::Tts) => Some("PASEO_VOICE_LOCAL_TTS_MODEL"),
+            let model_env = match provider.as_str() {
+                "openai" => Some(format!("{}_MODEL", kind.openai_env())),
+                "local" => Some(kind.env_local_model().to_string()),
                 _ => None,
             };
             if let Some(env) = model_env {
-                record(format!("{path}.model"), &[env], false);
+                record(format!("{path}.model"), &[&env], false);
             }
-            if kind == Kind::Stt {
-                record(
-                    format!("{path}.language"),
-                    &["PASEO_VOICE_LANGUAGE", "PASEO_DICTATION_LANGUAGE"],
-                    false,
-                );
+            if kind.is_stt() {
+                record(format!("{path}.language"), kind.env_language(), false);
             }
             if provider == "openai" {
-                let k = kind.key().to_ascii_uppercase();
+                let k = kind.openai_env();
                 let has_key = self.stored_key(kind).is_some();
                 record(
                     format!("{path}.apiKey"),
@@ -759,13 +935,14 @@ impl Settings {
                     &[&format!("OPENAI_{k}_BASE_URL"), "OPENAI_BASE_URL"],
                     site.contains_key("baseUrl"),
                 );
-                match kind {
-                    Kind::Stt => record(
+                if kind.is_stt() {
+                    record(
                         format!("{path}.confidenceThreshold"),
                         &["STT_CONFIDENCE_THRESHOLD"],
                         false,
-                    ),
-                    Kind::Tts => record(format!("{path}.voice"), &["TTS_VOICE"], false),
+                    );
+                } else {
+                    record(format!("{path}.voice"), &["TTS_VOICE"], false);
                 }
                 site.insert("hasApiKey".into(), has_key.into());
             } else if provider == "groq" {
@@ -782,33 +959,36 @@ impl Settings {
                     false,
                 );
             }
+            if kind == Kind::Dictation && provider == "groq" {
+                // config.toml `[dictation]` fields win over the stored site.
+                let (url, model) = self.dictation_groq_endpoint(&site);
+                for (set, field, value) in [
+                    (
+                        self.dictation.url_set,
+                        "baseUrl",
+                        url.trim_end_matches("/audio/transcriptions").to_string(),
+                    ),
+                    (self.dictation.model_set, "model", model),
+                ] {
+                    if set {
+                        from_config.push(format!("{path}.{field}"));
+                        site.insert(field.into(), value.into());
+                    }
+                }
+            }
             site.insert("provider".into(), provider.into());
-            voice_mode.insert(kind.key().into(), Value::Object(site));
+            let tree = if kind == Kind::Dictation {
+                &mut dictation
+            } else {
+                &mut voice_mode
+            };
+            tree.insert(kind.key().into(), Value::Object(site));
         }
-        for field in ["enabled", "stt.provider", "stt.model"] {
-            overrides.insert(
-                format!("features.dictation.{field}"),
-                DICTATION_SOURCE.into(),
-            );
+        for path in from_config {
+            overrides.insert(path, DICTATION_SOURCE.into());
         }
-        let base_url = self
-            .dictation
-            .url
-            .trim_end_matches("/audio/transcriptions")
-            .to_string();
         json!({
-            "features": {
-                "dictation": {
-                    "enabled": true,
-                    "stt": {
-                        "provider": "openai",
-                        "model": self.dictation.model,
-                        "baseUrl": base_url,
-                        "hasApiKey": dictation_has_key,
-                    },
-                },
-                "voiceMode": voice_mode,
-            },
+            "features": {"dictation": dictation, "voiceMode": voice_mode},
             "envOverrides": overrides,
         })
     }
@@ -818,64 +998,20 @@ impl Settings {
         let patch = patch
             .as_object()
             .ok_or_else(|| ApiError::bad_request("speech settings patch must be an object"))?;
-        if patch.get("dictation").is_some_and(|d| !d.is_null()) {
-            return Err(ApiError::bad_request(
-                "Dictation on this host is set in config.toml [dictation]",
-            ));
-        }
-        let Some(vm_patch) = patch.get("voiceMode").filter(|v| !v.is_null()) else {
-            return Ok(());
-        };
-        let vm_patch = vm_patch
-            .as_object()
-            .ok_or_else(|| ApiError::bad_request("voiceMode must be an object"))?;
-        let mut vm = self.voice_mode();
+        let mut trees = Vec::new();
         let mut key_changes: Vec<(Kind, Option<String>)> = Vec::new();
-        for (field, value) in vm_patch {
-            match field.as_str() {
-                "stt" | "tts" => {
-                    let kind = if field == "stt" { Kind::Stt } else { Kind::Tts };
-                    let p = value.as_object().ok_or_else(|| {
-                        ApiError::bad_request(format!("{field} must be an object"))
-                    })?;
-                    let (site, key) = merge_site(obj(vm.get(field.as_str())), p, kind)?;
-                    if site.get("provider").and_then(Value::as_str) == Some("groq")
-                        && p.get("apiKey").is_some_and(|k| !k.is_null())
-                    {
-                        return Err(ApiError::bad_request(GROQ_KEY_ERROR));
-                    }
-                    if let Some(k) = key {
-                        key_changes.push((kind, k));
-                    }
-                    vm.insert(field.clone(), Value::Object(site));
-                }
-                "llm" | "turnDetection" => {
-                    let p = value.as_object().ok_or_else(|| {
-                        ApiError::bad_request(format!("{field} must be an object"))
-                    })?;
-                    let merged = merge_fields(obj(vm.get(field.as_str())), p);
-                    vm.insert(field.clone(), Value::Object(merged));
-                }
-                "enabled" => match value {
-                    Value::Null => {
-                        vm.remove("enabled");
-                    }
-                    Value::Bool(b) => {
-                        vm.insert("enabled".into(), (*b).into());
-                    }
-                    _ => return Err(ApiError::bad_request("voiceMode.enabled must be a boolean")),
-                },
-                other => {
-                    let merged = merge_fields(
-                        vm.clone(),
-                        &Map::from_iter([(other.to_string(), value.clone())]),
-                    );
-                    vm = merged;
-                }
-            }
+        for feature in ["dictation", "voiceMode"] {
+            let Some(p) = patch.get(feature).filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let p = p
+                .as_object()
+                .ok_or_else(|| ApiError::bad_request(format!("{feature} must be an object")))?;
+            let tree = self.patch_tree(feature, p, &mut key_changes)?;
+            trees.push((feature, tree));
         }
-        for kind in [Kind::Stt, Kind::Tts] {
-            self.check_model(kind, &obj(vm.get(kind.key())))?;
+        if trees.is_empty() {
+            return Ok(());
         }
         for (kind, key) in &key_changes {
             match key {
@@ -887,7 +1023,9 @@ impl Settings {
         let next = {
             let mut stored = paseo_core::lock(&self.stored);
             let mut next = stored.as_object().cloned().unwrap_or_default();
-            next.insert("voiceMode".into(), Value::Object(vm));
+            for (feature, tree) in trees {
+                next.insert(feature.into(), Value::Object(tree));
+            }
             *stored = Value::Object(next);
             stored.clone()
         };
@@ -909,6 +1047,67 @@ impl Settings {
         Ok(())
     }
 
+    /// One feature tree (`dictation` or `voiceMode`) with `patch` merged in.
+    fn patch_tree(
+        &self,
+        feature: &str,
+        patch: &Map<String, Value>,
+        key_changes: &mut Vec<(Kind, Option<String>)>,
+    ) -> ApiResult<Map<String, Value>> {
+        let mut tree = self.tree(feature);
+        let kind_of = |field: &str| {
+            Kind::ALL
+                .into_iter()
+                .find(|k| k.feature() == feature && k.key() == field)
+        };
+        for (field, value) in patch {
+            if let Some(kind) = kind_of(field) {
+                let p = value
+                    .as_object()
+                    .ok_or_else(|| ApiError::bad_request(format!("{field} must be an object")))?;
+                let (site, key) = merge_site(obj(tree.get(field.as_str())), p, kind)?;
+                if site.get("provider").and_then(Value::as_str) == Some("groq")
+                    && p.get("apiKey").is_some_and(|k| !k.is_null())
+                {
+                    return Err(ApiError::bad_request(GROQ_KEY_ERROR));
+                }
+                self.check_model(kind, &site)?;
+                if let Some(k) = key {
+                    key_changes.push((kind, k));
+                }
+                tree.insert(field.clone(), Value::Object(site));
+                continue;
+            }
+            match field.as_str() {
+                "llm" | "turnDetection" if feature == "voiceMode" => {
+                    let p = value.as_object().ok_or_else(|| {
+                        ApiError::bad_request(format!("{field} must be an object"))
+                    })?;
+                    let merged = merge_fields(obj(tree.get(field.as_str())), p);
+                    tree.insert(field.clone(), Value::Object(merged));
+                }
+                "enabled" => match value {
+                    Value::Null => {
+                        tree.remove("enabled");
+                    }
+                    Value::Bool(b) => {
+                        tree.insert("enabled".into(), (*b).into());
+                    }
+                    _ => {
+                        return Err(ApiError::bad_request(format!(
+                            "{feature}.enabled must be a boolean"
+                        )));
+                    }
+                },
+                other => {
+                    tree =
+                        merge_fields(tree, &Map::from_iter([(other.to_string(), value.clone())]));
+                }
+            }
+        }
+        Ok(tree)
+    }
+
     /// A site's `model` must be one its engine runs, when the engine runs downloaded models.
     fn check_model(&self, kind: Kind, site: &Map<String, Value>) -> ApiResult<()> {
         let provider = site
@@ -924,9 +1123,10 @@ impl Settings {
         if models.knows(kind.part(), model) {
             return Ok(());
         }
-        let what = match kind {
-            Kind::Stt => "speech-to-text",
-            Kind::Tts => "voice",
+        let what = if kind.is_stt() {
+            "speech-to-text"
+        } else {
+            "voice"
         };
         Err(ApiError::bad_request(format!(
             "Unknown local {what} model: {model}"
@@ -1003,6 +1203,153 @@ fn merge_site(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn settings(env: &[(&str, &str)], url_set: bool) -> anyhow::Result<Settings> {
+        let db = paseo_core::db::Db::open_in_memory()?;
+        let secrets: Arc<dyn SecretStore> =
+            Arc::new(paseo_core::secrets::SqliteSecrets::new(db.clone()));
+        Settings::load(
+            db,
+            secrets,
+            Vec::new(),
+            env.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            DictationInfo {
+                model: "whisper-large-v3-turbo".into(),
+                url: "https://groq.test/openai/v1/audio/transcriptions".into(),
+                model_set: false,
+                url_set,
+            },
+            Arc::new(|| Some("gsk".into())),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn dictation_defaults_to_groq_on_the_host_key() -> anyhow::Result<()> {
+        let s = settings(&[], false).await?;
+        let r = s.read();
+        assert_eq!(
+            r["features"]["dictation"],
+            json!({"enabled": true, "stt": {"provider": "groq", "hasApiKey": true}})
+        );
+        assert_eq!(r["envOverrides"], json!({}));
+        let DictationRoute::Groq {
+            url,
+            model,
+            key,
+            language,
+        } = s.dictation_route()
+        else {
+            anyhow::bail!("dictation is not on Groq");
+        };
+        assert_eq!(url, "https://groq.test/openai/v1/audio/transcriptions");
+        assert_eq!(model, "whisper-large-v3-turbo");
+        assert_eq!(key.as_deref(), Some("gsk"));
+        assert_eq!(language, None);
+
+        // A stored Groq site picks its own endpoint, unless config.toml sets it.
+        s.patch(&json!({"dictation": {"stt": {"baseUrl": "https://other/v1", "model": "m"}}}))
+            .await?;
+        let DictationRoute::Groq { url, model, .. } = s.dictation_route() else {
+            anyhow::bail!("dictation is not on Groq");
+        };
+        assert_eq!(
+            (url.as_str(), model.as_str()),
+            ("https://other/v1/audio/transcriptions", "m")
+        );
+        let pinned = settings(&[], true).await?;
+        assert_eq!(
+            pinned.read()["envOverrides"],
+            json!({"features.dictation.stt.baseUrl": "config.toml [dictation]"})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dictation_environment_wins_like_ts() -> anyhow::Result<()> {
+        let s = settings(
+            &[
+                ("PASEO_DICTATION_ENABLED", "off"),
+                ("PASEO_DICTATION_STT_PROVIDER", "local"),
+                ("PASEO_DICTATION_LOCAL_STT_MODEL", "whisper-tiny-en"),
+                ("PASEO_DICTATION_LANGUAGE", "fr"),
+            ],
+            false,
+        )
+        .await?;
+        s.patch(&json!({"dictation": {"enabled": true, "stt": {"provider": "openai"}}}))
+            .await?;
+        let r = s.read();
+        assert_eq!(r["features"]["dictation"]["enabled"], false);
+        assert_eq!(r["features"]["dictation"]["stt"]["provider"], "local");
+        assert_eq!(
+            r["envOverrides"],
+            json!({
+                "features.dictation.enabled": "PASEO_DICTATION_ENABLED",
+                "features.dictation.stt.provider": "PASEO_DICTATION_STT_PROVIDER",
+                "features.dictation.stt.model": "PASEO_DICTATION_LOCAL_STT_MODEL",
+                "features.dictation.stt.language": "PASEO_DICTATION_LANGUAGE",
+                "features.voiceMode.stt.language": "PASEO_DICTATION_LANGUAGE",
+            })
+        );
+        assert!(matches!(s.dictation_route(), DictationRoute::Off));
+        assert_eq!(s.dictation_language().as_deref(), Some("fr"));
+        assert_eq!(s.language(), "fr");
+        Ok(())
+    }
+
+    /// TS `resolveOptionalBooleanFlag`: a set variable it cannot read gives the default, not the
+    /// stored value.
+    #[tokio::test]
+    async fn an_unreadable_flag_gives_the_default() -> anyhow::Result<()> {
+        let s = settings(
+            &[
+                ("PASEO_VOICE_MODE_ENABLED", "maybe"),
+                ("PASEO_DICTATION_ENABLED", "maybe"),
+            ],
+            false,
+        )
+        .await?;
+        s.patch(&json!({"voiceMode": {"enabled": true}, "dictation": {"enabled": false}}))
+            .await?;
+        assert!(!s.voice_enabled());
+        assert!(s.dictation_enabled());
+        Ok(())
+    }
+
+    /// TS reads a site's stored language whichever provider is in effect.
+    #[tokio::test]
+    async fn the_stored_language_holds_under_another_provider() -> anyhow::Result<()> {
+        let s = settings(&[("PASEO_VOICE_STT_PROVIDER", "openai")], false).await?;
+        s.patch(&json!({"voiceMode": {"stt": {"provider": "local", "language": "fr"}}}))
+            .await?;
+        assert_eq!(s.language(), "fr");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn dictation_keys_and_language_stay_its_own() -> anyhow::Result<()> {
+        let s = settings(&[], false).await?;
+        s.patch(&json!({"dictation": {"stt": {"provider": "openai", "apiKey": "sk-d", "language": "de"}}}))
+            .await?;
+        let r = s.read();
+        assert_eq!(r["features"]["dictation"]["stt"]["hasApiKey"], true);
+        assert_eq!(r["features"]["voiceMode"]["stt"]["provider"], "local");
+        assert_eq!(s.site(Kind::Dictation).1.api_key.as_deref(), Some("sk-d"));
+        assert_eq!(s.site(Kind::Stt).1.api_key, None);
+        // Voice mode's language falls back to dictation's (TS `voiceLanguage`).
+        assert_eq!(s.language(), "de");
+        // Groq sites use the host's key.
+        let e = s
+            .patch(&json!({"dictation": {"stt": {"provider": "groq", "apiKey": "gsk-site"}}}))
+            .await
+            .err()
+            .map(|e| e.code);
+        assert_eq!(e.as_deref(), Some("bad_request"));
+        Ok(())
+    }
 
     #[test]
     fn merge_fields_deletes_on_null_and_blank() {
