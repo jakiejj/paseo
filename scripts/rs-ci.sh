@@ -245,11 +245,11 @@ mac_update_impact() {
     target=$(git -C "$REPO" show "$TARGET:rust/crates/agents/src/runtime/holder.rs" 2>/dev/null |
       sed -nE 's/^pub const PROTOCOL: u32 = ([0-9]+);.*/\1/p')
     if [[ ! "$live" =~ ^[0-9]+$ || ! "$target" =~ ^[0-9]+$ ]]; then
-      echo "Provider holder — Compatibility unknown. A required restart can interrupt active work."
+      echo "⚠ Agent holder may restart. Protocol compatibility is unknown. Active work may be interrupted."
     elif [ "$live" = "$target" ]; then
       echo "Provider holder — Updates when idle. If agents stay busy, the current holder and active turns keep running."
     else
-      echo "Provider holder — Protocol $live → $target requires a restart. Unfinished turns, pending approvals and background tasks may be interrupted."
+      echo "⚠ Agent holder restart required (protocol $live → $target). Unfinished turns, pending approvals and background tasks may be interrupted."
     fi
   else
     echo "Agents — The daemon waits for running turns to finish. Turns still running at the deadline are interrupted."
@@ -284,14 +284,27 @@ ObjC.import("CoreGraphics");
 function run(args) {
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  // Promote only warnings from the impact report, never text from commit subjects.
+  const impact = args[3].split("\n");
+  const warningIndex = impact.findIndex(line => line.startsWith("⚠ "));
+  const warning = warningIndex < 0 ? "" : impact.splice(warningIndex, 1)[0];
   const details = $.NSTextField.wrappingLabelWithString(
-    "Current: " + args[0] + "\nNew: " + args[1] + "\n\n" + args[3] + "\n\nRecent changes\n" + args[2]
+    "Current: " + args[0] + "\nNew: " + args[1] + "\n\n" + impact.join("\n") + "\n\nRecent changes\n" + args[2]
   );
   details.preferredMaxLayoutWidth = 500;
   const height = Math.ceil(details.intrinsicContentSize.height);
   details.frame = $.NSMakeRect(20, 94, 500, height);
+  const banner = warning ? $.NSTextField.wrappingLabelWithString(warning) : null;
+  let bannerHeight = 0;
+  if (banner) {
+    banner.font = $.NSFont.boldSystemFontOfSize(15);
+    banner.textColor = $.NSColor.systemRedColor;
+    banner.preferredMaxLayoutWidth = 500;
+    bannerHeight = Math.ceil(banner.intrinsicContentSize.height) + 12;
+    banner.frame = $.NSMakeRect(20, height + 106, 500, bannerHeight - 12);
+  }
   const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer(
-    $.NSMakeRect(0, 0, 540, height + 114),
+    $.NSMakeRect(0, 0, 540, height + bannerHeight + 114),
     $.NSWindowStyleMaskTitled | $.NSWindowStyleMaskNonactivatingPanel,
     $.NSBackingStoreBuffered, false
   );
@@ -301,6 +314,7 @@ function run(args) {
   panel.level = $.NSFloatingWindowLevel;
   panel.collectionBehavior = $.NSWindowCollectionBehaviorCanJoinAllSpaces |
     $.NSWindowCollectionBehaviorFullScreenAuxiliary;
+  if (banner) panel.contentView.addSubview(banner);
   panel.contentView.addSubview(details);
   const countdown = $.NSTextField.labelWithString("");
   countdown.frame = $.NSMakeRect(20, 56, 500, 22);

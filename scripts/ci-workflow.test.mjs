@@ -2722,7 +2722,7 @@ bash "$1" m2 run
 test("Mac update panel counts down and accepts clicks without keyboard focus", () => {
   const source = readFileSync(new URL("scripts/rs-ci.sh", repoRoot), "utf8");
   const script = source.split("<<'JXA'\n")[1].split("\nJXA\n")[0];
-  function dialog(button, hiddenAt = -1, cancelAt = -1, locked = false) {
+  function dialog(button, hiddenAt = -1, cancelAt = -1, locked = false, impact = "impact") {
     let elapsed = 0;
     const labels = [];
     const buttons = [];
@@ -2730,9 +2730,14 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
     let choose;
     let shown = false;
     let closed = false;
+    const views = [];
     const panel = {
       isKeyWindow: false,
-      contentView: { addSubview() {} },
+      contentView: {
+        addSubview(view) {
+          views.push(view);
+        },
+      },
       get occlusionState() {
         return elapsed === hiddenAt ? 0 : 2;
       },
@@ -2779,12 +2784,13 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
         },
       },
       NSTextField: {
-        wrappingLabelWithString: () => ({ intrinsicContentSize: { height: 200 } }),
+        wrappingLabelWithString: (text) => ({ text, intrinsicContentSize: { height: 200 } }),
         labelWithString: () => countdown,
       },
       NSDate: { dateWithTimeIntervalSinceNow: (seconds) => seconds },
       NSMakeRect() {},
-      NSFont: { boldSystemFontOfSize() {} },
+      NSFont: { boldSystemFontOfSize: (size) => size },
+      NSColor: { systemRedColor: "red" },
       NSWindowOcclusionStateVisible: 2,
       NSFileManager: { defaultManager: { fileExistsAtPath: () => elapsed !== cancelAt } },
       CGMainDisplayID: () => 1,
@@ -2795,9 +2801,10 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
       }),
     };
     const answer = runInNewContext(
-      script + '\nrun(["old", "new", "notes", "impact", "/test/update-countdown"])',
+      script + '\nrun(["old", "new", "notes", impact, "/test/update-countdown"])',
       {
         $,
+        impact,
         Date: { now: () => elapsed * 1000 },
         ObjC: {
           import() {},
@@ -2811,9 +2818,25 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
     );
     assert.equal(panel.becomesKeyOnlyIfNeeded, true);
     assert.ok(closed);
-    return { answer, labels };
+    return { answer, labels, views };
   }
   const automatic = dialog();
+  assert.match(automatic.views[0].text, /^Current/);
+  const warning =
+    "⚠ Agent holder restart required (protocol 13 → 14). Active work may be interrupted.";
+  const risky = dialog(
+    undefined,
+    -1,
+    -1,
+    false,
+    "Daemon updates\n" + warning + "\nTerminals stay open",
+  );
+  assert.equal(risky.views[0].text, warning);
+  assert.equal(risky.views[0].textColor, "red");
+  assert.equal(risky.views[0].font, 15);
+  assert.doesNotMatch(risky.views[1].text, /restart required/);
+  assert.match(risky.views[1].text, /Terminals stay open/);
+  assert.deepEqual(risky.labels, automatic.labels);
   assert.equal(dialog(undefined, 4).answer, "Hidden");
   assert.equal(dialog(undefined, -1, -1, true).answer, "Hidden");
   assert.equal(dialog(undefined, -1, 4).answer, "Cancelled");
@@ -2858,7 +2881,17 @@ test(
     ]) {
       const result = spawnSync(
         "osascript",
-        ["-l", "JavaScript", "-", "old", "new", "notes", "impact", "/tmp", x],
+        [
+          "-l",
+          "JavaScript",
+          "-",
+          "old",
+          "new",
+          "notes",
+          "⚠ Agent holder restart required.\nDaemon updates",
+          "/tmp",
+          x,
+        ],
         {
           input: probe,
           encoding: "utf8",
@@ -2948,14 +2981,15 @@ esac
       /^- 2612171010-abcdef01 2612181030-12345678 • Fix reconnects Daemon — Updates/,
     );
     assert.match(prompts(), /Provider holder — Updates when idle/);
+    assert.doesNotMatch(prompts(), /⚠/);
     assert.match(prompts(), /New terminals use v0\.2\.0\. Existing shells and jobs keep running/);
     const beforeRetry = prompts();
     tick("123456789", "Not now");
     assert.match(prompts().slice(beforeRetry.length), /2612181030-12345678/);
     tick("987654321", "");
-    assert.match(prompts(), /Protocol 13 → 14 requires a restart.*may be interrupted/);
+    assert.match(prompts(), /⚠ Agent holder restart required .*13 → 14.*may be interrupted/);
     tick("aaaaaaaaa", "");
-    assert.match(prompts(), /Compatibility unknown/);
+    assert.match(prompts(), /⚠ Agent holder may restart.*compatibility.*unknown/);
     assert.equal(existsSync(join(root, "installed")), false);
     rmSync(join(root, "agent-store.owner"));
     tick("987654321", "Update now");
