@@ -717,6 +717,64 @@ fn plain_text(label: &str, icon: &str, text: Option<String>) -> Value {
     d
 }
 
+/// The OpenAI Responses `web_search_call.action` some ACP agents (Grok) report as
+/// `rawOutput.action`: `{type: "search", query, sources}` or `{type: "open_page", url}`.
+fn web_search_action(output: &Value) -> Option<&Value> {
+    let action = output.get("action").filter(|a| a.is_object())?;
+    matches!(
+        action["type"].as_str(),
+        Some("search" | "open_page" | "find_in_page")
+    )
+    .then_some(action)
+}
+
+/// A web search's results (`{title, url}`), deduplicated by URL and limited to http(s): the
+/// action's sources, `rawOutput.sources` / `rawOutput.results`, `resource_link` content and
+/// the page an `open_page` action opened. A result without a title is titled by its URL.
+fn web_search_results(
+    output: &Value,
+    action: Option<&Value>,
+    content: Option<&Value>,
+) -> Vec<Value> {
+    let mut results: Vec<Value> = vec![];
+    let mut add = |url: &Value, title: Option<&Value>| {
+        let Some(url) = url.as_str() else { return };
+        let lower = url.to_ascii_lowercase();
+        if !(lower.starts_with("http://") || lower.starts_with("https://"))
+            || results.iter().any(|r| r["url"] == url)
+        {
+            return;
+        }
+        let title = title
+            .and_then(Value::as_str)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(url);
+        results.push(json!({"title": title, "url": url}));
+    };
+    let null = Value::Null;
+    let lists = [
+        action.map_or(&null, |a| &a["sources"]),
+        &output["sources"],
+        &output["results"],
+    ];
+    for entry in lists.into_iter().filter_map(Value::as_array).flatten() {
+        add(&entry["url"], entry.get("title"));
+    }
+    for item in content.and_then(Value::as_array).into_iter().flatten() {
+        let block = &item["content"];
+        if item["type"] == "content" && block["type"] == "resource_link" {
+            add(
+                &block["uri"],
+                block.get("title").or_else(|| block.get("name")),
+            );
+        }
+    }
+    if let Some(a) = action.filter(|a| a["type"] == "open_page") {
+        add(&a["url"], None);
+    }
+    results
+}
+
 /// Drop `null` fields so optional ones are omitted.
 fn compact(mut v: Value) -> Value {
     if let Value::Object(m) = &mut v {
@@ -838,12 +896,20 @@ pub fn tool_detail(data: &Value) -> Value {
             let files: Option<Vec<&str>> = data["locations"]
                 .as_array()
                 .map(|l| l.iter().filter_map(|l| l["path"].as_str()).collect());
+            let action = web_search_action(output);
+            let results = web_search_results(output, action, content);
+            let query = read_str(input, &["query", "pattern"])
+                .or_else(|| action.and_then(|a| read_str(a, &["query"])))
+                .or_else(|| action.and_then(|a| read_str(a, &["url"])))
+                .unwrap_or(title);
+            let web = action.is_some() || !results.is_empty();
             compact(json!({
                 "type": "search",
-                "query": read_str(input, &["query", "pattern"]).unwrap_or(title),
-                "tool_name": "search",
+                "query": query,
+                "tool_name": if web { "web_search" } else { "search" },
                 "content": text_or(&["content", "text"]),
                 "file_paths": files,
+                "web_results": (!results.is_empty()).then_some(results),
             }))
         }
         "execute" => compact(json!({
@@ -1531,6 +1597,102 @@ mod tests {
         assert_eq!(
             d,
             json!({"type": "search", "query": "foo", "tool_name": "search", "file_paths": ["/p/1.ts", "/p/2.ts"]})
+        );
+    }
+
+    /// TS "ACP search tool details": a search tool call's start and completion.
+    fn completed_search(start: Value, end: Value) -> Value {
+        let mut first = json!({"sessionUpdate": "tool_call", "toolCallId": "ws-1",
+            "kind": "search", "status": "in_progress", "title": "Web search:"});
+        let mut last = json!({"sessionUpdate": "tool_call_update", "toolCallId": "ws-1",
+            "status": "completed"});
+        for (into, from) in [(&mut first, start), (&mut last, end)] {
+            for (k, v) in from.as_object().into_iter().flatten() {
+                into[k] = v.clone();
+            }
+        }
+        detail_of(&[first, last])
+    }
+
+    /// TS: "reads a Grok web search query and its sources".
+    #[test]
+    fn web_search_reads_the_action_query_and_sources() {
+        let d = completed_search(
+            json!({"rawInput": {"variant": "WebSearch", "backend": true}}),
+            json!({"title": "Web search:", "rawOutput": {
+                "action": {"type": "search", "query": "react native onLayout nativeEvent",
+                    "sources": [
+                        {"type": "url", "url": "https://reactnative.dev/docs/layoutevent"},
+                        {"type": "url", "url": "https://stackoverflow.com/questions/56738500"},
+                        {"type": "url", "url": "https://reactnative.dev/docs/layoutevent"}]},
+                "id": "ws-1", "status": "completed"}}),
+        );
+        assert_eq!(
+            d,
+            json!({"type": "search", "query": "react native onLayout nativeEvent",
+                "tool_name": "web_search", "web_results": [
+                    {"title": "https://reactnative.dev/docs/layoutevent",
+                     "url": "https://reactnative.dev/docs/layoutevent"},
+                    {"title": "https://stackoverflow.com/questions/56738500",
+                     "url": "https://stackoverflow.com/questions/56738500"}]})
+        );
+    }
+
+    /// TS: "shows the page a Grok open_page action opened".
+    #[test]
+    fn web_search_shows_the_opened_page() {
+        let d = completed_search(
+            json!({"rawInput": {"variant": "WebSearch", "backend": true}}),
+            json!({"rawOutput": {
+                "action": {"type": "open_page", "url": "https://reactnative.dev/docs/view"},
+                "id": "ws-1", "status": "completed"}}),
+        );
+        assert_eq!(
+            d,
+            json!({"type": "search", "query": "https://reactnative.dev/docs/view",
+                "tool_name": "web_search", "web_results": [
+                    {"title": "https://reactnative.dev/docs/view",
+                     "url": "https://reactnative.dev/docs/view"}]})
+        );
+    }
+
+    /// TS: "lists web resource_link content blocks as results".
+    #[test]
+    fn web_resource_links_are_results() {
+        let d = completed_search(
+            json!({"title": "Search the web", "rawInput": {"query": "acp spec"}}),
+            json!({"content": [
+                {"type": "content", "content": {"type": "resource_link",
+                    "uri": "https://agentclientprotocol.com/", "name": "ACP"}},
+                {"type": "content", "content": {"type": "resource_link",
+                    "uri": "https://github.com/agentclientprotocol", "name": "repo",
+                    "title": "ACP on GitHub"}}]}),
+        );
+        assert_eq!(
+            d,
+            json!({"type": "search", "query": "acp spec", "tool_name": "web_search",
+                "content": "https://agentclientprotocol.com/\nACP on GitHub",
+                "web_results": [
+                    {"title": "ACP", "url": "https://agentclientprotocol.com/"},
+                    {"title": "ACP on GitHub", "url": "https://github.com/agentclientprotocol"}]})
+        );
+    }
+
+    /// TS: "keeps a file search as a plain search".
+    #[test]
+    fn file_search_stays_a_plain_search() {
+        let d = completed_search(
+            json!({"title": "Find a.ts", "rawInput": {"pattern": "*.ts"}}),
+            json!({"content": [
+                {"type": "content", "content": {"type": "resource_link",
+                    "uri": "file:///repo/a.ts", "name": "a.ts"}},
+                {"type": "content", "content": {"type": "text", "text": "a.ts:1"}}],
+                "locations": [{"path": "/repo/a.ts"}]}),
+        );
+        assert_eq!(
+            d,
+            json!({"type": "search", "query": "*.ts", "tool_name": "search",
+                "content": "file:///repo/a.ts\na.ts:1", "file_paths": ["/repo/a.ts"]})
         );
     }
 
