@@ -2,7 +2,7 @@ import type { ComposerFocusOptions } from "@/composer/model";
 
 export type QuoteReplySendAction = "default" | "alternate";
 
-/** Command/Ctrl-click uses the same alternate action as Mod+Enter in the composer. */
+/** Modifier-click uses the same alternate action as Mod+Enter in the composer. */
 export function quoteReplySendActionFromPress(event?: unknown): QuoteReplySendAction {
   const press = event as
     | {
@@ -16,7 +16,7 @@ export function quoteReplySendActionFromPress(event?: unknown): QuoteReplySendAc
   const shiftKey = press?.shiftKey ?? press?.nativeEvent?.shiftKey ?? false;
   const metaKey = press?.metaKey ?? press?.nativeEvent?.metaKey;
   const ctrlKey = press?.ctrlKey ?? press?.nativeEvent?.ctrlKey;
-  return !shiftKey && (metaKey || ctrlKey) ? "alternate" : "default";
+  return shiftKey || metaKey || ctrlKey ? "alternate" : "default";
 }
 
 export type SubmitQuoteReply = (
