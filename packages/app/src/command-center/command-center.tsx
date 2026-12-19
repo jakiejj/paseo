@@ -115,9 +115,9 @@ import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { projectIconPlaceholderLabelFromDisplayName } from "@/utils/project-display-name";
 import { getProjectSummaryForHostProject } from "@/utils/projects";
 import {
-  COMMAND_CENTER_LINE_HEIGHT,
-  COMMAND_CENTER_LIST_METRICS,
   COMMAND_CENTER_SECTION_GAP,
+  getCommandCenterLineHeight,
+  getCommandCenterListMetrics,
   type CommandCenterListMetrics,
 } from "./list-metrics";
 import { COMMAND_CENTER_SCOPE, useCommandCenterContributions } from "./provider";
@@ -1955,11 +1955,13 @@ const TAB_PLACEHOLDER_KEYS = {
   actions: "shell.commandCenter.actionPlaceholder",
 } as const satisfies Record<CommandCenterTab, string>;
 
-export function CommandCenter({
+function CommandCenterView({
+  baseFontSize,
   compactBottomSheet = usesCompactBottomSheet,
 }: {
+  baseFontSize: number;
   compactBottomSheet?: boolean;
-} = {}) {
+}) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   // The phone's LegendList or the panel's FlatList: both scroll by offset.
@@ -1975,9 +1977,10 @@ export function CommandCenter({
       listRef.current?.scrollToOffset({ offset, animated: false });
     }),
   );
-  const listMetrics = isCompact
-    ? COMMAND_CENTER_LIST_METRICS.compact
-    : COMMAND_CENTER_LIST_METRICS.desktop;
+  const listMetrics = useMemo(
+    () => getCommandCenterListMetrics(baseFontSize, isCompact),
+    [baseFontSize, isCompact],
+  );
   const state = useCommandCenterState(
     listMetrics,
     showFullscreen ? "bottom-up" : "top-down",
@@ -2209,6 +2212,7 @@ export function CommandCenter({
                 <CommandCenterPhoneResults
                   listRef={setList}
                   rows={state.rows}
+                  listMetrics={listMetrics}
                   renderRow={renderRow}
                   empty={empty}
                   footer={listFooter}
@@ -2263,6 +2267,10 @@ export function CommandCenter({
     </OverlayLayerProvider>
   );
 }
+
+export const CommandCenter = withUnistyles(CommandCenterView, (theme: Theme) => ({
+  baseFontSize: theme.fontSize.base,
+}));
 
 function CommandCenterTabPills({
   options,
@@ -2529,7 +2537,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingBottom: COMMAND_CENTER_SECTION_GAP,
     fontSize: theme.fontSize.sm,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.sectionLabel,
+    lineHeight: getCommandCenterLineHeight("sectionLabel", theme.fontSize.base),
     color: theme.colors.foregroundMuted,
   },
   sectionDivider: {
@@ -2621,14 +2629,14 @@ const styles = StyleSheet.create((theme) => ({
   title: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.title,
+    lineHeight: getCommandCenterLineHeight("title", theme.fontSize.base),
     flexShrink: 1,
     minWidth: 0,
   },
   titleSingleLine: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    lineHeight: getCommandCenterLineHeight("singleLine", theme.fontSize.base),
     flexShrink: 1,
     minWidth: 0,
   },
@@ -2636,14 +2644,14 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     fontSize: theme.fontSize.base,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    lineHeight: getCommandCenterLineHeight("singleLine", theme.fontSize.base),
   },
   fileName: { color: theme.colors.foreground },
   filePath: { color: theme.colors.foregroundMuted },
   subtitle: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.subtitle,
+    lineHeight: getCommandCenterLineHeight("subtitle", theme.fontSize.base),
   },
   subtitleLine: { flexDirection: "row", minWidth: 0 },
   subtitleText: { flexShrink: 1, minWidth: 0 },
@@ -2654,17 +2662,17 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[1.5],
     minWidth: 0,
-    height: COMMAND_CENTER_LINE_HEIGHT.agent,
+    height: getCommandCenterLineHeight("agent", theme.fontSize.base),
   },
   agentLineIcon: { width: 12, alignItems: "center", justifyContent: "center" },
   iconSlot: {
     width: 16,
-    height: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    height: getCommandCenterLineHeight("singleLine", theme.fontSize.base),
     alignItems: "center",
     justifyContent: "center",
   },
   iconSlotMultiLine: {
-    height: COMMAND_CENTER_LINE_HEIGHT.title,
+    height: getCommandCenterLineHeight("title", theme.fontSize.base),
   },
   projectIconFallbackText: { fontSize: 9 },
   rowTrailing: {
@@ -2677,7 +2685,7 @@ const styles = StyleSheet.create((theme) => ({
   rowValue: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    lineHeight: getCommandCenterLineHeight("singleLine", theme.fontSize.base),
     flexShrink: 1,
     minWidth: 0,
   },
@@ -2699,7 +2707,7 @@ const styles = StyleSheet.create((theme) => ({
   breadcrumbGroup: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.singleLine,
+    lineHeight: getCommandCenterLineHeight("singleLine", theme.fontSize.base),
     flexShrink: 0,
   },
   emptyText: {
@@ -2713,7 +2721,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.spacing[4],
     paddingVertical: COMMAND_CENTER_SECTION_GAP,
     fontSize: theme.fontSize.sm,
-    lineHeight: COMMAND_CENTER_LINE_HEIGHT.sectionLabel,
+    lineHeight: getCommandCenterLineHeight("sectionLabel", theme.fontSize.base),
     color: theme.colors.foregroundMuted,
   },
   errorText: {

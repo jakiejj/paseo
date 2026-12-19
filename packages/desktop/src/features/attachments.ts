@@ -1,6 +1,7 @@
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { resolvePaseoHome } from "@getpaseo/server/daemon-control";
+import { resolvePaseoHome } from "@getpaseo/server/daemon-files";
+// FORK(rs-desktop-daemon): the RS daemon keeps attachments under its own home.
 import { isRustDesktopDaemon, resolveRustDaemonHome } from "../daemon/daemon-flavor.js";
 
 const ATTACHMENTS_DIRNAME = "desktop-attachments";

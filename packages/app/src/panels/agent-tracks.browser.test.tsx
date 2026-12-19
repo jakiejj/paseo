@@ -9,6 +9,7 @@ import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { AgentTracks } from "./agent-tracks";
+import { workspaceRef } from "@/workspace/ref";
 import { PaneProvider, type PaneContextValue } from "./pane-context";
 
 const SERVER_ID = "rs-host";
@@ -65,8 +66,8 @@ vi.mock("@/composer/diff-stat-pill", () => ({
   WorkspaceDiffStatPill: () => null,
 }));
 
-// The track reads the pane's tab id only; the toast API is never called here.
-const PANE = { tabId: "tab-1" } as PaneContextValue;
+// The track reads the pane's workspace and tab id only; the toast API is never called here.
+const PANE = { workspace: workspaceRef(SERVER_ID, "wsp_1"), tabId: "tab-1" } as PaneContextValue;
 const TOAST_API = {} as ToastApi;
 const queryClient = new QueryClient();
 
@@ -148,12 +149,7 @@ describe("AgentTracks on the Rust daemon", () => {
           <CoreRegistriesProvider>
             <ToastApiProvider api={TOAST_API}>
               <PaneProvider value={PANE}>
-                <AgentTracks
-                  serverId={SERVER_ID}
-                  workspaceId="wsp_1"
-                  agentId={AGENT_ID}
-                  parentAddress={null}
-                />
+                <AgentTracks agentId={AGENT_ID} parentAddress={null} />
               </PaneProvider>
             </ToastApiProvider>
           </CoreRegistriesProvider>

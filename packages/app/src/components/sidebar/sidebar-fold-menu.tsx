@@ -74,8 +74,24 @@ function FoldMenu({
   );
 }
 
-// Inside the menu, so the enabled states are read from live state while it is open.
+// Mounted only while the menu is open, so its enabled states are read from live state then. A closed
+// menu stays unsubscribed: the visual producer unpublishes its rows when the mobile drawer closes and
+// republishes them on reopen, and that must not re-render the sidebar list.
 function FoldMenuItems({
+  sections,
+  testID,
+}: {
+  sections: readonly SidebarFoldSection[];
+  testID: string;
+}) {
+  return (
+    <DropdownMenuContent align="end" width={220}>
+      <FoldMenuEntries sections={sections} testID={testID} />
+    </DropdownMenuContent>
+  );
+}
+
+function FoldMenuEntries({
   sections,
   testID,
 }: {
@@ -88,14 +104,14 @@ function FoldMenuItems({
   const onUnfold = useCallback(() => setSidebarRowsFolded(sections, false), [sections]);
 
   return (
-    <DropdownMenuContent align="end" width={220}>
+    <>
       <DropdownMenuItem disabled={!canFold} onSelect={onFold} testID={`${testID}-fold`}>
         {t("rustV2.workspaceList.foldAllProjects")}
       </DropdownMenuItem>
       <DropdownMenuItem disabled={!canUnfold} onSelect={onUnfold} testID={`${testID}-unfold`}>
         {t("rustV2.workspaceList.unfoldAllProjects")}
       </DropdownMenuItem>
-    </DropdownMenuContent>
+    </>
   );
 }
 

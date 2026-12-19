@@ -5,6 +5,8 @@ import { z } from "zod";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
+import { AuthenticationLinkSchema } from "./authentication.js";
+import { ProviderInstanceSettingsSnapshotSchema } from "./provider-config.js";
 import type {
   AgentMetric,
   AgentModelDefinition,
@@ -72,10 +74,12 @@ export const AgentModelDefinitionSchema = z.object({
 }) satisfies z.ZodType<AgentModelDefinition>;
 
 export const ProviderSnapshotEntrySchema = z.object({
+  authentication: AuthenticationLinkSchema.optional(),
   provider: AgentProviderSchema,
   status: ProviderStatusSchema,
   enabled: z.boolean().optional().default(true),
   source: z.enum(["builtin", "custom"]).optional(),
+  extends: z.string().optional(),
   error: z.string().optional(),
   models: z.array(AgentModelDefinitionSchema).optional(),
   modes: z.array(AgentModeSchema).optional(),
@@ -87,6 +91,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   defaultModeId: z.string().nullable().optional(),
   launchWrap: z.boolean().optional(),
   shownModels: z.array(z.string()).optional(),
+  instanceSettings: ProviderInstanceSettingsSnapshotSchema.optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -306,6 +311,12 @@ export const UploadedImageSchema = z.object({
   path: z.string(),
 });
 
+export const UserMessageAuthorSchema = z.object({
+  accountId: z.string(),
+  label: z.string(),
+  avatarRevision: z.string().nullable().optional(),
+});
+
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
@@ -315,6 +326,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
     images: z.array(UploadedImageSchema).optional(),
+    author: UserMessageAuthorSchema.optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
@@ -598,6 +610,13 @@ export const ServerInfoStatusPayloadSchema = z
     passwordConfigured: z.boolean().optional(),
     passwordManagedByEnv: z.boolean().optional(),
     localCredentialAuth: z.boolean().optional(),
+    currentAccount: z
+      .object({
+        id: z.string(),
+        label: z.string(),
+        avatarRevision: z.string().nullable(),
+      })
+      .optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -637,6 +656,8 @@ export const ServerInfoStatusPayloadSchema = z
         mcpInjectionPreference: z.boolean().optional(),
         // COMPAT(providerInstallation): added in v0.17.0, remove gate after 2027-05-13.
         providerInstallation: z.boolean().optional(),
+        // COMPAT(pluginAuthentication): added in v0.21.4, remove gate after 2027-06-15.
+        pluginAuthentication: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -698,6 +719,8 @@ export const ServerInfoStatusPayloadSchema = z
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
         pushNotificationPreferences: z.boolean().optional(),
+        // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove gate after 2027-06-18.
+        pushNotificationHidePreviews: z.boolean().optional(),
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
         plugins: z.boolean().optional(),
         // COMPAT(pluginManagement): added in v0.4.0, remove gate after 2027-08-14.
@@ -896,12 +919,18 @@ export const ServerInfoStatusPayloadSchema = z
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
         projectlessWorkspaces: z.boolean().optional(),
+        // COMPAT(workspaceArchiveWarnings): added in v0.22.0, remove gate after 2027-06-15.
+        workspaceArchiveWarnings: z.boolean().optional(),
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: z.boolean().optional(),
         // COMPAT(workspaceScriptManagement): added in v0.1.105, remove gate after 2027-01-10.
         workspaceScriptManagement: z.boolean().optional(),
         // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
         projectCustomIcon: z.boolean().optional(),
+        // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
+        unarchiveAgent: z.boolean().optional(),
+        // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
+        providerSubagentArchive: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
         fsEntryOps: z.boolean().optional(),
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
@@ -927,6 +956,7 @@ export const ServerInfoStatusPayloadSchema = z
         // Older hosts strip `role: "image"` from `uploaded_file` attachments and render them
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
+        daemonAccounts: z.boolean().optional(),
       })
       .optional(),
   })

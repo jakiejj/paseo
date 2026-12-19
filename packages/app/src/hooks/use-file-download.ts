@@ -1,7 +1,10 @@
 import { useCallback, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { getHostRuntimeStore, useHosts } from "@/runtime/host-runtime";
 import { useDownloadStore } from "@/stores/download-store";
-import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
+import { useSessionStore } from "@/stores/session-store";
+// FORK(rs-host-files): file reads and download tokens go through the shared host files commands.
+import { readHostFile, requestHostDownloadToken } from "@/host-files/operations";
 
 interface UseFileDownloadParams {
   serverId: string;
@@ -21,7 +24,9 @@ export function useFileDownload({
   workspaceId,
   workspaceRoot,
 }: UseFileDownloadParams): (input: { fileName: string; path: string; cwd?: string }) => void {
+  const { t } = useTranslation();
   const daemons = useHosts();
+  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const daemonProfile = useMemo(
     () => daemons.find((daemon) => daemon.serverId === serverId),
     [daemons, serverId],
@@ -31,11 +36,36 @@ export function useFileDownload({
     () => workspaceId?.trim() || normalizedWorkspaceRoot,
     [normalizedWorkspaceRoot, workspaceId],
   );
-  const { requestFileDownloadToken, requestFileBytes } = useFileExplorerActions({
-    serverId,
-    workspaceId,
-    workspaceRoot: normalizedWorkspaceRoot,
-  });
+  const requestFileDownloadToken = useCallback(
+    async (path: string, root: string | null = normalizedWorkspaceRoot) => {
+      if (!root) {
+        throw new Error(t("workspace.fileExplorer.states.unavailable"));
+      }
+      if (!client) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      const payload = await requestHostDownloadToken(client, { cwd: root, path });
+      if (payload.error) {
+        throw new Error(payload.error);
+      }
+      return payload;
+    },
+    [client, normalizedWorkspaceRoot, t],
+  );
+  const requestFileBytes = useCallback(
+    async (path: string, maxBytes: number, root: string | null = normalizedWorkspaceRoot) => {
+      if (!root) {
+        throw new Error(t("workspace.fileExplorer.states.unavailable"));
+      }
+      if (!client) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      // No request timeout: a large file over a slow relay legitimately takes longer than the
+      // 60 s default, and a dead connection still rejects on disconnect.
+      return readHostFile(client, { cwd: root, path, maxBytes, timeout: 0 });
+    },
+    [client, normalizedWorkspaceRoot, t],
+  );
   const startDownload = useDownloadStore((state) => state.startDownload);
 
   return useCallback(

@@ -4,8 +4,10 @@ import type {
   SidebarWorkspaceEntry,
 } from "@/hooks/use-sidebar-workspaces-list";
 import {
-  buildSidebarProjectRowModel,
   listNewWorkspaceTargets,
+  resolveCapableProjectHosts,
+  resolveNewWorkspaceBlockReason,
+  resolveProjectCreateHost,
   resolveSidebarProjectIconTarget,
   resolveSidebarProjectIconTargets,
   resolveNoProjectNewWorkspaceServerId,
@@ -72,131 +74,152 @@ function project(overrides: ProjectOverrides = {}): SidebarProjectEntry {
   };
 }
 
-describe("buildSidebarProjectRowModel", () => {
-  it("prefers the active host when the grouped project can create there", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({
+describe("resolveCapableProjectHosts & resolveProjectCreateHost", () => {
+  it("prefers an online connected host matching the active server when resolving create target", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({
         hosts: [
           { serverId: "host-a", iconWorkingDir: "/repo/a", worktreeSupport: "supported" },
           { serverId: "host-b", iconWorkingDir: "/repo/b", worktreeSupport: "supported" },
         ],
       }),
-      collapsed: false,
-      preferredServerId: "host-b",
-    });
+    );
 
-    expect(result.trailingAction).toEqual({
-      kind: "new_workspace",
-      target: { serverId: "host-b", projectId: "project-host-b", iconWorkingDir: "/repo/b" },
+    expect(
+      resolveProjectCreateHost(
+        { fallbackHost: capableHosts[0]!, connectedHosts: capableHosts },
+        "host-b",
+      ),
+    ).toEqual({
+      serverId: "host-b",
+      projectId: "project-host-b",
+      iconWorkingDir: "/repo/b",
     });
   });
 
   it.each(["host-b", "another-host"])(
-    "keeps the first eligible placement when preferred host %s cannot create here",
+    "falls back to the first capable host when preferred host %s is unsupported or offline",
     (preferredServerId) => {
-      const result = buildSidebarProjectRowModel({
-        project: project({
+      const capableHosts = resolveCapableProjectHosts(
+        project({
           hosts: [
             { serverId: "host-a", iconWorkingDir: "/repo/a", worktreeSupport: "supported" },
             { serverId: "host-b", iconWorkingDir: "/repo/b", worktreeSupport: "unsupported" },
           ],
         }),
-        collapsed: false,
-        preferredServerId,
-      });
+      );
 
-      expect(result.trailingAction).toEqual({
-        kind: "new_workspace",
-        target: { serverId: "host-a", projectId: "project-host-a", iconWorkingDir: "/repo/a" },
+      expect(capableHosts).toEqual([
+        { serverId: "host-a", projectId: "project-host-a", iconWorkingDir: "/repo/a" },
+      ]);
+      expect(
+        resolveProjectCreateHost(
+          { fallbackHost: capableHosts[0]!, connectedHosts: [] },
+          preferredServerId,
+        ),
+      ).toEqual({
+        serverId: "host-a",
+        projectId: "project-host-a",
+        iconWorkingDir: "/repo/a",
       });
     },
   );
 
-  it("renders a non-git single-workspace project as an expandable section", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({
+  it("returns no capable hosts for a non-git project when multiplicity is unsupported", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({
         projectKind: "directory",
         workspaces: [workspace({ workspaceId: "ws-non-git", workspaceKind: "checkout" })],
       }),
-      collapsed: false,
-    });
+    );
 
-    expect(result).toEqual({
-      kind: "project_section",
-      chevron: "collapse",
-      trailingAction: { kind: "new_workspace_blocked", reason: "needs_jj" },
-    });
+    expect(capableHosts).toEqual([]);
   });
 
+  // FORK(sidebar-new-workspace-targets): RS creates workspaces only in jj repos.
   it("blocks the new workspace action on a plain git repo that has no jj, with the reason", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({
-        projectKind: "git",
-        hosts: [{ serverId: "srv", iconWorkingDir: "/repo", worktreeSupport: "unsupported" }],
-      }),
-      collapsed: false,
+    const gitProject = project({
+      projectKind: "git",
+      hosts: [{ serverId: "srv", iconWorkingDir: "/repo", worktreeSupport: "unsupported" }],
     });
-    expect(result.trailingAction).toEqual({ kind: "new_workspace_blocked", reason: "needs_jj" });
-  });
-
-  it("renders a single-workspace git project as an expandable section with the new workspace action", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({
-        projectKind: "git",
-        workspaces: [workspace({ workspaceId: "ws-main", workspaceKind: "checkout" })],
-      }),
-      collapsed: true,
-    });
-
-    expect(result).toEqual({
-      kind: "project_section",
-      chevron: "expand",
-      trailingAction: {
-        kind: "new_workspace",
-        target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
-      },
-    });
-  });
-
-  it("shows the new workspace action for a non-git project when the host supports workspace multiplicity", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({ projectKind: "directory", workspaces: [] }),
-      collapsed: false,
-      supportsMultiplicityByServerId: new Map([["srv", true]]),
-    });
-
-    expect(result.trailingAction).toEqual({
-      kind: "new_workspace",
-      target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
-    });
+    const capableHosts = resolveCapableProjectHosts(gitProject);
+    expect(resolveNewWorkspaceBlockReason(gitProject, capableHosts)).toBe("needs_jj");
   });
 
   it("blocks the new workspace action, with its reason, for a non-git project when the host lacks workspace multiplicity", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({ projectKind: "directory", workspaces: [] }),
-      collapsed: false,
-      supportsMultiplicityByServerId: new Map([["srv", false]]),
-    });
-
-    expect(result.trailingAction).toEqual({ kind: "new_workspace_blocked", reason: "needs_jj" });
+    const directoryProject = project({ projectKind: "directory", workspaces: [] });
+    const capableHosts = resolveCapableProjectHosts(directoryProject, new Map([["srv", false]]));
+    expect(resolveNewWorkspaceBlockReason(directoryProject, capableHosts)).toBe("needs_jj");
   });
 
-  it("still shows the new workspace action for a git project regardless of multiplicity", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({ projectKind: "git" }),
-      collapsed: false,
-      supportsMultiplicityByServerId: new Map([["srv", false]]),
-    });
-
-    expect(result.trailingAction).toEqual({
-      kind: "new_workspace",
-      target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
-    });
+  it("does not block a project that has a capable host or no host at all", () => {
+    const gitProject = project({ projectKind: "git" });
+    expect(
+      resolveNewWorkspaceBlockReason(gitProject, resolveCapableProjectHosts(gitProject)),
+    ).toBeUndefined();
+    const hostless = project({ hosts: [] });
+    expect(resolveNewWorkspaceBlockReason(hostless, [])).toBeUndefined();
   });
 
-  it("targets the project host, not route state, for new workspace actions", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({
+  it("returns capable host for a single-workspace or multi-workspace git project", () => {
+    const singleWorkspaceHosts = resolveCapableProjectHosts(
+      project({
+        projectKind: "git",
+        workspaces: [workspace({ workspaceId: "ws-main", workspaceKind: "checkout" })],
+      }),
+    );
+    const multiWorkspaceHosts = resolveCapableProjectHosts(
+      project({
+        projectKind: "git",
+        workspaces: [
+          workspace({ workspaceId: "ws-main", workspaceKind: "checkout" }),
+          workspace({ workspaceId: "ws-feature", workspaceKind: "worktree" }),
+        ],
+      }),
+    );
+
+    expect(singleWorkspaceHosts).toEqual([
+      { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
+    ]);
+    expect(multiWorkspaceHosts).toEqual([
+      { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
+    ]);
+  });
+
+  it("includes a non-git project host when the host supports workspace multiplicity", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({ projectKind: "directory", workspaces: [] }),
+      new Map([["srv", true]]),
+    );
+
+    expect(capableHosts).toEqual([
+      { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
+    ]);
+  });
+
+  it("excludes a non-git project host when the host lacks workspace multiplicity", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({ projectKind: "directory", workspaces: [] }),
+      new Map([["srv", false]]),
+    );
+
+    expect(capableHosts).toEqual([]);
+  });
+
+  it("still includes a git project host regardless of multiplicity", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({ projectKind: "git" }),
+      new Map([["srv", false]]),
+    );
+
+    expect(capableHosts).toEqual([
+      { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
+    ]);
+  });
+
+  it("filters out unsupported hosts and selects the capable host for new workspace actions", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({
         hosts: [
           {
             serverId: "host-a",
@@ -206,20 +229,16 @@ describe("buildSidebarProjectRowModel", () => {
           { serverId: "host-b", iconWorkingDir: "/repo/b", worktreeSupport: "supported" as const },
         ],
       }),
-      collapsed: false,
-    });
+    );
 
-    expect(result).toMatchObject({
-      trailingAction: {
-        kind: "new_workspace",
-        target: { serverId: "host-b", iconWorkingDir: "/repo/b" },
-      },
-    });
+    expect(capableHosts).toEqual([
+      { serverId: "host-b", projectId: "project-host-b", iconWorkingDir: "/repo/b" },
+    ]);
   });
 
-  it("targets the first multiplicity-capable host for a non-git project", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({
+  it("selects the multiplicity-capable host for a non-git project", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({
         projectKind: "directory",
         hosts: [
           {
@@ -234,38 +253,32 @@ describe("buildSidebarProjectRowModel", () => {
           },
         ],
       }),
-      collapsed: false,
-      supportsMultiplicityByServerId: new Map([["host-b", true]]),
-    });
+      new Map([["host-b", true]]),
+    );
 
-    expect(result).toMatchObject({
-      trailingAction: {
-        kind: "new_workspace",
-        target: { serverId: "host-b", iconWorkingDir: "/repo/b" },
-      },
-    });
+    expect(capableHosts).toEqual([
+      { serverId: "host-b", projectId: "project-host-b", iconWorkingDir: "/repo/b" },
+    ]);
   });
 
-  it("renders a multi-workspace git project as an expandable section with a new workspace action", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({
-        projectKind: "git",
-        workspaces: [
-          workspace({ workspaceId: "ws-main", workspaceKind: "checkout" }),
-          workspace({ workspaceId: "ws-feature", workspaceKind: "worktree" }),
+  it("trims iconWorkingDir and ignores hosts missing serverId or directory", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({
+        hosts: [
+          { serverId: "", iconWorkingDir: "/repo/missing-server", worktreeSupport: "supported" },
+          { serverId: "host-blank", iconWorkingDir: "   ", worktreeSupport: "supported" },
+          {
+            serverId: "host-valid",
+            iconWorkingDir: "  /repo/valid  ",
+            worktreeSupport: "supported",
+          },
         ],
       }),
-      collapsed: true,
-    });
+    );
 
-    expect(result).toEqual({
-      kind: "project_section",
-      chevron: "expand",
-      trailingAction: {
-        kind: "new_workspace",
-        target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
-      },
-    });
+    expect(capableHosts).toEqual([
+      { serverId: "host-valid", projectId: "project-host-valid", iconWorkingDir: "/repo/valid" },
+    ]);
   });
 
   it("resolves project icons from the project host, not the focused host", () => {
@@ -326,20 +339,14 @@ describe("buildSidebarProjectRowModel", () => {
     expect(resolveSidebarProjectLocalPath(groupedProject, "missing")).toBe("");
   });
 
-  it("renders an empty project as an expandable section", () => {
-    const result = buildSidebarProjectRowModel({
-      project: project({ projectKind: "git", workspaces: [] }),
-      collapsed: false,
-    });
+  it("returns capable hosts for an empty git project", () => {
+    const capableHosts = resolveCapableProjectHosts(
+      project({ projectKind: "git", workspaces: [] }),
+    );
 
-    expect(result).toEqual({
-      kind: "project_section",
-      chevron: "collapse",
-      trailingAction: {
-        kind: "new_workspace",
-        target: { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
-      },
-    });
+    expect(capableHosts).toEqual([
+      { serverId: "srv", projectId: "project-srv", iconWorkingDir: "/repo" },
+    ]);
   });
 });
 

@@ -69,14 +69,16 @@ physical reconnect and keepalive; the registry retains configuration, identity a
 status. Unreachable registrations remain saved. Identity is pinned when discovered. Self and duplicate
 registrations remain inspectable; a changed destination requires explicit identity replacement.
 
-See the [CLI reference](../public-docs/cli.md#eternal-terminal) for ET setup and the
+See the [CLI reference](../public-docs/cli.md#target-a-remote-host-over-eternal-terminal) for ET setup and the
 [Eternal Terminal spec](et-host-connections.md) for transport decisions and implementation status.
 
 Both daemons advertise `connectedHosts`; the shared link additionally requires `hostMultiplexing`.
 A completes capability and pinned-identity checks on each physical recovery before admitting channels. There is no local fallback. An older daemon continues to serve existing local
 operations; requesting this feature gives update guidance. The registry retries an older destination
-with capped backoff, so it comes online once updated. Self, duplicate, changed-identity, and
-authentication failures stay in `error` until an update changes the connection, `enabled`, or
+with capped backoff, so it comes online once updated. SSH-level failures (a locked agent, a missed
+approval prompt, a host key added later) stay `offline` and retry with the same backoff. Self,
+duplicate, changed-identity, and authentication failures rejected by the destination daemon stay in
+`error` until an update changes the connection, `enabled`, or
 `replaceIdentity`, or A restarts.
 
 Disposing a routed API releases its observations and session. It does not remove the saved host or
@@ -102,9 +104,9 @@ frame size. Awaitable output completes when the physical send completes. An over
 closes without closing siblings or the saved link. Routed sessions release resources on disconnect;
 subscription demand is rebuilt by its owning client on reconnect.
 
-See the [SDK reference](../public-docs/sdk/reference.md#clienthosts),
-[CLI reference](../public-docs/cli.md#connected-hosts), and
-[plugin reference](../public-docs/plugins/reference.md#connected-hosts).
+See the [SDK reference](../public-docs/reference/sdk.md#clienthosts),
+[CLI reference](../public-docs/reference/cli.md#paseo-host), and
+[plugin reference](../public-docs/reference/plugins.md#connected-hosts).
 
 ## Bidirectional registration implementation plan
 

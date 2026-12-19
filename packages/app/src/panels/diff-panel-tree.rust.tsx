@@ -6,7 +6,7 @@ import { usePaneContext } from "@/panels/pane-context";
 import { JjChangesPanel } from "@/rust-v2/jj/changes-panel";
 
 function JjChangesTreePanel() {
-  const { serverId, workspaceId, openPreferredTarget } = usePaneContext();
+  const { workspace, openPreferredTarget } = usePaneContext();
   const openFile = useCallback(
     (path: string) =>
       openPreferredTarget(
@@ -17,8 +17,8 @@ function JjChangesTreePanel() {
   );
   return (
     <JjChangesPanel
-      serverId={serverId}
-      workspaceId={workspaceId}
+      serverId={workspace.serverId}
+      workspaceId={workspace.workspaceId}
       onOpenWorkingCopyFile={openFile}
     />
   );

@@ -38,7 +38,7 @@ export function useRustRewind({
       return { text: point.text };
     },
     onSuccess: ({ text }) => {
-      composerRestore?.completeRewind(text);
+      composerRestore?.completeRewind({ text });
     },
   });
 }

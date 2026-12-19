@@ -10,21 +10,9 @@ export interface SidebarProjectHostTarget {
   iconRevision?: string;
 }
 
-/** Why a project cannot take a new workspace; the header shows the reason on its disabled action. */
+// FORK(sidebar-new-workspace-targets): why a project cannot take a new workspace; the header
+// shows the reason on its disabled action.
 export type SidebarNewWorkspaceBlockReason = "needs_jj";
-
-export type SidebarProjectTrailingAction =
-  | { kind: "new_workspace"; target: SidebarProjectHostTarget }
-  | { kind: "new_workspace_blocked"; reason: SidebarNewWorkspaceBlockReason }
-  | { kind: "none" };
-
-export interface SidebarProjectSectionRowModel {
-  kind: "project_section";
-  chevron: "expand" | "collapse";
-  trailingAction: SidebarProjectTrailingAction;
-}
-
-export type SidebarProjectRowModel = SidebarProjectSectionRowModel;
 
 const EMPTY_MULTIPLICITY_MAP: ReadonlyMap<string, boolean> = new Map();
 function hostTarget(input: {
@@ -87,12 +75,11 @@ export function resolveSidebarProjectLocalPath(
 // directories add a second workspace. Mirrors the gate used by the global "New
 // workspace" affordances (use-global-new-workspace-action.ts and left-sidebar's
 // SidebarNewWorkspaceHeaderRow): `canCreateWorktree || supportsMultiplicity`.
-function resolveNewWorkspaceTarget(
+export function resolveCapableProjectHosts(
   project: SidebarProjectEntry,
-  supportsMultiplicityByServerId: ReadonlyMap<string, boolean>,
-  preferredServerId: string | null | undefined,
-): SidebarProjectHostTarget | null {
-  let fallbackTarget: SidebarProjectHostTarget | null = null;
+  supportsMultiplicityByServerId: ReadonlyMap<string, boolean> = EMPTY_MULTIPLICITY_MAP,
+): SidebarProjectHostTarget[] {
+  const hosts: SidebarProjectHostTarget[] = [];
   for (const host of project.hosts) {
     if (
       host.worktreeSupport === "unsupported" &&
@@ -101,11 +88,36 @@ function resolveNewWorkspaceTarget(
       continue;
     }
     const target = hostTarget(host);
-    if (!target) continue;
-    if (host.serverId === preferredServerId) return target;
-    fallbackTarget ??= target;
+    if (target) {
+      hosts.push(target);
+    }
   }
-  return fallbackTarget;
+  return hosts;
+}
+
+export function resolveProjectCreateHost(
+  target: {
+    connectedHosts: readonly SidebarProjectHostTarget[];
+    fallbackHost: SidebarProjectHostTarget;
+  },
+  activeServerId: string | null | undefined,
+): SidebarProjectHostTarget {
+  if (activeServerId) {
+    const match = target.connectedHosts.find((host) => host.serverId === activeServerId);
+    if (match) return match;
+  }
+  return target.fallbackHost;
+}
+
+// FORK(sidebar-new-workspace-targets): the + of a project with several placements lists each one.
+/** Targets with the preferred host's first. */
+export function orderNewWorkspaceTargets(
+  targets: readonly SidebarProjectHostTarget[],
+  preferredServerId: string | null | undefined,
+): SidebarProjectHostTarget[] {
+  const preferred = targets.filter((target) => target.serverId === preferredServerId);
+  const others = targets.filter((target) => target.serverId !== preferredServerId);
+  return [...preferred, ...others];
 }
 
 /** Every placement that can take a new workspace, the preferred host's first. */
@@ -114,53 +126,19 @@ export function listNewWorkspaceTargets(
   supportsMultiplicityByServerId: ReadonlyMap<string, boolean>,
   preferredServerId: string | null | undefined,
 ): SidebarProjectHostTarget[] {
-  const eligible = project.hosts.flatMap((host) => {
-    if (
-      host.worktreeSupport === "unsupported" &&
-      !supportsMultiplicityByServerId.get(host.serverId)
-    ) {
-      return [];
-    }
-    const target = hostTarget(host);
-    return target ? [target] : [];
-  });
-  const preferred = eligible.filter((target) => target.serverId === preferredServerId);
-  const others = eligible.filter((target) => target.serverId !== preferredServerId);
-  return [...preferred, ...others];
-}
-
-function projectTrailingAction(
-  project: SidebarProjectEntry,
-  supportsMultiplicityByServerId: ReadonlyMap<string, boolean>,
-  preferredServerId: string | null | undefined,
-): SidebarProjectTrailingAction {
-  const target = resolveNewWorkspaceTarget(
-    project,
-    supportsMultiplicityByServerId,
+  return orderNewWorkspaceTargets(
+    resolveCapableProjectHosts(project, supportsMultiplicityByServerId),
     preferredServerId,
   );
-  if (target) return { kind: "new_workspace", target };
-  // Every host here is a directory or a repo without jj: RS creates workspaces only in jj repos.
-  return project.hosts.length > 0
-    ? { kind: "new_workspace_blocked", reason: "needs_jj" }
-    : { kind: "none" };
 }
 
-export function buildSidebarProjectRowModel(input: {
-  project: SidebarProjectEntry;
-  collapsed: boolean;
-  preferredServerId?: string | null;
-  supportsMultiplicityByServerId?: ReadonlyMap<string, boolean>;
-}): SidebarProjectRowModel {
-  return {
-    kind: "project_section",
-    chevron: input.collapsed ? "expand" : "collapse",
-    trailingAction: projectTrailingAction(
-      input.project,
-      input.supportsMultiplicityByServerId ?? EMPTY_MULTIPLICITY_MAP,
-      input.preferredServerId,
-    ),
-  };
+// FORK(sidebar-new-workspace-targets): every host here is a directory or a repo without jj, and
+// RS creates workspaces only in jj repos.
+export function resolveNewWorkspaceBlockReason(
+  project: SidebarProjectEntry,
+  capableHosts: readonly SidebarProjectHostTarget[],
+): SidebarNewWorkspaceBlockReason | undefined {
+  return project.hosts.length > 0 && capableHosts.length === 0 ? "needs_jj" : undefined;
 }
 
 /**

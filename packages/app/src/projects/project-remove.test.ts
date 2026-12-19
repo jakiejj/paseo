@@ -1,3 +1,4 @@
+import { ProjectRemoveBlockedError } from "@getpaseo/client/internal/daemon-client";
 import { describe, expect, it } from "vitest";
 import {
   getProjectRemoveReadiness,
@@ -13,13 +14,17 @@ const project: ProjectRemoveProject = {
 };
 
 function createProjectRemoveClient(permissions?: string[]) {
-  const removedProjectKeys: string[] = [];
+  const removedProjectKeys: Array<{ projectKey: string; force?: boolean }> = [];
   return {
     removedProjectKeys,
     client: {
       getLastServerInfoMessage: () => ({ permissions }),
-      async removeProject(projectKey: string): Promise<{ removedWorkspaceIds: string[] }> {
-        removedProjectKeys.push(projectKey);
+      async removeProject(
+        projectKey: string,
+        options?: string | { force?: boolean; requestId?: string },
+      ): Promise<{ removedWorkspaceIds: string[] }> {
+        const force = typeof options === "object" ? options.force : undefined;
+        removedProjectKeys.push(force === undefined ? { projectKey } : { projectKey, force });
         return { removedWorkspaceIds: [] };
       },
     },
@@ -65,8 +70,8 @@ describe("project remove policy", () => {
     });
 
     expect(outcome).toEqual({ kind: "removed", serverIds: ["host-a", "host-b"] });
-    expect(hostA.removedProjectKeys).toEqual(["prj_host_a"]);
-    expect(hostB.removedProjectKeys).toEqual(["prj_host_b"]);
+    expect(hostA.removedProjectKeys).toEqual([{ projectKey: "prj_host_a" }]);
+    expect(hostB.removedProjectKeys).toEqual([{ projectKey: "prj_host_b" }]);
   });
 
   it("reports missing workspace management before removing from any connected host", async () => {
@@ -96,5 +101,59 @@ describe("project remove policy", () => {
 
     expect(outcome).toEqual({ kind: "host_disconnected", serverIds: ["host-b"] });
     expect(hostA.removedProjectKeys).toEqual([]);
+  });
+
+  it("forwards force per target and surfaces blocked hosts from ProjectRemoveBlockedError", async () => {
+    const hostA = createProjectRemoveClient();
+    const blocked = [
+      {
+        workspaceId: "ws-dirty",
+        warnings: [
+          {
+            code: "worktree.uncommitted_changes",
+            params: { files: 1, additions: 2, deletions: 0 },
+            message: "1 file has uncommitted changes that will be deleted.",
+          },
+        ],
+      },
+    ];
+    const hostBClient = {
+      getLastServerInfoMessage: () => null,
+      async removeProject(): Promise<{ removedWorkspaceIds: string[] }> {
+        throw new ProjectRemoveBlockedError(
+          "1 file has uncommitted changes that will be deleted.",
+          {
+            projectId: "prj_host_b",
+            blocked,
+            removedWorkspaceIds: [],
+          },
+        );
+      },
+    };
+
+    const outcome = await removeProjectFromHosts({
+      targets: [
+        { serverId: "host-a", projectId: "prj_host_a", force: true },
+        { serverId: "host-b", projectId: "prj_host_b", force: false },
+      ],
+      getClient: (serverId) => {
+        if (serverId === "host-a") return hostA.client;
+        if (serverId === "host-b") return hostBClient;
+        return null;
+      },
+    });
+
+    expect(hostA.removedProjectKeys).toEqual([{ projectKey: "prj_host_a", force: true }]);
+    expect(outcome).toEqual({
+      kind: "blocked",
+      removedServerIds: ["host-a"],
+      blockedHosts: [
+        {
+          serverId: "host-b",
+          projectId: "prj_host_b",
+          blocked,
+        },
+      ],
+    });
   });
 });

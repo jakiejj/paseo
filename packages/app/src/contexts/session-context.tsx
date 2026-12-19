@@ -332,7 +332,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           ? { epoch: timeline.range.epoch, endSeq: timeline.range.endSeq }
           : undefined;
       },
-      fetchPage: async (agentId, request) => {
+      fetchPage: async (agentId, request, options) => {
         const session = useSessionStore.getState().sessions[serverId];
         const initKey = getInitKey(serverId, agentId);
         const shouldInitialize = selectAgentTimelineState(session, agentId).status !== "synced";
@@ -349,11 +349,16 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           setAgentInitializing(agentId, true);
         }
         try {
-          const page = await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, request);
+          const { page, outcome } = await getHostRuntimeStore().fetchAgentTimelinePage(
+            serverId,
+            agentId,
+            request,
+            options,
+          );
           if (shouldInitialize && getInitDeferred(initKey)) {
             refreshAgentInitializationTimeout({ key: initKey, agentId, setAgentInitializing });
           }
-          return page;
+          return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
         } catch (error) {
           if (shouldInitialize) {
             setAgentInitializing(agentId, false);
@@ -362,8 +367,9 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           throw error;
         }
       },
-      fetchLatestTail: (agentId) =>
-        getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, planTimelineTailFetch()),
+      fetchLatestTail: async (agentId) => {
+        await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, planTimelineTailFetch());
+      },
       reportError: (error) => {
         console.warn("[Session] viewed timeline synchronization failed", { serverId, error });
       },

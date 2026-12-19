@@ -12,6 +12,7 @@ import invariant from "tiny-invariant";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { usePaneContext } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
+import { workspaceRef } from "@/workspace/ref";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import type { Theme } from "@/styles/theme";
 import type { WorkspaceSetupSnapshot } from "@/stores/workspace-setup-store";
@@ -229,15 +230,21 @@ function useExpandedSetupCommands() {
 
 function SetupPanel() {
   const { t } = useTranslation();
-  const { serverId, target } = usePaneContext();
+  const { workspace, target } = usePaneContext();
   invariant(target.kind === "setup", "SetupPanel requires setup target");
 
+  const setupWorkspace =
+    target.workspaceId === workspace.workspaceId
+      ? workspace
+      : workspaceRef(workspace.serverId, target.workspaceId);
   const isActive = useRetainedPanelActive();
   const isVisible = useAppActivelyVisible();
-  const supportsObservation = useHostFeature(serverId, "workspaceSetupObservation");
+  const supportsObservation = useHostFeature(setupWorkspace.serverId, "workspaceSetupObservation");
+  // FORK(rs-setup-topic): the hook lives in use-workspace-setup-snapshot so RS builds can read the
+  // `workspace.setup` topic instead.
   const { snapshot, error: observationError } = useWorkspaceSetupSnapshot(
-    serverId,
-    target.workspaceId,
+    setupWorkspace.serverId,
+    setupWorkspace.workspaceId,
     isActive && isVisible && supportsObservation,
   );
 
@@ -274,8 +281,8 @@ function SetupPanel() {
       {observationError && <Alert variant="error" title={observationError} />}
       {supportsObservation && !observationError && (
         <SetupPanelBody
-          serverId={serverId}
-          workspaceId={target.workspaceId}
+          serverId={setupWorkspace.serverId}
+          workspaceId={setupWorkspace.workspaceId}
           snapshot={snapshot}
           commands={commands}
           isWaiting={isWaiting}

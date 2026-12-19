@@ -4,8 +4,10 @@ import {
   collectNotificationPluginIds,
   countHostsByNotificationChannel,
   collectNotificationPlugins,
+  hasConnectedHostMissingPushHidePreviews,
   hasConnectedHostMissingPushPreferences,
   setNotificationEventEnabled,
+  setNotificationHidePreviews,
   setNotificationPluginMuted,
 } from "./notifications-model";
 
@@ -70,6 +72,16 @@ describe("notifications settings model", () => {
     expect(next.events.agentPermission).toBe(true);
     expect(next.events.agentError).toBe(true);
     expect(DEFAULT_NOTIFICATION_PREFERENCES.events.agentFinished).toBe(false);
+  });
+
+  it("updates hidePreviews without mutating other preferences", () => {
+    const next = setNotificationHidePreviews(DEFAULT_NOTIFICATION_PREFERENCES, true);
+    expect(next.hidePreviews).toBe(true);
+    expect(next.enabled).toBe(true);
+    expect(DEFAULT_NOTIFICATION_PREFERENCES.hidePreviews).toBe(false);
+
+    const restored = setNotificationHidePreviews(next, false);
+    expect(restored.hidePreviews).toBe(false);
   });
 
   it("detects when any connected host with serverInfo lacks pushNotificationPreferences", () => {
@@ -155,5 +167,40 @@ describe("notifications settings model", () => {
         sessions,
       ),
     ).toEqual({ ntfy: 1, push: 1 });
+  });
+
+  it.each([
+    {
+      name: "supports preview hiding",
+      features: { pushNotificationHidePreviews: true },
+      missing: false,
+    },
+    {
+      name: "supports preferences but not preview hiding",
+      features: { pushNotificationPreferences: true },
+      missing: true,
+    },
+    { name: "advertises no push features", features: undefined, missing: true },
+  ])("reports a host that $name as missing=$missing", ({ features, missing }) => {
+    const sessions = {
+      "srv-a": {
+        serverInfo: {
+          serverId: "srv-a",
+          hostname: "host-a",
+          version: "0.22.0",
+          machineKind: null,
+          capabilities: undefined,
+          features,
+        },
+      },
+    };
+
+    expect(hasConnectedHostMissingPushHidePreviews([{ serverId: "srv-a" }], sessions)).toBe(
+      missing,
+    );
+  });
+
+  it("ignores hosts that have not reported serverInfo yet", () => {
+    expect(hasConnectedHostMissingPushHidePreviews([{ serverId: "srv-a" }], {})).toBe(false);
   });
 });

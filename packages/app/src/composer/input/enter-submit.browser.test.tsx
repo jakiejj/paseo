@@ -3,6 +3,7 @@ import { cleanup, render } from "@testing-library/react";
 import { Dimensions } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
+import type { ComposerInputMode } from "@/composer/input-mode";
 import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
@@ -49,15 +50,23 @@ const EMPTY_ATTACHMENTS: [] = [];
 const EMPTY_MENU_ITEMS: [] = [];
 
 function renderComposer(options: {
+  inputMode?: ComposerInputMode;
   sendShortcut?: SendShortcut;
   pointer?: PointerCapabilitiesSource;
   hardwareKeyboard?: HardwareKeyboardPresenceSource;
   onSubmit: (payload: MessagePayload) => void;
 }) {
+  // The draft the composer last reported to its owner.
+  let draft = "";
   const Harness = () => {
     const [value, setValue] = React.useState("");
+    const handleChangeText = React.useCallback((text: string) => {
+      draft = text;
+      setValue(text);
+    }, []);
     const handleSubmit = React.useCallback((payload: MessagePayload) => {
       options.onSubmit(payload);
+      draft = "";
       setValue("");
     }, []);
     return (
@@ -67,8 +76,10 @@ function renderComposer(options: {
             <PointerCapabilitiesProvider value={options.pointer ?? FINE_POINTER_SOURCE}>
               <ComposerKeyboardScopeProvider isPaneFocused isActiveComposer isCommandCenterTarget>
                 <MessageInput
+                  inputMode={options.inputMode}
+                  inputTestID="composer-under-test"
                   value={value}
-                  onChangeText={setValue}
+                  onChangeText={handleChangeText}
                   onSubmit={handleSubmit}
                   attachments={EMPTY_ATTACHMENTS}
                   cwd="/workspace"
@@ -94,7 +105,8 @@ function renderComposer(options: {
     <Harness />
   );
 
-  return render(tree);
+  render(tree);
+  return { draft: () => draft };
 }
 
 describe("MessageInput Enter-to-send across compact and desktop/touch capabilities", () => {
@@ -113,13 +125,13 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await expect.poll(() => Dimensions.get("window").width).toBe(520);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({ onSubmit: (payload) => submitted.push(payload) });
+    const composer = renderComposer({ onSubmit: (payload) => submitted.push(payload) });
 
     const textbox = page.getByRole("textbox", { name: "Message agent..." });
     await textbox.click();
     await userEvent.type(textbox, "hello compact web");
     await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
-    await expect.element(textbox).toHaveValue("hello compact web\n");
+    await expect.poll(composer.draft).toBe("hello compact web\n");
     expect(submitted).toEqual([]);
 
     await userEvent.type(textbox, "second line");
@@ -133,13 +145,16 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await expect.poll(() => Dimensions.get("window").width).toBe(520);
 
     const submitted: MessagePayload[] = [];
-    renderComposer({ sendShortcut: "mod-enter", onSubmit: (payload) => submitted.push(payload) });
+    const composer = renderComposer({
+      sendShortcut: "mod-enter",
+      onSubmit: (payload) => submitted.push(payload),
+    });
 
     const textbox = page.getByRole("textbox", { name: "Message agent..." });
     await textbox.click();
     await userEvent.type(textbox, "line 1");
     await userEvent.keyboard("{Enter}");
-    await expect.element(textbox).toHaveValue("line 1\n");
+    await expect.poll(composer.draft).toBe("line 1\n");
     expect(submitted).toEqual([]);
 
     await userEvent.type(textbox, "line 2");
@@ -148,12 +163,62 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     expect(submitted[0]?.text).toBe("line 1\nline 2");
   });
 
-  it("inserts newline on Enter without submitting in a narrow touch-only mobile web viewport (390px)", async () => {
+  it("follows the send-key setting on Enter in the main chat", async () => {
+    const submitted: MessagePayload[] = [];
+    const composer = renderComposer({
+      inputMode: "chat",
+      sendShortcut: "mod-enter",
+      onSubmit: (payload) => submitted.push(payload),
+    });
+
+    const textbox = page.getByTestId("composer-under-test");
+    await textbox.click();
+    await userEvent.type(textbox, "needs mod");
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(composer.draft).toBe("needs mod\n");
+    expect(submitted).toEqual([]);
+
+    cleanup();
+    const sent: MessagePayload[] = [];
+    renderComposer({
+      inputMode: "chat",
+      sendShortcut: "enter",
+      onSubmit: (payload) => sent.push(payload),
+    });
+    const enterTextbox = page.getByTestId("composer-under-test");
+    await enterTextbox.click();
+    await userEvent.type(enterTextbox, "plain enter");
+    await userEvent.keyboard("{Enter}");
+    expect(sent.map((payload) => payload.text)).toEqual(["plain enter"]);
+  });
+
+  // FORK(side-chat): the /btw side chat sends on Enter even on a touch-only viewport, where the
+  // main chat inserts a newline (see the next test).
+  it("sends on Enter in the side chat in a narrow touch-only mobile web viewport (390px)", async () => {
     await page.viewport(390, 800);
     await expect.poll(() => Dimensions.get("window").width).toBe(390);
 
     const submitted: MessagePayload[] = [];
     renderComposer({
+      inputMode: "side-chat",
+      pointer: COARSE_POINTER_SOURCE,
+      hardwareKeyboard: NO_HARDWARE_KEYBOARD,
+      onSubmit: (payload) => submitted.push(payload),
+    });
+
+    const textbox = page.getByTestId("composer-under-test");
+    await textbox.click();
+    await userEvent.type(textbox, "side question");
+    await userEvent.keyboard("{Enter}");
+    expect(submitted.map((payload) => payload.text)).toEqual(["side question"]);
+  });
+
+  it("inserts newline on Enter without submitting in a narrow touch-only mobile web viewport (390px)", async () => {
+    await page.viewport(390, 800);
+    await expect.poll(() => Dimensions.get("window").width).toBe(390);
+
+    const submitted: MessagePayload[] = [];
+    const composer = renderComposer({
       pointer: COARSE_POINTER_SOURCE,
       hardwareKeyboard: NO_HARDWARE_KEYBOARD,
       onSubmit: (payload) => submitted.push(payload),
@@ -163,7 +228,11 @@ describe("MessageInput Enter-to-send across compact and desktop/touch capabiliti
     await textbox.click();
     await userEvent.type(textbox, "touch draft");
     await userEvent.keyboard("{Enter}");
-    await expect.element(textbox).toHaveValue("touch draft\n");
+    await expect.poll(composer.draft).toBe("touch draft\n");
+    expect(submitted).toEqual([]);
+
+    await userEvent.type(textbox, "second line");
+    await expect.poll(composer.draft).toBe("touch draft\nsecond line");
     expect(submitted).toEqual([]);
   });
 

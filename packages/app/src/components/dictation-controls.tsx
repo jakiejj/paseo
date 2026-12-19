@@ -12,7 +12,8 @@ import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { baseColors } from "@/styles/theme";
 import { VolumeMeter } from "./volume-meter";
-import type { DictationStatus } from "@/hooks/use-dictation";
+import { awaitsDictationDecision, type DictationStatus } from "@/hooks/use-dictation";
+import type { DictationEmptyReason } from "@/dictation/result";
 
 interface DictationControlsProps {
   volume: number;
@@ -26,6 +27,11 @@ interface DictationControlsProps {
   onDiscard?: () => void;
   errorText?: string;
 }
+
+const EMPTY_REASON_MESSAGE_KEYS = {
+  "no-audio": "message.dictation.empty.noAudio",
+  "no-transcript": "message.dictation.empty.noTranscript",
+} as const satisfies Record<DictationEmptyReason, string>;
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -104,7 +110,10 @@ export function DictationControls({
   onDiscard,
 }: DictationControlsProps) {
   const { t } = useTranslation();
-  const isFailed = status === "failed";
+  const isEmpty = status.kind === "empty";
+  // An empty result is a finished attempt the user has to acknowledge, like a failure.
+  const isFailed = awaitsDictationDecision(status);
+  const canRetry = !isEmpty || status.reason !== "no-audio";
   const showActiveState = isRecording || isProcessing || isFailed;
   const actionsDisabled = isProcessing;
   const canAccept = !actionsDisabled && !isFailed;
@@ -130,7 +139,7 @@ export function DictationControls({
         <CancelIcon strokeWidth={2.5} />
       </Pressable>
 
-      {status === "paused" || isFailed ? (
+      {status.kind === "paused" || isFailed ? (
         <Text accessibilityRole="alert" numberOfLines={2} style={recordingStyles.statusText}>
           {dictationStatusText(status, errorText, t)}
         </Text>
@@ -153,7 +162,7 @@ export function DictationControls({
           <LoadingSpinner size="small" color={baseColors.blue[950]} />
         </View>
       ) : null}
-      {!actionsDisabled && isFailed ? (
+      {!actionsDisabled && isFailed && canRetry ? (
         <Pressable
           onPress={onRetry}
           accessibilityRole="button"
@@ -200,7 +209,8 @@ function dictationStatusText(
   errorText: string | undefined,
   t: ReturnType<typeof useTranslation>["t"],
 ): string {
-  if (status === "paused") return t("message.dictation.paused");
+  if (status.kind === "paused") return t("message.dictation.paused");
+  if (status.kind === "empty") return t(EMPTY_REASON_MESSAGE_KEYS[status.reason]);
   return errorText
     ? t("message.dictation.failed", { error: errorText })
     : t("message.dictation.failedRetry");

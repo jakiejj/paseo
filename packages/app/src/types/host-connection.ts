@@ -1,4 +1,9 @@
-import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import {
+  buildConnectionOffer,
+  RELAY_ROUTE_ID_PATTERN,
+  type ConnectionOffer,
+} from "@getpaseo/protocol/connection-offer";
+// FORK(paseo-et)
 import { validateEtHost, type EtTransportTarget } from "@getpaseo/protocol/et-transport";
 import {
   normalizeHostPort,
@@ -81,6 +86,7 @@ export interface RelayHostConnection {
   relayEndpoint: string;
   useTls?: boolean;
   daemonPublicKeyB64: string;
+  routeId?: string;
   /**
    * Pinned once this daemon identity has negotiated protected endpoint
    * security, or when its pairing offer required it. Never cleared by a
@@ -190,20 +196,22 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
   }
   if (left.type === "et" && right.type === "et") return left.address === right.address;
   if (left.type === "relay" && right.type === "relay") {
-    return relayConnectionEquals(left, right);
+    return relayHostConnectionEquals(left, right);
   }
 
   return false;
 }
 
-function relayConnectionEquals(left: RelayHostConnection, right: RelayHostConnection): boolean {
+function relayHostConnectionEquals(left: RelayHostConnection, right: RelayHostConnection): boolean {
   return (
     left.relayEndpoint === right.relayEndpoint &&
     left.useTls === right.useTls &&
-    left.daemonPublicKeyB64 === right.daemonPublicKeyB64
+    left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
+    left.routeId === right.routeId
   );
 }
 
+// FORK(paseo-et): SSH and ET remote hosts compare by target, and ET also by its port.
 function remoteHostTargetEquals(left: RemoteHostConnection, right: RemoteHostConnection): boolean {
   const leftEtPort = left.type === "remoteEt" ? left.etPort : undefined;
   const rightEtPort = right.type === "remoteEt" ? right.etPort : undefined;
@@ -347,6 +355,17 @@ export interface UpsertHostConnectionResult {
   identityReplaced: boolean;
 }
 
+function resolveUpsertedHostPassword(input: {
+  password?: string;
+  clearPassword?: boolean;
+  savedPassword?: string;
+  identityReplaced: boolean;
+}): string | undefined {
+  if (input.clearPassword) return undefined;
+  return input.password || (input.identityReplaced ? undefined : input.savedPassword);
+}
+
+// FORK(rs-clusters): a profile discovered through the cluster takes the cluster's current name.
 function nextProfileLabel(input: {
   prev: HostProfile;
   derivedLabel: string;
@@ -356,7 +375,6 @@ function nextProfileLabel(input: {
   if (input.discoveredThroughCluster && input.labelTrimmed) return input.labelTrimmed;
   return input.prev.label === input.prev.serverId ? input.derivedLabel : input.prev.label;
 }
-
 export function upsertHostConnectionInProfiles(input: {
   profiles: HostProfile[];
   serverId: string;
@@ -364,6 +382,7 @@ export function upsertHostConnectionInProfiles(input: {
   connection: HostConnection;
   preferConnection?: boolean;
   password?: string;
+  clearPassword?: boolean;
   now?: string;
 }): UpsertHostConnectionResult {
   const serverId = input.serverId.trim();
@@ -431,7 +450,12 @@ export function upsertHostConnectionInProfiles(input: {
   );
   const nextConnections = upsertHostConnectionById(keptConnections, normalizedConnection);
   const { password: savedPassword, ...prevWithoutPassword } = prev;
-  const nextPassword = password || (identityReplaced ? undefined : savedPassword);
+  const nextPassword = resolveUpsertedHostPassword({
+    password,
+    clearPassword: input.clearPassword,
+    savedPassword,
+    identityReplaced,
+  });
   const nextLifecycle = prev.lifecycle;
   // A profile whose only connections are routed was discovered through the cluster, not typed by
   // the user: it takes the cluster's current name. Any other label is the user's and stays.
@@ -559,24 +583,20 @@ export function hostConnectionUri(connection: HostConnection, serverId: string):
       return `pipe://${connection.path}`;
     case "remoteSsh":
       return serializeSshTransportUri(connection);
-    case "relay":
+    case "relay": {
       if (!serverId || !connection.daemonPublicKeyB64) return null;
       return serializeRelayConnectionUri({
-        offer: {
-          v: 2,
+        offer: buildConnectionOffer({
           serverId,
           daemonPublicKeyB64: connection.daemonPublicKeyB64,
-          relay: {
-            endpoint: connection.relayEndpoint,
-            useTls:
-              connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-          },
-          ...(connection.minimumSecurityMode
-            ? { minimumSecurityMode: connection.minimumSecurityMode }
-            : {}),
-        },
+          endpoint: connection.relayEndpoint,
+          useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          routeId: connection.routeId,
+          minimumSecurityMode: connection.minimumSecurityMode,
+        }),
       });
-    // No et:// URI yet, so ET hosts get no browser proxy or local credential.
+    }
+    // FORK(paseo-et): no et:// URI yet, so ET hosts get no browser proxy or local credential.
     case "remoteEt":
     case "et":
     case "routed":
@@ -594,6 +614,7 @@ export function relayConnectionFromOffer(offer: ConnectionOffer): RelayHostConne
     relayEndpoint,
     useTls,
     daemonPublicKeyB64: offer.daemonPublicKeyB64.trim(),
+    ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
     ...(offer.minimumSecurityMode ? { minimumSecurityMode: offer.minimumSecurityMode } : {}),
   };
 }
@@ -726,6 +747,7 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     relayEndpoint: z.string(),
     useTls: z.boolean().optional(),
     daemonPublicKeyB64: z.string(),
+    routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN).optional(),
     minimumSecurityMode: z.literal("protected").optional(),
   }),
 ]);
@@ -804,6 +826,7 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
         relayEndpoint,
         ...(useTls !== undefined ? { useTls } : {}),
         daemonPublicKeyB64,
+        ...(connection.routeId ? { routeId: connection.routeId } : {}),
         ...(connection.minimumSecurityMode
           ? { minimumSecurityMode: connection.minimumSecurityMode }
           : {}),

@@ -66,10 +66,7 @@ import {
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
-import {
-  useHistoryStartPagination,
-  useReportHistoryVisibility,
-} from "./use-history-start-pagination";
+import { useHistoryStartPagination } from "./use-history-start-pagination";
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { useStreamTopOverlayInset } from "./top-overlay";
 import {
@@ -310,10 +307,21 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
-  useReportHistoryVisibility(
-    isNativeHistoryVisible(isListPlaced, historyStartPaginationState.visible),
+  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
+    onInitialHistoryVisibilityChange?.(visible);
+  });
+  useLayoutEffect(() => {
+    reportInitialHistoryVisibility(
+      isNativeHistoryVisible(isListPlaced, historyStartPaginationState.visible),
+    );
+    // FORK(draft-to-chat): a new listener (a draft that became a chat) needs the current visibility too.
+  }, [
+    agentId,
     onInitialHistoryVisibilityChange,
-  );
+    isListPlaced,
+    historyStartPaginationState.visible,
+    reportInitialHistoryVisibility,
+  ]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -940,6 +948,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
           onItemSizeChanged={handleItemSizeChanged}
           onReady={handleListPlaced}
           maintainVisibleContentPosition={maintainVisibleContentPosition}
+          // EndPinnedScrollView pins the native scroll offset on the UI thread; project LegendList's
+          // virtual window to the new end in the same commit so bottom rows mount before teleport.
+          projectWindowToEnd={pinsEnd}
           renderScrollComponent={renderScrollComponent}
           // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
           // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList

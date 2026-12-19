@@ -9,7 +9,7 @@ import {
   type DaemonAuthFailureReason,
   type DaemonHelloRejection,
 } from "@getpaseo/client/internal/daemon-client";
-import type { DaemonClientConfig } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClientConfig, DeviceKeyStore } from "@getpaseo/client/internal/daemon-client";
 import {
   isRemoteHostConnection,
   type HostConnection,
@@ -20,7 +20,10 @@ import { rustDesktopClientConfig } from "@/rust-host/initial-connection";
 import { appFrameCodecConfig } from "@/runtime/frame-codecs";
 import { createAppWebSocketFactory } from "@/runtime/websocket-factory";
 import { createHostLogger } from "@/runtime/host-logger";
+// FORK(paseo-et)
 import { createNativeEtTransportFactory, NATIVE_ET_WEBSOCKET_URL } from "@/hosts/native-et";
+import { isLocalIpcConnection } from "@/utils/connection-selection";
+import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { getOrCreateClientId } from "./client-id";
 import { resolveAppVersion } from "./app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
@@ -53,6 +56,7 @@ export interface DaemonProbeClient {
 export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient> {
   createLogger: typeof createHostLogger;
   getClientId(): Promise<string>;
+  getDeviceKeyStore?: () => DeviceKeyStore;
   resolveAppVersion(): string | null;
   resolveClientIdentity?: typeof resolveAppClientIdentity;
   createDesktopTransportFactory(): DaemonClientConfig["transportFactory"] | null;
@@ -66,6 +70,7 @@ export interface DaemonConnectionDependencies<TClient extends DaemonProbeClient>
 const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonClient> = {
   createLogger: createHostLogger,
   getClientId: getOrCreateClientId,
+  getDeviceKeyStore: getAppDeviceKeyStore,
   resolveAppVersion,
   resolveClientIdentity: resolveAppClientIdentity,
   createDesktopTransportFactory: createDesktopDaemonTransportFactory,
@@ -73,6 +78,32 @@ const defaultDaemonConnectionDependencies: DaemonConnectionDependencies<DaemonCl
   createClient: (config) => new DaemonClient(config),
 };
 
+function buildRelayClientConfig(input: {
+  connection: Extract<HostConnection, { type: "relay" }>;
+  serverId: string | undefined;
+  base: Omit<DaemonClientConfig, "url">;
+}): DaemonClientConfig {
+  if (!input.serverId) {
+    throw new Error("serverId is required to probe a relay connection");
+  }
+  const { connection, serverId, base } = input;
+  return {
+    ...base,
+    url: buildRelayWebSocketUrl({
+      endpoint: connection.relayEndpoint,
+      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+      serverId,
+      ...(connection.routeId ? { routeId: connection.routeId } : {}),
+    }),
+    e2ee: {
+      enabled: true,
+      daemonPublicKeyB64: connection.daemonPublicKeyB64,
+      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
+    },
+  };
+}
+
+// FORK(paseo-et): SSH and ET remote hosts, native ET on iOS.
 function buildRemoteHostClientConfig(input: {
   connection: RemoteHostConnection;
   base: Omit<DaemonClientConfig, "url">;
@@ -172,16 +203,8 @@ export function getConnectionAuthFailureReason(error: unknown): DaemonAuthFailur
   return getDaemonAuthFailureReason(error);
 }
 
-function optionalClientConfig(options: {
-  capabilities?: DaemonClientConfig["capabilities"];
-  trace?: DaemonClientConfig["trace"];
-}): Pick<DaemonClientConfig, "capabilities" | "trace"> {
-  return {
-    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
-    ...(options.trace ? { trace: options.trace } : {}),
-  };
-}
-
+// FORK(rs-lan-pairing): LAN-paired RS hosts dial through the LAN transport; the desktop app's RS
+// daemon adds its own settings.
 function directClientConfig(connection: Extract<HostConnection, { type: "directTcp" }>) {
   return (
     lanClientConfig(connection.endpoint) ?? {
@@ -191,18 +214,60 @@ function directClientConfig(connection: Extract<HostConnection, { type: "directT
   );
 }
 
+interface ClientConfigOptions {
+  capabilities?: DaemonClientConfig["capabilities"];
+  trace?: DaemonClientConfig["trace"];
+  createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  password?: string;
+  invite?: string;
+}
+
+interface BaseClientConfigInput {
+  clientId: string;
+  deviceKeyStore: DeviceKeyStore | undefined;
+  appIdentity: ReturnType<typeof resolveAppClientIdentity>;
+  appVersion: string | null;
+  connection: HostConnection;
+  desktopTransportFactory: DaemonClientConfig["transportFactory"] | null;
+  serverId?: string;
+  options: ClientConfigOptions;
+}
+
+function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientConfig, "url"> {
+  const { options, connection, desktopTransportFactory } = input;
+  const usesDesktopBridge = connection.type === "directSocket" || connection.type === "directPipe";
+  return {
+    clientId: input.clientId,
+    clientType: input.appIdentity.clientType,
+    clientInfo: input.appIdentity.clientInfo,
+    appVersion: input.appVersion ?? undefined,
+    suppressSendErrors: true,
+    webSocketFactory: createAppWebSocketFactory(),
+    // FORK(rs-frame-codecs): Rust builds pick their own frame codecs.
+    ...appFrameCodecConfig(),
+    reconnect: { enabled: false },
+    // FORK(paseo-et): a native ET identity authenticates the host, so it sends no password.
+    password:
+      connection.type === "remoteEt" && connection.nativeIdentity ? undefined : options.password,
+    ...(input.deviceKeyStore ? { deviceKeyStore: input.deviceKeyStore } : {}),
+    ...(options.invite ? { invite: options.invite } : {}),
+    ...(input.serverId ? { serverId: input.serverId } : {}),
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.trace ? { trace: options.trace } : {}),
+    createPluginClientBundleStore: options.createPluginClientBundleStore,
+    ...(usesDesktopBridge && desktopTransportFactory
+      ? { transportFactory: desktopTransportFactory }
+      : {}),
+  };
+}
 export async function buildClientConfig(
   connection: HostConnection,
   serverId?: string,
-  options: {
-    capabilities?: DaemonClientConfig["capabilities"];
-    trace?: DaemonClientConfig["trace"];
-    createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
-    password?: string;
-  } = {},
+  options: ClientConfigOptions = {},
   deps: Pick<
     DaemonConnectionDependencies<DaemonProbeClient>,
     | "getClientId"
+    | "getDeviceKeyStore"
     | "resolveAppVersion"
     | "resolveClientIdentity"
     | "createDesktopTransportFactory"
@@ -213,30 +278,25 @@ export async function buildClientConfig(
   if (connection.type === "routed")
     throw new Error("Routed host connections are resolved by HostRuntime");
   const clientId = await deps.getClientId();
-  const appIdentity = (deps.resolveClientIdentity ?? resolveAppClientIdentity)();
   const desktopTransportFactory = deps.createDesktopTransportFactory();
-  const base = {
+  const base = buildBaseClientConfig({
     clientId,
-    clientType: appIdentity.clientType,
-    clientInfo: appIdentity.clientInfo,
-    appVersion: deps.resolveAppVersion() ?? undefined,
-    suppressSendErrors: true,
-    webSocketFactory: createAppWebSocketFactory(),
-    ...appFrameCodecConfig(),
-    reconnect: { enabled: false },
-    password:
-      connection.type === "remoteEt" && connection.nativeIdentity ? undefined : options.password,
-    ...optionalClientConfig(options),
-    createPluginClientBundleStore: options.createPluginClientBundleStore,
-  };
+    deviceKeyStore: isLocalIpcConnection(connection) ? undefined : deps.getDeviceKeyStore?.(),
+    appIdentity: (deps.resolveClientIdentity ?? resolveAppClientIdentity)(),
+    appVersion: deps.resolveAppVersion(),
+    connection,
+    desktopTransportFactory,
+    serverId,
+    options,
+  });
 
   if (connection.type === "directSocket" || connection.type === "directPipe") {
     return {
       ...base,
-      ...(desktopTransportFactory ? { transportFactory: desktopTransportFactory } : {}),
       url: deps.buildDesktopTransportUrl({
         transportType: connection.type === "directSocket" ? "socket" : "pipe",
         transportPath: connection.path,
+        // FORK(rs-lan-pairing): the desktop bridge names the host it dials.
         ...(serverId ? { serverId } : {}),
       }),
     };
@@ -265,23 +325,7 @@ export async function buildClientConfig(
     };
   }
 
-  if (!serverId) {
-    throw new Error("serverId is required to probe a relay connection");
-  }
-
-  return {
-    ...base,
-    url: buildRelayWebSocketUrl({
-      endpoint: connection.relayEndpoint,
-      useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-      serverId,
-    }),
-    e2ee: {
-      enabled: true,
-      daemonPublicKeyB64: connection.daemonPublicKeyB64,
-      ...(connection.minimumSecurityMode ? { minimumMode: connection.minimumSecurityMode } : {}),
-    },
-  };
+  return buildRelayClientConfig({ connection, serverId, base });
 }
 
 export function connectAndProbe(
@@ -373,6 +417,7 @@ interface ProbeOptions {
   serverId?: string;
   timeoutMs?: number;
   password?: string;
+  invite?: string;
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];

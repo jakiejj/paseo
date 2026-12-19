@@ -3,22 +3,25 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { normalizeNotificationPreferences } from "@getpaseo/protocol/notification-preferences";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsInfoTip, SettingsRow, SettingsSection } from "@/components/settings";
 import {
   collectNotificationPlugins,
+  // FORK(rust-ntfy)
   countHostsByNotificationChannel,
+  hasConnectedHostMissingPushHidePreviews,
   hasConnectedHostMissingPushPreferences,
   setNotificationEventEnabled,
+  setNotificationHidePreviews,
   setNotificationPluginMuted,
   type NotificationEventKey,
 } from "@/components/settings/notifications-model";
 import { Alert } from "@/components/ui/alert";
 import { Switch } from "@/components/ui/switch";
-import { isNative } from "@/constants/platform";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useConfiguredPluginsAcrossHosts } from "@/plugins/plugin-list";
 import { useInstalledPlugins } from "@/plugins/registry";
+import { supportsPushNotifications } from "@/push-notifications";
 import { useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -125,15 +128,23 @@ export function NotificationsSection() {
     [preferences.plugins.muted],
   );
   const showLegacyHostHint = useMemo(
-    () => isNative && hasConnectedHostMissingPushPreferences(hosts, sessions),
+    () => supportsPushNotifications && hasConnectedHostMissingPushPreferences(hosts, sessions),
     [hosts, sessions],
   );
+  const showLegacyHidePreviewsHostHint = useMemo(
+    () =>
+      supportsPushNotifications &&
+      preferences.enabled &&
+      preferences.hidePreviews &&
+      hasConnectedHostMissingPushHidePreviews(hosts, sessions),
+    [hosts, preferences.enabled, preferences.hidePreviews, sessions],
+  );
+  // FORK(rust-ntfy): Rust hosts notify through ntfy, set up on each host's settings page. When
+  // every connected host is one, these push settings do nothing.
   const channels = useMemo(
     () => countHostsByNotificationChannel(hosts, sessions),
     [hosts, sessions],
   );
-  // Rust hosts notify through ntfy, set up on each host's settings page. When every connected
-  // host is one, these push settings do nothing.
   const pushUnused = channels.ntfy > 0 && channels.push === 0;
   const pushActive = preferences.enabled && !pushUnused;
 
@@ -144,6 +155,15 @@ export function NotificationsSection() {
           ...current.notifications,
           enabled,
         }),
+      }));
+    },
+    [updateSettings],
+  );
+
+  const handleHidePreviewsChange = useCallback(
+    (hidePreviews: boolean) => {
+      void updateSettings((current) => ({
+        notifications: setNotificationHidePreviews(current.notifications, hidePreviews),
       }));
     },
     [updateSettings],
@@ -182,6 +202,16 @@ export function NotificationsSection() {
     [updateSettings],
   );
 
+  const hidePreviewsInfoTip = useMemo(
+    () => (
+      <SettingsInfoTip
+        title={t("settings.notifications.hidePreviews.label")}
+        info={t("settings.notifications.hidePreviews.info")}
+        testID="notifications-hide-previews-info"
+      />
+    ),
+    [t],
+  );
   const emptyPluginsHint = useMemo(
     () => (
       <Text style={styles.emptyHint} testID="notifications-plugins-empty">
@@ -216,6 +246,23 @@ export function NotificationsSection() {
               testID="notifications-master-switch"
             />
           </SettingsRow>
+          {supportsPushNotifications ? (
+            <View style={!preferences.enabled ? styles.disabledCard : undefined}>
+              <SettingsRow
+                label={t("settings.notifications.hidePreviews.label")}
+                labelAccessory={hidePreviewsInfoTip}
+                hint={t("settings.notifications.hidePreviews.description")}
+              >
+                <Switch
+                  value={preferences.hidePreviews}
+                  onValueChange={handleHidePreviewsChange}
+                  disabled={!preferences.enabled}
+                  accessibilityLabel={t("settings.notifications.hidePreviews.label")}
+                  testID="notifications-hide-previews-switch"
+                />
+              </SettingsRow>
+            </View>
+          ) : null}
         </SettingsCard>
         {showLegacyHostHint ? (
           <Alert
@@ -226,6 +273,7 @@ export function NotificationsSection() {
             testID="notifications-legacy-host-alert"
           />
         ) : null}
+        {/* FORK(rust-ntfy): Rust hosts replace push with ntfy. */}
         {channels.ntfy > 0 ? (
           <Alert
             size="sm"
@@ -233,6 +281,15 @@ export function NotificationsSection() {
             title={t("rustHost.ntfy.pushReplacedTitle")}
             description={t("rustHost.ntfy.pushReplacedDescription")}
             testID="notifications-ntfy-host-alert"
+          />
+        ) : null}
+        {!showLegacyHostHint && showLegacyHidePreviewsHostHint ? (
+          <Alert
+            size="sm"
+            variant="info"
+            title={t("settings.notifications.legacyHidePreviewsHostTitle")}
+            description={t("settings.notifications.legacyHidePreviewsHostHint")}
+            testID="notifications-legacy-hide-previews-host-alert"
           />
         ) : null}
       </SettingsSection>

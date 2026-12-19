@@ -2,7 +2,8 @@ import {
   normalizeNotificationPreferences,
   type NotificationPreferences,
 } from "@getpaseo/protocol/notification-preferences";
-import type { HostFeatureSessionState } from "@/runtime/host-features";
+import type { HostFeatureName, HostFeatureSessionState } from "@/runtime/host-features";
+// FORK(rust-ntfy): Rust hosts notify through ntfy instead of push.
 import { hostHasRustFeature } from "@/rust-host/client";
 
 export type NotificationEventKey = keyof NotificationPreferences["events"];
@@ -87,24 +88,51 @@ export function setNotificationPluginMuted(
   });
 }
 
-export function hasConnectedHostMissingPushPreferences(
+export function setNotificationHidePreviews(
+  preferences: NotificationPreferences,
+  hidePreviews: boolean,
+): NotificationPreferences {
+  return normalizeNotificationPreferences({
+    ...preferences,
+    hidePreviews,
+  });
+}
+
+function hasConnectedHostMissingFeature(
   hosts: readonly { serverId: string }[],
   sessions: HostFeatureSessionState["sessions"],
+  feature: HostFeatureName,
 ): boolean {
   for (const host of hosts) {
     const serverInfo = sessions[host.serverId]?.serverInfo;
-    // A Rust host notifies through ntfy and never reads push preferences.
+    // FORK(rust-ntfy): a Rust host notifies through ntfy and never reads push preferences.
     if (!serverInfo || hostHasRustFeature(serverInfo, "ntfyNotifications")) {
       continue;
     }
-    // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
-    if (serverInfo.features?.pushNotificationPreferences !== true) {
+    if (serverInfo.features?.[feature] !== true) {
       return true;
     }
   }
   return false;
 }
 
+export function hasConnectedHostMissingPushPreferences(
+  hosts: readonly { serverId: string }[],
+  sessions: HostFeatureSessionState["sessions"],
+): boolean {
+  // COMPAT(pushNotificationPreferences): added in v0.18.0, remove gate after 2027-06-01.
+  return hasConnectedHostMissingFeature(hosts, sessions, "pushNotificationPreferences");
+}
+
+export function hasConnectedHostMissingPushHidePreviews(
+  hosts: readonly { serverId: string }[],
+  sessions: HostFeatureSessionState["sessions"],
+): boolean {
+  // COMPAT(pushNotificationHidePreviews): added in v0.22.0, remove gate after 2027-06-18.
+  return hasConnectedHostMissingFeature(hosts, sessions, "pushNotificationHidePreviews");
+}
+
+// FORK(rust-ntfy): counts hosts that notify through ntfy (Rust hosts) versus Expo push.
 /**
  * How many connected hosts notify through ntfy (Rust hosts) instead of Expo push, and how many
  * still use push. Push settings do nothing for the first kind.

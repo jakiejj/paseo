@@ -82,7 +82,7 @@ export function SideChatInput({ source, serverId, sideId, busy, onError }: SideC
           disabled={send.isPending}
           isSubmitDisabled={busy || !isConnected}
           isSubmitLoading={send.isPending}
-          preserveHeightOnSubmit
+          preserveTextOnSubmit
           value={draft}
           textReplacement={textReplacement}
           onChangeText={setDraft}

@@ -100,10 +100,12 @@ export function useRustSideChat(
           const workspaceKey = workspaceId
             ? buildWorkspaceTabPersistenceKey({ serverId, workspaceId })
             : null;
-          openWorkspaceTargetBeside({
-            workspaceKey,
-            target: sideChatTarget(serverId, agentId),
-          });
+          if (workspaceKey) {
+            openWorkspaceTargetBeside({
+              workspaceKey,
+              target: sideChatTarget(serverId, agentId),
+            });
+          }
           return chat;
         })
         .catch((error: unknown) => {

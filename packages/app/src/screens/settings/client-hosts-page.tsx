@@ -5,7 +5,6 @@ import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import Trash2 from "lucide-react-native/icons/trash";
-import type { TFunction } from "i18next";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
@@ -31,8 +30,9 @@ import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-d
 import { resolveHostIcon } from "@/hosts/appearance";
 import { useHostDisplayName, useHostNames, useHostVersionLabel } from "@/hosts/display-name";
 import {
-  describeActiveConnection,
+  describeDisplayedConnection,
   describeHostConnection,
+  // FORK(host-connection-sources)
   describeHostConnectionSources,
 } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
@@ -60,28 +60,6 @@ const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destruc
 const addRouteIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 const enableDaemonIcon = <ThemedServer size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
 const removeHostIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveColorMapping} />;
-
-function formatConnectionTitle(
-  connection: HostConnection,
-  isLocalHost: boolean,
-  t: TFunction,
-): string {
-  const described = describeHostConnection(connection, { isLocalHost });
-  return t(`settings.host.connectionKinds.${described.kind}`);
-}
-
-function formatConnectionEndpoint(
-  connection: HostConnection,
-  isLocalHost: boolean,
-  nameOf: (serverId: string) => string,
-): string | undefined {
-  const described = describeHostConnection(connection, { isLocalHost });
-  if (described.kind === "local" && connection.type === "directTcp") return connection.endpoint;
-  if (described.kind === "routed" && described.endpoint) {
-    return nameOf(described.endpoint);
-  }
-  return described.endpoint ?? undefined;
-}
 
 function ClientHostListRow({
   host,
@@ -114,22 +92,15 @@ function ClientHostListRow({
   const latencyMs =
     status === "online" && activeProbe?.status === "available" ? activeProbe.latencyMs : null;
 
-  const fallbackConnection = useMemo(() => {
-    if (activeConnection || host.connections.length === 0) return null;
-    if (host.preferredConnectionId) {
-      const preferred = host.connections.find((c) => c.id === host.preferredConnectionId);
-      if (preferred) return preferred;
-    }
-    return host.connections[0] ?? null;
-  }, [activeConnection, host.connections, host.preferredConnectionId]);
-
   const hint = useMemo(() => {
-    let described: ReturnType<typeof describeHostConnection> | null = null;
-    if (activeConnection) {
-      described = describeActiveConnection(activeConnection, { isLocalHost });
-    } else if (fallbackConnection) {
-      described = describeHostConnection(fallbackConnection, { isLocalHost });
-    }
+    const described = describeDisplayedConnection({
+      host,
+      activeConnection,
+      isLocalHost,
+      nameOf,
+    })?.compact;
+    // FORK(host-connection-sources): say whether the host was saved here or found through
+    // cluster members; a routed route is already named by its source.
     const sources = describeHostConnectionSources(host.connections);
     const parts = sources.savedInApp ? [t("settings.clientHosts.savedInApp")] : [];
     for (const origin of sources.discoveredVia) {
@@ -137,11 +108,11 @@ function ClientHostListRow({
     }
     if (described && described.kind !== "routed") {
       parts.push(t(`settings.host.connectionKinds.${described.kind}`));
-      if (described.endpoint) parts.push(described.endpoint);
+      if ("endpoint" in described) parts.push(described.endpoint);
     }
     if (latencyMs !== null) parts.push(formatLatency(latencyMs));
     return parts.join(" · ") || undefined;
-  }, [activeConnection, fallbackConnection, host.connections, nameOf, isLocalHost, latencyMs, t]);
+  }, [activeConnection, host, nameOf, isLocalHost, latencyMs, t]);
 
   let summary: string | undefined;
   if (status === "online") {
@@ -297,14 +268,14 @@ function ClientHostRouteRow({
   onRemove: (connection: HostConnection) => void;
 }) {
   const { t } = useTranslation();
+  // FORK(host-connection-sources): routed rows say which host they were found through, others
+  // that they were saved in this app.
   const nameOf = useHostNames();
-  const title = formatConnectionTitle(connection, isLocalHost, t);
-  const endpoint = formatConnectionEndpoint(connection, isLocalHost, nameOf);
+  const { kind, endpoint } = describeHostConnection(connection, { isLocalHost, nameOf }).detail;
+  const title = t(`settings.host.connectionKinds.${kind}`);
   const hint =
     connection.type === "routed"
-      ? t("settings.clientHosts.discoveredVia", {
-          host: endpoint ?? connection.originServerId,
-        })
+      ? t("settings.clientHosts.discoveredVia", { host: endpoint })
       : [t("settings.clientHosts.savedInApp"), endpoint].filter(Boolean).join(" · ");
 
   const latencyText = (() => {
@@ -366,11 +337,11 @@ function ClientHostRoutesSection({
 
   const handleRequestRemove = useCallback(
     (connection: HostConnection) => {
-      const kindLabel = formatConnectionTitle(connection, isLocalHost, t);
-      const endpoint = formatConnectionEndpoint(connection, isLocalHost, nameOf);
+      const { kind, endpoint } = describeHostConnection(connection, { isLocalHost, nameOf }).detail;
+      const kindLabel = t(`settings.host.connectionKinds.${kind}`);
       setPendingRemoveConnection({
         connectionId: connection.id,
-        title: endpoint ? `${kindLabel} (${endpoint})` : kindLabel,
+        title: `${kindLabel} (${endpoint})`,
       });
     },
     [nameOf, isLocalHost, t],

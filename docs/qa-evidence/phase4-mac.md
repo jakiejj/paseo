@@ -46,11 +46,11 @@ one **close Updating** and one **show Updated**. The saved attempt
 `upg_ca8833ea39dbdcc3` finished without a reload. The macOS log for
 the QA bundle showed the replacement in order.
 
-| Time PST | Notification Center event |
-| --- | --- |
-| 14:20:55.647 | Presented progress banner `9A23-08A9` |
+| Time PST     | Notification Center event                   |
+| ------------ | ------------------------------------------- |
+| 14:20:55.647 | Presented progress banner `9A23-08A9`       |
 | 14:21:04.538 | Removed delivered and displayed `9A23-08A9` |
-| 14:21:04.795 | Presented verdict banner `3F7B-5267` |
+| 14:21:04.795 | Presented verdict banner `3F7B-5267`        |
 
 I left the verdict untouched for over two minutes. There was no additional
 banner. Quitting removed the verdict at 14:23:27. On relaunch the composer

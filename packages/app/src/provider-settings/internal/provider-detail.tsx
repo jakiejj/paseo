@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
+import { ProviderAuthentication } from "@/authentication";
 import { ProviderInstallationSection } from "@/components/provider-installation-section";
 import { useProviderInstallation } from "@/components/provider-installation";
 import {
@@ -94,7 +95,7 @@ export function useProviderDetail({
 
 /**
  * Everything about one provider, top to bottom: what is wrong, whether it runs, its installation,
- * its models, then the rare actions. The page and the sheet frame the same body.
+ * its linked account, its models, then the rare actions. The page and the sheet frame the same body.
  *
  * Refresh sits with the model list, which is what it is most often pressed for. A provider that
  * lists no models of its own keeps it under Troubleshooting.
@@ -145,6 +146,7 @@ export function ProviderDetail({
         updates={installation.updates}
         action={installation.action}
       />
+      {/* FORK(native-provider-update): in-app updates for the native Codex and Claude CLIs. */}
       {provider === "codex" || provider === "claude" ? (
         <NativeProviderUpdate
           key={`${serverId}:${provider}`}
@@ -155,6 +157,7 @@ export function ProviderDetail({
           refreshing={installation.refreshing}
         />
       ) : null}
+      <ProviderAuthentication serverId={serverId} entry={entry} />
       {sections.models ? (
         <ProviderModels
           serverId={serverId}

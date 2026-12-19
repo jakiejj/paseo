@@ -29,9 +29,10 @@ import {
 import { useArchivedAgentsMenu } from "@/archived-agents";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
-import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useShortcutKeys } from "@/keyboard";
+import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
+import type { WorkspaceRef } from "@/workspace/ref";
 import {
   getTerminalProfileIcon,
   resolveTerminalProfiles,
@@ -43,6 +44,7 @@ import {
   type UseWorkspaceScriptsMenuPagesInput,
 } from "@/screens/workspace/scripts";
 import { usePluginWorkspaceMenu } from "@/plugins";
+// FORK(rs-workspace-menu): RS workspace actions in the header menu.
 import { useRustWorkspaceMenu } from "@/rust-v2/workspace-menu";
 
 const ThemedEllipsis = withUnistyles(Ellipsis);
@@ -183,23 +185,17 @@ function workspaceHeaderMenuButtonStyle({
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
 export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspaceActions {
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
 }
 
 export function WorkspaceHeaderMenuDesktop({
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   ...workspaceActions
 }: WorkspaceHeaderMenuDesktopProps) {
   const { t } = useTranslation();
-  const rustMenu = useRustWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
-      [normalizedServerId, normalizedWorkspaceId],
-    ),
-  );
+  // FORK(rs-workspace-menu): RS rows (History, Pull request, Threads, Move to host) and their sheet.
+  const rustMenu = useRustWorkspaceMenu(workspace.serverId, workspace.workspaceId);
+  const archivedAgents = useArchivedAgentsMenu(workspace);
   return (
     <>
       <DropdownMenu>
@@ -263,14 +259,13 @@ function HeaderMenuProfileItem({
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
   pane?: WorkspaceCompactHeaderActions["pane"];
   onExitFocusMode?: () => void;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
   createTerminalDisabled: boolean;
   canReopenClosedTab: boolean;
   onReopenClosedTab: () => void;
-  onCreateTerminalWithProfile: (profile: TerminalProfile, paneId?: string) => void;
+  onCreateTerminal: (input: { profile: TerminalProfile; paneId?: string }) => void;
   onCreateBrowser: (input?: { paneId?: string }) => void;
 }
 
@@ -283,53 +278,49 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
  * same reason.
  */
 export function WorkspaceHeaderMenuMobile({
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   scripts,
   showCreateBrowserTab,
   createTerminalDisabled,
   canReopenClosedTab,
   onReopenClosedTab,
-  onCreateTerminalWithProfile,
+  onCreateTerminal,
   onCreateBrowser,
   pane,
   onExitFocusMode,
   ...workspaceActions
 }: WorkspaceHeaderMenuMobileProps) {
+  const { serverId, workspaceId } = workspace;
   const paneId = pane?.id;
   const handleCreateBrowser = useCallback(
     () => onCreateBrowser({ paneId }),
     [onCreateBrowser, paneId],
   );
   const handleCreateTerminalWithProfile = useCallback(
-    (profile: TerminalProfile) => onCreateTerminalWithProfile(profile, paneId),
-    [onCreateTerminalWithProfile, paneId],
+    (profile: TerminalProfile) => onCreateTerminal({ profile, paneId }),
+    [onCreateTerminal, paneId],
   );
   const { t } = useTranslation();
   const router = useRouter();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
-  const { config } = useDaemonConfig(normalizedServerId);
+  const { config } = useDaemonConfig(serverId);
   const profiles = useMemo(
     () => resolveTerminalProfiles(config?.terminalProfiles),
     [config?.terminalProfiles],
   );
 
   const handleEditProfiles = useCallback(() => {
-    router.push(buildSettingsHostSectionRoute(normalizedServerId, "terminals") as Href);
-  }, [normalizedServerId, router]);
-  const { canArchive, archive } = useActiveWorkspaceArchive();
+    router.push(buildSettingsHostSectionRoute(serverId, "terminals") as Href);
+  }, [serverId, router]);
+  const { canArchive, archive } = useWorkspaceArchiveAction(workspace);
   const handleArchiveWorkspace = useCallback(() => {
     archive();
   }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
-  const pluginMenu = usePluginWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
-  const rustMenu = useRustWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
-  const archivedAgents = useArchivedAgentsMenu(
-    useMemo(
-      () => ({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId }),
-      [normalizedServerId, normalizedWorkspaceId],
-    ),
-  );
+  const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
+  // FORK(rs-workspace-menu): RS rows (History, Pull request, Threads, Move to host) and their sheet.
+  const rustMenu = useRustWorkspaceMenu(serverId, workspaceId);
+  const archivedAgents = useArchivedAgentsMenu(workspace);
   const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
   const reopenShortcut = useMemo(
     () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),

@@ -4,16 +4,17 @@ import type { PrHint } from "@/git/pr-hint";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
-import type { WorkspaceDescriptor, WorkspaceOrigin } from "@/stores/session-store";
+import {
+  resolveWorkspaceBranch,
+  type WorkspaceDescriptor,
+  type WorkspaceOrigin,
+} from "@/stores/session-store";
 import { workspaceLastPromptSortAt } from "@/projects/workspace-structure";
 import type {
   WorkspaceStructureHostPlacement,
   WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
-import {
-  normalizeCurrentBranch,
-  projectNameForWorkspace,
-} from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
+import { projectNameForWorkspace } from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import { shortenPath } from "@/utils/shorten-path";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
@@ -183,7 +184,7 @@ export function createSidebarWorkspaceEntry(input: {
     pinnedAt: input.workspace.pinnedAt,
     origin: input.workspace.origin ?? null,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,
-    currentBranch: normalizeCurrentBranch(input.workspace.gitRuntime?.currentBranch),
+    currentBranch: resolveWorkspaceBranch(input.workspace),
     statusBucket: effectiveStatus.status,
     statusEnteredAt: effectiveStatus.enteredAt,
     waitingOn: input.workspace.waitingOn ?? 0,
@@ -655,14 +656,17 @@ export interface SidebarLoadingState {
 
 export function deriveSidebarLoadingState(input: {
   isActive: boolean;
+  hostRegistryLoaded: boolean;
   serverIds: string[];
   hydratedServerIds: string[];
   hasProjects: boolean;
 }): SidebarLoadingState {
   const hasRegisteredHosts = input.serverIds.length > 0;
-  const allHydrated =
-    input.serverIds.length > 0 && input.serverIds.length === input.hydratedServerIds.length;
-  const isLoading = input.isActive && hasRegisteredHosts && !allHydrated;
+  const awaitingHostRegistry = !hasRegisteredHosts && !input.hostRegistryLoaded;
+  const hydratedSet = new Set(input.hydratedServerIds);
+  const hasPendingServer = input.serverIds.some((serverId) => !hydratedSet.has(serverId));
+
+  const isLoading = input.isActive && (awaitingHostRegistry || hasPendingServer);
   const isInitialLoad = isLoading && !input.hasProjects;
   return { isLoading, isInitialLoad, isRevalidating: false };
 }

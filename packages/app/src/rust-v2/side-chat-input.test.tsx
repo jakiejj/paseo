@@ -57,6 +57,7 @@ vi.mock("@/composer/input/input", async () => {
           defaultSendBehavior: props.defaultSendBehavior,
           isAgentRunning: props.isAgentRunning ?? false,
           autoSend: true,
+          isSubmitDisabled: props.isSubmitDisabled ?? false,
         });
       }, [props]);
       const send = useCallback(() => {

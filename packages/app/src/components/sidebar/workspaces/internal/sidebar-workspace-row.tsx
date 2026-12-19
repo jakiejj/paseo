@@ -52,11 +52,17 @@ import type { ShortcutKey } from "@/utils/format-shortcut";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
 import { useSidebarWorkspaceRename } from "@/workspace-rename";
+import {
+  useIsSidebarRowSelected,
+  useSidebarModelStores,
+  useSidebarRowShortcut,
+  useSidebarWorkspaceEntry,
+} from "./model-provider";
 import { useSidebarWorkspaceSwitch } from "./sidebar-workspace-switch-context";
-import type { SidebarRowModel } from "./types";
+import type { SidebarRowPlacement } from "./types";
 
 export interface SidebarWorkspaceRowProps {
-  row: SidebarRowModel;
+  row: SidebarRowPlacement;
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   reserveIdleStatusIndicatorSpace?: boolean;
   drag?: () => void;
@@ -66,8 +72,9 @@ export interface SidebarWorkspaceRowProps {
 
 /**
  * The one live sidebar workspace row used across every placement (pinned, project, no-project,
- * status, flat, promoted overflow leaders, and collapsed peeks). Receives a structurally shared
- * immutable `SidebarRowModel` and delegates accepted activation to `openWorkspace`.
+ * status, flat, promoted overflow leaders, and collapsed peeks). Subscribes to its own entry via
+ * `entriesStore` and keeps active selection / shortcut badge subscriptions inside
+ * `SidebarWorkspaceRowInner` so selection switches never re-run outer row action hooks.
  */
 export const SidebarWorkspaceRow = memo(function SidebarWorkspaceRow({
   row,
@@ -77,11 +84,47 @@ export const SidebarWorkspaceRow = memo(function SidebarWorkspaceRow({
   isDragging = false,
   dragHandleProps,
 }: SidebarWorkspaceRowProps) {
-  const { entry: workspace, hostBadge, project, selected, shortcut, canPin } = row;
-  const showShortcutBadge = shortcut !== null;
+  const entry = useSidebarWorkspaceEntry(row.key);
+  // FORK(sidebar-sort-timestamps): a project group sorted by Last prompt shows that time on its rows.
+  const workspace = useMemo(
+    () =>
+      entry && row.trailingTimestampSource === "lastPrompt"
+        ? { ...entry, trailingTimestamp: entry.lastPromptSortAt ?? null }
+        : entry,
+    [entry, row.trailingTimestampSource],
+  );
+  if (!workspace) return null;
+  return (
+    <SidebarWorkspaceRowBound
+      row={row}
+      workspace={workspace}
+      onToggleWorkspacePin={onToggleWorkspacePin}
+      reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+      drag={drag}
+      isDragging={isDragging}
+      dragHandleProps={dragHandleProps}
+    />
+  );
+});
+
+function SidebarWorkspaceRowBound({
+  row,
+  workspace,
+  onToggleWorkspacePin,
+  reserveIdleStatusIndicatorSpace,
+  drag,
+  isDragging,
+  dragHandleProps,
+}: SidebarWorkspaceRowProps & {
+  workspace: SidebarWorkspaceEntry;
+  reserveIdleStatusIndicatorSpace: boolean;
+  isDragging: boolean;
+}) {
+  const { hostBadge, project, canPin } = row;
   const leadingProjectName = project?.name ?? null;
   const leadingProjectIconDataUri = project?.icon ?? null;
 
+  const stores = useSidebarModelStores();
   const { t } = useTranslation();
   const toast = useToast();
   const { openWorkspace } = useSidebarWorkspaceSwitch();
@@ -96,11 +139,9 @@ export const SidebarWorkspaceRow = memo(function SidebarWorkspaceRow({
     redirectIfArchivingActiveWorkspace({
       serverId: workspace.serverId,
       workspaceId: workspace.workspaceId,
-      activeWorkspaceSelection: selected
-        ? { serverId: workspace.serverId, workspaceId: workspace.workspaceId }
-        : null,
+      activeWorkspaceSelection: stores.selectionStore.getEffectiveSelection(),
     });
-  }, [selected, workspace]);
+  }, [stores, workspace.serverId, workspace.workspaceId]);
 
   const archiveController = useWorkspaceArchive({
     serverId: workspace.serverId,
@@ -167,9 +208,6 @@ export const SidebarWorkspaceRow = memo(function SidebarWorkspaceRow({
         hostBadge={hostBadge}
         leadingProjectName={leadingProjectName}
         leadingProjectIconDataUri={leadingProjectIconDataUri}
-        selected={selected}
-        shortcutNumber={shortcut}
-        showShortcutBadge={showShortcutBadge}
         onPress={handleOpen}
         isArchiving={isArchiving}
         showArchiveIndicator={showArchiveIndicator}
@@ -184,7 +222,7 @@ export const SidebarWorkspaceRow = memo(function SidebarWorkspaceRow({
         titleEditor={rename.titleEditor}
         onMarkAsRead={hasClearableAttention ? handleMarkAsRead : undefined}
         onMarkAsUnread={canMarkUnread ? handleMarkAsUnread : undefined}
-        archiveShortcutKeys={selected ? archiveShortcutKeys : null}
+        archiveShortcutKeys={archiveShortcutKeys}
         isPinned={isPinned}
         onTogglePin={onTogglePin}
         reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
@@ -195,7 +233,7 @@ export const SidebarWorkspaceRow = memo(function SidebarWorkspaceRow({
       {rename.modal}
     </>
   );
-});
+}
 
 interface SidebarWorkspaceRowInnerProps {
   originAgentId?: string | null;
@@ -203,9 +241,6 @@ interface SidebarWorkspaceRowInnerProps {
   hostBadge: HostBadgeModel | null;
   leadingProjectName: string | null;
   leadingProjectIconDataUri: string | null;
-  selected: boolean;
-  shortcutNumber: number | null;
-  showShortcutBadge: boolean;
   onPress: () => void;
   isArchiving: boolean;
   showArchiveIndicator: boolean;
@@ -235,9 +270,6 @@ function SidebarWorkspaceRowInner({
   hostBadge,
   leadingProjectName,
   leadingProjectIconDataUri,
-  selected,
-  shortcutNumber,
-  showShortcutBadge,
   onPress,
   isArchiving,
   showArchiveIndicator,
@@ -260,6 +292,10 @@ function SidebarWorkspaceRowInner({
   isDragging,
   dragHandleProps,
 }: SidebarWorkspaceRowInnerProps) {
+  const selected = useIsSidebarRowSelected(workspace.workspaceKey);
+  const shortcutNumber = useSidebarRowShortcut(workspace.workspaceKey);
+  const showShortcutBadge = shortcutNumber !== null;
+  const effectiveArchiveShortcutKeys = selected ? archiveShortcutKeys : null;
   const isTouchPlatform = useRevealsWithoutHover();
   const isCompact = useIsCompactFormFactor();
   const showsServiceStatus = showsSidebarServiceStatus && !isCompact;
@@ -374,7 +410,7 @@ function SidebarWorkspaceRowInner({
               archiveLabel={archiveLabel}
               archiveStatus={archiveStatus}
               archivePendingLabel={archivePendingLabel}
-              archiveShortcutKeys={archiveShortcutKeys}
+              archiveShortcutKeys={effectiveArchiveShortcutKeys}
               isPinned={isPinned}
               onTogglePin={onTogglePin}
               openInFileManagerPath={workspace.workspaceDirectory}
@@ -435,7 +471,7 @@ function SidebarWorkspaceRowInner({
                     archiveLabel={archiveLabel}
                     archiveStatus={archiveStatus}
                     archivePendingLabel={archivePendingLabel}
-                    archiveShortcutKeys={archiveShortcutKeys}
+                    archiveShortcutKeys={effectiveArchiveShortcutKeys}
                     openInFileManagerPath={dropdownOpenInFileManagerPath}
                   />
                 ) : null}

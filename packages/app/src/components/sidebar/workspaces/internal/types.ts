@@ -4,6 +4,10 @@ import type { FoldableSidebarSection } from "@/stores/sidebar-collapsed-sections
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import type { SidebarNewWorkspaceBlockReason } from "@/utils/sidebar-project-row-model";
 import type { TFunction } from "i18next";
+import type {
+  ResolvedSidebarRowVisibility,
+  SidebarRowVisibility,
+} from "@/components/sidebar/sidebar-group-visibility";
 import type { SidebarItemKind } from "@/components/sidebar/sidebar-metrics";
 import type { SidebarSort } from "@/components/sidebar/sidebar-sort";
 import type { StatusBucket } from "@/hooks/sidebar-status-view-model";
@@ -41,14 +45,20 @@ export interface SectionOrder {
 export type CreateTarget =
   | {
       kind: "inProject";
-      host: SidebarProjectHostTarget;
+      /** Default capable host when the active workspace's host is not an online capable host. */
+      fallbackHost: SidebarProjectHostTarget;
+      /** Online capable hosts; preferred when matching the active workspace's host. */
+      connectedHosts: readonly SidebarProjectHostTarget[];
       displayName: string;
       testID: string;
       ghostTestID: string;
     }
   | {
       kind: "noProject";
-      serverId: string;
+      /** Default serverId when the active workspace's host is not an online capable host. */
+      fallbackServerId: string;
+      /** Online hosts capable of projectless workspaces; preferred when active. */
+      connectedCapableServerIds: readonly string[];
       testID: string;
     };
 
@@ -72,7 +82,6 @@ export interface Header {
   chevron: "afterTitle" | "adaptive" | "trailing";
   ruled?: boolean;
   showRule?: boolean;
-  peek?: boolean;
   displayMenu: boolean;
   create: CreateTarget | null;
   menu: ProjectHeaderMenu | null;
@@ -80,28 +89,31 @@ export interface Header {
   inlineChevronTestID?: string;
 }
 
-export interface SidebarRowModel {
+export interface SidebarRowPlacement {
+  // FORK(rs-sidebar-sections): the agent that made the workspace, for the From agents row line.
   originAgentId?: string | null;
+  // FORK(sidebar-sort-timestamps): a project group sorted by Last prompt shows that time on its rows.
+  trailingTimestampSource?: "lastPrompt";
   key: string;
-  entry: SidebarWorkspaceEntry;
   project: { name: string; icon: string | null } | null;
   hostBadge: HostBadgeModel | null;
   canPin: boolean;
-  selected: boolean;
-  /** Only populated while shortcut badges are shown; null otherwise. */
-  shortcut: number | null;
 }
 
+export type SectionRowVisibility = SidebarRowVisibility<SidebarRowPlacement, RowOrder>;
+
+export type ResolvedSectionRows = ResolvedSidebarRowVisibility<SidebarRowPlacement, RowOrder>;
+
 export type Block =
+  // FORK(rs-sidebar-sections): the Show all projects toggle above the Rust project groups.
   | { kind: "projectToggle"; expanded: boolean; hiddenCount: number }
-  | { kind: "rows"; items: readonly SidebarRowModel[]; order: RowOrder | null; testID: string }
   | {
       kind: "sections";
       items: readonly SidebarSection[];
       order: SectionOrder | null;
       testID?: string;
     }
-  | { kind: "empty"; view: "clearFilters" | "addOrImport" }
+  | { kind: "empty"; view: "clearFilters" | "addOrImport" | "loading" }
   | { kind: "create"; target: Extract<CreateTarget, { kind: "inProject" }> };
 
 export interface SectionBodySpacing {
@@ -117,20 +129,17 @@ export interface SidebarSection {
   /** Key used for ephemeral Show more/less expansion state. */
   expandKey: string | null;
   header: Header | null;
-  /** Row rendered outside the reorderable sequence (folded peek or promoted overflow leader). */
-  leading: SidebarRowModel | null;
+  /** Structural row visibility model for sections that render workspace rows directly. */
+  rows: SectionRowVisibility | null;
   body: readonly Block[];
-  more: { expanded: boolean; hiddenCount: number; testID: string } | null;
   layout: "section" | "group";
   bodySpacing?: SectionBodySpacing;
   accessibilityLabel?: string;
   testID?: string;
-  leadingListTestID?: string;
 }
 
 export interface SidebarProjection {
   sections: readonly SidebarSection[];
-  visibleKeys: readonly string[];
   shortcuts: SidebarShortcutModel;
   scrollTestID: string;
 }
@@ -161,22 +170,15 @@ export interface SidebarProjectionInput {
 }
 
 export type ProjectionInput = SidebarProjectionInput & {
-  selected: WorkspaceRef | null;
-  /**
-   * Gates cold root `/` route params out of project-mode highlighting until a workspace route or
-   * Settings visit is active. Status/None preserve their existing direct selection behavior.
-   */
-  selectionEnabled: boolean;
   expanded: ReadonlySet<string>;
-  showShortcutBadges: boolean;
   badges: ReadonlyMap<string, HostBadgeModel>;
   icons: ReadonlyMap<string, string | null>;
   pinning: ReadonlySet<string>;
-  preferredServerId: string | null;
   allServerIds?: readonly string[];
   connectionStatusByServerId?: ReadonlyMap<string, HostRuntimeConnectionStatus | undefined>;
   connected: ReadonlySet<string>;
   capabilities: ReadonlyMap<string, HostSidebarCapabilities>;
   hasActiveFilter: boolean;
   sidebarFilterEmpty: boolean;
+  isInitialLoad: boolean;
 };

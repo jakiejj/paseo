@@ -8,6 +8,11 @@ export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export { createEtTunnel, describeEtTunnelFailure } from "./et-tunnel.js";
 export { createLeanHostClient } from "./lean.js";
+export {
+  CLIENT_KEYPAIR_FILENAME,
+  createFileDeviceKeyStore,
+  type FileDeviceKeyStoreInput,
+} from "./device-key-store.js";
 
 import { createNodeDeflateRawCodec } from "@getpaseo/protocol/node-frame-codec";
 import { parseHostTarget } from "@getpaseo/protocol/host-target";
@@ -27,6 +32,16 @@ export function createHostClient(
     frameCodecs: clientConfig.frameCodecs ?? [createNodeDeflateRawCodec()],
     url: "ws://host-connector/ws",
     ...(target.password ? { password: target.password } : {}),
+    ...(target.kind === "socket" && target.invite && clientConfig.invite === undefined
+      ? { invite: target.invite }
+      : {}),
+    ...(target.kind === "socket" && target.offer
+      ? {
+          serverId: clientConfig.serverId ?? target.offer.serverId,
+          pinnedDaemonPublicKeyB64:
+            clientConfig.pinnedDaemonPublicKeyB64 ?? target.offer.daemonPublicKeyB64,
+        }
+      : {}),
     transportFactory:
       transportFactory ??
       createHostTransportFactory(connection, budget, { webSocketAgent, sshEnv }),

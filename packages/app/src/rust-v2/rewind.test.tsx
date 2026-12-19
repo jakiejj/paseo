@@ -6,6 +6,7 @@ import { act, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RewindComposerRestoreProvider } from "@/components/rewind/composer-restore";
+import type { AgentInputDraft } from "@/composer/draft/input-draft";
 import type { TopicSource } from "@/subscriptions/source";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { undoRustRewind, useRustRewind } from "./rewind";
@@ -89,20 +90,20 @@ function harness(): Harness {
   return { calls, source };
 }
 
-function draftSource(draft: string) {
-  return { getSnapshot: () => draft, subscribe: () => () => {} };
-}
-
 function renderRewind(opts: { draft: string; messageId: string; h: Harness }) {
   const setText = vi.fn();
   const onRewindComplete = vi.fn();
-  const textSource = draftSource(opts.draft);
+  // The composer restores the rewound message only while its draft is empty.
+  const restoreIfEmpty = vi.fn<AgentInputDraft["restoreIfEmpty"]>((input) => {
+    if (opts.draft.length > 0) return false;
+    setText(input.text);
+    return true;
+  });
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <RewindComposerRestoreProvider
-        textSource={textSource}
-        setText={setText}
+        restoreIfEmpty={restoreIfEmpty}
         onRewindComplete={onRewindComplete}
       >
         {children}

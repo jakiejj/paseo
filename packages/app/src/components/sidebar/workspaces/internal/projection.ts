@@ -1,18 +1,16 @@
 import { originAgentId } from "../../sidebar-sections";
 import { headerIndicator, latestActiveWorkspace } from "../../folded-project-status";
-import { listNewWorkspaceTargets } from "@/utils/sidebar-project-row-model";
 import type { ProjectSections } from "./project-sections";
 import equal from "fast-deep-equal";
 import {
   createWorkspaceVisibilityPolicy,
-  selectCollapsedRow,
-  selectSidebarGroupVisibility,
+  partitionSidebarGroupRows,
+  resolveSidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
 import { resolveUngroupedSortForHosts } from "@/components/sidebar/sidebar-sort";
 import { buildStatusGroups, type StatusGroup } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
-import { areSidebarWorkspaceEntriesEqual } from "@/hooks/sidebar-workspaces-view-model";
 import { splitPinnedSidebarGroups, type PinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
 import type {
   SidebarProjectEntry,
@@ -23,10 +21,13 @@ import type {
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { projectIconForViewKey } from "@/projects/icons";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import type { SidebarGroupMode } from "@/stores/sidebar-view-store";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import {
-  buildSidebarProjectRowModel,
+  resolveCapableProjectHosts,
+  resolveNewWorkspaceBlockReason,
   resolveNoProjectNewWorkspaceServerId,
+  type SidebarProjectHostTarget,
 } from "@/utils/sidebar-project-row-model";
 import {
   buildSidebarShortcutSections,
@@ -44,9 +45,10 @@ import type {
   RowOrder,
   SectionBodySpacing,
   SectionOrder,
+  SectionRowVisibility,
   SidebarProjection,
   SidebarProjectionInput,
-  SidebarRowModel,
+  SidebarRowPlacement,
   SidebarSection,
   WorkspaceRef,
 } from "./types";
@@ -57,6 +59,8 @@ export const NO_PROJECT_GROUP_KEY = "no-project";
 export const PINNED_EXPAND_KEY = "pinned";
 
 const PINNED_VISIBILITY_POLICY = { kind: "pinned" } as const;
+// FORK(rs-sidebar-sections): Rust project groups and the upper sections list every row.
+const ALL_VISIBILITY_POLICY = { kind: "all" } as const;
 const STATUS_GROUP_VISIBILITY_POLICY: SidebarGroupVisibilityPolicy<SidebarWorkspaceEntry> = {
   kind: "workspaces",
   getStatusBucket: (workspace) => workspace.statusBucket,
@@ -64,29 +68,41 @@ const STATUS_GROUP_VISIBILITY_POLICY: SidebarGroupVisibilityPolicy<SidebarWorksp
 
 const EMPTY_BLOCKS: readonly Block[] = [];
 const EMPTY_SECTIONS: readonly SidebarSection[] = [];
-const EMPTY_ROWS: readonly SidebarRowModel[] = [];
+const EMPTY_ROWS: readonly SidebarRowPlacement[] = [];
 
 interface ProjectionReuseIndex {
   sections: Map<string, SidebarSection>;
-  rows: Map<string, SidebarRowModel>;
+  rows: Map<string, SidebarRowPlacement>;
 }
 
 function buildReuseIndex(previous: SidebarProjection | undefined): ProjectionReuseIndex {
   const sections = new Map<string, SidebarSection>();
-  const rows = new Map<string, SidebarRowModel>();
+  const rows = new Map<string, SidebarRowPlacement>();
   if (!previous) return { sections, rows };
+
+  const indexRowList = (sectionKey: string, items: readonly SidebarRowPlacement[]) => {
+    for (const row of items) {
+      rows.set(`${sectionKey}\u0000${row.key}`, row);
+    }
+  };
 
   const visit = (section: SidebarSection) => {
     sections.set(section.key, section);
-    if (section.leading) {
-      rows.set(`${section.key}\u0000${section.leading.key}`, section.leading);
+    if (section.rows) {
+      switch (section.rows.kind) {
+        case "all":
+          indexRowList(section.key, section.rows.items);
+          break;
+        case "collapsed":
+          indexRowList(section.key, section.rows.hiddenItems);
+          break;
+        case "truncated":
+          indexRowList(section.key, section.rows.allItems);
+          break;
+      }
     }
     for (const block of section.body) {
-      if (block.kind === "rows") {
-        for (const row of block.items) {
-          rows.set(`${section.key}\u0000${row.key}`, row);
-        }
-      } else if (block.kind === "sections") {
+      if (block.kind === "sections") {
         for (const child of block.items) {
           visit(child);
         }
@@ -120,20 +136,48 @@ function areMarksEqual(a: Mark | null, b: Mark | null): boolean {
   return true;
 }
 
+function areProjectHostTargetEqual(
+  left: SidebarProjectHostTarget,
+  right: SidebarProjectHostTarget,
+): boolean {
+  return (
+    left.serverId === right.serverId &&
+    left.projectId === right.projectId &&
+    left.iconWorkingDir === right.iconWorkingDir
+  );
+}
+
+function areProjectHostTargetsEqual(
+  a: readonly SidebarProjectHostTarget[],
+  b: readonly SidebarProjectHostTarget[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!areProjectHostTargetEqual(a[i]!, b[i]!)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function areCreateTargetsEqual(a: CreateTarget | null, b: CreateTarget | null): boolean {
   if (a === b) return true;
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === "noProject" && b.kind === "noProject") {
-    return a.serverId === b.serverId && a.testID === b.testID;
+    return (
+      a.fallbackServerId === b.fallbackServerId &&
+      a.testID === b.testID &&
+      areArraysShallowEqual(a.connectedCapableServerIds, b.connectedCapableServerIds)
+    );
   }
   if (a.kind === "inProject" && b.kind === "inProject") {
     return (
       a.displayName === b.displayName &&
       a.testID === b.testID &&
       a.ghostTestID === b.ghostTestID &&
-      a.host.serverId === b.host.serverId &&
-      a.host.projectId === b.host.projectId &&
-      a.host.iconWorkingDir === b.host.iconWorkingDir
+      areProjectHostTargetEqual(a.fallbackHost, b.fallbackHost) &&
+      areProjectHostTargetsEqual(a.connectedHosts, b.connectedHosts)
     );
   }
   return false;
@@ -173,7 +217,6 @@ function areHeaderLabelsEqual(prev: Header, next: Header): boolean {
     prev.chevron === next.chevron &&
     prev.ruled === next.ruled &&
     prev.showRule === next.showRule &&
-    prev.peek === next.peek &&
     prev.displayMenu === next.displayMenu &&
     prev.testID === next.testID &&
     prev.inlineChevronTestID === next.inlineChevronTestID
@@ -217,17 +260,7 @@ function areArraysShallowEqual<T>(a: readonly T[], b: readonly T[]): boolean {
 }
 
 function reuseBlock(prev: Block | undefined, next: Block): Block {
-  if (!prev) return next;
-  if (prev.kind === "rows" && next.kind === "rows") {
-    if (
-      prev.testID === next.testID &&
-      areRowOrdersEqual(prev.order, next.order) &&
-      areArraysShallowEqual(prev.items, next.items)
-    ) {
-      return prev;
-    }
-    return next;
-  }
+  if (!prev || prev.kind !== next.kind) return next;
   if (prev.kind === "sections" && next.kind === "sections") {
     if (
       prev.testID === next.testID &&
@@ -255,18 +288,42 @@ function areBodySpacingsEqual(
   return a.first === b.first && a.last === b.last;
 }
 
-function reuseMore(
-  prev: SidebarSection["more"],
-  next: SidebarSection["more"],
-): SidebarSection["more"] {
-  if (prev === next) return next;
-  if (!prev || !next) return next;
-  if (
+function areTruncatedRowsEqual(
+  prev: Extract<SectionRowVisibility, { kind: "truncated" }>,
+  next: Extract<SectionRowVisibility, { kind: "truncated" }>,
+): boolean {
+  return (
     prev.expanded === next.expanded &&
-    prev.hiddenCount === next.hiddenCount &&
-    prev.testID === next.testID
-  ) {
-    return prev;
+    prev.listTestID === next.listTestID &&
+    prev.moreTestID === next.moreTestID &&
+    areRowOrdersEqual(prev.order, next.order) &&
+    areArraysShallowEqual(prev.allItems, next.allItems) &&
+    areArraysShallowEqual(prev.baselineItems, next.baselineItems) &&
+    areArraysShallowEqual(prev.overflowItems, next.overflowItems)
+  );
+}
+
+function reuseSectionRowVisibility(
+  prev: SectionRowVisibility | null,
+  next: SectionRowVisibility | null,
+): SectionRowVisibility | null {
+  if (prev === next) return prev;
+  if (!prev || !next || prev.kind !== next.kind) return next;
+  if (prev.kind === "all" && next.kind === "all") {
+    const isSame =
+      prev.listTestID === next.listTestID &&
+      areRowOrdersEqual(prev.order, next.order) &&
+      areArraysShallowEqual(prev.items, next.items);
+    return isSame ? prev : next;
+  }
+  if (prev.kind === "collapsed" && next.kind === "collapsed") {
+    const isSame =
+      prev.leadingListTestID === next.leadingListTestID &&
+      areArraysShallowEqual(prev.hiddenItems, next.hiddenItems);
+    return isSame ? prev : next;
+  }
+  if (prev.kind === "truncated" && next.kind === "truncated") {
+    return areTruncatedRowsEqual(prev, next) ? prev : next;
   }
   return next;
 }
@@ -276,7 +333,7 @@ function reuseSection(reuse: ProjectionReuseIndex, next: SidebarSection): Sideba
   if (!prev) return next;
 
   const header = reuseHeader(prev.header, next.header);
-  const more = reuseMore(prev.more, next.more);
+  const rows = reuseSectionRowVisibility(prev.rows, next.rows);
   let body: readonly Block[];
   if (next.body.length === 0) {
     body = prev.body.length === 0 ? prev.body : EMPTY_BLOCKS;
@@ -298,14 +355,12 @@ function reuseSection(reuse: ProjectionReuseIndex, next: SidebarSection): Sideba
     prev.orderKey === next.orderKey &&
     prev.expandKey === next.expandKey &&
     prev.header === header &&
-    prev.leading === next.leading &&
+    prev.rows === rows &&
     prev.body === body &&
-    prev.more === more &&
     prev.layout === next.layout &&
     areBodySpacingsEqual(prev.bodySpacing, next.bodySpacing) &&
     prev.accessibilityLabel === next.accessibilityLabel &&
-    prev.testID === next.testID &&
-    prev.leadingListTestID === next.leadingListTestID
+    prev.testID === next.testID
   ) {
     return prev;
   }
@@ -313,12 +368,12 @@ function reuseSection(reuse: ProjectionReuseIndex, next: SidebarSection): Sideba
   return {
     ...next,
     header,
+    rows,
     body,
-    more,
   };
 }
 
-function reuseRow(reuse: ProjectionReuseIndex, sectionKey: string, next: SidebarRowModel) {
+function reuseRow(reuse: ProjectionReuseIndex, sectionKey: string, next: SidebarRowPlacement) {
   const prev = reuse.rows.get(`${sectionKey}\u0000${next.key}`);
   if (!prev) return next;
   const projectSame =
@@ -329,14 +384,13 @@ function reuseRow(reuse: ProjectionReuseIndex, sectionKey: string, next: Sidebar
       prev.project.icon === next.project.icon);
   if (
     prev.key === next.key &&
-    (prev.entry === next.entry || areSidebarWorkspaceEntriesEqual(prev.entry, next.entry)) &&
     projectSame &&
     areHostBadgesEqual(prev.hostBadge, next.hostBadge) &&
-    prev.originAgentId === next.originAgentId &&
-    prev.entry.trailingTimestamp?.getTime() === next.entry.trailingTimestamp?.getTime() &&
     prev.canPin === next.canPin &&
-    prev.selected === next.selected &&
-    prev.shortcut === next.shortcut
+    // FORK(rs-sidebar-sections): From agents rows name the agent that made the workspace.
+    prev.originAgentId === next.originAgentId &&
+    // FORK(sidebar-sort-timestamps): rows show the time their group sorts by.
+    prev.trailingTimestampSource === next.trailingTimestampSource
   ) {
     return prev;
   }
@@ -359,14 +413,30 @@ function reuseShortcuts(
   return prev;
 }
 
-function isRowSelected(
-  selection: WorkspaceRef | null,
-  serverId: string,
-  workspaceId: string,
-): boolean {
-  return (
-    selection !== null && selection.serverId === serverId && selection.workspaceId === workspaceId
-  );
+/**
+ * Gates cold root `/` route params out of project-mode highlighting, collapsed peeks, and
+ * promoted overflow leaders until a workspace route or Settings visit is active. Status/None
+ * preserve their direct selection behavior.
+ */
+export function resolveEffectiveSidebarSelection(input: {
+  selected: WorkspaceRef | null;
+  selectionEnabled: boolean;
+  groupMode: SidebarGroupMode;
+}): WorkspaceRef | null {
+  if (input.groupMode === "project" && !input.selectionEnabled) {
+    return null;
+  }
+  return input.selected;
+}
+
+export function resolveNoProjectCreateServerId(
+  target: Extract<CreateTarget, { kind: "noProject" }>,
+  activeServerId: string | null,
+): string {
+  if (activeServerId && target.connectedCapableServerIds.includes(activeServerId)) {
+    return activeServerId;
+  }
+  return target.fallbackServerId;
 }
 
 interface DynamicGroupingResult {
@@ -532,18 +602,21 @@ function aggregateCollapsedProjectStatus(
   return aggregateSidebarStateBuckets(buckets);
 }
 
-function collectVisibleKeys(sections: readonly SidebarSection[]): string[] {
+export function collectVisibleKeys(
+  sections: readonly SidebarSection[],
+  activeSelectionKey: string | null,
+): string[] {
   const keys: string[] = [];
   const visit = (section: SidebarSection) => {
-    if (section.leading) {
-      keys.push(section.leading.key);
+    const resolved = resolveSidebarGroupVisibility(section.rows, activeSelectionKey);
+    if (resolved.leading) {
+      keys.push(resolved.leading.key);
+    }
+    for (const row of resolved.items) {
+      keys.push(row.key);
     }
     for (const block of section.body) {
-      if (block.kind === "rows") {
-        for (const row of block.items) {
-          keys.push(row.key);
-        }
-      } else if (block.kind === "sections") {
+      if (block.kind === "sections") {
         for (const child of block.items) {
           visit(child);
         }
@@ -556,29 +629,20 @@ function collectVisibleKeys(sections: readonly SidebarSection[]): string[] {
   return keys;
 }
 
-function resolveEffectiveSelection(input: ProjectionInput): WorkspaceRef | null {
-  if (input.groupMode === "project" && !input.selectionEnabled) {
-    return null;
-  }
-  return input.selected;
-}
-
 interface RowBuilders {
   fromPlacement: (
     sectionKey: string,
     placement: SidebarWorkspacePlacement,
     projectSource: "none" | "placement" | "entry",
-  ) => SidebarRowModel | null;
-  fromEntry: (sectionKey: string, entry: SidebarWorkspaceEntry) => SidebarRowModel;
+  ) => SidebarRowPlacement | null;
+  fromEntry: (sectionKey: string, entry: SidebarWorkspaceEntry) => SidebarRowPlacement;
 }
 
 function createRowBuilders(args: {
   input: ProjectionInput;
   reuse: ProjectionReuseIndex;
-  effectiveSelection: WorkspaceRef | null;
-  shortcuts: SidebarShortcutModel;
 }): RowBuilders {
-  const { input, reuse, effectiveSelection, shortcuts } = args;
+  const { input, reuse } = args;
   const resolveProject = (
     name: string | null,
     viewKey: string | null,
@@ -591,21 +655,18 @@ function createRowBuilders(args: {
     sectionKey: string,
     entry: SidebarWorkspaceEntry,
     project: { name: string; icon: string | null } | null,
-  ): SidebarRowModel =>
+  ): SidebarRowPlacement =>
     reuseRow(reuse, sectionKey, {
       key: entry.workspaceKey,
+      // FORK(rs-sidebar-sections): From agents rows name the agent that made the workspace.
       originAgentId: originAgentId(entry.origin),
-      entry:
-        input.workspaceSort === "lastPrompt" && input.groupMode === "project" && project === null
-          ? { ...entry, trailingTimestamp: entry.lastPromptSortAt ?? null }
-          : entry,
+      // FORK(sidebar-sort-timestamps): a project group sorted by Last prompt shows that time.
+      ...(input.workspaceSort === "lastPrompt" && input.groupMode === "project" && project === null
+        ? { trailingTimestampSource: "lastPrompt" as const }
+        : {}),
       project,
       hostBadge: input.badges.get(entry.serverId) ?? null,
       canPin: input.pinning.has(entry.serverId),
-      selected: isRowSelected(effectiveSelection, entry.serverId, entry.workspaceId),
-      shortcut: input.showShortcutBadges
-        ? (shortcuts.shortcutIndexByWorkspaceKey.get(entry.workspaceKey) ?? null)
-        : null,
     });
 
   return {
@@ -629,10 +690,9 @@ function buildPinnedSection(args: {
   input: ProjectionInput;
   reuse: ProjectionReuseIndex;
   pinnedChats: readonly SidebarWorkspacePlacement[];
-  effectiveSelection: WorkspaceRef | null;
   rows: RowBuilders;
 }): SidebarSection | null {
-  const { input, reuse, pinnedChats, effectiveSelection, rows } = args;
+  const { input, reuse, pinnedChats, rows } = args;
   const pinnedProjectSource = input.groupMode === "project" ? "placement" : "entry";
   const pinnedItems =
     input.groupMode === "project"
@@ -642,42 +702,16 @@ function buildPinnedSection(args: {
 
   const sectionKey = "section:pinned";
   const pinnedExpanded = input.expanded.has(PINNED_EXPAND_KEY);
-  const visibility = selectSidebarGroupVisibility({
+  const sectionRows: SectionRowVisibility = partitionSidebarGroupRows({
     items: pinnedItems,
-    expanded: pinnedExpanded,
     collapsed: input.pinnedCollapsed,
+    expanded: pinnedExpanded,
     policy: PINNED_VISIBILITY_POLICY,
-    selection: effectiveSelection,
+    toRow: (item) => rows.fromPlacement(sectionKey, item, pinnedProjectSource),
+    order: { kind: "pins" },
+    listTestID: "sidebar-pinned-list",
+    moreTestID: "sidebar-pinned-show-more",
   });
-  const leading = visibility.leadingItem
-    ? rows.fromPlacement(sectionKey, visibility.leadingItem, pinnedProjectSource)
-    : null;
-  const visibleRows: SidebarRowModel[] = [];
-  if (!input.pinnedCollapsed) {
-    for (const item of visibility.visibleItems) {
-      const row = rows.fromPlacement(sectionKey, item, pinnedProjectSource);
-      if (row) visibleRows.push(row);
-    }
-  }
-  const showBody = !input.pinnedCollapsed || leading !== null;
-  const body: readonly Block[] = input.pinnedCollapsed
-    ? EMPTY_BLOCKS
-    : [
-        {
-          kind: "rows",
-          items: visibleRows.length > 0 ? visibleRows : EMPTY_ROWS,
-          order: { kind: "pins" },
-          testID: "sidebar-pinned-list",
-        },
-      ];
-  const more =
-    !input.pinnedCollapsed && visibility.canToggle
-      ? {
-          expanded: pinnedExpanded,
-          hiddenCount: visibility.hiddenCount,
-          testID: "sidebar-pinned-show-more",
-        }
-      : null;
 
   return reuseSection(reuse, {
     key: sectionKey,
@@ -695,16 +729,13 @@ function buildPinnedSection(args: {
       chevron: "afterTitle",
       ruled: false,
       showRule: true,
-      peek: leading !== null,
       displayMenu: false,
       create: null,
       menu: null,
       testID: "sidebar-pinned-section-header",
     },
-    leading,
-    body,
-    more,
-    bodySpacing: showBody ? { first: "row", last: more ? "link" : "row" } : undefined,
+    rows: sectionRows,
+    body: EMPTY_BLOCKS,
   });
 }
 
@@ -713,13 +744,11 @@ function buildUpperSections(
   reuse: ProjectionReuseIndex,
   pinnedGroups: PinnedSidebarGroups,
   rows: RowBuilders,
-  effectiveSelection: WorkspaceRef | null,
 ): SidebarSection[] {
   const pinnedSection = buildPinnedSection({
     input,
     reuse,
     pinnedChats: pinnedGroups.pinnedChats,
-    effectiveSelection,
     rows,
   });
   const special = input.projectSections;
@@ -751,8 +780,7 @@ function buildUpperSections(
             menu: null,
             testID: `${testID}-header`,
           },
-          leading: null,
-          more: null,
+          rows: null,
           bodySpacing: { first: "groupHeader" },
           body: section.collapsed
             ? EMPTY_BLOCKS
@@ -761,7 +789,6 @@ function buildUpperSections(
                 reuse,
                 unpinnedProjects: section.items,
                 unpinnedUnownedWorkspaces: [],
-                effectiveSelection,
                 makeRowFromPlacement: rows.fromPlacement,
                 specialSection: { ...section, testID },
               }),
@@ -775,10 +802,10 @@ function buildUpperSections(
 }
 
 /**
- * Single exhaustive sidebar projection. Resolves grouping (Pinned, Project, No project, Status,
- * None), sorting, visibility limits (20 pinned / 7 + non-Done others), folded peeks, promoted
- * overflow leaders, headers, actions, Shift-range visible keys, and 1-9 keyboard shortcuts into
- * one structurally shared immutable snapshot.
+ * Single exhaustive pure structural sidebar projection. Resolves grouping (Pinned, Project,
+ * No project, Status, None), sorting, visibility boundaries (20 pinned / 7 + non-Done others),
+ * headers, actions, and 1-9 keyboard shortcuts into one structurally shared immutable snapshot —
+ * free of live row entries, active selection, and shortcut badge display state.
  */
 export function buildSidebarProjection(
   input: ProjectionInput,
@@ -798,26 +825,28 @@ export function buildSidebarProjection(
     previous?.shortcuts,
     computeShortcutModel(input, pinnedGroups, dynamic),
   );
-  const effectiveSelection = resolveEffectiveSelection(input);
-  const rows = createRowBuilders({ input, reuse, effectiveSelection, shortcuts });
+  const rows = createRowBuilders({ input, reuse });
 
   const sections: SidebarSection[] = [];
   const special = input.projectSections;
-  const grouped = buildUpperSections(input, reuse, pinnedGroups, rows, effectiveSelection);
+  const grouped = buildUpperSections(input, reuse, pinnedGroups, rows);
   const workspaces = buildWorkspacesSection({
     input,
     reuse,
     pinnedGroups,
     dynamic,
+    // FORK(rs-sidebar-sections): Favorites, Recent and From agents sit above Workspaces.
     hasPinnedSection: !special?.rust && grouped.length > 0,
-    effectiveSelection,
     rows,
   });
+  // FORK(rs-sidebar-sections): on Rust hosts the Workspaces heading leads Favorites, Recent and
+  // From agents, and the project groups follow them.
   if (special?.rust && !input.workspacesCollapsed && workspaces.header) {
     sections.push(
       reuseSection(reuse, {
         ...workspaces,
         key: "section:workspace-heading",
+        rows: null,
         body: EMPTY_BLOCKS,
         bodySpacing: undefined,
       }),
@@ -827,11 +856,6 @@ export function buildSidebarProjection(
 
   const finalSections =
     previous && areArraysShallowEqual(previous.sections, sections) ? previous.sections : sections;
-  const rawVisibleKeys = collectVisibleKeys(finalSections);
-  const visibleKeys =
-    previous && areArraysShallowEqual(previous.visibleKeys, rawVisibleKeys)
-      ? previous.visibleKeys
-      : rawVisibleKeys;
   const scrollTestID =
     input.groupMode === "project"
       ? "sidebar-project-workspace-list-scroll"
@@ -840,7 +864,6 @@ export function buildSidebarProjection(
   if (
     previous &&
     previous.sections === finalSections &&
-    previous.visibleKeys === visibleKeys &&
     previous.shortcuts === shortcuts &&
     previous.scrollTestID === scrollTestID
   ) {
@@ -849,7 +872,6 @@ export function buildSidebarProjection(
 
   return {
     sections: finalSections,
-    visibleKeys,
     shortcuts,
     scrollTestID,
   };
@@ -858,19 +880,18 @@ export function buildSidebarProjection(
 function makeWorkspacesHeader(input: {
   collapsed: boolean;
   ruled: boolean;
-  peek: boolean;
+  t: ProjectionInput["t"];
 }): Header {
   return {
     level: "section",
-    title: "Workspaces",
-    label: "Workspaces",
+    title: input.t("sidebar.workspaces.title"),
+    label: input.t("sidebar.workspaces.title"),
     mark: null,
     fold: { kind: "workspaces" },
     collapsed: input.collapsed,
     chevron: "afterTitle",
     ruled: input.ruled,
     showRule: false,
-    peek: input.peek,
     displayMenu: true,
     create: null,
     menu: null,
@@ -881,7 +902,8 @@ function makeWorkspacesHeader(input: {
 function buildCollapsedWorkspacesSection(args: {
   reuse: ProjectionReuseIndex;
   hasPinnedSection: boolean;
-  leading: SidebarRowModel | null;
+  hiddenItems: readonly SidebarRowPlacement[];
+  t: ProjectionInput["t"];
 }): SidebarSection {
   return reuseSection(args.reuse, {
     key: "section:workspaces",
@@ -891,28 +913,29 @@ function buildCollapsedWorkspacesSection(args: {
     header: makeWorkspacesHeader({
       collapsed: true,
       ruled: args.hasPinnedSection,
-      peek: args.leading !== null,
+      t: args.t,
     }),
-    leading: args.leading,
+    rows: {
+      kind: "collapsed",
+      hiddenItems: args.hiddenItems.length > 0 ? args.hiddenItems : EMPTY_ROWS,
+    },
     body: EMPTY_BLOCKS,
-    more: null,
-    bodySpacing: args.leading ? { first: "row", last: "row" } : undefined,
   });
 }
 
 function buildFilterEmptyWorkspacesSection(args: {
   reuse: ProjectionReuseIndex;
   hasPinnedSection: boolean;
+  t: ProjectionInput["t"];
 }): SidebarSection {
   return reuseSection(args.reuse, {
     key: "section:workspaces",
     orderKey: null,
     expandKey: null,
     layout: "section",
-    header: makeWorkspacesHeader({ collapsed: false, ruled: args.hasPinnedSection, peek: false }),
-    leading: null,
+    header: makeWorkspacesHeader({ collapsed: false, ruled: args.hasPinnedSection, t: args.t }),
+    rows: null,
     body: [{ kind: "empty", view: "clearFilters" }],
-    more: null,
     bodySpacing: { first: "row" },
   });
 }
@@ -922,10 +945,9 @@ function buildProjectWorkspacesSection(args: {
   reuse: ProjectionReuseIndex;
   pinnedGroups: PinnedSidebarGroups;
   hasPinnedSection: boolean;
-  effectiveSelection: WorkspaceRef | null;
   rows: RowBuilders;
 }): SidebarSection {
-  const { input, reuse, pinnedGroups, hasPinnedSection, effectiveSelection, rows } = args;
+  const { input, reuse, pinnedGroups, hasPinnedSection, rows } = args;
   const { unpinnedProjects, unpinnedUnownedWorkspaces } = pinnedGroups;
   const layout = resolveWorkspacesSectionLayout({
     projectCount: input.projects.length,
@@ -935,22 +957,27 @@ function buildProjectWorkspacesSection(args: {
   });
 
   if (layout.showHeader && input.workspacesCollapsed) {
-    const peekPlacement = selectCollapsedRow(
-      [...unpinnedUnownedWorkspaces, ...unpinnedProjects.flatMap((project) => project.workspaces)],
-      effectiveSelection,
-    );
-    const leading = peekPlacement
-      ? rows.fromPlacement("section:workspaces", peekPlacement, "placement")
-      : null;
-    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, leading });
+    const hiddenItems: SidebarRowPlacement[] = [];
+    for (const placement of unpinnedUnownedWorkspaces) {
+      const row = rows.fromPlacement("section:workspaces", placement, "placement");
+      if (row) hiddenItems.push(row);
+    }
+    for (const project of unpinnedProjects) {
+      for (const placement of project.workspaces) {
+        const row = rows.fromPlacement("section:workspaces", placement, "placement");
+        if (row) hiddenItems.push(row);
+      }
+    }
+    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, t: input.t });
   }
 
   let body: readonly Block[];
   if (input.sidebarFilterEmpty) {
     body = [{ kind: "empty", view: "clearFilters" }];
   } else if (layout.showsProjectEmptyState) {
-    body = [{ kind: "empty", view: "addOrImport" }];
+    body = [{ kind: "empty", view: input.isInitialLoad ? "loading" : "addOrImport" }];
   } else {
+    // FORK(rs-sidebar-sections): Rust hosts list the project groups behind Show all projects.
     const special = input.projectSections;
     const projects = special?.projects ?? unpinnedProjects;
     const blocks: Block[] = [];
@@ -970,7 +997,6 @@ function buildProjectWorkspacesSection(args: {
           reuse,
           unpinnedProjects: projects,
           unpinnedUnownedWorkspaces,
-          effectiveSelection,
           makeRowFromPlacement: rows.fromPlacement,
         }),
       );
@@ -983,11 +1009,10 @@ function buildProjectWorkspacesSection(args: {
     expandKey: null,
     layout: "section",
     header: layout.showHeader
-      ? makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, peek: false })
+      ? makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, t: input.t })
       : null,
-    leading: null,
+    rows: null,
     body,
-    more: null,
     bodySpacing: layout.showHeader ? { first: layout.firstItem } : undefined,
   });
 }
@@ -997,42 +1022,42 @@ function buildStatusWorkspacesSection(args: {
   reuse: ProjectionReuseIndex;
   dynamic: DynamicGroupingResult;
   hasPinnedSection: boolean;
-  effectiveSelection: WorkspaceRef | null;
   rows: RowBuilders;
 }): SidebarSection {
-  const { input, reuse, dynamic, hasPinnedSection, effectiveSelection, rows } = args;
+  const { input, reuse, dynamic, hasPinnedSection, rows } = args;
   if (input.workspacesCollapsed) {
-    const peekEntry = selectCollapsedRow(
-      dynamic.statusGroups.flatMap((group) => group.rows),
-      effectiveSelection,
+    const hiddenItems = dynamic.statusGroups.flatMap((group) =>
+      group.rows.map((entry) => rows.fromEntry("section:workspaces", entry)),
     );
-    const leading = peekEntry ? rows.fromEntry("section:workspaces", peekEntry) : null;
-    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, leading });
+    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, t: input.t });
   }
   if (input.sidebarFilterEmpty) {
-    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection });
+    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection, t: input.t });
   }
   const statusSections = dynamic.statusGroups.map((group) =>
     buildStatusGroupSection({
       group,
       input,
       reuse,
-      effectiveSelection,
       makeRowFromEntry: rows.fromEntry,
     }),
   );
+  let body: readonly Block[];
+  if (statusSections.length > 0) {
+    body = [{ kind: "sections", items: statusSections, order: null }];
+  } else if (input.isInitialLoad) {
+    body = [{ kind: "empty", view: "loading" }];
+  } else {
+    body = EMPTY_BLOCKS;
+  }
   return reuseSection(reuse, {
     key: "section:workspaces",
     orderKey: null,
     expandKey: null,
     layout: "section",
-    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, peek: false }),
-    leading: null,
-    body:
-      statusSections.length > 0
-        ? [{ kind: "sections", items: statusSections, order: null }]
-        : EMPTY_BLOCKS,
-    more: null,
+    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, t: input.t }),
+    rows: null,
+    body,
     bodySpacing: { first: statusSections.length > 0 ? "groupHeader" : "row" },
   });
 }
@@ -1042,17 +1067,17 @@ function buildFlatWorkspacesSection(args: {
   reuse: ProjectionReuseIndex;
   dynamic: DynamicGroupingResult;
   hasPinnedSection: boolean;
-  effectiveSelection: WorkspaceRef | null;
   rows: RowBuilders;
 }): SidebarSection {
-  const { input, reuse, dynamic, hasPinnedSection, effectiveSelection, rows } = args;
+  const { input, reuse, dynamic, hasPinnedSection, rows } = args;
   if (input.workspacesCollapsed) {
-    const peekEntry = selectCollapsedRow(dynamic.ungroupedRows, effectiveSelection);
-    const leading = peekEntry ? rows.fromEntry("section:workspaces", peekEntry) : null;
-    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, leading });
+    const hiddenItems = dynamic.ungroupedRows.map((entry) =>
+      rows.fromEntry("section:workspaces", entry),
+    );
+    return buildCollapsedWorkspacesSection({ reuse, hasPinnedSection, hiddenItems, t: input.t });
   }
   if (input.sidebarFilterEmpty) {
-    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection });
+    return buildFilterEmptyWorkspacesSection({ reuse, hasPinnedSection, t: input.t });
   }
   const flatSection =
     dynamic.ungroupedRows.length > 0
@@ -1060,20 +1085,27 @@ function buildFlatWorkspacesSection(args: {
           rows: dynamic.ungroupedRows,
           input,
           reuse,
-          effectiveSelection,
           makeRowFromEntry: rows.fromEntry,
         })
       : null;
+
+  let body: readonly Block[];
+  if (flatSection) {
+    body = [{ kind: "sections", items: [flatSection], order: null }];
+  } else if (input.isInitialLoad) {
+    body = [{ kind: "empty", view: "loading" }];
+  } else {
+    body = EMPTY_BLOCKS;
+  }
 
   return reuseSection(reuse, {
     key: "section:workspaces",
     orderKey: null,
     expandKey: null,
     layout: "section",
-    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, peek: false }),
-    leading: null,
-    body: flatSection ? [{ kind: "sections", items: [flatSection], order: null }] : EMPTY_BLOCKS,
-    more: null,
+    header: makeWorkspacesHeader({ collapsed: false, ruled: hasPinnedSection, t: input.t }),
+    rows: null,
+    body,
     bodySpacing: { first: "row" },
   });
 }
@@ -1084,7 +1116,6 @@ function buildWorkspacesSection(args: {
   pinnedGroups: PinnedSidebarGroups;
   dynamic: DynamicGroupingResult;
   hasPinnedSection: boolean;
-  effectiveSelection: WorkspaceRef | null;
   rows: RowBuilders;
 }): SidebarSection {
   switch (args.input.groupMode) {
@@ -1095,30 +1126,6 @@ function buildWorkspacesSection(args: {
     case "none":
       return buildFlatWorkspacesSection(args);
   }
-}
-
-function projectBody(
-  project: SidebarProjectEntry,
-  collapsed: boolean,
-  visibleRows: SidebarRowModel[],
-  createTarget: Extract<CreateTarget, { kind: "inProject" }> | null,
-  manualSort: boolean,
-  specialSection?: { testID: string },
-): readonly Block[] {
-  if (collapsed) return EMPTY_BLOCKS;
-  if (project.workspaces.length === 0) {
-    return createTarget ? [{ kind: "create", target: createTarget }] : EMPTY_BLOCKS;
-  }
-  return [
-    {
-      kind: "rows",
-      items: visibleRows.length > 0 ? visibleRows : EMPTY_ROWS,
-      order: manualSort ? { kind: "workspaces", viewKey: project.viewKey } : null,
-      testID: specialSection
-        ? `${specialSection.testID}-list-${project.viewKey}`
-        : `sidebar-workspace-list-${project.viewKey}`,
-    },
-  ];
 }
 
 function collapsedProjectStatus(
@@ -1152,21 +1159,13 @@ function buildProjectModeBody(args: {
   reuse: ProjectionReuseIndex;
   unpinnedProjects: SidebarProjectEntry[];
   unpinnedUnownedWorkspaces: SidebarWorkspacePlacement[];
-  effectiveSelection: WorkspaceRef | null;
   makeRowFromPlacement: (
     sectionKey: string,
     placement: SidebarWorkspacePlacement,
     projectSource: "none" | "placement" | "entry",
-  ) => SidebarRowModel | null;
+  ) => SidebarRowPlacement | null;
 }): readonly Block[] {
-  const {
-    input,
-    reuse,
-    unpinnedProjects,
-    unpinnedUnownedWorkspaces,
-    effectiveSelection,
-    makeRowFromPlacement,
-  } = args;
+  const { input, reuse, unpinnedProjects, unpinnedUnownedWorkspaces, makeRowFromPlacement } = args;
   const blocks: Block[] = [];
   const workspacePolicy = createWorkspaceVisibilityPolicy<SidebarWorkspacePlacement>(
     input.workspaceEntriesByKey,
@@ -1186,23 +1185,17 @@ function buildProjectModeBody(args: {
     const noProjectKey = `group:${NO_PROJECT_GROUP_KEY}`;
     const noProjectCollapsed = input.collapsedWorkspaceGroupKeys.has(NO_PROJECT_GROUP_KEY);
     const noProjectExpanded = input.expanded.has(NO_PROJECT_GROUP_KEY);
-    const visibility = selectSidebarGroupVisibility({
+    const noProjectRows = partitionSidebarGroupRows({
       items: unpinnedUnownedWorkspaces,
-      expanded: noProjectExpanded,
       collapsed: noProjectCollapsed,
+      expanded: noProjectExpanded,
       policy: workspacePolicy,
-      selection: effectiveSelection,
+      toRow: (item) => makeRowFromPlacement(noProjectKey, item, "none"),
+      order: null,
+      listTestID: "sidebar-workspace-list-no-project",
+      moreTestID: "sidebar-no-project-show-more",
+      leadingListTestID: "sidebar-workspace-list-no-project",
     });
-    const leading = visibility.leadingItem
-      ? makeRowFromPlacement(noProjectKey, visibility.leadingItem, "none")
-      : null;
-    const visibleRows: SidebarRowModel[] = [];
-    if (!noProjectCollapsed) {
-      for (const item of visibility.visibleItems) {
-        const row = makeRowFromPlacement(noProjectKey, item, "none");
-        if (row) visibleRows.push(row);
-      }
-    }
 
     const groupServerIds = [...new Set(unpinnedUnownedWorkspaces.map((w) => w.serverId))];
     const serverIds = [...new Set([...groupServerIds, ...(input.allServerIds ?? [])])];
@@ -1213,13 +1206,17 @@ function buildProjectModeBody(args: {
         input.connected.has(serverId) ? "online" : "offline",
       );
     }
-    const newWorkspaceServerId = resolveNoProjectNewWorkspaceServerId({
-      activeServerId: input.selected?.serverId ?? null,
+    const fallbackServerId = resolveNoProjectNewWorkspaceServerId({
+      activeServerId: null,
       groupServerIds,
       serverIds,
       connectionStatusByServerId,
       supportsNoProjectByServerId,
     });
+    const connectedCapableServerIds = serverIds.filter(
+      (serverId) =>
+        input.connected.has(serverId) && supportsNoProjectByServerId.get(serverId) === true,
+    );
 
     const noProjectSection = reuseSection(reuse, {
       key: noProjectKey,
@@ -1228,7 +1225,6 @@ function buildProjectModeBody(args: {
       layout: "group",
       testID: "sidebar-no-project-group",
       accessibilityLabel: input.t("sidebar.noProject.title"),
-      leadingListTestID: "sidebar-workspace-list-no-project",
       header: {
         level: "group",
         title: input.t("sidebar.noProject.title"),
@@ -1238,36 +1234,19 @@ function buildProjectModeBody(args: {
         collapsed: noProjectCollapsed,
         chevron: "adaptive",
         displayMenu: false,
-        create: newWorkspaceServerId
+        create: fallbackServerId
           ? {
               kind: "noProject",
-              serverId: newWorkspaceServerId,
+              fallbackServerId,
+              connectedCapableServerIds,
               testID: "sidebar-no-project-new-workspace",
             }
           : null,
         menu: null,
         testID: "sidebar-no-project-group-header",
       },
-      leading,
-      body:
-        !noProjectCollapsed && visibleRows.length > 0
-          ? [
-              {
-                kind: "rows",
-                items: visibleRows,
-                order: null,
-                testID: "sidebar-workspace-list-no-project",
-              },
-            ]
-          : EMPTY_BLOCKS,
-      more:
-        !noProjectCollapsed && visibility.canToggle
-          ? {
-              expanded: noProjectExpanded,
-              hiddenCount: visibility.hiddenCount,
-              testID: "sidebar-no-project-show-more",
-            }
-          : null,
+      rows: noProjectRows.kind === "all" && noProjectRows.items.length === 0 ? null : noProjectRows,
+      body: EMPTY_BLOCKS,
     });
     blocks.push({ kind: "sections", items: [noProjectSection], order: null });
   }
@@ -1279,48 +1258,58 @@ function buildProjectModeBody(args: {
       : `project:${project.viewKey}`;
     const collapsed = input.collapsedProjectKeys.has(project.viewKey);
     const projectExpanded = input.expanded.has(project.viewKey);
-    const visibility = selectSidebarGroupVisibility({
-      items: project.workspaces,
-      expanded: projectExpanded,
-      collapsed,
-      policy: specialSection || input.projectSections?.rust ? { kind: "all" } : workspacePolicy,
-      selection: specialSection ? null : effectiveSelection,
-    });
-    const leading = visibility.leadingItem
-      ? makeRowFromPlacement(projectKey, visibility.leadingItem, "none")
+    const capableHosts = resolveCapableProjectHosts(project, supportsMultiplicityByServerId);
+    const fallbackHost = capableHosts[0];
+    const createTarget: Extract<CreateTarget, { kind: "inProject" }> | null = fallbackHost
+      ? {
+          kind: "inProject",
+          fallbackHost,
+          connectedHosts: capableHosts.filter((host) => input.connected.has(host.serverId)),
+          displayName: project.projectName,
+          testID: `sidebar-project-new-worktree-${project.viewKey}`,
+          ghostTestID: `sidebar-project-new-workspace-row-${project.viewKey}`,
+        }
       : null;
-    const visibleRows: SidebarRowModel[] = [];
-    if (!collapsed) {
-      for (const item of visibility.visibleItems) {
-        const row = makeRowFromPlacement(projectKey, item, "none");
-        if (row) visibleRows.push(row);
-      }
-    }
-    const rowModel = buildSidebarProjectRowModel({
-      project,
-      collapsed,
-      supportsMultiplicityByServerId,
-      preferredServerId: input.preferredServerId,
-    });
-    const createTarget: Extract<CreateTarget, { kind: "inProject" }> | null =
-      rowModel.trailingAction.kind === "new_workspace"
-        ? {
-            kind: "inProject",
-            host: rowModel.trailingAction.target,
-            displayName: project.projectName,
-            testID: `sidebar-project-new-worktree-${project.viewKey}`,
-            ghostTestID: `sidebar-project-new-workspace-row-${project.viewKey}`,
-          }
-        : null;
 
-    const body = projectBody(
-      project,
-      collapsed,
-      visibleRows,
-      createTarget,
-      manualSort,
-      specialSection,
-    );
+    // FORK(rs-sidebar-sections): Rust groups and the upper sections list every row, and a folded
+    // project in an upper section keeps no peek row.
+    const policy: SidebarGroupVisibilityPolicy<SidebarWorkspacePlacement> =
+      specialSection || input.projectSections?.rust ? ALL_VISIBILITY_POLICY : workspacePolicy;
+    const listTestID = specialSection
+      ? `${specialSection.testID}-list-${project.viewKey}`
+      : `sidebar-workspace-list-${project.viewKey}`;
+    let projectRows: SectionRowVisibility | null = null;
+    let body: readonly Block[] = EMPTY_BLOCKS;
+    if (collapsed) {
+      projectRows = specialSection
+        ? null
+        : partitionSidebarGroupRows({
+            items: project.workspaces,
+            collapsed: true,
+            expanded: false,
+            policy,
+            toRow: (item) => makeRowFromPlacement(projectKey, item, "none"),
+            order: null,
+            listTestID,
+            moreTestID: `sidebar-project-show-more-${project.viewKey}`,
+            leadingListTestID: listTestID,
+          });
+    } else if (project.workspaces.length > 0) {
+      projectRows = partitionSidebarGroupRows({
+        items: project.workspaces,
+        collapsed: false,
+        expanded: projectExpanded,
+        policy,
+        toRow: (item) => makeRowFromPlacement(projectKey, item, "none"),
+        order: manualSort ? { kind: "workspaces", viewKey: project.viewKey } : null,
+        listTestID,
+        moreTestID: `sidebar-project-show-more-${project.viewKey}`,
+      });
+    } else if (createTarget) {
+      body = [{ kind: "create", target: createTarget }];
+    }
+
+    // FORK(rs-sidebar-sections): a folded project shows its latest workspace's status.
     const { indicator, aggregateStatus } = collapsedProjectStatus(input, project, collapsed);
 
     return reuseSection(reuse, {
@@ -1330,7 +1319,6 @@ function buildProjectModeBody(args: {
       expandKey: project.viewKey,
       layout: "group",
       accessibilityLabel: project.projectName,
-      leadingListTestID: `sidebar-workspace-list-${project.viewKey}`,
       header: {
         level: "group",
         title: project.projectName,
@@ -1348,15 +1336,10 @@ function buildProjectModeBody(args: {
           section: specialSection?.kind,
         },
         indicator,
-        targets: listNewWorkspaceTargets(
-          project,
-          supportsMultiplicityByServerId,
-          input.preferredServerId,
-        ),
-        blocked:
-          rowModel.trailingAction.kind === "new_workspace_blocked"
-            ? rowModel.trailingAction.reason
-            : undefined,
+        // FORK(sidebar-new-workspace-targets): the + lists every placement that can take a new
+        // workspace, and a project with none shows why.
+        targets: capableHosts,
+        blocked: resolveNewWorkspaceBlockReason(project, capableHosts),
         collapsed,
         chevron: "adaptive",
         displayMenu: false,
@@ -1369,16 +1352,8 @@ function buildProjectModeBody(args: {
         testID: `sidebar-project-row-${project.viewKey}`,
         inlineChevronTestID: `sidebar-project-chevron-${project.viewKey}`,
       },
-      leading,
+      rows: projectRows,
       body,
-      more:
-        !collapsed && visibility.canToggle
-          ? {
-              expanded: projectExpanded,
-              hiddenCount: visibility.hiddenCount,
-              testID: `sidebar-project-show-more-${project.viewKey}`,
-            }
-          : null,
     });
   });
 
@@ -1396,33 +1371,29 @@ function buildStatusGroupSection(args: {
   group: StatusGroup;
   input: ProjectionInput;
   reuse: ProjectionReuseIndex;
-  effectiveSelection: WorkspaceRef | null;
-  makeRowFromEntry: (sectionKey: string, entry: SidebarWorkspaceEntry) => SidebarRowModel;
+  makeRowFromEntry: (sectionKey: string, entry: SidebarWorkspaceEntry) => SidebarRowPlacement;
 }): SidebarSection {
-  const { group, input, reuse, effectiveSelection, makeRowFromEntry } = args;
+  const { group, input, reuse, makeRowFromEntry } = args;
   const sectionKey = `status:${group.bucket}`;
   const collapsed = input.collapsedWorkspaceGroupKeys.has(group.bucket);
   const groupExpanded = input.expanded.has(group.bucket);
-  const visibility = selectSidebarGroupVisibility({
+  const sectionRows: SectionRowVisibility = partitionSidebarGroupRows({
     items: group.rows,
-    expanded: groupExpanded,
     collapsed,
+    expanded: groupExpanded,
     policy: STATUS_GROUP_VISIBILITY_POLICY,
-    selection: effectiveSelection,
+    toRow: (entry) => makeRowFromEntry(sectionKey, entry),
+    order: null,
+    listTestID: `sidebar-status-group-rows-${group.bucket}`,
+    moreTestID: `sidebar-status-group-show-more-${group.bucket}`,
+    leadingListTestID: `sidebar-status-group-rows-${group.bucket}`,
   });
-  const leading = visibility.leadingItem
-    ? makeRowFromEntry(sectionKey, visibility.leadingItem)
-    : null;
-  const visibleRows = collapsed
-    ? EMPTY_ROWS
-    : visibility.visibleItems.map((entry) => makeRowFromEntry(sectionKey, entry));
 
   return reuseSection(reuse, {
     key: sectionKey,
     orderKey: null,
     expandKey: group.bucket,
     layout: "group",
-    leadingListTestID: `sidebar-status-group-rows-${group.bucket}`,
     header: {
       level: "group",
       title: group.label,
@@ -1436,25 +1407,8 @@ function buildStatusGroupSection(args: {
       menu: null,
       testID: `sidebar-status-group-${group.bucket}`,
     },
-    leading,
-    body: collapsed
-      ? EMPTY_BLOCKS
-      : [
-          {
-            kind: "rows",
-            items: visibleRows,
-            order: null,
-            testID: `sidebar-status-group-rows-${group.bucket}`,
-          },
-        ],
-    more:
-      !collapsed && visibility.canToggle
-        ? {
-            expanded: groupExpanded,
-            hiddenCount: visibility.hiddenCount,
-            testID: `sidebar-status-group-show-more-${group.bucket}`,
-          }
-        : null,
+    rows: sectionRows,
+    body: EMPTY_BLOCKS,
   });
 }
 
@@ -1462,24 +1416,22 @@ function buildFlatUngroupedSection(args: {
   rows: SidebarWorkspaceEntry[];
   input: ProjectionInput;
   reuse: ProjectionReuseIndex;
-  effectiveSelection: WorkspaceRef | null;
-  makeRowFromEntry: (sectionKey: string, entry: SidebarWorkspaceEntry) => SidebarRowModel;
+  makeRowFromEntry: (sectionKey: string, entry: SidebarWorkspaceEntry) => SidebarRowPlacement;
 }): SidebarSection {
-  const { rows, input, reuse, effectiveSelection, makeRowFromEntry } = args;
+  const { rows, input, reuse, makeRowFromEntry } = args;
   const sectionKey = `flat:${UNGROUPED_GROUP_KEY}`;
   const groupExpanded = input.expanded.has(UNGROUPED_GROUP_KEY);
   // Headerless group ignores any stale fold entry for "all".
-  const visibility = selectSidebarGroupVisibility({
+  const sectionRows: SectionRowVisibility = partitionSidebarGroupRows({
     items: rows,
-    expanded: groupExpanded,
     collapsed: false,
+    expanded: groupExpanded,
     policy: STATUS_GROUP_VISIBILITY_POLICY,
-    selection: effectiveSelection,
+    toRow: (entry) => makeRowFromEntry(sectionKey, entry),
+    order: null,
+    listTestID: `sidebar-status-group-rows-${UNGROUPED_GROUP_KEY}`,
+    moreTestID: `sidebar-status-group-show-more-${UNGROUPED_GROUP_KEY}`,
   });
-  const leading = visibility.leadingItem
-    ? makeRowFromEntry(sectionKey, visibility.leadingItem)
-    : null;
-  const visibleRows = visibility.visibleItems.map((entry) => makeRowFromEntry(sectionKey, entry));
 
   return reuseSection(reuse, {
     key: sectionKey,
@@ -1487,21 +1439,7 @@ function buildFlatUngroupedSection(args: {
     expandKey: UNGROUPED_GROUP_KEY,
     layout: "group",
     header: null,
-    leading,
-    body: [
-      {
-        kind: "rows",
-        items: visibleRows,
-        order: null,
-        testID: `sidebar-status-group-rows-${UNGROUPED_GROUP_KEY}`,
-      },
-    ],
-    more: visibility.canToggle
-      ? {
-          expanded: groupExpanded,
-          hiddenCount: visibility.hiddenCount,
-          testID: `sidebar-status-group-show-more-${UNGROUPED_GROUP_KEY}`,
-        }
-      : null,
+    rows: sectionRows,
+    body: EMPTY_BLOCKS,
   });
 }

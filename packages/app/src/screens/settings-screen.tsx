@@ -1,4 +1,3 @@
-import { useSettingsContentPresented } from "@/navigation/settings-presentation";
 import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
@@ -88,6 +87,7 @@ import { EditorSection } from "@/screens/settings/editor-section";
 import { FilesSection } from "@/screens/settings/files-section";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { ProgressBar } from "@/components/ui/progress-bar";
 import { Switch } from "@/components/ui/switch";
 import { CommunityLinks } from "@/components/community-links";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -102,11 +102,11 @@ import { isElectronRuntime } from "@/desktop/host";
 import { useDesktopSettings, type DesktopUpdateMode } from "@/desktop/settings/desktop-settings";
 import { useDesktopAppUpdater } from "@/desktop/updates/use-desktop-app-updater";
 import {
+  buildNightlyChangesUrl,
   formatVersionWithPrefix,
   resolveReleaseChannelStatus,
   type ReleaseChannelStatus,
 } from "@/desktop/updates/desktop-updates";
-import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
 import { buildBugReportUrl } from "@/utils/bug-report";
 import {
   formatNightlyBuildDetails,
@@ -690,8 +690,6 @@ function getUpdateConfirmDialogCopy(t: TFunction, isUpdateReady: boolean) {
   };
 }
 
-const NIGHTLY_CHANGES_URL = `https://github.com/getpaseo/paseo/releases/tag/${NIGHTLY_RELEASE_TAG}`;
-
 function getReleaseChannelHint(t: TFunction, status: ReleaseChannelStatus): string {
   if (status === "nightly") return t("settings.about.releaseChannel.nightlyDescription");
   if (status === "leavingNightly") return t("settings.about.releaseChannel.leavingNightly");
@@ -705,25 +703,6 @@ function confirmNightly(t: TFunction): Promise<boolean> {
     confirmLabel: t("settings.about.releaseChannel.confirmLabel"),
     cancelLabel: t("common.actions.cancel"),
   });
-}
-
-function DesktopUpdateProgressBar({ percent }: { percent: number }) {
-  const accessibilityValue = useMemo(() => ({ min: 0, max: 100, now: percent }), [percent]);
-  const fillStyle = useMemo(
-    () => [styles.aboutUpdateProgressFill, { width: `${percent}%` as const }],
-    [percent],
-  );
-
-  return (
-    <View
-      style={styles.aboutUpdateProgressTrack}
-      accessibilityRole="progressbar"
-      accessibilityValue={accessibilityValue}
-      testID="settings-about-update-progress"
-    >
-      <View style={fillStyle} />
-    </View>
-  );
 }
 
 function DesktopAppUpdateRow() {
@@ -797,7 +776,7 @@ function DesktopAppUpdateRow() {
         testID: "settings-release-channel-report-issue",
       },
       {
-        href: NIGHTLY_CHANGES_URL,
+        href: buildNightlyChangesUrl(appVersion),
         label: t("settings.about.releaseChannel.viewChanges"),
         testID: "settings-release-channel-view-changes",
       },
@@ -862,7 +841,13 @@ function DesktopAppUpdateRow() {
             })}
           </Text>
         ) : null}
-        {downloadPercent !== null ? <DesktopUpdateProgressBar percent={downloadPercent} /> : null}
+        {downloadPercent !== null ? (
+          <ProgressBar
+            percent={downloadPercent}
+            style={styles.aboutUpdateProgress}
+            testID="settings-about-update-progress"
+          />
+        ) : null}
       </>
     ),
     [downloadPercent, readyUpdateVersion, statusText, t],
@@ -1517,9 +1502,10 @@ function SettingsDetailPane({
 
 export interface SettingsScreenProps {
   view: SettingsView;
+  onContentLayout: () => void;
 }
 
-export default function SettingsScreen({ view }: SettingsScreenProps) {
+export default function SettingsScreen({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -1531,7 +1517,6 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
   const appVersionText = resolveAppVersionLabel() ?? "\u2014";
   const nightlyBuildDetails = formatNightlyBuildDetails();
   const isCompactLayout = useIsCompactFormFactor();
-  const onContentLayout = useSettingsContentPresented(view.kind === "root");
   const insets = useSafeAreaInsets();
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
   const hosts = useHosts();
@@ -1968,18 +1953,9 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  aboutUpdateProgressTrack: {
+  aboutUpdateProgress: {
     marginTop: theme.spacing[2],
-    height: 4,
     maxWidth: 260,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface3,
-    overflow: "hidden",
-  },
-  aboutUpdateProgressFill: {
-    height: "100%",
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.accent,
   },
   placeholder: {
     flex: 1,

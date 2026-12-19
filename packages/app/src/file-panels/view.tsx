@@ -41,7 +41,8 @@ function FilePanelHost({
   theme,
   ...input
 }: Props & { theme: PluginTheme }) {
-  const { workspaceId, serverId } = usePaneContext();
+  const { workspace } = usePaneContext();
+  const { workspaceId, serverId } = workspace;
   const compact = useIsCompactFormFactor();
   const label = useHostDisplayName(serverId);
   const host = useMemo(() => ({ id: serverId, label }), [serverId, label]);

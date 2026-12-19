@@ -1,7 +1,8 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
-import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
-import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
+import { readDirectInviteLink } from "@/utils/daemon-endpoints";
+import { uriHostLabel } from "./direct-connection";
+// FORK(paseo-et): Eternal Terminal pairing codes.
 import { type EtPairing, isEtPairingLink, parseEtPairingLink } from "./et-pairing";
 import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 
@@ -123,12 +124,15 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
 function pairingLinkFromScan(data: string): string | null {
   const raw = data.trim();
+  // FORK(rs-lan-pairing): ET pairing codes, `#connect=` only from the app's own origin, and the
+  // `tcp://...?password=` code `paseo pair` prints, beside upstream's invited `tcp://` links.
   if (
     isEtPairingLink(raw) ||
     raw.includes("#offer=") ||
     isAppConnectLink(raw) ||
     raw.startsWith("relay://") ||
-    raw.startsWith("tcp://")
+    isPasswordTcpLink(raw) ||
+    readDirectInviteLink(raw).status === "valid"
   ) {
     return raw;
   }
@@ -136,14 +140,7 @@ function pairingLinkFromScan(data: string): string | null {
 }
 
 function hostNameFromLink(link: string): string {
-  try {
-    if (link.startsWith("relay://") || link.includes("#connect=")) {
-      return parseRelayConnectionUri(link).offer.serverId;
-    }
-    return parseConnectionOfferFromUrl(link)?.serverId ?? "host";
-  } catch {
-    return "host";
-  }
+  return uriHostLabel(link) ?? "host";
 }
 
 /**
@@ -161,3 +158,10 @@ function isAppConnectLink(raw: string): boolean {
 }
 
 const APP_WEB_ORIGIN = "https://app.paseo.sh";
+
+// FORK(rs-lan-pairing): the direct code `paseo pair` prints carries its password in the query.
+function isPasswordTcpLink(raw: string): boolean {
+  if (!raw.toLowerCase().startsWith("tcp://")) return false;
+  const query = raw.indexOf("?");
+  return query >= 0 && new URLSearchParams(raw.slice(query + 1)).has("password");
+}

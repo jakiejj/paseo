@@ -38,7 +38,9 @@ import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section
 import { ConnectedDevicesView } from "@/devices";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { describeActiveConnection, type HostConnectionDisplay } from "@/hosts/connection-display";
+// FORK(rs-host-updates): RS hosts update through the host-updates topic.
 import { useStore } from "zustand";
 import { type HostUpdate, applyRelease, hostUpdates, statusSchema } from "@/runtime/host-updates";
 import { getTopicSource } from "@/subscriptions/source";
@@ -59,12 +61,12 @@ import { NtfyNotificationsSection } from "@/rust-host/ntfy-section";
 import { MetadataGenerationPage } from "@/screens/settings/metadata-generation-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
-import type { HostConnection, HostProfile } from "@/types/host-connection";
+import type { HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { isRustDaemonAdapterBuild, useRustHostFeature } from "@/rust-host/client";
 import { resolveAppVersion } from "@/utils/app-version";
-import { useHostVersionLabel } from "@/hosts/display-name";
+import { useHostNames, useHostVersionLabel } from "@/hosts/display-name";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
 import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
 import { ICON_SIZE } from "@/styles/theme";
@@ -116,36 +118,47 @@ const removeProfileIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiv
 const addProfileIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 
 function formatActiveConnectionBadge(
-  activeConnection: { type: HostConnection["type"]; display: string } | null,
+  display: HostConnectionDisplay | null,
   theme: ReturnType<typeof useUnistyles>["theme"],
   t: TFunction,
 ): { icon: React.ReactNode; text: string } | null {
-  if (!activeConnection) return null;
-  if (activeConnection.type === "relay") {
-    return {
-      icon: <Globe size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.relay"),
-    };
+  if (!display) return null;
+  const { compact } = display;
+  const color = theme.colors.foregroundMuted;
+  switch (compact.kind) {
+    case "relay":
+      return {
+        icon: <Globe size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.relay"),
+      };
+    case "ssh":
+      return {
+        icon: <Globe size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.remoteSsh"),
+      };
+    // FORK(paseo-et)
+    case "et":
+      return {
+        icon: <Globe size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.connectionKinds.et"),
+      };
+    case "local":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.local"),
+      };
+    case "tailscale":
+    case "direct":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: compact.endpoint,
+      };
+    case "routed":
+      return {
+        icon: <Monitor size={theme.iconSize.sm} color={color} />,
+        text: t("settings.host.badges.routedVia", { origin: compact.endpoint }),
+      };
   }
-  if (activeConnection.type === "directSocket" || activeConnection.type === "directPipe") {
-    return {
-      icon: <Monitor size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text: t("settings.host.badges.local"),
-    };
-  }
-  if (activeConnection.type === "remoteSsh" || activeConnection.type === "remoteEt") {
-    return {
-      icon: <Globe size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-      text:
-        activeConnection.type === "remoteEt"
-          ? t("settings.host.connectionKinds.et")
-          : t("settings.host.badges.remoteSsh"),
-    };
-  }
-  return {
-    icon: <Monitor size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />,
-    text: activeConnection.display,
-  };
 }
 
 function useHostProfile(serverId: string): HostProfile | null {
@@ -168,7 +181,10 @@ export function HostStatusBadges({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const snapshot = useHostRuntimeSnapshot(serverId);
+  // FORK(host-display-names)
   const daemonVersionLabel = useHostVersionLabel(serverId);
+  const nameOf = useHostNames();
+  const localServerId = useLocalDaemonServerId();
 
   const connectionStatus = snapshot?.connectionStatus ?? "connecting";
   const activeConnection = snapshot?.activeConnection ?? null;
@@ -186,7 +202,16 @@ export function HostStatusBadges({ serverId }: { serverId: string }) {
     statusVariant = "error";
     statusDotColor = theme.colors.statusDotDanger;
   }
-  const connectionBadge = formatActiveConnectionBadge(activeConnection, theme, t);
+  const connectionBadge = formatActiveConnectionBadge(
+    activeConnection &&
+      describeActiveConnection(activeConnection, {
+        isLocalHost: serverId === localServerId,
+        nameOf,
+      }),
+    theme,
+    t,
+  );
+  // FORK(host-display-names): one version label for a host everywhere.
   const versionBadgeText = daemonVersionLabel;
   const statusDotStyle = useMemo(
     () => [styles.statusDot, { backgroundColor: statusDotColor }],
@@ -887,6 +912,7 @@ export function UpdateDaemonCard({ host }: { host: HostProfile }) {
 }
 
 function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -908,13 +934,13 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
   return (
     <SettingsCard testID="host-page-auto-archive-merged-workspaces-card">
       <SettingsRow
-        label="Archive merged PR workspaces"
-        hint="Automatically archive clean Paseo workspaces after their pull request is merged"
+        label={t("settings.host.workspaces.archiveAfterMerge.label")}
+        hint={t("settings.host.workspaces.archiveAfterMerge.description")}
       >
         <Switch
           value={config?.autoArchiveAfterMerge === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Archive merged PR workspaces"
+          accessibilityLabel={t("settings.host.workspaces.archiveAfterMerge.label")}
           testID="host-page-auto-archive-merged-workspaces-switch"
         />
       </SettingsRow>
@@ -923,6 +949,7 @@ function AutoArchiveMergedWorkspacesCard({ serverId }: { serverId: string }) {
 }
 
 function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { config, patchConfig } = useDaemonConfig(serverId);
 
@@ -944,13 +971,13 @@ function EnableTerminalAgentHooksCard({ serverId }: { serverId: string }) {
   return (
     <SettingsCard testID="host-page-terminal-agent-hooks-card">
       <SettingsRow
-        label="Enable terminal agent hooks"
-        hint="Get notifications and status from terminal agents. This installs hooks in your agent config files."
+        label={t("settings.host.terminalAgents.hooks.label")}
+        hint={t("settings.host.terminalAgents.hooks.description")}
       >
         <Switch
           value={config?.enableTerminalAgentHooks === true}
           onValueChange={handleValueChange}
-          accessibilityLabel="Enable terminal agent hooks"
+          accessibilityLabel={t("settings.host.terminalAgents.hooks.label")}
           testID="host-page-terminal-agent-hooks-switch"
         />
       </SettingsRow>
@@ -1409,6 +1436,7 @@ function TerminalProfilesSection({ serverId, readOnly }: { serverId: string; rea
 }
 
 export function HostTerminalsPage({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const canEditSettings = useHostFeature(serverId, "hostSettingsEditing");
 
@@ -1418,8 +1446,9 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
+      {/* FORK(permissions): only principals that can edit settings see terminal agent hooks. */}
       {canEditSettings ? (
-        <SettingsSection title="Terminal agents">
+        <SettingsSection title={t("settings.host.terminalAgents.title")}>
           <EnableTerminalAgentHooksCard serverId={serverId} />
         </SettingsSection>
       ) : null}

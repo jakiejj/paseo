@@ -68,6 +68,7 @@ export async function resolveInlinePathDestination(input: {
   client: Pick<DaemonClient, "listDirectory"> | null;
   getDirectorySuggestions: GetDirectorySuggestions | null;
   resolveRelativeFiles?: boolean;
+  preserveResolvedFilePath?: boolean;
 }): Promise<InlinePathDestination | null> {
   const { target, workspaceRoot, client, getDirectorySuggestions } = input;
   const normalized = normalizeInlinePathTarget(target.path, workspaceRoot);
@@ -89,7 +90,7 @@ export async function resolveInlinePathDestination(input: {
   const resolved = normalizeInlinePathTarget(resolvedTarget.path, workspaceRoot);
   if (!resolved?.file) return null;
   const location = normalizeWorkspaceFileLocation({
-    path: resolved.file,
+    path: input.preserveResolvedFilePath ? resolvedTarget.path : resolved.file,
     lineStart: resolvedTarget.lineStart,
     lineEnd: resolvedTarget.lineEnd,
   });
@@ -106,9 +107,11 @@ function suggestionsFrom(
 }
 
 export function createInlinePathOpener(input: {
+  pendingOpens?: "latest" | "all";
   workspaceRoot: string;
   client: Pick<DaemonClient, "listDirectory" | "getDirectorySuggestions"> | null;
   resolveRelativeFiles?: boolean;
+  preserveResolvedFilePath?: boolean;
   openFile: (location: WorkspaceFileLocation, disposition: OpenFileDisposition) => void;
   openDirectory: (path: string) => void;
   openOutsideDirectory: (path: string) => void;
@@ -116,13 +119,15 @@ export function createInlinePathOpener(input: {
   let generation = 0;
   return {
     async open(target: InlinePathTarget, disposition: OpenFileDisposition) {
-      const ownGeneration = ++generation;
+      if (input.pendingOpens !== "all") generation += 1;
+      const ownGeneration = generation;
       const destination = await resolveInlinePathDestination({
         target,
         workspaceRoot: input.workspaceRoot,
         client: input.client,
         getDirectorySuggestions: input.client ? suggestionsFrom(input.client) : null,
         resolveRelativeFiles: input.resolveRelativeFiles,
+        preserveResolvedFilePath: input.preserveResolvedFilePath,
       });
       if (!destination || ownGeneration !== generation) return;
       if (destination.kind === "directory") {

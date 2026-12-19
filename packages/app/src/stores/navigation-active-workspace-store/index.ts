@@ -22,8 +22,10 @@ import { stripHostWorkspaceRouteEchoSearchFromBrowserUrlAfterCommit } from "@/ut
 import { navigateToHostWorkspaceRoute } from "@/navigation/workspace-route-navigation";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
+// FORK(workspace-open-tracking): user workspace picks count as opens and can open on the driving tab.
 import { markUserWorkspaceSelection } from "./user-open";
 import { openTargetFor } from "./open-target";
+import { parseWorkspaceRef, type WorkspaceRef } from "@/workspace/ref";
 
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 export type { NavigateToWorkspaceInput } from "./navigation";
@@ -96,7 +98,8 @@ export function getIsLastWorkspaceSelectionHydrated(): boolean {
 }
 
 export function navigateToWorkspace(input: NavigateToWorkspaceInput): string {
-  // The user picked this workspace (sidebar, shortcut, history, creation): it counts as an open.
+  // FORK(workspace-open-tracking): the user picked this workspace (sidebar, shortcut, history,
+  // creation), so it counts as an open.
   markUserWorkspaceSelection(input.serverId, input.workspaceId);
   const target =
     input.target ??
@@ -127,6 +130,11 @@ export function useActiveWorkspaceSelection(): ActiveWorkspaceSelection | null {
     recordWorkspaceVisit({ serverId, workspaceId });
   }, [serverId, workspaceId]);
   return selection;
+}
+
+export function useActiveWorkspaceRef(): WorkspaceRef | null {
+  const selection = useActiveWorkspaceSelection();
+  return selection ? parseWorkspaceRef(selection) : null;
 }
 
 export function useLastWorkspaceSelection(): ActiveWorkspaceSelection | null {

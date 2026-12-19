@@ -1,3 +1,4 @@
+import { installSyntheticMicrophone, sessionMessage } from "../support/helpers/dictation";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -17,6 +18,7 @@ import {
   enterComposerFullscreen,
   resizeComposerViewport,
   expectComposerFullscreenControls,
+  expectComposerText,
 } from "../support/helpers/composer";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 import {
@@ -38,11 +40,6 @@ function parseEnvelope(message: WebSocketMessage): {
   message?: Record<string, unknown>;
 } | null {
   return parseWsJsonFrame<{ type?: unknown; message?: Record<string, unknown> }>(message);
-}
-
-function sessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const envelope = parseEnvelope(message);
-  return envelope?.type === "session" && envelope.message ? envelope.message : null;
 }
 
 function sendSessionMessage(
@@ -73,24 +70,14 @@ function enableDictationCapability(message: WebSocketMessage): WebSocketMessage 
   return JSON.stringify(envelope);
 }
 
-async function installSyntheticMicrophone(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const mediaDevices = navigator.mediaDevices;
-    Object.defineProperty(mediaDevices, "getUserMedia", {
-      configurable: true,
-      value: async () => {
-        const context = new AudioContext();
-        const oscillator = context.createOscillator();
-        const destination = context.createMediaStreamDestination();
-        oscillator.connect(destination);
-        oscillator.start();
-        return destination.stream;
-      },
-    });
-  });
-}
-
-async function installDictationFailureHarness(page: Page, options?: { offerSideChat?: boolean }) {
+async function installDictationFailureHarness(
+  page: Page,
+  options?: {
+    beforeFinal?: () => Promise<void>;
+    // FORK(side-chat): the daemon lists `/btw` so the composer offers the side chat.
+    offerSideChat?: boolean;
+  },
+) {
   let resolveAudioChunk!: () => void;
   let resolveCreateRequest!: () => void;
   const audioChunk = new Promise<void>((resolve) => {
@@ -104,7 +91,7 @@ async function installDictationFailureHarness(page: Page, options?: { offerSideC
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
 
-    ws.onMessage((message) => {
+    ws.onMessage(async (message) => {
       const request = sessionMessage(message);
       const type = request?.type;
       const dictationId = typeof request?.dictationId === "string" ? request.dictationId : null;
@@ -136,6 +123,7 @@ async function installDictationFailureHarness(page: Page, options?: { offerSideC
           type: "dictation_stream_finish_accepted",
           payload: { dictationId, timeoutMs: 5_000 },
         });
+        await options?.beforeFinal?.();
         sendSessionMessage(ws, {
           type: "dictation_stream_final",
           payload: { dictationId, text: TRANSCRIPT },
@@ -237,19 +225,19 @@ test.describe("New Workspace dictation submit", () => {
       const micBox = await mic.boundingBox();
       await mic.click();
       await harness.waitForAudio();
-      await expect(composer).toHaveValue(PREVIEW);
+      await expectComposerText(composer, PREVIEW);
       const { send } = await expectRecordingControlsOnToolbar(page);
       expect(await composer.boundingBox()).toEqual(editorBox);
       expect(await send.boundingBox()).toEqual(micBox);
       await send.click();
       await harness.waitForCreateRequest();
-      await expect(composer).toHaveValue(TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(composer).not.toBeEditable();
 
       harness.failWorkspaceCreation();
 
       await expect(composer).toBeEditable();
-      await expect(composer).toHaveValue(TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(page.getByText(CREATE_FAILURE).first()).toBeVisible();
     } finally {
       await seeded.cleanup();
@@ -281,7 +269,7 @@ test("dictating a slash command argument dismisses suggestions and keeps the com
     await harness.waitForAudio();
     await expect(suggestions).toHaveCount(0);
     await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
-    await expect(composerLocator(page)).toHaveValue(`/btw ${TRANSCRIPT}`);
+    await expectComposerText(page, `/btw ${TRANSCRIPT}`);
     await expect(suggestions).toHaveCount(0);
   } finally {
     await agent.cleanup();
@@ -306,19 +294,19 @@ test("dictation previews in the existing fullscreen editor", async ({ page }) =>
     const compactEditorBox = await input.boundingBox();
     await startDictationWithShortcut(page);
     await harness.waitForAudio();
-    await expect(input).toHaveValue(`${draft} ${PREVIEW}`);
+    await expectComposerText(input, `${draft} ${PREVIEW}`);
     const { controls: compactControls } = await expectRecordingControlsOnToolbar(page);
     expect(await input.boundingBox()).toEqual(compactEditorBox);
     await compactControls.getByRole("button", { name: "Cancel dictation", exact: true }).click();
     await expect(compactControls).toHaveCount(0);
-    await expect(input).toHaveValue(draft);
+    await expectComposerText(input, draft);
 
     await resizeComposerViewport(page, "landscape");
     await expectComposerFullscreenControls(page);
     const editorBox = await input.boundingBox();
     await startDictationWithShortcut(page);
     await harness.waitForAudio();
-    await expect(input).toHaveValue(`${draft} ${PREVIEW}`);
+    await expectComposerText(input, `${draft} ${PREVIEW}`);
     const { controls } = await expectRecordingControlsOnToolbar(page);
     expect(await input.boundingBox()).toEqual(editorBox);
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toBeVisible();
@@ -331,13 +319,16 @@ test("dictation previews in the existing fullscreen editor", async ({ page }) =>
     await controls.getByRole("button", { name: "Cancel dictation", exact: true }).click();
     await expect(controls).toHaveCount(0);
     await expect(composerLocator(page)).toBeEditable();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
+    await resizeComposerViewport(page, "portrait");
+    await enterComposerFullscreen(page);
+    await resizeComposerViewport(page, "landscape");
     await composerLocator(page).press("Control+Shift+d");
     await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toHaveCount(0);
     await expect(
       page.getByText("Realtime voice is disabled in this test.", { exact: true }),
     ).toBeVisible();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
   } finally {
     await agent.cleanup();
   }
@@ -383,14 +374,14 @@ test("keeps the draft and retries from the mic after access is restored", async 
     await setMicrophonePermission("denied");
     await startDictationByMic(page);
     await expectDictationPermissionError(page);
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
 
     await setMicrophonePermission("granted");
     await startDictationByMic(page);
     await expect(page.getByRole("button", { name: "Cancel dictation", exact: true })).toBeVisible();
     await expect(page.getByText("Allow microphone access and try again.")).toHaveCount(0);
     await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
-    await expect(composerLocator(page)).toHaveValue(draft);
+    await expectComposerText(page, draft);
   } finally {
     await agent.cleanup();
   }
@@ -422,5 +413,31 @@ test("shows dictation failure when the terminal prompt starts it by shortcut", a
   } finally {
     await profiles.restore();
     await workspace.cleanup();
+  }
+});
+
+test("keeps Find focused when dictation finishes", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "dictation-find-",
+    title: "Dictation Find",
+  });
+  const find = page.getByRole("textbox", { name: "Find in pane", exact: true });
+  await installSyntheticMicrophone(page);
+  const harness = await installDictationFailureHarness(page, {
+    beforeFinal: async () => {
+      await page.keyboard.press("ControlOrMeta+f");
+      await expect(find).toBeFocused();
+    },
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await composerLocator(page).press("ControlOrMeta+d");
+    await harness.waitForAudio();
+    await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+    await expectComposerText(page, TRANSCRIPT);
+    await expect(find).toBeFocused();
+  } finally {
+    await agent.cleanup();
   }
 });

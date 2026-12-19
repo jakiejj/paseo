@@ -9,7 +9,7 @@ import { useToast } from "@/contexts/toast-context";
 import { appendDictationTranscript } from "@/dictation/draft";
 import { useDictationPreview } from "@/dictation/use-dictation-preview";
 import { recordFeatureUse } from "@/feature-usage";
-import { useDictation } from "@/hooks/use-dictation";
+import { awaitsDictationDecision, useDictation } from "@/hooks/use-dictation";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
 import {
   useHostRuntimeAgentDirectoryStatus,
@@ -77,8 +77,8 @@ export function useQuoteReplyDictation({
   });
   const { isRecording, isProcessing, status, clearStartError, startDictation, confirmDictation } =
     dictation;
-  /** Recording, transcribing, or failed: the controls show and the input is read-only. */
-  const active = isRecording || isProcessing || status === "failed";
+  /** Recording, transcribing, or awaiting a retry decision: the controls show and the input is read-only. */
+  const active = isRecording || isProcessing || awaitsDictationDecision(status);
   useDictationPreview(inputRef, replyRef, active, status, dictation.partialTranscript);
 
   const start = useCallback(async () => {
@@ -114,7 +114,7 @@ export function useQuoteReplyDictation({
     ...dictation,
     active,
     /** The mic can start (the host is ready) or finish a recording. */
-    micEnabled: (isRecording || isReady) && !isProcessing && status !== "failed",
+    micEnabled: (isRecording || isReady) && !isProcessing && !awaitsDictationDecision(status),
     pressMic,
     start,
     insert,

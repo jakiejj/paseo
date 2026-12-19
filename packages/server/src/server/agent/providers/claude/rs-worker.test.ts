@@ -3,13 +3,13 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { chmod, copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, copyFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PassThrough } from "node:stream";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { createTempDir } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeOptions } from "./query.js";
@@ -458,8 +458,7 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
 
 // The packaged worker lifecycle test runs the same CLI with the Rust daemon.
 test("records Claude interrupted approval and in-flight resume for RS parity", async () => {
-  const cwd = await mkdtemp(join(tmpdir(), "claude-worker-parity-"));
-  onTestFinished(() => rm(cwd, { recursive: true, force: true }));
+  const cwd = await createTempDir("claude-worker-parity-");
   const fixtures = "../../../../../../../rust/crates/agents/tests/fixtures/";
   const binary = join(cwd, "claude.cjs");
   await copyFile(new URL(fixtures + "claude-sdk-cli.cjs", import.meta.url), binary);

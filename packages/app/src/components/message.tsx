@@ -1,6 +1,6 @@
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
-import { MessagePreview, MessageSender } from "@/components/user-message";
+import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import type { ReplyReaction } from "@/types/stream";
 import { AnchoredReaction } from "@/components/anchored-reaction";
@@ -47,7 +47,12 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { LabelShimmer, useLabelMeasurements } from "@/components/label-shimmer";
 import { buildToolCallPresentation } from "@/tool-calls/presentation";
-import type { TaskActivity, TodoEntry, UserMessageImageAttachment } from "@/types/stream";
+import type {
+  ResolvedAuthor,
+  TaskActivity,
+  TodoEntry,
+  UserMessageImageAttachment,
+} from "@/types/stream";
 import { setAssistantMessageHeight } from "@/utils/assistant-message-height-estimate";
 import { isRenderProfileEnabled } from "@/utils/render-profiler";
 import { writeMarkdownToRichClipboard } from "@/utils/rich-clipboard";
@@ -121,6 +126,11 @@ interface UserMessageProps {
   sender?: AgentMessage["sender"];
   callerName?: string;
   imported?: boolean;
+  /**
+   * Names the human who wrote the prompt above its bubble; null when the thread is solo. Pass the
+   * same object for the same author, so a row that did not change stays memoized.
+   */
+  author?: ResolvedAuthor | null;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -410,11 +420,34 @@ function useAttachmentPreviewStyle(hasText: boolean) {
   );
 }
 
+// FORK(rs-message-attribution): the RS import label, sender and caller name above the bubble,
+// around upstream's prompt author.
+function UserMessageHeader({
+  imported,
+  sender,
+  author,
+  callerName,
+  serverId,
+}: Pick<UserMessageProps, "imported" | "sender" | "author" | "callerName" | "serverId">) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {imported ? (
+        <Text style={userMessageStylesheet.timestampText}>{t("rustV2.sharedSessionImport")}</Text>
+      ) : null}
+      {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
+      <MessageAuthor serverId={serverId} author={author ?? null} />
+      {callerName ? <Text style={userMessageStylesheet.timestampText}>{callerName}</Text> : null}
+    </>
+  );
+}
+
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
   callerName,
   imported,
+  author = null,
   serverId,
   agentId,
   messageId,
@@ -439,12 +472,20 @@ export const UserMessage = memo(function UserMessage({
   const handleColumnLayout = useCallback((event: LayoutChangeEvent) => {
     setAttachmentLineWidth(event.nativeEvent.layout.width);
   }, []);
-  const showTrailingRow = !isPending && hasText && (revealsWithoutHover || isHovered);
+  const hasContent = hasText || hasAttachments;
+  const showTrailingRow = !isPending && hasContent && (revealsWithoutHover || isHovered);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
   );
-  const rewindMutation = useRewindAgentMutation({ serverId, agentId, client, messageId });
+  const rewindMutation = useRewindAgentMutation({
+    serverId,
+    agentId,
+    client,
+    messageId,
+    images,
+    attachments,
+  });
 
   const handlePointerEnter = useCallback(() => setIsHovered(true), []);
   const handlePointerLeave = useCallback(() => setIsHovered(false), []);
@@ -484,11 +525,13 @@ export const UserMessage = memo(function UserMessage({
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
       >
-        {imported ? (
-          <Text style={userMessageStylesheet.timestampText}>{t("rustV2.sharedSessionImport")}</Text>
-        ) : null}
-        {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
-        {callerName ? <Text style={userMessageStylesheet.timestampText}>{callerName}</Text> : null}
+        <UserMessageHeader
+          imported={imported}
+          sender={sender}
+          author={author}
+          callerName={callerName}
+          serverId={serverId}
+        />
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments
@@ -510,33 +553,34 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
           </MessagePreview>
         </View>
-        {hasText ? (
-          <View
-            style={trailingRowStyle}
-            pointerEvents={showTrailingRow ? "auto" : "none"}
-            testID="user-message-trailing-row"
-          >
-            <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
-              {formattedTimestamp}
-            </Text>
-            {capabilities && isRewindableMessage(messageId, message) ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
-              />
-            ) : null}
-            {isRewindableMessage(messageId, message) ? (
-              <RustRewindButton serverId={serverId} agentId={agentId} messageId={messageId} />
-            ) : null}
+        <View
+          style={trailingRowStyle}
+          pointerEvents={showTrailingRow ? "auto" : "none"}
+          testID="user-message-trailing-row"
+        >
+          <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
+            {formattedTimestamp}
+          </Text>
+          {capabilities && isRewindableMessage(messageId, hasContent) ? (
+            <RewindMenu
+              capabilities={capabilities}
+              isPending={rewindMutation.isPending}
+              rewoundText={message}
+              onRewind={handleRewind}
+            />
+          ) : null}
+          {/* FORK(rs-rewind): the Rust daemon's native rewind for this prompt. */}
+          {isRewindableMessage(messageId, hasContent) ? (
+            <RustRewindButton serverId={serverId} agentId={agentId} messageId={messageId} />
+          ) : null}
+          {hasText ? (
             <TurnCopyButton
               getContent={getMessageContent}
               containerStyle={userMessageStylesheet.copyButton}
               accessibilityLabel={t("message.actions.copyMessage")}
             />
-          </View>
-        ) : null}
+          ) : null}
+        </View>
       </View>
       {hasAttachments ? (
         <View
@@ -2307,6 +2351,7 @@ export const ToolCall = memo(function ToolCall({
     if (!shouldRenderInline) return null;
     return (
       <ToolCallDetailsContent
+        borderless
         toolName={toolName}
         mcp={mcp}
         detail={presentation.detail}

@@ -67,6 +67,20 @@ interface WorkspaceBucketTimestampEntry {
   changedAtIso: string;
 }
 
+interface WorkspaceStatusHolder {
+  status: WorkspaceStateBucket;
+  hasRunningActivity: boolean;
+}
+
+function recordWorkspaceBucket(holder: WorkspaceStatusHolder, bucket: WorkspaceStateBucket): void {
+  if (bucket === "running") {
+    holder.hasRunningActivity = true;
+  }
+  if (getWorkspaceStateBucketPriority(bucket) < getWorkspaceStateBucketPriority(holder.status)) {
+    holder.status = bucket;
+  }
+}
+
 type FetchWorkspacesRequestMessage = Extract<
   SessionInboundMessage,
   { type: "fetch_workspaces_request" }
@@ -106,6 +120,7 @@ export interface WorkspaceDirectoryDeps {
   logger: pino.Logger;
   projectRegistry: {
     list(): Promise<PersistedProjectRecord[]>;
+    get(id: string): Promise<PersistedProjectRecord | null>;
   };
   workspaceRegistry: {
     listActive(): Promise<PersistedWorkspaceRecord[]>;
@@ -488,16 +503,18 @@ export class WorkspaceDirectory {
     if (requestedIds && requestedIds.size === 0) {
       return new Map();
     }
-    const [persistedWorkspaces, persistedProjects] = await Promise.all([
-      requestedIds
-        ? Promise.all(Array.from(requestedIds, (id) => this.deps.workspaceRegistry.get(id))).then(
-            (records) =>
-              records.filter((record): record is PersistedWorkspaceRecord => record !== null),
-          )
-        : this.deps.workspaceRegistry.listActive(),
-      this.deps.projectRegistry.list(),
-    ]);
-    const activeRecords = activeWorkspaceRecords(persistedWorkspaces, persistedProjects).filter(
+    const [persistedWorkspaces, persistedProjects] = requestedIds
+      ? await this.readRequestedRecords(requestedIds)
+      : await Promise.all([
+          this.deps.workspaceRegistry.listActive(),
+          this.deps.projectRegistry.list(),
+        ]);
+    const activeWorkspaces = activeWorkspaceRecords(persistedWorkspaces, persistedProjects);
+    this.forgetInactiveBucketHistory(
+      requestedIds ?? this.bucketHistoryByWorkspaceId.keys(),
+      activeWorkspaces,
+    );
+    const activeRecords = activeWorkspaces.filter(
       (workspace) => !this.deps.workspaceRegistry.isPublicationDeferred?.(workspace.workspaceId),
     );
     return this.buildDescriptorsForRecords({
@@ -506,6 +523,24 @@ export class WorkspaceDirectory {
       includeGitData: options.includeGitData,
       requestedIds,
     });
+  }
+
+  private async readRequestedRecords(ids: ReadonlySet<string>) {
+    const { workspaceRegistry, projectRegistry } = this.deps;
+    const workspaces = (
+      await Promise.all(Array.from(ids, (id) => workspaceRegistry.get(id)))
+    ).filter((record): record is PersistedWorkspaceRecord => record !== null);
+    const projectIds = new Set<string>();
+    for (const workspace of workspaces) {
+      if (workspace.projectId !== null) {
+        projectIds.add(workspace.projectId);
+      }
+    }
+    const projects = await Promise.all(Array.from(projectIds, (id) => projectRegistry.get(id)));
+    return [
+      workspaces,
+      projects.filter((record): record is PersistedProjectRecord => record !== null),
+    ] as const;
   }
 
   private async buildDescriptorsForRecords(options: {
@@ -592,10 +627,10 @@ export class WorkspaceDirectory {
   }
 
   private async computeStatusAggregation(input: {
-    records: PersistedWorkspaceRecord[];
+    records: readonly Pick<PersistedWorkspaceRecord, "workspaceId">[];
     activeWorkspaceIds: ReadonlySet<string>;
   }): Promise<{
-    statusHolders: Map<string, { status: WorkspaceStateBucket }>;
+    statusHolders: Map<string, WorkspaceStatusHolder>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
     contributingAgentsByWorkspaceId: Map<string, AgentSnapshotPayload[]>;
   }> {
@@ -613,8 +648,11 @@ export class WorkspaceDirectory {
         !agent.background &&
         this.deps.isProviderVisibleToClient(agent.provider),
     );
-    const statusHolders = new Map<string, { status: WorkspaceStateBucket }>(
-      input.records.map((workspace) => [workspace.workspaceId, { status: "done" }]),
+    const statusHolders = new Map<string, WorkspaceStatusHolder>(
+      input.records.map((workspace) => [
+        workspace.workspaceId,
+        { status: "done", hasRunningActivity: false },
+      ]),
     );
     this.applyAgentBucketContributions({
       activeAgents,
@@ -638,6 +676,19 @@ export class WorkspaceDirectory {
         input.activeWorkspaceIds,
       ),
     };
+  }
+
+  /** Bucket history covers active workspaces; an archived or removed one starts over. */
+  private forgetInactiveBucketHistory(
+    workspaceIds: Iterable<string>,
+    activeWorkspaces: readonly PersistedWorkspaceRecord[],
+  ): void {
+    const activeIds = new Set(activeWorkspaces.map((workspace) => workspace.workspaceId));
+    for (const workspaceId of workspaceIds) {
+      if (!activeIds.has(workspaceId)) {
+        this.bucketHistoryByWorkspaceId.delete(workspaceId);
+      }
+    }
   }
 
   private updateBucketHistoryFromAggregation(input: {
@@ -673,7 +724,7 @@ export class WorkspaceDirectory {
   private applyProviderSubagentContributions(params: {
     activeAgents: AgentSnapshotPayload[];
     providerSubagentActivity: ProviderSubagentWorkspaceActivity[];
-    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>;
+    descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
   }): void {
     const {
@@ -701,12 +752,7 @@ export class WorkspaceDirectory {
       if (!descriptor) {
         continue;
       }
-      if (
-        getWorkspaceStateBucketPriority("running") <
-        getWorkspaceStateBucketPriority(descriptor.status)
-      ) {
-        descriptor.status = "running";
-      }
+      recordWorkspaceBucket(descriptor, "running");
       const entries = activityEntriesByWorkspaceId.get(workspaceId) ?? [];
       entries.push({ bucket: "running", changedAtIso: subagent.updatedAt });
       activityEntriesByWorkspaceId.set(workspaceId, entries);
@@ -720,7 +766,7 @@ export class WorkspaceDirectory {
   // running (a turn) or waiting (background work) to the nearest ancestor in that workspace.
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
-    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>;
+    descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>;
   }): void {
     const { activeAgents, descriptorsByWorkspaceId } = params;
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
@@ -752,11 +798,7 @@ export class WorkspaceDirectory {
       if (!existing) {
         continue;
       }
-      if (
-        getWorkspaceStateBucketPriority(bucket) < getWorkspaceStateBucketPriority(existing.status)
-      ) {
-        existing.status = bucket;
-      }
+      recordWorkspaceBucket(existing, bucket);
     }
   }
 
@@ -770,7 +812,7 @@ export class WorkspaceDirectory {
       workspaceId?: string;
       activity: TerminalActivity | null;
     }>,
-    descriptorsByWorkspaceId: Map<string, { status: WorkspaceStateBucket }>,
+    descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>,
   ): Map<string, WorkspaceBucketTimestampEntry[]> {
     const activityEntriesByWorkspaceId = new Map<string, WorkspaceBucketTimestampEntry[]>();
     for (const { workspaceId, activity } of terminalContributions) {
@@ -783,11 +825,7 @@ export class WorkspaceDirectory {
       if (!existing) {
         continue;
       }
-      if (
-        getWorkspaceStateBucketPriority(bucket) < getWorkspaceStateBucketPriority(existing.status)
-      ) {
-        existing.status = bucket;
-      }
+      recordWorkspaceBucket(existing, bucket);
       const entries = activityEntriesByWorkspaceId.get(workspaceId) ?? [];
       entries.push({ bucket, changedAtIso: new Date(activity.changedAt).toISOString() });
       activityEntriesByWorkspaceId.set(workspaceId, entries);
@@ -959,9 +997,7 @@ export class WorkspaceDirectory {
       }));
   }
 
-  async listObservationTargets(): Promise<
-    Pick<WorkspaceDescriptorPayload, "id" | "workspaceDirectory" | "workspaceKind">[]
-  > {
+  async listObservationTargets(): Promise<WorkspaceObservationTarget[]> {
     const [workspaces, projects] = await Promise.all([
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
@@ -975,7 +1011,52 @@ export class WorkspaceDirectory {
         id: workspace.workspaceId,
         workspaceDirectory: workspace.cwd,
         workspaceKind: workspace.kind,
+        background: workspace.background === true,
+        pinnedAt: workspace.pinnedAt ?? null,
+        createdAt: workspace.createdAt,
+        updatedAt: workspace.updatedAt,
       }));
+  }
+
+  async listObservationStatusByWorkspaceId(
+    workspaceIds: ReadonlySet<string>,
+  ): Promise<Map<string, WorkspaceObservationStatusSnapshot>> {
+    if (workspaceIds.size === 0) {
+      return new Map();
+    }
+    const records = Array.from(workspaceIds, (workspaceId) => ({
+      workspaceId,
+    }));
+    const { statusHolders, activityEntriesByWorkspaceId, contributingAgentsByWorkspaceId } =
+      await this.computeStatusAggregation({
+        records,
+        activeWorkspaceIds: workspaceIds,
+      });
+
+    const result = new Map<string, WorkspaceObservationStatusSnapshot>();
+    for (const workspaceId of workspaceIds) {
+      const holder = statusHolders.get(workspaceId);
+      const status = holder ? holder.status : "done";
+      const hasRunningActivity = holder ? holder.hasRunningActivity : false;
+      let activityAt: string | null = null;
+      for (const entry of activityEntriesByWorkspaceId.get(workspaceId) ?? []) {
+        activityAt = maxValidIsoTimestamp(activityAt, entry.changedAtIso);
+      }
+      let updatedAt: string | null = null;
+      let lastUserMessageAt: string | null = null;
+      for (const agent of contributingAgentsByWorkspaceId.get(workspaceId) ?? []) {
+        updatedAt = maxValidIsoTimestamp(updatedAt, agent.updatedAt);
+        lastUserMessageAt = maxValidIsoTimestamp(lastUserMessageAt, agent.lastUserMessageAt);
+      }
+      result.set(workspaceId, {
+        status,
+        hasRunningActivity,
+        activityAt,
+        updatedAt,
+        lastUserMessageAt,
+      });
+    }
+    return result;
   }
 
   // Every active workspace, background ones included. Callers that answer a
@@ -1054,6 +1135,10 @@ export class WorkspaceDirectory {
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
+    this.forgetInactiveBucketHistory(
+      this.bucketHistoryByWorkspaceId.keys(),
+      activeWorkspaceRecords(persistedWorkspaces, persistedProjects),
+    );
     const page = await this.queryFromLoadedRecords({
       persistedWorkspaces,
       persistedProjects,
@@ -1210,6 +1295,10 @@ export class WorkspaceDirectory {
       this.deps.workspaceRegistry.listActive(),
       this.deps.projectRegistry.list(),
     ]);
+    this.forgetInactiveBucketHistory(
+      this.bucketHistoryByWorkspaceId.keys(),
+      activeWorkspaceRecords(persistedWorkspaces, persistedProjects),
+    );
     const limit = request.page?.limit ?? 200;
     const cursorToken = request.page?.cursor;
     const emptyProjects = this.resolveFetchEmptyProjects({
@@ -1658,13 +1747,52 @@ export interface WorkspaceObservationPriorityInput {
 
 const DONE_BUCKET_PRIORITY = getWorkspaceStateBucketPriority("done");
 
+export function maxValidIsoTimestamp(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): string | null {
+  if (!left) {
+    return right ?? null;
+  }
+  if (!right) {
+    return left;
+  }
+  const leftMs = parseTimestampMs(left);
+  const rightMs = parseTimestampMs(right);
+  if (!Number.isFinite(leftMs)) {
+    return right;
+  }
+  if (!Number.isFinite(rightMs)) {
+    return left;
+  }
+  return rightMs > leftMs ? right : left;
+}
+
 function parseTimestampMs(value: string | null | undefined): number {
   if (!value) return Number.NEGATIVE_INFINITY;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
 
-function latestWorkspaceActivityMs(workspace: WorkspaceObservationPriorityInput): number {
+export interface WorkspaceObservationStatusSnapshot {
+  status: WorkspaceStateBucket;
+  hasRunningActivity: boolean;
+  activityAt: string | null;
+  updatedAt: string | null;
+  lastUserMessageAt: string | null;
+}
+
+export interface WorkspaceObservationTarget {
+  id: string;
+  workspaceDirectory: string;
+  workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
+  background: boolean;
+  pinnedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function latestWorkspaceActivityMs(workspace: WorkspaceObservationPriorityInput): number {
   return Math.max(
     parseTimestampMs(workspace.lastUserMessageAt),
     parseTimestampMs(workspace.activityAt),

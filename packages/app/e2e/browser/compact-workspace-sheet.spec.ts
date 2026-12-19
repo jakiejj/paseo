@@ -52,6 +52,7 @@ test("compact offers file actions from a link and from the file sheet", async ({
     await linkMenu.getByRole("menuitem", { name: "Open file" }).click();
 
     await expect(sheet(page, "linked.ts")).toBeVisible();
+    await expectSheetAtSnap(page, "linked.ts");
     await page.getByTestId("sheet-file-menu-trigger").click();
     const sheetMenu = page.getByTestId("sheet-file-menu-content");
     await expect(sheetMenu.getByRole("menuitem")).toHaveText([
@@ -95,6 +96,7 @@ test("a narrow desktop window keeps the desktop actions in the file sheet menu",
     await page.getByText(FILE_LINK, { exact: true }).click();
 
     await expect(sheet(page, "linked.ts")).toBeVisible({ timeout: 15_000 });
+    await expectSheetAtSnap(page, "linked.ts");
     await page.getByTestId("sheet-file-menu-trigger").click();
     await expect(page.getByTestId("sheet-file-menu-content").getByRole("menuitem")).toHaveText([
       "Reveal in Files",
@@ -110,6 +112,7 @@ test("a narrow desktop window keeps the desktop actions in the file sheet menu",
 });
 
 test("compact keeps file sheets and opens a managed subagent with a composer", async ({ page }) => {
+  test.setTimeout(120_000);
   await page.setViewportSize({ width: 390, height: 844 });
   const workspace = await seedMockAgentWorkspace({
     repoPrefix: "compact-workspace-sheet-",

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   createHistoryStartPagination,
@@ -30,14 +30,4 @@ export function useHistoryStartPagination(input: {
     });
   }
   return { state, controller: controller.current };
-}
-
-export function useReportHistoryVisibility(
-  visible: boolean,
-  onChange?: (visible: boolean) => void,
-) {
-  // A draft can become a chat after placement. The new listener needs the current visibility.
-  useLayoutEffect(() => {
-    onChange?.(visible);
-  }, [visible, onChange]);
 }
