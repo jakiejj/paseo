@@ -1142,6 +1142,17 @@ async fn real_main() -> anyhow::Result<i32> {
         run_hooks(&argv[1..]);
         return Ok(0);
     }
+    // Prevent accidental device access before reading configuration or tokens.
+    // Older jj provider sessions carry only the shim identity.
+    if !matches!(argv.as_slice(), [flag] if matches!(flag.as_str(), "--version" | "--help" | "-V" | "-h"))
+        && ["PASEO_AGENT_ID", paseo_jj::agents::ENV_AGENT]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
+    {
+        anyhow::bail!(
+            "Paseo agents must use Paseo MCP tools for management (workspace_create, workspace_archive). Use paseo-build for builds."
+        );
+    }
     let cli = Cli::parse();
     let home = Config::home_dir();
     let mut config = Config::load(&home)?;

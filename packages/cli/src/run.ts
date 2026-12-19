@@ -44,6 +44,15 @@ function ignoreClosedStdout(error: NodeJS.ErrnoException): void {
 }
 
 export async function runCli(argv: string[], options: RunCliOptions = {}): Promise<number> {
+  const informational = argv.length === 1 && ["--version", "--help", "-V", "-h"].includes(argv[0]!);
+  if (
+    !informational &&
+    argv[0] !== "hooks" &&
+    (process.env.PASEO_AGENT_ID || process.env.PASEO_JJ_AGENT)
+  ) {
+    process.stderr.write("Paseo agents must use Paseo MCP tools for management.\n");
+    return 1;
+  }
   if (!process.stdout.listeners("error").includes(ignoreClosedStdout)) {
     process.stdout.on("error", ignoreClosedStdout);
   }

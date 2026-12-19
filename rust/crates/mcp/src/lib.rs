@@ -188,7 +188,7 @@ fn initialize(params: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {"listChanged": false}},
         "serverInfo": {"name": "paseo", "version": BUILD_VERSION},
-        "instructions": "Paseo daemon tools: manage workspaces, terminals and other agents. Every tool takes an optional `host` (a host id from host_list) to run it on another host in the cluster; omit it for this host.",
+        "instructions": "Agents must use Paseo MCP tools for management. The CLI acts as a device. Report missing tools instead of switching interfaces. Use workspace_create and workspace_archive from the same agent on its own host. Omit host for this host. For supported remote operations use a host id from host_list.",
     })
 }
 

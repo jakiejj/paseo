@@ -5,6 +5,8 @@ description: Build and manage trusted Paseo plugins. Use when the user asks to c
 
 # Paseo plugins
 
+Use Paseo MCP tools for daemon operations. The `paseo` CLI examples below are for users running commands in their own shell. If a tool is missing, explain the limitation and leave that step to the user.
+
 Build or manage the plugin that the user asked for. Do the work yourself. Do not send the user to the docs in place of the work.
 
 Use the user's request and the current conversation as input, including any arguments supplied with the skill invocation.

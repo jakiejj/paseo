@@ -13,10 +13,10 @@ unavailable, follow the project's documented commands and serialize heavy jobs.
   by files or packages. If edits need isolation, use a Paseo-managed workspace.
   Avoid Claude's `isolation: "worktree"`, `EnterWorktree` and direct
   `git worktree add`. Use the same host build pool in either case.
-- Before cleaning up an authorized temporary workspace, verify the work landed,
-  check for active agents, terminals and local edits, and run
-  `paseo workspace nested <id>`. Leave any nested checkout for review, even if
-  Git cannot read it. Archive through Paseo only after these checks pass.
+- Use Paseo MCP `workspace_create` for isolation. When the work has landed,
+  check for active agents, terminals and local edits. Use `workspace_archive`
+  from your original workspace. The daemon checks for nested checkouts.
+  Leave blocked workspaces for review and report the reason.
 - Give each
   agent a focused check. Keep editing, reviewing and running small independent
   tests while larger checks queue. Name one owner for integrated verification.

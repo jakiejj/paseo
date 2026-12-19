@@ -1484,6 +1484,26 @@ async fn agent_workspace_cleanup() -> anyhow::Result<()> {
         workspace_id: main.clone(),
         host: e.ctx.host_id.clone(),
     };
+    let device = e
+        .call(
+            "workspace.create",
+            json!({"project_id":project,"bookmark":"device"}),
+        )
+        .await?;
+    let denied = e
+        .ctx
+        .call_local(
+            caller("creator"),
+            "workspace.archive",
+            json!({"id":device["id"]}),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(denied.code, "forbidden");
+    assert!(denied.message.contains("workspace_create"));
+    assert!(Path::new(device["path"].as_str().unwrap()).exists());
     let w = e
         .ctx
         .call_local(

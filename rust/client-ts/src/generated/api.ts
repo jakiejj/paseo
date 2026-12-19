@@ -1100,7 +1100,7 @@ export interface Methods {
     params: T.RulesParams;
     result: T.Effective;
   };
-  /** Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status) */
+  /** Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished. */
   "workspace.create": {
     params: T.WorkspaceCreateParams;
     result: T.Workspace;

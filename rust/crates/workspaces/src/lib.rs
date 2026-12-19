@@ -1031,11 +1031,15 @@ async fn archive_as(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace
             || before.kind != WorkspaceKind::Added
             || !before.created_by_daemon
             || before.jj.is_none()
-            || !store::created_by(ctx, id, &paseo_core::agent_ref(host, agent_id)).await?
             || store::workspace(ctx, workspace_id).await?.project_id != before.project_id
         {
             return Err(ApiError::forbidden(
-                "Agents may archive only jj workspaces they created in their project",
+                "Agents can archive only a separate Paseo jj workspace in their own project on this host",
+            ));
+        }
+        if !store::created_by(ctx, id, &paseo_core::agent_ref(host, agent_id)).await? {
+            return Err(ApiError::forbidden(
+                "This agent is not the recorded creator. CLI-created workspaces need user cleanup. Use MCP workspace_create for future workspaces",
             ));
         }
         if before.archived {
@@ -2062,7 +2066,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let c = cfg.clone();
     reg.method(
         "workspace.create",
-        MethodOpts::agent("Create a jj workspace starting on `on` (default trunk()); runs worktree.setup (status: workspace.setup.status)").mcp(),
+        MethodOpts::agent("Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished.").mcp(),
         move |req, p: CreateParams| {
             let c = c.clone();
             async move { create_workspace(&req.ctx, &c, &req.caller, p).await }

@@ -13,6 +13,7 @@ const runModuleUrl = new URL("./run.ts", import.meta.url).href;
 // program that launched it has already closed its end.
 async function runCliWithClosedStdout(
   argv: string[],
+  agentEnv: NodeJS.ProcessEnv = {},
 ): Promise<{ code: number | null; stderr: string }> {
   const script = `
     const { runCli } = await import(${JSON.stringify(runModuleUrl)});
@@ -23,6 +24,7 @@ async function runCliWithClosedStdout(
   const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], {
     cwd: path.dirname(fileURLToPath(import.meta.url)),
     stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, PASEO_AGENT_ID: undefined, PASEO_JJ_AGENT: undefined, ...agentEnv },
   });
   child.stdout.destroy();
   let stderr = "";
@@ -35,6 +37,11 @@ async function runCliWithClosedStdout(
 }
 
 describe("runCli", () => {
+  it.each(["PASEO_AGENT_ID", "PASEO_JJ_AGENT"])("rejects device commands from %s", async (key) => {
+    const result = await runCliWithClosedStdout(["workspace", "create"], { [key]: "agent" });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Paseo MCP");
+  });
   it("lets plugin update own --version while preserving global output options", async () => {
     const cli = (await createCliForArgv(["plugin", "update"]))
       .exitOverride()

@@ -5,7 +5,7 @@ description: Paseo reference for driving other coding agents, workspaces and ter
 
 # Paseo
 
-Paseo is the daemon that runs you. It manages coding agents, workspaces (jj workspaces of a project's repo) and terminals, on this host and on the other hosts of its cluster. You reach it through the `paseo` MCP server.
+Paseo is the daemon that runs you. It manages coding agents, workspaces (jj workspaces of a project's repo) and terminals, on this host and on the other hosts of its cluster. Use only the `paseo` MCP server for management. The CLI uses device permissions and loses agent ownership. Report missing tools instead of switching interfaces.
 
 ## Hosts
 
@@ -14,7 +14,8 @@ Every tool takes an optional `host`: the id of a cluster host. Omit it for this 
 ## Workspaces
 
 - `workspace_list` — the workspaces you may use: your own, ones you created, and ones holding agents you started.
-- `workspace_create` — `{project_id, title?, on?, bookmark?}` creates a jj workspace starting on the revset `on` (default `trunk()`). Its bookmark, created on first push, defaults to the workspace's name. You may only target your own project.
+- `workspace_create` — `{project_id, title?, on?, bookmark?}` creates a jj workspace starting on the revset `on` (default `trunk()`). Its bookmark, created on first push, defaults to the workspace's name. Use your own project and omit `host`. Keep the returned workspace ID for cleanup.
+- `workspace_archive` — from your original workspace, pass `{id}` for a temporary workspace you created. Verify the changes landed and nobody needs the checkout. Leave blocked workspaces for review and report the reason.
 - `workspace_rename` — `{id, title}`.
 
 ## jj

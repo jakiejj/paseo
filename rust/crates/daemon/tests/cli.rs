@@ -18,6 +18,8 @@ const WAIT: Duration = Duration::from_secs(30);
 fn paseo(home: &Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_paseo"));
     c.env("PASEO_RS_HOME", home)
+        .env_remove("PASEO_AGENT_ID")
+        .env_remove(paseo_jj::agents::ENV_AGENT)
         .env_remove("PASEO_URL")
         .env_remove("PASEO_TOKEN")
         .env_remove(paseo_core::config::LISTEN_ENV)
@@ -35,6 +37,24 @@ async fn output(mut c: Command) -> anyhow::Result<(i32, String, String)> {
         String::from_utf8_lossy(&o.stdout).into_owned(),
         String::from_utf8_lossy(&o.stderr).into_owned(),
     ))
+}
+
+#[tokio::test]
+async fn agent_shells_cannot_use_device_cli() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path().join("unused");
+    for key in ["PASEO_AGENT_ID", paseo_jj::agents::ENV_AGENT] {
+        let mut cmd = paseo(&home);
+        cmd.env(key, "agent").args(["workspace", "create"]);
+        let (code, _, err) = output(cmd).await?;
+        assert_eq!(code, 1);
+        assert!(err.contains("Paseo MCP"), "{err}");
+        assert!(!home.exists());
+    }
+    let mut human = paseo(&home);
+    human.arg("--version");
+    assert_eq!(output(human).await?.0, 0);
+    Ok(())
 }
 
 #[tokio::test]

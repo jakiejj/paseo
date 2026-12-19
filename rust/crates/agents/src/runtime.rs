@@ -2783,6 +2783,8 @@ impl AgentRt {
                 crate::jj::prepend_path(&mut launch.env, &dir);
             }
         }
+        // Mark every provider shell, including projects without jj shims.
+        launch.env.insert("PASEO_AGENT_ID".into(), agent.id.clone());
         if let Some(jj) = self.jj() {
             jj.launch_env(Path::new(&ws.path), &agent.id, &mut launch)
                 .await;

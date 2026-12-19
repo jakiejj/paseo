@@ -317,7 +317,9 @@ Replaces the Checkpoints sheet, from the same workspace menu row, now called "Hi
 
 ### Shims
 
-See [CLI routing during migration](rs-cli-routing.md) for the proposed handling of `paseo` when TS and RS coexist.
+Use Paseo MCP for agent management. Pair `workspace_create` and `workspace_archive` in the same agent from its original workspace. The CLI authenticates as a device, so the daemon cannot attribute a CLI-created checkout to that agent.
+
+Both CLIs refuse management commands when the provider shell carries `PASEO_AGENT_ID` or the older `PASEO_JJ_AGENT`. This prevents accidental use of device credentials. An environment variable cannot isolate an agent with shell access to the same OS account. The daemon still checks MCP permissions. Use `paseo-build` for builds.
 
 For agents in jj projects, the daemon puts `$PASEO_RS_HOME/shims` first on the adapter's `PATH` (`agents/src/acp.rs:184`). The directory holds `jj` and `git`, both links to the daemon binary, which dispatches on `argv[0]`. The launch env also carries `PASEO_JJ_AGENT=<agent id>` and `PASEO_JJ_REAL=<path to jj>`. The real jj and git paths are resolved at daemon start from `PATH` minus every Paseo shim directory, any home's: a directory whose `jj` and `git` link to one binary (`jj/src/version.rs`, `is_shim_dir`). A daemon started from an agent's shell (a preflight or dev daemon, `daemon run`, or `daemon install`, which writes the shell's `PATH` into the service) has shims on its `PATH`. Its jj writes would otherwise run through a shim that waits for the working-copy lock the daemon already holds, and its pushes through the git shim, which refuses writes.
 

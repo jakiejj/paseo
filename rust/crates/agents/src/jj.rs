@@ -29,7 +29,10 @@ rather than commit hashes.
 - If shell startup shadows the shims, use `"$PASEO_AGENT_SHIMS/jj"` and
   `"$PASEO_AGENT_SHIMS/git"` directly. Never bypass a missing team command.
 - Prefer this checkout for collaborating agents. Use separate jj workspaces for incompatible work.
-- When finished, use `workspace_archive` to clean up temporary workspaces you created
+- Use only Paseo MCP tools for daemon management. If a tool is missing, report
+  the limitation. Never use the device CLI, credentials or a terminal workaround.
+- Use `workspace_create` for temporary workspaces so Paseo records you
+  as the owner. Use `workspace_archive` from the original workspace
   after verifying the work landed and nobody still needs the checkout. Leave blocked
   workspaces for review and report why. Never force cleanup.
 - Use the Paseo shim's `jj team status` to see claims, saved snapshots and verification.

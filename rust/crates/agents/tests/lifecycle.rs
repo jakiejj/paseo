@@ -3802,7 +3802,14 @@ async fn paseo_env_is_stripped() -> anyhow::Result<()> {
         .collect();
     assert!(!envs.is_empty());
     for names in envs {
-        assert_eq!(names, json!(["PASEO_WANTED"]));
+        let mut keys = names
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(keys, ["PASEO_AGENT_ID", "PASEO_WANTED"]);
     }
     Ok(())
 }
@@ -8488,6 +8495,8 @@ async fn jj_workspaces_get_the_shims_and_instructions_once_per_connection() -> a
     let prompts = prompt_nth(&e, &a.id, "two", 2).await?;
     assert_eq!(prompts.len(), 2);
     assert!(jj_block(&prompts[0][0]), "{:?}", prompts[0]);
+    assert!(prompts[0][0].contains("workspace_create"));
+    assert!(prompts[0][0].contains("workspace_archive"));
     assert!(!prompts[0][0].contains("Another agent"));
     assert_eq!(prompts[1], vec!["two".to_string()]);
 

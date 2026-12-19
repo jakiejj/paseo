@@ -3,7 +3,11 @@ name: paseo
 description: Paseo reference for managing hosts, projects, workspaces, workspace scripts, agents, schedules, and heartbeats.
 ---
 
-Paseo is a remote daemon that manages coding agents, terminals. Control it through MCP tools or the CLI.
+Use only Paseo MCP tools for management. The CLI uses device permissions and can lose agent ownership. If a tool is missing, report the limitation.
+
+If your tools include `workspace_create`, you are using Paseo RS. Use the advertised tool schemas and skip the TypeScript reference below. Use `workspace_list` to find your project, then `workspace_create` with `project_id` on your own host. Keep the returned ID. Once the work has landed and nobody needs the checkout, call `workspace_archive` with `id` from your original workspace. Leave blocked workspaces for review.
+
+# TypeScript daemon reference
 
 ## Connected hosts
 
@@ -18,27 +22,6 @@ Keep an agent's `{ serverId, agentId }` together. For example, call `send_agent_
 ```
 
 Remote paths and workspace IDs belong to the destination. `list_agents` searches the whole target host unless you pass `cwd` or `workspaceId`.
-
-Manage registrations through the CLI; use the returned `registrationId` for updates and removal:
-
-```bash
-paseo --host localhost:6768 host add localhost:6779 --label build
-paseo --host localhost:6768 host ls --json
-```
-
-## Projects
-
-Manage the daemon's project registry through the CLI:
-
-```bash
-paseo project create [path]
-paseo project ls
-paseo project rename <project-id> <name>
-paseo project rename <project-id> --reset
-paseo project delete <project-id>
-```
-
-For a local daemon, `project create` defaults to the current directory and resolves relative paths on the CLI machine. With `--host` or `PASEO_HOST`, always provide a path; the target daemon interprets it on its own machine. Deleting a project archives its active workspaces and removes the project from Paseo without deleting the project directory.
 
 ## Workspaces
 
@@ -60,21 +43,11 @@ Choose `baseBranch` explicitly: `origin/main` selects the remote-tracking branch
 
 ## Workspace scripts
 
-Configured `paseo.json` scripts use the same supervised lifecycle from tools and the CLI.
-
 **`list_workspace_scripts`** — `{ workspaceId }`. Lists configured scripts with lifecycle, service port, proxy URLs, health, exit code, and terminal ID.
 
 **`start_workspace_script`** — `{ workspaceId, scriptName }`. Starts one configured script through Paseo's managed workspace-script launcher and returns its status metadata.
 
 **`stop_workspace_script`** — `{ workspaceId, scriptName }`. Stops a running script through its supervised terminal and returns the stopped status metadata.
-
-The matching CLI surface accepts either an explicit workspace ID or resolves the current directory:
-
-```bash
-paseo script ls [--cwd <path> | --workspace <workspace-id>]
-paseo script start <name> [--cwd <path> | --workspace <workspace-id>]
-paseo script stop <name> [--cwd <path> | --workspace <workspace-id>]
-```
 
 ## Agents
 
@@ -153,24 +126,3 @@ Schedules have the full list/inspect/update/pause/resume/run-once/log/delete sur
 Attached subagents created with `create_agent` start with a durable subscription (`subscribe: true`) that notifies you when they settle (idle with no active work or PR watches), error, need input, or close while active — including across hosts.
 `send_agent_prompt` never changes subscriptions and returns `subscribed: true | false`; call `subscribe_agent` if you want updates from an unsubscribed agent, and `unsubscribe_agent` to stop receiving them.
 Finish your turn and wait for notifications instead of polling.
-
-## CLI semantics
-
-The CLI and tools use the same ownership semantics even where their syntax differs:
-
-```bash
-paseo workspace create --isolation worktree --mode branch-off --new-branch fix-x --base origin/main
-paseo workspace create --isolation worktree --mode checkout-branch --branch existing-work
-paseo workspace create --isolation worktree --mode checkout-pr --pr-number 42
-paseo run --provider codex/gpt-5.4 --mode full-access --workspace <workspace-id> "<prompt>"
-paseo run --provider codex/gpt-5.4 --mode full-access --new-workspace worktree --worktree-mode branch-off --new-branch fix-x --base origin/main "<prompt>"
-paseo send <agent-id> "<follow-up>"
-paseo send <agent-id> --behavior steer "<follow-up that cannot wait>"
-paseo ls
-paseo schedule create --cron "*/15 * * * *" "ping main build"
-paseo heartbeat create --cron "*/15 * * * *" "check the build"
-```
-
-Discover with `paseo --help` and `paseo <cmd> --help`.
-
-For product questions, setup, logs, version problems, or troubleshooting, use the **paseo-help** skill.
