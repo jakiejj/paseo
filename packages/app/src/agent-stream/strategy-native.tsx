@@ -66,7 +66,10 @@ import {
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
-import { useHistoryStartPagination } from "./use-history-start-pagination";
+import {
+  useHistoryStartPagination,
+  useReportHistoryVisibility,
+} from "./use-history-start-pagination";
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { useStreamTopOverlayInset } from "./top-overlay";
 import {
@@ -307,14 +310,10 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
-  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
-    onInitialHistoryVisibilityChange?.(visible);
-  });
-  useLayoutEffect(() => {
-    reportInitialHistoryVisibility(
-      isNativeHistoryVisible(isListPlaced, historyStartPaginationState.visible),
-    );
-  }, [isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  useReportHistoryVisibility(
+    isNativeHistoryVisible(isListPlaced, historyStartPaginationState.visible),
+    onInitialHistoryVisibilityChange,
+  );
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;

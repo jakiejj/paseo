@@ -33,6 +33,7 @@ import {
   ProfileDraft,
   TerminalProfileEditModal,
 } from "@/screens/settings/terminal-profile-edit-modal";
+import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
 import { ConnectedDevicesView } from "@/devices";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
@@ -418,6 +419,16 @@ function HostAgentRuntimeSection({ serverId }: { serverId: string }) {
   );
 }
 
+/** Desktop IPC still reaches the built-in daemon when the saved TCP port is wrong. */
+export function LocalListenRow({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const { data, error } = useDaemonStatus();
+  const status = data?.status;
+  const listen =
+    !error && status?.serverId === serverId && status.status === "running" ? status.listen : null;
+  return <SettingsRow label={t("rustHost.daemon.listen")} hint={listen || "—"} />;
+}
+
 export function HostDaemonPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
@@ -433,7 +444,25 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
       <HostStatusBadges serverId={serverId} />
       <HostConnectionError serverId={serverId} />
 
-      {isLocalDaemon ? <LocalDaemonSection /> : null}
+      {isLocalDaemon ? (
+        <>
+          <SettingsSection title={t("settings.clientHosts.routesTitle")}>
+            <SettingsCard>
+              {host.connections.map((connection) =>
+                connection.type === "directTcp" ? (
+                  <SettingsRow
+                    key={connection.id}
+                    label={t("settings.clientHosts.savedInApp")}
+                    hint={connection.endpoint}
+                  />
+                ) : null,
+              )}
+              <LocalListenRow serverId={serverId} />
+            </SettingsCard>
+          </SettingsSection>
+          <LocalDaemonSection />
+        </>
+      ) : null}
 
       {!isLocalDaemon || isRustDaemonAdapterBuild ? (
         <UpdateDaemonCard key={host.serverId} host={host} />

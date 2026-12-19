@@ -35,7 +35,7 @@ import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { useHostMutations, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { HostAppearanceSection } from "@/screens/settings/host-appearance-section";
-import { HostConnectionError } from "@/screens/settings/host-page";
+import { HostConnectionError, LocalListenRow } from "@/screens/settings/host-page";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -72,6 +72,7 @@ function formatConnectionEndpoint(
   nameOf: (serverId: string) => string,
 ): string | undefined {
   const described = describeHostConnection(connection, { isLocalHost });
+  if (described.kind === "local" && connection.type === "directTcp") return connection.endpoint;
   if (described.kind === "routed" && described.endpoint) {
     return nameOf(described.endpoint);
   }
@@ -382,6 +383,7 @@ function ClientHostRoutesSection({
             />
           );
         })}
+        {isLocalHost ? <LocalListenRow serverId={host.serverId} /> : null}
       </SettingsCard>
 
       {pendingRemoveConnection ? (

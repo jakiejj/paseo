@@ -1,3 +1,7 @@
+// @vitest-environment jsdom
+
+import { renderHook } from "@testing-library/react";
+import { useReportHistoryVisibility } from "./use-history-start-pagination";
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -314,4 +318,14 @@ it("holds even cached history through placement and pagination visibility", () =
   expect(isNativeHistoryVisible(false, true)).toBe(false);
   expect(isNativeHistoryVisible(true, false)).toBe(false);
   expect(isNativeHistoryVisible(true, true)).toBe(true);
+});
+
+it("reveals an already placed list when a draft becomes a chat", () => {
+  const report = vi.fn();
+  const { rerender, unmount } = renderHook((listener: ((visible: boolean) => void) | undefined) =>
+    useReportHistoryVisibility(true, listener),
+  );
+  rerender(report);
+  expect(report).toHaveBeenCalledWith(true);
+  unmount();
 });

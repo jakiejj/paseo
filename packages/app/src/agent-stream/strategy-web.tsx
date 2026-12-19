@@ -34,7 +34,10 @@ import {
   isHistoryStartLoadingOperation,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
-import { useHistoryStartPagination } from "./use-history-start-pagination";
+import {
+  useHistoryStartPagination,
+  useReportHistoryVisibility,
+} from "./use-history-start-pagination";
 import {
   createHistoryStartSettleScheduler,
   type HistoryStartSettleScheduler,
@@ -737,12 +740,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     () => historyStartPagination.state.status === "settling",
   );
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
-  const reportInitialHistoryVisibility = useStableEvent((visible: boolean) => {
-    onInitialHistoryVisibilityChange?.(visible);
-  });
-  useLayoutEffect(() => {
-    reportInitialHistoryVisibility(historyStartPaginationState.visible);
-  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  useReportHistoryVisibility(historyStartPaginationState.visible, onInitialHistoryVisibilityChange);
   const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartPrependSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;

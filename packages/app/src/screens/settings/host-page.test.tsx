@@ -38,6 +38,7 @@ const hiddenEnableDaemonOption = { visible: false, onPress: noop };
 
 const hostState = vi.hoisted(() => ({
   connected: false,
+  desktopStatus: null as { serverId: string; listen: string; status: string } | null,
   active: true,
   client: null as object | null,
   notify: vi.fn(async () => true),
@@ -117,7 +118,9 @@ vi.mock("@/hooks/use-is-local-daemon", () => ({
   useLocalDaemonServerId: () => "srv_1",
 }));
 
-vi.mock("@/desktop/hooks/use-daemon-status", () => ({ useDaemonStatus: () => ({ data: null }) }));
+vi.mock("@/desktop/hooks/use-daemon-status", () => ({
+  useDaemonStatus: () => ({ data: { status: hostState.desktopStatus } }),
+}));
 vi.mock(import("@/desktop/settings/desktop-settings"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
@@ -177,6 +180,7 @@ describe("Host settings labels", () => {
     act(() => root.unmount());
     container.remove();
     useSessionStore.setState({ sessions: {} });
+    hostState.desktopStatus = null;
     hostState.connected = false;
     hostState.active = true;
     hostState.client = null;
@@ -441,6 +445,28 @@ describe("Host settings labels", () => {
 
     expect(container.textContent).toContain("0.1.0-8ca0ae2b8");
     expect(container.textContent).not.toMatch(/(^|[^-\w])0\.1\.0(?!-)/);
+  });
+
+  it("shows the saved port and the local daemon listener while disconnected", async () => {
+    hostState.profiles = [
+      {
+        ...updateHost("srv_1"),
+        connections: [
+          {
+            id: "direct:localhost:7767",
+            type: "directTcp",
+            endpoint: "localhost:7767",
+            useTls: false,
+          },
+        ],
+      },
+    ];
+    hostState.desktopStatus = { serverId: "srv_1", status: "running", listen: "127.0.0.1:6866" };
+    await act(async () => {
+      root.render(<ClientHostDetailPage serverId="srv_1" onBack={noop} onAddHost={noop} />);
+    });
+    expect(container.textContent).toContain("localhost:7767");
+    expect(container.textContent).toContain("127.0.0.1:6866");
   });
 
   it("shows the local daemon name in Hosts and host details while connected", async () => {
