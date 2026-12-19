@@ -78,7 +78,7 @@ export async function createRsDriver(): Promise<ParityDriver> {
     ].join("\n"),
   );
 
-  const env = { ...process.env, PASEO_RS_HOME: home };
+  const env = { ...isolatedEnv(process.env), PASEO_RS_HOME: home };
   const daemonLog = createWriteStream(path.join(root, "daemon.log"));
   const daemon: ChildProcess = await startDaemon(
     rsBin,
@@ -417,6 +417,16 @@ async function readStartedPrompts(logPath: string): Promise<string[]> {
     }
   }
   return prompts;
+}
+
+// The binary refuses to run with an agent identity, which stops agents from managing the
+// user's daemon. This daemon lives in a temporary home, so the identity is dropped for it.
+const AGENT_IDENTITY_KEYS = ["PASEO_AGENT_ID", "PASEO_JJ_AGENT"];
+
+export function isolatedEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...source };
+  for (const key of AGENT_IDENTITY_KEYS) delete env[key];
+  return env;
 }
 
 function freePort(): Promise<number> {
