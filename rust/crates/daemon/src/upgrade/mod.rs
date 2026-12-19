@@ -74,7 +74,8 @@ pub struct UpgradeConfig {
     pub health_every_secs: u64,
     /// How long preflight waits for busy agents to go idle when the
     /// candidate is another holder build, before it gives up on replacing
-    /// the holder and attaches as is. The old daemon serves meanwhile.
+    /// the holder and attaches as is. The old daemon serves meanwhile. An
+    /// agent blocked on a person's answer ends the wait at once.
     pub refresh_wait_secs: u64,
 }
 
@@ -1222,9 +1223,10 @@ async fn check_candidate(home: &Path, candidate: &Path, protocol: u32) -> anyhow
 /// After the candidate passed [`check_candidate`]: a holder refresh when the
 /// candidate is another build than the running holder (`running`; `None`
 /// when it does not say) and no agent is busy, waiting up to `wait` for busy
-/// agents to go idle. The standby replaces the holder only if it is still
-/// idle then; a holder that stays busy is kept until a later upgrade. A
-/// candidate that cannot say its build keeps the holder.
+/// agents to go idle. An agent blocked on a permission or question keeps
+/// the holder at once, without the wait. The standby replaces the holder
+/// only if it is still idle then; a holder that stays busy is kept until a
+/// later upgrade. A candidate that cannot say its build keeps the holder.
 #[cfg(unix)]
 async fn holder_refresh(
     ctx: &Ctx,
@@ -1249,11 +1251,11 @@ async fn holder_refresh(
     let deadline = tokio::time::Instant::now() + wait;
     let mut waiting = false;
     loop {
-        let busy: Vec<String> =
+        let busy =
             match crate::holder_fixture::Front::busy_agents(ctx, &paseo_core::Caller::Internal)
                 .await
             {
-                Ok(agents) => agents.into_iter().map(|a| a.id).collect(),
+                Ok(agents) => agents,
                 Err(e) => {
                     tracing::info!("upgrade: agent holder kept: list agents: {e}");
                     return None;
@@ -1262,6 +1264,23 @@ async fn holder_refresh(
         if busy.is_empty() {
             break;
         }
+        // Only a person can end a turn that waits on an answer. Waiting for it
+        // would delay the upgrade and still keep the holder.
+        let blocked: Vec<&str> = busy
+            .iter()
+            .filter(|a| a.status == paseo_protocol::types::AgentStatus::Blocked)
+            .map(|a| a.id.as_str())
+            .collect();
+        if !blocked.is_empty() {
+            tracing::info!(
+                from,
+                to,
+                blocked = blocked.join(", "),
+                "upgrade: agent holder kept: another build, but agents wait on a person"
+            );
+            return None;
+        }
+        let busy: Vec<String> = busy.into_iter().map(|a| a.id).collect();
         if tokio::time::Instant::now() >= deadline || ctx.cancel.is_cancelled() {
             tracing::info!(
                 from,

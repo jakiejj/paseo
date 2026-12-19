@@ -18,9 +18,10 @@
 //!
 //! - [`refreshes`]: candidates of the same protocol but another build. With
 //!   the agent idle the standby replaces the holder (a holder refresh) and
-//!   the session carries on. With a turn waiting on its approval, preflight
-//!   waits for it to end and then refreshes; when it stays blocked past
-//!   `refresh_wait_secs` the holder and the turn are kept. A turn that starts
+//!   the session carries on. With a turn running, preflight waits for it to
+//!   end and then refreshes. With a turn waiting on its approval, preflight
+//!   keeps the holder and the turn at once: only a person can end that turn,
+//!   so waiting `refresh_wait_secs` would only delay the upgrade. A turn that starts
 //!   after preflight chose a refresh (held at the test-only refresh gate)
 //!   makes the standby keep the holder too.
 //!
@@ -398,9 +399,9 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
         "{agent:?}"
     );
 
-    // Busy, then idle within the wait: preflight waits, then the holder is
-    // replaced. The old daemon serves meanwhile, so the turn can be ended.
-    blocked(&client, &h.id, "blocked-at-refresh-2").await?;
+    // Running, then idle within the wait: preflight waits, then the holder
+    // is replaced. The old daemon serves meanwhile, so the turn can be ended.
+    running(&client, &h.id, "hang-at-refresh-2").await?;
     client.shutdown().await;
     let waits = said(home, WAITS);
     let later = built(home, h.protocol, "refresh-2")?;
@@ -428,13 +429,21 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
     let replaced = holder_pid(home)?;
     ensure!(replaced != holder && alive(replaced) && !alive(holder));
 
-    // Busy throughout the wait: the next build keeps the holder.
+    // Waiting on its approval: only a person can end the turn, so the next
+    // build keeps the holder without waiting for it.
     let client = local(home).await?;
     idle(&client, &h.id).await?;
     blocked(&client, &h.id, "blocked-at-refresh-3").await?;
     client.shutdown().await;
+    config_upgrade(home, h.port, "refresh_wait_secs = 60\n", ENABLED)?;
+    let waits = said(home, WAITS);
+    let skips = said(home, SKIPS);
     let kept = built(home, h.protocol, "refresh-3")?;
     let (attempt, passed) = deploy(&h.bin, home, &kept, "busy", &[]).await?;
+    ensure!(
+        said(home, WAITS) == waits && said(home, SKIPS) > skips,
+        "preflight waited on a turn that waits on a person"
+    );
     let records = outcome(home, &attempt);
     ensure!(passed, "the busy deploy did not pass: {records:?}");
     ensure!(
@@ -509,6 +518,22 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
 
 /// What the daemon logs when a refresh waits for busy agents.
 const WAITS: &str = "refresh waits for busy agents to go idle";
+/// What the daemon logs when a busy agent waits on a person.
+const SKIPS: &str = "agents wait on a person";
+
+/// Prompt `id` with a turn that runs until it is cancelled, and wait until
+/// it runs.
+async fn running(client: &Client, id: &str, op: &str) -> anyhow::Result<()> {
+    prompt(client, id, "hang until cancelled", op).await?;
+    tokio::time::timeout(TIMEOUT, async {
+        while get(client, id).await?.status != AgentStatus::Running {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("the turn did not start")?
+}
 
 /// Prompt `id` with a turn that waits on its approval, and wait until it does.
 pub(super) async fn blocked(client: &Client, id: &str, op: &str) -> anyhow::Result<()> {
