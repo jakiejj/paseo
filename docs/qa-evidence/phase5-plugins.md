@@ -16,6 +16,22 @@ log RPC exposes stderr lines without original timestamps.
 `pluginManagement` continues to gate the JavaScript plugin gallery and catalog.
 RS native management uses its separate capability and host settings section.
 
+## Legacy app surfaces
+
+`getPluginCatalog` returns an empty list on RS. The catalog sync consumer applies
+that as an empty, ready catalog, so plugin screens do not stay in a loading state
+and no client bundle is installed. The JavaScript gallery also remains gated by
+`pluginManagement`, which the RS adapter does not advertise.
+
+The desktop browser caller registers through `registerBrowserHost`, then listens
+for execute requests and sends responses with `sendBrowserAutomationExecuteResponse`.
+The RS adapter registration resolves with an empty owned snapshot and emits no
+daemon request; `sendBrowserAutomationExecuteResponse` is an unsupported no-op.
+The result is that RS browser-agent execution does not reach the desktop browser.
+The TS handler's user-visible paths remain covered: it forwards an executable
+request to the bridge, reports `browser_unsupported` when the bridge is absent or
+its preload command is not implemented, and unregistering stops handling requests.
+
 ## Verification
 
 On 2026-12-18, the Chrome browser test for the daemon section passed (2/2). It
@@ -23,3 +39,9 @@ covers external plugin actions and verifies built-ins and older payloads without
 the optional `builtin` field hide external-only controls. The adapter mapping test
 also verifies `plugin.list` transfers the daemon's builtin flag. These checks do
 not establish daemon RPC behavior or native platform rendering.
+
+The app checks for legacy surfaces passed: the empty catalog readiness case and
+three browser handler cases (desktop response, missing bridge, and unimplemented
+preload) passed, with 38 unrelated tests skipped by the filter. Adapter suite
+coverage verifies the empty catalog and fulfilled no-event browser registration;
+no browser automation request or daemon call is produced on the RS path.

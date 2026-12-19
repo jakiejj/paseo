@@ -135,7 +135,8 @@ export interface WorkspaceCommandCenterIcons {
 }
 
 export interface WorkspaceCommandCenterSource {
-  gitActions: GitActions;
+  /** Null for jj, whose workspace header owns its actions and PR sheet. */
+  gitActions: GitActions | null;
   labels: WorkspaceCommandCenterLabels;
   icons: WorkspaceCommandCenterIcons;
   /** The keys a row's badge shows for `actionId`, if it has any. */
@@ -162,7 +163,7 @@ export interface WorkspaceCommandCenterSource {
   labelCatalog: readonly WorkspaceCommandCenterLabelChoice[] | null;
   dispatch(actionId: string): void;
   runGitAction(action: GitAction): void;
-  /** Null while the workspace cannot be archived. A Git workspace archives through `gitActions`. */
+  /** Null while the workspace cannot be archived. A legacy Git workspace archives through `gitActions`. */
   archiveWorkspace: (() => void) | null;
   copyPath(): void;
   copyBranchName(): void;
@@ -251,6 +252,7 @@ function buildPanelContributions(
     },
   ];
   for (const [index, panel] of panelTargets.entries()) {
+    if (panel.target === "pull-request" && !source.gitActions) continue;
     if (panel.target !== "files" && !source.capabilities.isGit) continue;
     contributions.push(
       buildQueryAction(source, {
@@ -569,7 +571,7 @@ function buildCreationContributions(
       visibility: "always",
     }),
   ];
-  const primary = source.gitActions.primary;
+  const primary = source.gitActions?.primary;
   if (primary) contributions.push(buildGitContribution(source, primary, 1, "always"));
   contributions.push(
     buildQueryAction(source, {
@@ -616,12 +618,12 @@ export function buildWorkspaceCommandCenterContributions(
     ...(source.capabilities.canSplitPanes ? buildPaneContributions(source) : []),
   ];
 
-  for (const [index, action] of actionsWithoutPrimary(source.gitActions).entries()) {
+  const secondary = source.gitActions ? actionsWithoutPrimary(source.gitActions) : [];
+  for (const [index, action] of secondary.entries()) {
     contributions.push(buildGitContribution(source, action, 100 + index, "query"));
   }
 
-  // A Git workspace lists archive among its Git actions; any other workspace archives here.
-  if (!source.capabilities.isGit && source.archiveWorkspace) {
+  if ((!source.capabilities.isGit || !source.gitActions) && source.archiveWorkspace) {
     contributions.push(
       buildWorkspaceCallback({
         source,

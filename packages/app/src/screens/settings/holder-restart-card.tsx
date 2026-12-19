@@ -8,7 +8,6 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { CheckboxRow } from "@/components/ui/checkbox";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import { useRustHostFeature } from "@/rust-host/client";
 import { ConfirmSheet } from "@/rust-host/confirm-sheet";
 import { callRust, toRustCallError, useRustSource } from "@/rust-v2/source";
 import { restartAgentHolderFromSettings, type AgentHolderStatus } from "./daemon-lifecycle";
@@ -37,7 +36,6 @@ export function RestartAgentHolderCard({
   hostLabel: string;
 }) {
   const { t } = useTranslation();
-  const supported = useRustHostFeature(serverId, "agentHolderRestart");
   const connected = useHostRuntimeIsConnected(serverId);
   const source = useRustSource(serverId);
   const [state, setState] = useState<State>({ kind: "idle" });
@@ -106,7 +104,6 @@ export function RestartAgentHolderCard({
     }
   }, [source, state]);
 
-  if (!supported) return null;
   let confirmation = null;
   if (state.kind === "confirming") {
     const names = state.busy.slice(0, 5).map((agent) => {

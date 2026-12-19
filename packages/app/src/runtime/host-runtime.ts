@@ -7,6 +7,7 @@ import { watchdog } from "@/watchdog";
 import { createHostLogger } from "./host-logger";
 import { createHostChannelTransport } from "@getpaseo/client/internal/hosts";
 import type { EtTransportTarget } from "@getpaseo/protocol/et-transport";
+import { getTopicSource } from "@/subscriptions/source";
 import { observeHostDirectory } from "./host-discovery";
 import { waitForHostRuntime } from "./wait-for-host-runtime";
 import type { DiscoveredHost } from "./host-discovery-contract";
@@ -669,7 +670,11 @@ function supportsRoutesFrom(
   connection: ActiveConnection | null | undefined,
 ): boolean {
   const features = client.getLastServerInfoMessage()?.features;
-  if (!features?.connectedHosts || !connection) return false;
+  if (!connection) return false;
+  // RS discovers cluster peers from the entry host's hosts topic. connectedHosts
+  // is the separate TS registration API exposed in Devices and Daemon settings.
+  if (getTopicSource(client)) return connection.type !== "routed";
+  if (!features?.connectedHosts) return false;
   // COMPAT(hostRouteAvailable): added in v0.18.1, remove after 2027-11-28.
   // Older daemons support route discovery on direct sessions only.
   return features.hostRouteAvailable ?? connection.type !== "routed";

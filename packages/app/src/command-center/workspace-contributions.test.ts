@@ -19,7 +19,7 @@ function gitAction(id: GitAction["id"], label: string): GitAction {
   };
 }
 
-function source(gitActions: GitActions): {
+function source(gitActions: GitActions | null): {
   value: WorkspaceCommandCenterSource;
   runGitActions: GitAction[];
   dispatched: string[];
@@ -127,6 +127,18 @@ function source(gitActions: GitActions): {
 }
 
 describe("workspace command center contributions", () => {
+  it("keeps jj changes, files and archive without legacy Git commands or PR tabs", () => {
+    const fixture = source(null);
+    fixture.value.capabilities.isGit = true;
+    const rows = buildWorkspaceCommandCenterContributions(fixture.value);
+    const ids = rows.map((row) => row.id);
+    expect(ids).toContain("tab:open:changes");
+    expect(ids).toContain("tab:open:files");
+    expect(ids.filter((id) => id.startsWith("git:") || id.includes("pull-request"))).toEqual([]);
+    rows.find((row) => row.id === "workspace:archive")?.run?.();
+    expect(fixture.archivedWorkspaces).toBe(1);
+  });
+
   it("offers archive in a non-Git workspace and runs the workspace's archive", () => {
     const fixture = source({ primary: null, secondary: [], menu: [] });
 
@@ -203,6 +215,20 @@ describe("workspace command center contributions", () => {
     expect(
       contributions.filter((item) => item.id.includes("archive")).map((item) => item.id),
     ).toEqual(["git:archive-workspace"]);
+  });
+
+  it("keeps all PR tab destinations for Git checkout actions", () => {
+    const fixture = source({ primary: null, secondary: [], menu: [] });
+    fixture.value.capabilities.isGit = true;
+    expect(
+      buildWorkspaceCommandCenterContributions(fixture.value)
+        .map((row) => row.id)
+        .filter((id) => id.includes("pull-request")),
+    ).toEqual([
+      "tab:open:pull-request",
+      "tab:open:pull-request:side-pane",
+      "tab:open:pull-request:focused-pane",
+    ]);
   });
 
   it("makes only the policy-selected primary Git action default-visible and runs it", () => {

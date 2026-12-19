@@ -13,6 +13,8 @@ import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
 import Tag from "lucide-react-native/icons/tag";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { useHostFeature } from "@/runtime/host-features";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
@@ -195,6 +197,7 @@ function SidebarWorkspaceMenuItems({
     () => (archiveShortcutKeys ? <Shortcut chord={archiveShortcutKeys} /> : null),
     [archiveShortcutKeys],
   );
+  const supportsLabels = useHostFeature(serverId, "workspaceLabels");
   const labelLeading = useMemo(
     () => <ThemedTag size={14} uniProps={foregroundMutedColorMapping} />,
     [],
@@ -262,7 +265,7 @@ function SidebarWorkspaceMenuItems({
           {isPinned ? t("sidebar.workspace.actions.unpin") : t("sidebar.workspace.actions.pin")}
         </WorkspaceMenuItem>
       ) : null}
-      {serverId && workspaceId ? (
+      {serverId && workspaceId && (!isRustDaemonAdapterBuild || supportsLabels) ? (
         <DropdownMenuSubTrigger
           id={WORKSPACE_LABEL_PAGE_ID}
           leading={labelLeading}

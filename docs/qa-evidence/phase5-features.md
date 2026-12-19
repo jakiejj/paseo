@@ -101,8 +101,62 @@ and empty stash list, returned an empty plugin catalog and delivered one
 browser registration snapshot before release. After connection, a final
 `daemon.clients.list` read confirmed receipt of all earlier traffic on the
 socket. It was the only request. The fake recorded no binary uploads or open
-subscriptions. This was a one-off adapter check. It did not exercise screens
-or a populated host.
+subscriptions. This one-off check exercises all installed answers at the adapter boundary.
+
+### Populated web host
+
+To reproduce the 2026-12-18 run, export the app from `packages/app` with `APP_VARIANT=rust`
+and `EXPO_PUBLIC_LOCAL_DAEMON=localhost:49863` using `npx expo export --platform web`.
+Serve the export from a disposable RS daemon on loopback. The run used
+`2612181757-67e6637a`, separate home directories, ET off, a local jj project
+with an added workspace and two related fake ACP agents. Sign in with a
+fixture web token. Capture rendered text, accessible names and outgoing
+WebSocket calls and subscriptions in headless Chrome.
+
+- **Daemon settings.** Before the correction, Connected hosts reported
+  `observeHosts is not supported by this host`. Confirming Restart daemon on
+  this fixture reported `restartServer is not supported by this host`.
+  After re-export, both controls were absent. The online host showed
+  Cluster and “Not in a cluster”. The socket held `hosts` and called
+  `host.list`. No external MCP access controls appeared. Six focused
+  `host-runtime.test.ts` cases passed for TS and RS direct and routed
+  discovery. The focused adapter feature assertion also passed.
+- **Devices.** The `daemon.clients` subscription populated “Chrome on Linux”
+  and “This device · Direct”. Password management was absent. Pair a device
+  originally offered Relay and Tailscale with host update instructions.
+  The corrected sheet showed only Direct connection and the `paseo pair`
+  instructions. Opening it sent no pairing, password or Tailscale write.
+- **Projects.** Edit project offered a name field, Cancel and Save changes.
+  There was no icon control or icon call. The original Clone field invited
+  GitHub search even though search was disabled. Both placeholder and
+  accessible name now say “Paste a Git URL or owner/repo”. Entering
+  `fixture/project` offered HTTPS and SSH without a repository search. The
+  check stopped before submitting a clone.
+- **Workspace and agent.** Right-clicking the workspace originally exposed
+  Labels with “Update this host to use labels.” The corrected menu showed
+  Rename, Mark as unread, Select and Archive without Labels or Pin. Opening
+  the subagent list and hovering the child offered Archive without Detach.
+  The app loaded `agent.timeline.page` and `agent.subagents` and held
+  `agents`, `projects`, `workspaces`, `attention`, `workspace.setups`,
+  `workspace.scripts`, `agent.timeline`, `agent.queue` and `agent.tasks`.
+- **Terminal and file.** New tab → Terminal opened bash. The trace included
+  `terminal.session.create`, `terminal.output`, resize, input and close.
+  The fixture listed zero terminals after close. After refreshing Files,
+  opening a Markdown file held `fs.file`. An external edit changed the
+  preview. Deletion showed “File deleted on disk” and preserved the open
+  copy. Recreating the file replaced that text with the new contents.
+
+See the separate checks for [PR and stash](phase5-forge.md),
+[plugins and browser registration](phase5-plugins.md),
+[provider controls](phase5-providers.md), [archive heads](phase5-archives.md)
+and [module resolution](phase5-cleanup.md). The table includes TS CLI and
+SDK calls with no app control. The Chrome run did not exercise older daemon
+versions, a second cluster member, a holder restart, timeline search beyond
+loaded pages, branching or rewind, queue actions, script execution, tunnels,
+desktop proxy, native devices or real provider accounts. Subscription
+traffic alone does not verify those actions.
+
+### Fallback and empty answer inventory
 
 | Client members                                                                                                                                                                                                                                           | TS surface, RS replacement or gap                                                                                                                                                                                                                                                                                      |
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -118,7 +172,7 @@ or a populated host.
 | observeTimeline fetchAgentTimeline subscribeAgentTimeline listAgentTimelinePrompts searchAgentTimeline                                                                                                                                                   | Session, outline and find via runtime/host-runtime.ts and timeline/store-timeline-owner.rust.ts. agent.timeline and agent.timeline.page. Compare results beyond loaded pages.                                                                                                                                          |
 | appendAgentTimelineItem setAgentMetadata setWorkspaceMetadata                                                                                                                                                                                            | SDK and plugin composer mutations. D8 omits JS plugins. §2.1 and §2.2 omit general metadata and append. No equivalent generic writes.                                                                                                                                                                                  |
 | buildAgentForkContext rewindAgent                                                                                                                                                                                                                        | rust-v2/agent-branching.tsx and rewind UI use agent.fork, agent.handoff, agent.rewind and agent.rewind.undo.                                                                                                                                                                                                           |
-| detachAgent resumeAgent                                                                                                                                                                                                                                  | agent-tracks.tsx requires agentDetach. §2.1 omitted detach. Open for separating a child. No direct resumeAgent caller, archived agents return through agent.unarchive.                                                                                                                                                 |
+| detachAgent resumeAgent                                                                                                                                                                                                                                  | agent-tracks.tsx requires agentDetach. §2.1 omitted detach. The child menu omits Detach. No direct resumeAgent caller, archived agents return through agent.unarchive.                                                                                                                                                 |
 | sync readSync agentQueue listAgentQueue promoteAgentQueueItem withdrawAgentQueueItem                                                                                                                                                                     | TS sync queue and plugins. rust-v2 queue uses agent.queue, agent.queue.draft/promote/remove. Test send-now and withdraw.                                                                                                                                                                                               |
 | setWorkspacePinned listWorkspaceLabels observeWorkspaceLabels setWorkspaceLabel updateWorkspaceLabel deleteWorkspaceLabel inspectWorkspaceLabelDelete                                                                                                    | Sidebar and labels, workspacePinning and workspaceLabels. D5 explicitly defers pins and labels. workspace.update favorite is separate.                                                                                                                                                                                 |
 | getProjectIcon requestProjectIcon setProjectIcon searchGithubRepositories                                                                                                                                                                                | The [§1 selection for 3.1](../../rust/DAEMON-SPEC.md#1-selection-sheet) excludes icons and repo search. projects/icons.ts avoids both legacy queries on RS. projectCustomIcon hides edits. use-add-project-hosts.ts gates search independently via workspaceGithubRepositorySearch. Pasted URL cloning still works.    |
@@ -126,16 +180,16 @@ or a populated host.
 | checkoutCommit checkoutDiscardChanges checkoutMerge checkoutMergeFromBase checkoutPull checkoutPush checkoutRefresh checkoutSwitchBranch renameBranch validateBranch setWorkspaceBaseBranch                                                              | TS git/actions-store.ts and branch controls. D5 git/workspace-actions.rust.tsx and rust-v2/jj use change, bookmark, fetch and push operations. No Git staging or base-branch workflow.                                                                                                                                 |
 | getCheckoutDiff getCheckoutStatus getCommitFileDiff listCheckoutCommits observeCheckoutDiff observeDiff readDiff                                                                                                                                         | TS Git views. git overrides and rust-v2/jj use jj.diff/log/status and jj.ops.                                                                                                                                                                                                                                          |
 | checkoutForgeGetCheckDetails checkoutForgeSetAutoMerge checkoutGithubGetCheckDetails checkoutGithubSetAutoMerge pullRequestTimeline                                                                                                                      | The legacy cwd-based details and timeline calls remain unsupported. The RS PR sheet uses `github.pr.details` calls for conversation, check output and auto-merge, and `forge.search` serves the composer. Search is gated on `github.search`; details are gated on `github.pr.details`. §3.8b/c drop GitLab and Gitea. |
-| observeFile subscribeFile                                                                                                                                                                                                                                | file-panels/file/daemon-session.rust.ts holds fs.file. Test external edit and recreation.                                                                                                                                                                                                                              |
+| observeFile subscribeFile                                                                                                                                                                                                                                | file-panels/file/daemon-session.rust.ts holds fs.file. External edit, delete and recreation passed in Chrome.                                                                                                                                                                                                          |
 | fetchWorkspaceSetupStatus observeWorkspaceSetup listWorkspaceScripts startWorkspaceScriptWithStatus stopWorkspaceScript                                                                                                                                  | Setup panel, directory-sync/script-status-source.rust.ts. workspace.setup, workspace.setups, workspace.scripts, terminals and script.start/stop. Last two methods used by TS CLI.                                                                                                                                      |
-| openWorkspaceScriptTunnel closeWorkspaceScriptTunnel listTunnelProviders createNetworkTunnelTicket                                                                                                                                                       | TS script actions, MCP and desktop proxy. §5.3 and §6.2 exclude service proxy and network tunnels.                                                                                                                                                                                                                     |
+| openWorkspaceScriptTunnel closeWorkspaceScriptTunnel listTunnelProviders createNetworkTunnelTicket                                                                                                                                                       | TS script actions require workspaceScriptTunnels. Other callers include MCP and desktop proxy. §5.3 and §6.2 exclude service proxy and network tunnels.                                                                                                                                                                |
 | captureTerminal listTerminals observeTerminal observeTerminals onTerminalStreamEvent subscribeTerminal waitForTerminalStreamEvent                                                                                                                        | terminal/directory.rust.ts and terminal-stream-controller.rust.ts consume terminals and terminal.output. terminal.capture for RS CLI.                                                                                                                                                                                  |
 | getMcpServerStatus observeMcpServerStatus configureMcpServer listMcpServerAccess observeMcpServerAccess createMcpServerToken revokeMcpServerCredential decideMcpServerApproval createMcpServerApprovalCode                                               | `mcp-server/model.ts` requires `mcpServer`. This audit covers §2.12 agent injection; the TS external-server access and approval UI has no RS equivalent. [POST /mcp](../../rust/API.md) accepts agent or client tokens.                                                                                                |
-| addHost updateHost removeHost observeHosts requireConnectedHosts acknowledgeHostLink openHostLink openHostRoute cancelHostRoute closeHostRoute sendHostFrame subscribeHostFrames                                                                         | Connected hosts registration and reverse links require connectedHosts. D11 clusters, host.list, hosts topic and per-host routing.                                                                                                                                                                                      |
+| addHost updateHost removeHost observeHosts requireConnectedHosts acknowledgeHostLink openHostLink openHostRoute cancelHostRoute closeHostRoute sendHostFrame subscribeHostFrames                                                                         | The TS connectedHosts registration feature is unset on RS. D11 peer discovery uses the `hosts` topic on direct connections. Routed RS hosts do not open a second hop.                                                                                                                                                  |
 | getDaemonPairingOffer setDaemonPassword setTailscaleEnabled                                                                                                                                                                                              | Devices, daemonStatusRpc, daemonPasswordManagement and tailscale. D6 and §6.1/6.6 replace TS relay pairing and password management with tokens and ET.                                                                                                                                                                 |
 | connectHub disconnectHub getHubStatus updateHubPermissions                                                                                                                                                                                               | TS CLI Hub commands. §6.4 dropped.                                                                                                                                                                                                                                                                                     |
 | ping                                                                                                                                                                                                                                                     | Latency via host.ping. No app calls to ping.                                                                                                                                                                                                                                                                           |
-| reloadDaemonConfig restartServer shutdownServer updateDaemon                                                                                                                                                                                             | D7 and §0.1 service management. runtime/host-updates.ts uses daemon.update.check/apply. TS CLI reload/restart/stop are separate. Verify host settings never issue TS restart on RS.                                                                                                                                    |
+| reloadDaemonConfig restartServer shutdownServer updateDaemon                                                                                                                                                                                             | D7 and §0.1 service management. runtime/host-updates.ts uses daemon.update.check/apply. TS CLI reload/restart/stop are separate. The RS page omits TS restart. Holder restart requires agentHolderRestart.                                                                                                             |
 | applyPluginUpdates getPluginSourceStatus getRegistryPlugin inspectDirectoryPlugin installDirectoryPlugin installPluginSource invokePluginRpc listPluginRegistry observePluginRpc previewPluginUpdates removePlugin setPluginRequired updatePluginSources | JS plugin gallery and plugin channels, D8 and PLUGINS-SPEC. Native plugins use separate packaging and RPCs.                                                                                                                                                                                                            |
 
 ## SDK
@@ -149,8 +203,11 @@ failed observation, synchronous ref failure and disposal.
 
 The two app entry points are `plugins/server-channel.ts` (D8 JS plugins)
 and `screens/settings/connected-hosts-section.tsx` (D11 reverse links).
-The second requires connectedHosts, hostBidirectionalLinks and management
-access. Neither exposes an active RS SDK consumer. The TS CLI and external
+The second is the TS registration API and requires `connectedHosts`,
+`hostBidirectionalLinks` and management access. RS does not advertise those
+registration features; it discovers cluster peers from the entry host's `hosts`
+topic, as the [Chrome run](#populated-web-host) confirms. Neither app entry point
+exposes an active RS SDK consumer. The TS CLI and external
 SDK continue using the original client. No RS equivalent of the public
 `createPaseoClient` factory is exported by the app adapter. RS integrations
 use [client-ts](../../rust/client-ts) or the native CLI.

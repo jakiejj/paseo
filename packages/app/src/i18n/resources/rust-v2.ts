@@ -2,6 +2,8 @@ import { rustV2Jj, type RustV2JjResources } from "./rust-v2-jj";
 
 /** Rust daemon v2 surfaces: fork and handoff, threads, the queue, pull requests, moves. */
 const en = {
+  directPairingHint:
+    "Run paseo pair on the host and scan the QR code on your device. Use an address your device can reach.",
   sharedSessionImport: "Imported from shared session",
   callerAttribution: {
     permissionAnsweredBy: "Permission answered by {{caller}}",
@@ -211,6 +213,8 @@ const en = {
 export type RustV2Resources = typeof en;
 
 const es: RustV2Resources = {
+  directPairingHint:
+    "Ejecuta paseo pair en el host y escanea el código QR con tu dispositivo. Usa una dirección accesible desde tu dispositivo.",
   sharedSessionImport: "Importado de una sesión compartida",
   callerAttribution: {
     permissionAnsweredBy: "Permiso respondido por {{caller}}",
@@ -420,6 +424,8 @@ const es: RustV2Resources = {
 };
 
 const fr: RustV2Resources = {
+  directPairingHint:
+    "Exécutez paseo pair sur l’hôte et scannez le code QR avec votre appareil. Utilisez une adresse accessible depuis votre appareil.",
   sharedSessionImport: "Importé depuis une session partagée",
   callerAttribution: {
     permissionAnsweredBy: "Autorisation accordée par {{caller}}",
@@ -630,6 +636,8 @@ const fr: RustV2Resources = {
 };
 
 const ptBR: RustV2Resources = {
+  directPairingHint:
+    "Execute paseo pair no host e escaneie o código QR com o dispositivo. Use um endereço acessível pelo dispositivo.",
   sharedSessionImport: "Importado de uma sessão compartilhada",
   callerAttribution: {
     permissionAnsweredBy: "Permissão respondida por {{caller}}",
@@ -837,6 +845,8 @@ const ptBR: RustV2Resources = {
 };
 
 const ja: RustV2Resources = {
+  directPairingHint:
+    "ホストで paseo pair を実行し、デバイスで QR コードをスキャンします。デバイスから接続できるアドレスを使用してください。",
   sharedSessionImport: "共有セッションからインポート",
   callerAttribution: {
     permissionAnsweredBy: "{{caller}} が権限を回答しました",
@@ -1045,6 +1055,8 @@ const ja: RustV2Resources = {
 };
 
 const ko: RustV2Resources = {
+  directPairingHint:
+    "호스트에서 paseo pair를 실행하고 기기로 QR 코드를 스캔하세요. 기기에서 연결할 수 있는 주소를 사용하세요.",
   sharedSessionImport: "공유 세션에서 가져옴",
   callerAttribution: {
     permissionAnsweredBy: "{{caller}}님이 권한 요청에 응답함",
@@ -1253,6 +1265,7 @@ const ko: RustV2Resources = {
 };
 
 const zhCN: RustV2Resources = {
+  directPairingHint: "在主机上运行 paseo pair，然后用设备扫描二维码。请使用设备可以访问的地址。",
   sharedSessionImport: "从共享会话导入",
   callerAttribution: {
     permissionAnsweredBy: "{{caller}} 回答了权限请求",
@@ -1459,6 +1472,8 @@ const zhCN: RustV2Resources = {
 };
 
 const ru: RustV2Resources = {
+  directPairingHint:
+    "Выполните paseo pair на хосте и отсканируйте QR-код на устройстве. Используйте адрес, доступный с устройства.",
   sharedSessionImport: "Импортировано из общего сеанса",
   callerAttribution: {
     permissionAnsweredBy: "На запрос разрешения ответил {{caller}}",
@@ -1666,6 +1681,8 @@ const ru: RustV2Resources = {
 };
 
 const ar: RustV2Resources = {
+  directPairingHint:
+    "شغّل paseo pair على المضيف وامسح رمز QR بجهازك. استخدم عنوانًا يمكن لجهازك الوصول إليه.",
   sharedSessionImport: "تم الاستيراد من جلسة مشتركة",
   callerAttribution: {
     permissionAnsweredBy: "أجاب {{caller}} عن طلب الإذن",

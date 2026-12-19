@@ -561,10 +561,12 @@ accounts for all 283 public client members: 141 adapter class members, four
 empty answers and 138 unsupported fallbacks. Ten RS extensions are listed
 separately. The adapter probe covered all 138 effective fallbacks and four
 empty answers and observed no unexpected wire writes; the populated-host archive
-probes also verified actual archive writes and database state. See the [fallback
-probe](../../docs/qa-evidence/phase5-features.md#empty-answers-and-unsupported-methods)
-and [archive evidence](../../docs/qa-evidence/phase5-archives.md). App-level
-behavior for empty and unsupported client methods remains open.
+probes also verified actual archive writes and database state. The headless
+Chrome run and focused plugin and forge tests verify additional user-visible
+outcomes. See the [feature audit](../../docs/qa-evidence/phase5-features.md),
+[plugin evidence](../../docs/qa-evidence/phase5-plugins.md),
+[forge evidence](../../docs/qa-evidence/phase5-forge.md) and
+[archive evidence](../../docs/qa-evidence/phase5-archives.md).
 
 - [x] Reconcile the current TS public client and SDK namespaces with
       `src/old-methods.ts`, adapter implementations, RS commands and topics, and
@@ -589,11 +591,26 @@ behavior for empty and unsupported client methods remains open.
       [shared scenarios](../../docs/parity-scenarios.md) and focused app checks.
       Reconcile the inventory below with the final audit. Account for every
       remaining unsupported or empty path and verify its user-visible behavior.
-      App screens consuming empty catalog and legacy results, and user-visible
-      outcomes for remaining unsupported methods, remain unverified. Two populated
-      Rust daemon probes exercised the real adapter and app projection with 4 and
-      101 archived agents and workspaces, verified the restored page boundary, and
-      checked persisted rows in the daemon database. See [archive evidence](../../docs/qa-evidence/phase5-archives.md).
+      The populated Chrome run verifies current host, device, project, workspace,
+      agent, terminal and file UI outcomes. Plugin tests verify empty-catalog
+      readiness, native controls and browser-handler outcomes; forge tests verify
+      no-remote and restored-PR states. The 11 focused PR, command-center and jj
+      cases passed, and the RS app comparison is clean. Phase 4 recovery and
+      provider scenarios, plus Phase 5 history, script and archive tests, cover
+      their named behaviors.
+      Remaining user-visible checks are live GitHub permission changes and a real
+      auto-merge, automatic pasted-link attachment without a checkout remote,
+      concurrent agent-state changes during Mark as unread, and rendered archive
+      screens. The provider runs use scripted fixtures; live vendor sessions are
+      outside this app parity check.
+      TS CLI and external SDK calls have no RS app caller; MCP and desktop proxy
+      calls are out-of-app. The disabled JS plugin gallery and browser automation
+      are intentional RS limits with their empty or no-op results verified. Root
+      typecheck passed on `27bfe090` and lint on `7af780aa`. See
+      [feature outcomes](../../docs/qa-evidence/phase5-features.md#populated-web-host),
+      [forge limits](../../docs/qa-evidence/phase5-forge.md#remaining-differences-and-manual-checks),
+      [project limits](../../docs/qa-evidence/phase5-projects.md) and
+      [plugin limits](../../docs/qa-evidence/phase5-plugins.md#legacy-app-surfaces).
 
 ### 5.3 Architecture cleanup
 
@@ -616,8 +633,8 @@ heads now have a shared sync owner; see [archive evidence](../../docs/qa-evidenc
       and retained compatibility cases with focused checks, typecheck and lint.
       Metro resolution passed 200/200; adapter tests passed 160/160; five archive
       projection tests passed; adapter and app typechecks passed. The Rust check
-      passed on `32f1f3a8`; final typecheck passed on `cf470eb6` and lint on
-      `40ac5b91`. See [archive evidence](../../docs/qa-evidence/phase5-archives.md)
+      passed on `32f1f3a8`; final typecheck passed on `27bfe090` and lint on
+      `7af780aa`. See [archive evidence](../../docs/qa-evidence/phase5-archives.md)
       and [cleanup evidence](../../docs/qa-evidence/phase5-cleanup.md#checks).
 
 ## RS overrides

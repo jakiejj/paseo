@@ -3240,15 +3240,18 @@ describe("HostRuntimeStore", () => {
   });
 
   it.each([
-    ["directTcp", undefined, true],
-    ["routed", undefined, false],
-    ["routed", true, true],
-    ["routed", false, false],
+    ["directTcp", undefined, true, "ts"],
+    ["routed", undefined, false, "ts"],
+    ["routed", true, true, "ts"],
+    ["routed", false, false, "ts"],
+    ["directTcp", undefined, true, "rs"],
+    ["routed", undefined, false, "rs"],
   ] as const)(
-    "uses the active %s connection and route capability %s to discover hosts",
-    async (activeType, hostRouteAvailable, canDiscover) => {
+    "uses the active %s connection and route capability %s to discover hosts (expected %s on %s)",
+    async (activeType, hostRouteAvailable, canDiscover, adapter) => {
       const gateway = makeConnectedProbeClient(5);
-      gateway.connectedHosts = true;
+      gateway.connectedHosts = adapter === "ts";
+      if (adapter === "rs") Object.assign(gateway, { rustTopicSource: () => ({}) });
       gateway.hostRouteAvailable = hostRouteAvailable;
       gateway.hostDirectory = Promise.resolve({
         self: { serverId: "srv_gateway", label: "Gateway" },

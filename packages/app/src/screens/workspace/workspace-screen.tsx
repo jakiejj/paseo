@@ -3,6 +3,7 @@ import {
   type WorkspaceCompactHeaderTabs,
 } from "./adaptive-workspace-chrome";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   AssistantFileLinkResolverProvider,
@@ -677,6 +678,11 @@ const PANEL_OPEN_ACTIONS: Readonly<
     placement: "focused-pane",
   },
 };
+
+// The Rust workspace menu opens the forge sheet. Leave legacy PR tab shortcuts unhandled.
+const PANEL_OPEN_ACTION_IDS = Object.keys(PANEL_OPEN_ACTIONS).filter(
+  (id) => !isRustDaemonAdapterBuild || PANEL_OPEN_ACTIONS[id]?.target !== "pull-request",
+);
 
 function parsePaneDirection(actionId: string): PaneDirection | null {
   const direction = actionId.split(".").pop();
@@ -2729,11 +2735,7 @@ function WorkspaceScreenContent({
     handleWorkspaceDirectTargetAction,
     workspaceHandlerOptions,
   );
-  useActionHandler(
-    Object.keys(PANEL_OPEN_ACTIONS),
-    handleWorkspacePanelOpenAction,
-    workspaceHandlerOptions,
-  );
+  useActionHandler(PANEL_OPEN_ACTION_IDS, handleWorkspacePanelOpenAction, workspaceHandlerOptions);
   useActionHandler(
     [
       "paseo/workspace.tab.rename-current",

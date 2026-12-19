@@ -172,10 +172,11 @@ passed 5/5 across the two host implementations. The adapter suite passed
 160/160, including the built-in plugin mapping. The focused archive and history
 rerun passed 10/10 after refactoring. Plugin browser tests passed 2/2 in Chrome.
 
-Final typecheck passed on `cf470eb6`, and lint passed on `40ac5b91`. After rebuilding the TS baseline, the
-[app comparison](../../rust/app-adapter/app-typecheck/check.sh) found no
-additional RS diagnostics. This compares filtered diagnostics and does not
-build the app. The Rust check passed on `32f1f3a8`. Provider parity passed
+After the PR fixture changes, 11 focused PR, command-center and jj cases passed,
+and the [RS app comparison](../../rust/app-adapter/app-typecheck/check.sh) was
+clean. This compares filtered diagnostics and does not build the app. Root
+typecheck passed on `27bfe090`, and lint passed on `7af780aa`. The Rust check
+passed on `32f1f3a8`. Provider parity passed
 40/40 shared scenarios on `4ebdda6d`, before the workspace archive head
 changes. The projection and archive checks above cover those changes.
 

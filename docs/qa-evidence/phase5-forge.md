@@ -31,6 +31,48 @@ paseo-build exec -- bash -c 'cd rust && cargo test -p paseo-forge --lib pr_sheet
   calls. The adapter suite, adapter lint and type checks are tracked in the
   combined Phase 5 run.
 
+## Workspace entry points
+
+Run the command and jj checks from `packages/app`.
+
+```sh
+npx vitest run src/command-center/workspace-contributions.test.ts src/rust-v2/jj/changes-panel.test.tsx --bail=1 -t 'keeps jj|keeps all PR|makes only the policy|heads the panel|offers Rebase|allows Fetch again|names the default push|snapshots on open'
+```
+
+All eight passed. The jj checks covered the bookmark and count, Rebase, Push
+destination, Fetch after success or error, and live menu updates and release.
+The command checks covered both builds and ran Archive and the TS primary action.
+
+The jj status projection reports a Git checkout. That made legacy Commit and
+Push commands appear in the command center even though the Rust header uses jj.
+On RS the command center now retains Changes, Files and Archive and omits the
+checkout commands and all three legacy PR tab destinations. The mounted
+`useGitActions` hook reads `jj.status` and the adapter's empty
+`checkoutPrStatus`. Its mutation callbacks run only on selection. The empty PR
+result suppresses the launcher entry, automatic tab creation and timeline reads.
+A restored legacy PR tab shows the empty state.
+
+Temporary Node probes transpiled the actual app functions with TypeScript.
+The panel handler list had five entries on TS and only Changes and Files on RS.
+With stubbed data hooks, `useRustWorkspaceMenu` hid the PR entry without a
+source, workspace or GitHub capability. Selecting it with all three supplied
+opened the matching `PullRequestSheet`. The jsdom sheet cases drove
+`forge.status` through the subscription store with mocked controls and
+translation keys. Missing GitHub remotes and unavailable `gh` showed distinct
+setup messages and hid the archive switch. An unpushed workspace offered Push
+and showed the archive setting. All three passed across focused runs without
+calling a mutation. The first unpushed fixture sent a null bookmark, which
+failed wire parsing. The corrected fixture omits the field as the daemon does.
+
+The RS tree override mounts `JjChangesPanel`. For all eight combinations of
+compact, native and inline settings, the working diff rendered the diff-only
+toolbar. The TS tree rendered the repository toolbar in all eight. That toolbar
+owns the only BranchSwitcher caller, so RS offers no Git stash save, list or
+pop and no checkout branch switch. The empty `stashList` response does not
+describe a user's Git stash. Use jj History to inspect or restore operations.
+Refresh, discard, the base branch picker and commit listing require absent
+features. A restored commit diff shows `panels.diff.capabilityMissing`.
+
 ## Remaining differences and manual checks
 
 - The sheet shows selectable comment text and links. It does not render GitHub

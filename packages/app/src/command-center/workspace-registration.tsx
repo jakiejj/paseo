@@ -29,6 +29,7 @@ import X from "lucide-react-native/icons/x";
 import { getIsElectron } from "@/constants/platform";
 import { supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { GIT_ACTION_ICONS } from "@/git/action-icons";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { useGitActionRunner, useGitActions } from "@/git/use-actions";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
 import { useToast } from "@/contexts/toast-context";
@@ -259,7 +260,7 @@ export function useWorkspaceCommandCenterActions(): void {
   const actions = useMemo(
     () =>
       buildWorkspaceCommandCenterContributions({
-        gitActions,
+        gitActions: isRustDaemonAdapterBuild ? null : gitActions,
         labels: {
           section: t("workspace.header.actions.workspaceActions"),
           newAgent: t("workspace.tabs.actions.newAgent"),

@@ -704,11 +704,12 @@ describe("connected clients", () => {
     ...over,
   });
 
-  it("advertises connectedClients in server_info", async () => {
+  it("advertises device sessions without TS host registration on a cluster-capable client", async () => {
     const c = client();
     await c.connect();
     await until(() => c.getLastServerInfoMessage() !== null);
     expect(c.getLastServerInfoMessage()!.features).toMatchObject({ connectedClients: true });
+    expect(c.getLastServerInfoMessage()!.features?.connectedHosts).toBeUndefined();
   });
 
   it("marks only the caller's own connection as current and maps the entries", async () => {

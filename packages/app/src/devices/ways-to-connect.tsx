@@ -1,6 +1,12 @@
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { SettingsCard, SettingsDetailRow, SettingsSection } from "@/components/settings";
+import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import {
+  SettingsCard,
+  SettingsDetailRow,
+  SettingsRow,
+  SettingsSection,
+} from "@/components/settings";
 import { PairDeviceModal } from "./pair-device-modal";
 import { CONNECTIVITY_DOCS_URL } from "./pair-device-section";
 import { TailscaleRow } from "./tailscale-row";
@@ -35,6 +41,18 @@ export function WaysToConnect({ serverId, onOpenRelay }: WaysToConnectProps) {
     [t],
   );
 
+  if (isRustDaemonAdapterBuild) {
+    return (
+      <SettingsSection title={t("devices.waysToConnect")}>
+        <SettingsCard>
+          <SettingsRow
+            label={t("pairing.connectionMethods.direct.title")}
+            hint={t("rustV2.directPairingHint")}
+          />
+        </SettingsCard>
+      </SettingsSection>
+    );
+  }
   return (
     <SettingsSection title={t("devices.waysToConnect")} link={docsLink}>
       <SettingsCard>

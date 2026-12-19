@@ -46,12 +46,15 @@ function isTypedChoice(choice: GithubRepositoryChoice | undefined): boolean {
   return choice?.id.startsWith(MANUAL_CHOICE_PREFIX) === true;
 }
 
+const MANUAL_CLONE_HINT = "Paste a Git URL or owner/repo";
+
 function cloneEmptyText(host: AddProjectHost, query: string): string {
-  if (!host.canSearchGithubRepositories) return "Paste a Git URL or owner/repo";
+  if (!host.canSearchGithubRepositories) return MANUAL_CLONE_HINT;
   return query.trim() ? "No matching projects" : "Search GitHub or paste a Git URL";
 }
 
 export interface CloneTabView extends AddProjectTabView {
+  canSearch: boolean;
   location: string;
   destination: string;
 }
@@ -111,6 +114,7 @@ export function useCloneTab(input: {
     return {
       rows,
       activeIndex,
+      canSearch: host?.canSearchGithubRepositories === true,
       notice,
       unavailable,
       location,
@@ -165,8 +169,8 @@ export function CloneTab({
         onChangeText={onQueryChange}
         onSubmitEditing={isWeb ? undefined : (view.primary.submit ?? undefined)}
         leading={githubIcon}
-        placeholder="Search GitHub or paste a Git URL"
-        accessibilityLabel="Search GitHub"
+        placeholder={view.canSearch ? "Search GitHub or paste a Git URL" : MANUAL_CLONE_HINT}
+        accessibilityLabel={view.canSearch ? "Search GitHub" : MANUAL_CLONE_HINT}
         autoFocus={autoFocus}
         autoCapitalize="none"
         autoCorrect={false}

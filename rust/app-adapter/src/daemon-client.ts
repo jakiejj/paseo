@@ -1028,7 +1028,6 @@ class AdapterDaemonClient {
         },
       },
       features: {
-        connectedHosts: true,
         ...(info.capabilities.includes("github.search") ? { forgeSearch: true } : {}),
         ...(info.capabilities.includes("native_plugin_management")
           ? { nativePluginManagement: true }

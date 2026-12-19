@@ -61,7 +61,7 @@ import { settingsStyles } from "@/styles/settings";
 import type { HostConnection, HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
-import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
+import { isRustDaemonAdapterBuild, useRustHostFeature } from "@/rust-host/client";
 import { resolveAppVersion } from "@/utils/app-version";
 import { useHostVersionLabel } from "@/hosts/display-name";
 import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
@@ -422,6 +422,7 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
   const isLocalDaemon = useIsLocalDaemon(serverId);
+  const canRestartHolder = useRustHostFeature(serverId, "agentHolderRestart");
 
   if (!host) {
     return <HostNotFound />;
@@ -445,14 +446,18 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
 
       <NtfyNotificationsSection serverId={serverId} />
 
-      <SettingsSection title={t("settings.host.daemon.dangerZone")}>
-        <RestartDaemonCard host={host} />
-        <RestartAgentHolderCard
-          key={host.serverId}
-          serverId={host.serverId}
-          hostLabel={host.label}
-        />
-      </SettingsSection>
+      {!isRustDaemonAdapterBuild || canRestartHolder ? (
+        <SettingsSection title={t("settings.host.daemon.dangerZone")}>
+          {!isRustDaemonAdapterBuild ? <RestartDaemonCard host={host} /> : null}
+          {canRestartHolder ? (
+            <RestartAgentHolderCard
+              key={host.serverId}
+              serverId={host.serverId}
+              hostLabel={host.label}
+            />
+          ) : null}
+        </SettingsSection>
+      ) : null}
     </View>
   );
 }
