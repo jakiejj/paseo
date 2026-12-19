@@ -42,7 +42,16 @@ const openParams = z.object({
       ]),
     )
     .default([]),
+  _meta: z
+    .object({
+      paseo: z.object({ resumeMetadata: z.record(z.string(), z.unknown()).optional() }).optional(),
+    })
+    .optional(),
 });
+// RS sends these on every open, so they stay out of the resume metadata it stores.
+const RS_OWNED_CONFIG = new Set(["provider", "cwd", "mcpServers"]);
+const resumeMetadataOf = (params: z.infer<typeof openParams>) =>
+  params._meta?.paseo?.resumeMetadata ?? {};
 const prompt = z
   .array(
     z.discriminatedUnion("type", [
@@ -70,12 +79,14 @@ class WorkerSession {
   private fast = false;
   private effort = "default";
   private commandsRequested = false;
+  private resumeMetadata: string;
 
   constructor(
     readonly id: string,
     private readonly session: AgentSession,
     private readonly send: (message: Frame) => void,
   ) {
+    this.resumeMetadata = this.currentResumeMetadata();
     this.events = new ClaudeWorkerEvents(id, (method, params) => this.send({ method, params }));
     this.unsubscribe = session.subscribe((event) => this.observe(event));
   }
@@ -177,6 +188,32 @@ class WorkerSession {
     }
   }
 
+  // TS persists the session's handle metadata (Claude's prompt snapshot receipt among it) and
+  // resumes with it. RS stores what this reports per agent and returns it on session/load.
+  private currentResumeMetadata() {
+    const handle = this.session.describePersistence();
+    if (!handle || handle.sessionId !== this.id) return "{}";
+    return JSON.stringify(
+      Object.fromEntries(
+        Object.entries(handle.metadata ?? {}).filter(([key]) => !RS_OWNED_CONFIG.has(key)),
+      ),
+    );
+  }
+
+  private publishResumeMetadata() {
+    if (this.closed) return;
+    const json = this.currentResumeMetadata();
+    if (json === this.resumeMetadata) return;
+    this.resumeMetadata = json;
+    this.send({
+      method: "session/update",
+      params: {
+        sessionId: this.id,
+        update: { sessionUpdate: "paseo_resume_metadata", metadata: JSON.parse(json) },
+      },
+    });
+  }
+
   private async refreshSafety() {
     const safe = await this.session.canStopRuntime?.().catch(() => false);
     if (!this.closed) this.events.setCanStopRuntime(!this.busy && safe === true);
@@ -201,6 +238,7 @@ class WorkerSession {
     if (event.type === "thinking_option_changed") this.effort = event.thinkingOptionId ?? "default";
     if (event.type === "turn_started") void this.publishCommands();
     this.events.observe(event);
+    this.publishResumeMetadata();
     // Claude's SDK message pump holds a safety veto during subscriber callbacks.
     // Probe after the pump releases it, coalescing events in the same tick.
     if (!this.refreshing) {
@@ -256,6 +294,14 @@ class WorkerSession {
   }
 
   async request(method: string, params: Frame) {
+    try {
+      return await this.dispatch(method, params);
+    } finally {
+      this.publishResumeMetadata();
+    }
+  }
+
+  private async dispatch(method: string, params: Frame) {
     if (this.closed || params.sessionId !== this.id) throw new Error("Unknown Claude session");
     switch (method) {
       case "session/prompt":
@@ -327,7 +373,8 @@ export class ClaudeWorker {
       };
     if (method === "session/new" || method === "session/load") {
       if (this.opening || this.live) throw new Error("Claude session already open");
-      const { cwd, mcpServers } = openParams.parse(params);
+      const open = openParams.parse(params);
+      const { cwd, mcpServers } = open;
       const external: [string, McpServerConfig][] = [];
       let builtin: (() => ReturnType<typeof createWorkerPaseoServer>) | undefined;
       for (const server of mcpServers) {
@@ -344,8 +391,10 @@ export class ClaudeWorker {
         }
       }
       const servers = Object.fromEntries(external);
-      const config = { provider: "claude", cwd, mcpServers: servers };
       const resuming = method === "session/load";
+      const resumeMetadata = resuming ? resumeMetadataOf(open) : {};
+      // As the TS daemon resumes: the stored metadata, then this launch's settings.
+      const config = { ...resumeMetadata, provider: "claude", cwd, mcpServers: servers };
       const id = resuming ? value.parse(params.sessionId) : randomUUID();
       this.opening = true;
       try {
@@ -363,7 +412,11 @@ export class ClaudeWorker {
           createWorkerPaseoServer: servers.paseo ? undefined : builtin,
         };
         const session = resuming
-          ? await this.client.resumeSession({ provider: "claude", sessionId: id }, config, context)
+          ? await this.client.resumeSession(
+              { provider: "claude", sessionId: id, metadata: resumeMetadata },
+              config,
+              context,
+            )
           : await this.client.createSession(config, context, { freshSessionId: id });
         const worker = new WorkerSession(id, session, this.send);
         try {

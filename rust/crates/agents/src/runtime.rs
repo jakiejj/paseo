@@ -2960,6 +2960,11 @@ impl AgentRt {
                 self.st.lock().await.drop_updates = start != SessionStart::Import;
                 let mut params = new_params.clone();
                 params["sessionId"] = json!(sid);
+                if let Some(meta) =
+                    store::resume_metadata_for(&self.ctx, &agent.id, &agent.provider, sid).await?
+                {
+                    params["_meta"]["paseo"]["resumeMetadata"] = meta;
+                }
                 let r = conn.request("session/load", params).await;
                 let waited = r.is_ok() && self.await_load_replay(conn, &agent.provider).await;
                 let mut st = self.st.lock().await;
@@ -4675,6 +4680,25 @@ impl Handler for AgentRt {
                 && let Some(tasks) = &live.tasks
             {
                 tasks.watch.session_update(update);
+            }
+            return;
+        }
+        // Provider-opaque state the adapter needs back on `session/load` (the
+        // Claude SDK worker's prompt snapshot receipt). State, not history: kept
+        // even while a load replays.
+        if kind == "paseo_resume_metadata" {
+            if let Some(session_id) = st.agent.session_id.clone()
+                && params["sessionId"] == session_id.as_str()
+                && update["metadata"].is_object()
+            {
+                let meta = store::ResumeMetadata {
+                    provider: st.agent.provider.clone(),
+                    session_id,
+                    metadata: update["metadata"].clone(),
+                };
+                if let Err(e) = store::save_resume_metadata(&self.ctx, &st.agent.id, &meta).await {
+                    tracing::warn!(agent = %st.agent.id, error = %e, "could not save resume metadata");
+                }
             }
             return;
         }

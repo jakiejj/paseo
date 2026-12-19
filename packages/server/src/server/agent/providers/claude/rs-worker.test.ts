@@ -16,7 +16,11 @@ import type { ClaudeOptions } from "./query.js";
 import { ClaudeWorker } from "./rs-worker.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
 
-async function open(resume?: string, native?: { url: string; version: string; custom?: boolean }) {
+async function open(
+  resume?: string,
+  native?: { url: string; version: string; custom?: boolean },
+  resumeMetadata?: Record<string, unknown>,
+) {
   const frames: Record<string, unknown>[] = [];
   const output = new PassThrough({ objectMode: true });
   const close = vi.fn(() => output.end());
@@ -68,6 +72,7 @@ async function open(resume?: string, native?: { url: string; version: string; cu
     {
       cwd: process.cwd(),
       sessionId: resume,
+      ...(resumeMetadata ? { _meta: { paseo: { resumeMetadata } } } : {}),
       mcpServers: [
         {
           name: "paseo",
@@ -243,6 +248,50 @@ test("Claude worker resumes with the same ID and cancels while the prompt is pen
   await finish();
   expect(frames.find((frame) => frame.id === 3)).toMatchObject({
     result: { stopReason: "cancelled" },
+  });
+});
+
+function reportedResumeMetadata(frames: Record<string, unknown>[]) {
+  return frames.flatMap((frame) => {
+    const update = (frame.params as { update?: { sessionUpdate?: string; metadata?: unknown } })
+      ?.update;
+    return update?.sessionUpdate === "paseo_resume_metadata" ? [update.metadata] : [];
+  });
+}
+
+// claude/agent.prompt-snapshot.test.ts: the TS daemon stores the handle metadata and resumes
+// with it, so an unchanged append keeps Claude Code's recorded system prompt.
+test("Claude worker reports and resumes with the prompt snapshot receipt for TS parity", async () => {
+  const fresh = await open();
+  expect(fresh.launch.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "" });
+  await fresh.finish();
+  const receipt = {
+    claudePromptSnapshot: {
+      sessionId: fresh.sessionId,
+      appendHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+    },
+  };
+  expect(reportedResumeMetadata(fresh.frames)).toEqual([receipt]);
+  const stored = JSON.parse(JSON.stringify(reportedResumeMetadata(fresh.frames)[0]));
+  await fresh.worker.close();
+
+  const resumed = await open(fresh.sessionId, undefined, stored);
+  expect(resumed.launch.resume).toBe(fresh.sessionId);
+  expect(resumed.launch.systemPrompt).toEqual({
+    type: "preset",
+    preset: "claude_code",
+    append: "",
+  });
+  await resumed.finish();
+  // Unchanged: nothing new for RS to store.
+  expect(reportedResumeMetadata(resumed.frames)).toEqual([]);
+
+  // A receipt for another session, or none (sessions saved before the receipt), detaches.
+  const other = await open(randomUUID(), undefined, stored);
+  expect(other.launch.systemPrompt).toMatchObject({ snapshot: false });
+  await other.finish();
+  expect(reportedResumeMetadata(other.frames).at(-1)).toEqual({
+    claudePromptSnapshot: { sessionId: other.sessionId, detached: true },
   });
 });
 

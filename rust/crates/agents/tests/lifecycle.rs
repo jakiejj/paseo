@@ -7497,6 +7497,17 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
                         "missing native Paseo SDK tools on {phase}"
                     );
                 }
+                // The worker reports Claude's prompt snapshot receipt and RS returns it
+                // on session/load, so a resume after the worker restarts keeps Claude
+                // Code's recorded system prompt (claude/agent.prompt-snapshot.test.ts).
+                for phase in ["new", "resume"] {
+                    let launches =
+                        std::fs::read_to_string(bin.join(format!("claude.{phase}.snapshot")))?;
+                    assert!(
+                        !launches.is_empty() && launches.lines().all(|l| l == "kept"),
+                        "{phase} launches: {launches:?}"
+                    );
+                }
                 // A disconnected observer would also report zero mismatches. Require
                 // positive evidence through the real SDK, worker and daemon dispatch.
                 assert!(

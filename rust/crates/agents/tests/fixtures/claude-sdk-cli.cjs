@@ -15,6 +15,13 @@ const permissionId = randomUUID();
 rl.on("line", (s) => {
   const x = JSON.parse(s);
   if (x.type === "control_request") {
+    if (x.request.subtype === "initialize") {
+      // Each launch's systemPrompt.snapshot: false re-renders Claude Code's recorded prompt.
+      require("node:fs").appendFileSync(
+        `${__filename}.${value("--resume") ? "resume" : "new"}.snapshot`,
+        `${x.request.systemPromptSnapshot === false ? "rerendered" : "kept"}\n`,
+      );
+    }
     if (x.request.subtype === "initialize" && x.request.sdkMcpServers?.includes("paseo")) {
       // Both the direct TS provider and the packaged RS worker run a private copy of this CLI.
       require("node:fs").writeFileSync(

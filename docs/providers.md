@@ -16,6 +16,12 @@ events. Rust owns durable agent records, queues and lifecycle decisions. Keep th
 boundary limited to translating commands and structured events. Use transcripts for history.
 A transcript write alone cannot establish that a live session is safe to stop.
 
+The worker reports what TypeScript persists in a session's handle metadata, such as Claude's
+prompt snapshot receipt, as a `paseo_resume_metadata` session update. Rust stores it per agent
+for that provider and session, and returns it on `session/load` as `_meta.paseo.resumeMetadata`.
+Without it, every resume after a restart re-renders Claude Code's recorded system prompt. The
+worker leaves out `cwd` and `mcpServers`, which Rust sends on every open.
+
 Port Claude one decision at a time. Start with the background inventory, pending wakeups
 and whether the runtime can stop. An empty roster can precede delivery of the final task
 notification. Compare each transition with the [TypeScript recordings](parity-scenarios.md#provider-recordings)

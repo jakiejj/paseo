@@ -27,6 +27,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         timeline_retirements,
         agent_last_turn,
         rewind_undo,
+        resume_metadata,
     ],
 };
 
@@ -129,6 +130,12 @@ fn timeline_retirements(c: &Connection) -> anyhow::Result<()> {
             item_ids TEXT NOT NULL,
             created_at INTEGER NOT NULL);",
     )?;
+    Ok(())
+}
+
+/// Provider-opaque metadata an adapter reported for resuming its session (`paseo_resume_metadata`).
+fn resume_metadata(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE agents ADD COLUMN resume_metadata TEXT;")?;
     Ok(())
 }
 
@@ -348,6 +355,59 @@ pub async fn save_config_options(ctx: &Ctx, id: &str, opts: &Value) -> ApiResult
         })
         .await
         .map_err(internal)
+}
+
+/// What an adapter reported for resuming one of its sessions. The record names the provider
+/// and session it belongs to, so a later session never resumes with another's metadata.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ResumeMetadata {
+    pub provider: String,
+    pub session_id: String,
+    pub metadata: Value,
+}
+
+pub async fn save_resume_metadata(ctx: &Ctx, id: &str, meta: &ResumeMetadata) -> ApiResult<()> {
+    let (id, json) = (
+        id.to_string(),
+        serde_json::to_string(meta).map_err(internal)?,
+    );
+    ctx.db
+        .call(move |c| {
+            c.execute(
+                "UPDATE agents SET resume_metadata=?2 WHERE id=?1",
+                params![id, json],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(internal)
+}
+
+/// The metadata to resume `session_id` of `provider` with, if the adapter reported any for it.
+pub async fn resume_metadata_for(
+    ctx: &Ctx,
+    id: &str,
+    provider: &str,
+    session_id: &str,
+) -> ApiResult<Option<Value>> {
+    let id = id.to_string();
+    let json: Option<Option<String>> = ctx
+        .db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT resume_metadata FROM agents WHERE id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
+        })
+        .await
+        .map_err(internal)?;
+    Ok(json
+        .flatten()
+        .and_then(|j| serde_json::from_str::<ResumeMetadata>(&j).ok())
+        .filter(|m| m.provider == provider && m.session_id == session_id)
+        .map(|m| m.metadata))
 }
 
 pub async fn save_options(ctx: &Ctx, id: &str, options: &Options) -> ApiResult<()> {
