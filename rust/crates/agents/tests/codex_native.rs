@@ -485,6 +485,157 @@ async fn cancel_interrupts_the_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `turnId` of each `turn/interrupt` the fake app-server received.
+fn interrupted(e: &Env) -> Vec<Value> {
+    sent(&e.log(), "turn/interrupt")
+        .iter()
+        .map(|m| m["params"]["turnId"].clone())
+        .collect()
+}
+
+async fn stop(e: &Env, id: &str) -> anyhow::Result<()> {
+    e.call("agent.cancel", json!({"id": id})).await?;
+    Ok(())
+}
+
+async fn status(e: &Env, id: &str) -> anyhow::Result<Value> {
+    Ok(e.call("agent.get", json!({"id": id})).await?["status"].clone())
+}
+
+async fn assert_stopped(e: &Env, id: &str) -> anyhow::Result<()> {
+    assert_eq!(e.wait(id).await?.status, AgentStatus::Idle);
+    let items = e.items(id).await?;
+    let ends = of_kind(&items, TimelineKind::TurnEnd);
+    assert_eq!(
+        ends.last().map(|i| &i.data["reason"]),
+        Some(&json!("cancelled"))
+    );
+    Ok(())
+}
+
+/// The TS second Stop wait (`FORCE_INTERRUPT_MIN_ELAPSED_MS`) and a margin.
+const SECOND_STOP_AFTER: Duration = Duration::from_millis(2_200);
+
+// agent-manager.test.ts "second cancelAgentRun escalates to
+// session.forceInterrupt()" and codex-app-server-agent.test.ts "second Stop
+// terminates hung app-server ... and resumes in fresh process".
+#[tokio::test]
+async fn second_stop_ends_a_hung_app_server_and_the_next_prompt_resumes() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("stuck hang").await?;
+    turn_started(&e).await?;
+    stop(&e, &a.id).await?;
+    until("turn/interrupt", || !interrupted(&e).is_empty()).await?;
+    // A repeat within the wait joins the first Stop.
+    stop(&e, &a.id).await?;
+    tokio::time::sleep(SECOND_STOP_AFTER).await;
+    assert_eq!(status(&e, &a.id).await?, "running");
+    assert_eq!(interrupted(&e), vec![json!("turn-1")]);
+
+    stop(&e, &a.id).await?;
+    assert_stopped(&e, &a.id).await?;
+    assert_eq!(interrupted(&e).len(), 1);
+    assert_eq!(sent(&e.log(), "initialize").len(), 1);
+
+    // The next prompt resumes the thread in a new app-server.
+    e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
+        .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let log = e.log();
+    assert_eq!(sent(&log, "initialize").len(), 2);
+    let resume = sent(&log, "thread/resume");
+    assert_eq!(resume.len(), 1);
+    assert_eq!(resume[0]["params"]["threadId"], "thread-1");
+    let items = e.items(&a.id).await?;
+    assert_eq!(
+        texts(&items, TimelineKind::AssistantMessage)
+            .last()
+            .map(String::as_str),
+        Some("echo: hi")
+    );
+    Ok(())
+}
+
+// "fast double-tap Stop at 100ms on a healthy 1-second abort joins first
+// Stop without killing app-server".
+#[tokio::test]
+async fn a_fast_second_stop_joins_a_slow_interrupt() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("slow hang").await?;
+    turn_started(&e).await?;
+    stop(&e, &a.id).await?;
+    until("turn/interrupt", || !interrupted(&e).is_empty()).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stop(&e, &a.id).await?;
+    assert_stopped(&e, &a.id).await?;
+    assert_eq!(interrupted(&e), vec![json!("turn-1")]);
+
+    // The follow-up runs on the same app-server.
+    e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
+        .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    let log = e.log();
+    assert_eq!(sent(&log, "initialize").len(), 1);
+    assert_eq!(sent(&log, "turn/start").len(), 2);
+    Ok(())
+}
+
+// "cancels startup with empty turnId before turn/started arrives".
+#[tokio::test]
+async fn stop_before_turn_started_interrupts_the_active_turn() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("unstarted hang").await?;
+    turn_started(&e).await?;
+    stop(&e, &a.id).await?;
+    assert_stopped(&e, &a.id).await?;
+    assert_eq!(interrupted(&e), vec![json!("")]);
+    Ok(())
+}
+
+// "does not treat no active turn to interrupt during startup as idle".
+#[tokio::test]
+async fn an_early_interrupt_older_codex_refuses_is_sent_again_once_the_turn_starts()
+-> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("legacy unstarted hang").await?;
+    turn_started(&e).await?;
+    stop(&e, &a.id).await?;
+    assert_stopped(&e, &a.id).await?;
+    assert_eq!(interrupted(&e), vec![json!(""), json!("turn-1")]);
+    Ok(())
+}
+
+// "retries turn/interrupt once on active turn id mismatch without killing".
+#[tokio::test]
+async fn an_interrupt_naming_the_wrong_turn_is_sent_again_for_the_active_one() -> anyhow::Result<()>
+{
+    let e = env().await?;
+    let a = e.create("mismatch hang").await?;
+    turn_started(&e).await?;
+    stop(&e, &a.id).await?;
+    assert_stopped(&e, &a.id).await?;
+    assert_eq!(interrupted(&e), vec![json!("turn-1"), json!("turn-1-b")]);
+    assert_eq!(sent(&e.log(), "initialize").len(), 1);
+    Ok(())
+}
+
+// "does not kill app-server on a transient turn/interrupt RPC error"; a
+// later Stop escalates, as TS's after a refused one.
+#[tokio::test]
+async fn a_failed_interrupt_keeps_the_app_server_until_a_second_stop() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create("flaky hang").await?;
+    turn_started(&e).await?;
+    stop(&e, &a.id).await?;
+    until("turn/interrupt", || !interrupted(&e).is_empty()).await?;
+    tokio::time::sleep(SECOND_STOP_AFTER).await;
+    assert_eq!(status(&e, &a.id).await?, "running");
+    stop(&e, &a.id).await?;
+    assert_stopped(&e, &a.id).await?;
+    assert_eq!(interrupted(&e).len(), 1);
+    Ok(())
+}
+
 #[tokio::test]
 async fn steer_goes_into_the_running_turn() -> anyhow::Result<()> {
     let e = env().await?;

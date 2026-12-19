@@ -98,6 +98,13 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_GRACE: Duration = Duration::from_secs(2);
 /// How long `cancel` waits for a prompt being written before sending anyway.
 const CANCEL_GATE: Duration = Duration::from_secs(5);
+/// A Stop repeated this long after the first forces the turn to end
+/// ([`crate::acp::FORCE_CANCEL_METHOD`]); sooner, it joins the first (TS
+/// `FORCE_INTERRUPT_MIN_ELAPSED_MS`), so a double tap does not kill a
+/// provider that is still winding down.
+const FORCE_STOP_AFTER: Duration = Duration::from_secs(2);
+/// How long a forced stop may take (TS `FORCE_INTERRUPT_RESCUE_TIMEOUT_MS`).
+const FORCE_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A turn kept open for background tools ends this long after the last
 /// update once they are done, when the adapter sends no `usage_update`.
 const DEFER_QUIET: Duration = Duration::from_secs(2);
@@ -114,6 +121,16 @@ const STRAY_QUIET: Duration = Duration::from_millis(500);
 struct ProviderTurn {
     task: String,
     conn: Arc<Conn>,
+}
+
+/// The first Stop of a turn, for the escalation of a repeated one (TS
+/// `ActiveStopCancellation`).
+struct StopMark {
+    /// `turn:<n>` for a prompt turn, `task:<id>` for a [`ProviderTurn`].
+    key: String,
+    at: Instant,
+    /// A forced stop was sent; later Stops join it.
+    forced: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -733,6 +750,8 @@ struct State {
     stray: u64,
     /// A turn the adapter started on its own, while no prompt runs.
     provider_turn: Option<ProviderTurn>,
+    /// The running turn's first Stop.
+    stop: Option<StopMark>,
     last_active: Instant,
     /// Unanswered permission items by our request id.
     perm_items: HashMap<String, TimelineItem>,
@@ -894,6 +913,7 @@ impl AgentRt {
                 in_turn: false,
                 stray: 0,
                 provider_turn: None,
+                stop: None,
                 last_active: Instant::now(),
                 perm_items: HashMap::new(),
                 rev: last_rev,
@@ -3255,6 +3275,33 @@ impl AgentRt {
         if (st.busy || st.provider_turn.is_some()) && !st.queue.is_empty() {
             self.hold_queue(&mut st).await?;
         }
+        // A repeated Stop: as TS `cancelAgentRun`, join the first within
+        // FORCE_STOP_AFTER, else force the turn to end.
+        let key = if st.busy {
+            Some(format!("turn:{}", st.turn))
+        } else {
+            st.provider_turn
+                .as_ref()
+                .map(|t| format!("task:{}", t.task))
+        };
+        if let Some(key) = key {
+            match st.stop.as_mut().filter(|s| s.key == key) {
+                Some(s) if s.forced || s.at.elapsed() < FORCE_STOP_AFTER => return Ok(()),
+                Some(s) => {
+                    s.forced = true;
+                    let live = st.live.clone();
+                    drop(st);
+                    return self.force_stop(live, &key, by).await;
+                }
+                None => {
+                    st.stop = Some(StopMark {
+                        key,
+                        at: Instant::now(),
+                        forced: false,
+                    });
+                }
+            }
+        }
         if !st.busy {
             // A turn the adapter started: it ends at its task's end.
             if let Some(turn) = &st.provider_turn
@@ -3275,6 +3322,37 @@ impl AgentRt {
         let pending = self.mark_cancelled(&mut st, by).await;
         drop(st);
         self.send_cancel(pending).await
+    }
+
+    /// Ask the adapter to end turn `key` that a Stop did not end. The turn
+    /// then ends as cancelled through the usual path, also when the adapter
+    /// exits for it; the next prompt starts a new adapter that resumes the
+    /// session.
+    async fn force_stop(&self, live: Option<Live>, key: &str, by: &str) -> ApiResult<()> {
+        let Some(live) = live else { return Ok(()) };
+        let a = self.agent();
+        tracing::warn!(agent = %a.id, provider = %a.provider, by, "agent turn still running after Stop; forcing it to end");
+        let request = live.conn.request(
+            crate::acp::FORCE_CANCEL_METHOD,
+            json!({"sessionId": live.session_id}),
+        );
+        let error = match tokio::time::timeout(FORCE_STOP_TIMEOUT, request).await {
+            Ok(Ok(_)) => return Ok(()),
+            // The adapter ended with the turn it was asked to force.
+            Ok(Err(_)) if live.conn.is_closed() => return Ok(()),
+            // It cannot force a turn to end; the first Stop stands.
+            Ok(Err(e)) if e.code == -32601 => return Ok(()),
+            Ok(Err(e)) => e.message,
+            Err(_) => format!("no answer in {}s", FORCE_STOP_TIMEOUT.as_secs()),
+        };
+        // A later Stop may try again.
+        if let Some(s) = self.st.lock().await.stop.as_mut().filter(|s| s.key == key) {
+            s.forced = false;
+        }
+        tracing::warn!(agent = %a.id, provider = %a.provider, "forced stop failed: {error}");
+        Err(ApiError::internal(format!(
+            "could not force the agent to stop: {error}"
+        )))
     }
 
     /// Flag the running turn cancelled by `by` and answer its permission

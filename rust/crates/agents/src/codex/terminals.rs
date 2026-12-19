@@ -31,21 +31,15 @@ pub(super) struct Terminals {
 
 impl Terminals {
     // Interrupt acknowledgement may come after turn/completed. Register
-    // the whole sweep before returning control to the next prompt.
-    pub(super) fn interrupt(self: &Arc<Self>, app: Arc<Conn>, thread: String, turn: String) {
-        let this = self.clone();
-        self.cleanup.spawn(async move {
-            match app
-                .request(
-                    "turn/interrupt",
-                    json!({"threadId": thread, "turnId": turn}),
-                )
-                .await
-            {
-                Ok(_) => this.update(&app, &thread, &turn, |record| record.accepted = true),
-                Err(e) => tracing::debug!("codex turn/interrupt: {e}"),
-            }
-        });
+    // the interrupt, sweep included, before returning control to the next
+    // prompt.
+    pub(super) fn track(&self, interrupt: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.cleanup.spawn(interrupt);
+    }
+
+    /// Codex accepted the interrupt of `turn`: end the commands it started.
+    pub(super) fn accepted(&self, app: &Arc<Conn>, thread: &str, turn: &str) {
+        self.update(app, thread, turn, |record| record.accepted = true);
     }
 
     pub(super) async fn wait(&self) {
@@ -133,7 +127,7 @@ impl Terminals {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{AppSide, Inner};
+    use super::super::{AppSide, Inner, Turn};
     use super::*;
     use crate::acp::{Handler, RpcError};
     use async_trait::async_trait;
@@ -204,10 +198,15 @@ mod tests {
             let method = record["input"]["method"].as_str().unwrap_or_default();
             let params = &record["input"]["params"];
             if method == "turn/interrupt" {
-                inner.interrupt(
-                    params["threadId"].as_str().unwrap_or_default().into(),
-                    params["turnId"].as_str().unwrap_or_default().into(),
-                );
+                let turn = params["turnId"].as_str().unwrap_or_default().to_string();
+                let (done, _) = tokio::sync::oneshot::channel();
+                let mut running = Turn::new(1, done);
+                running.id = Some(turn.clone());
+                running.started = Some(turn);
+                inner.st().turn = Some(running);
+                inner.interrupt();
+                inner.terminals.wait().await;
+                inner.st().turn = None;
             } else {
                 side.notification(&client, method, params.clone()).await;
             }

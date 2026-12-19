@@ -741,6 +741,11 @@ pub const TASKS_CHANGED_METHOD: &str = "_paseo/tasks/changed";
 pub const TASK_STOP_METHOD: &str = "_paseo/task/stop";
 /// The error code of [`TASK_STOP_METHOD`] for an unknown task.
 pub const TASK_NOT_FOUND: i64 = -32002;
+/// A second Stop for a turn that `session/cancel` did not end (TS
+/// `AgentSession.forceInterrupt`). `{sessionId}` → `{}` once the turn ended
+/// as cancelled, which may end the adapter too; the next prompt resumes the
+/// session. An adapter that cannot force answers method not found.
+pub const FORCE_CANCEL_METHOD: &str = "_paseo/session/forceCancel";
 
 /// Find a command on PATH (or check an explicit path).
 pub fn which(cmd: &str) -> Option<std::path::PathBuf> {

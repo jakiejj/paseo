@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::acp::{
-    Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD, TASK_NOT_FOUND,
-    TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
+    Conn, FORCE_CANCEL_METHOD, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD,
+    TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
 };
 
 /// Private to the in-process pair. The normal task list is a presentation
@@ -40,6 +40,10 @@ const OUTPUT_TAIL: usize = 64 * 1024;
 const TURN_ID_WAIT: Duration = Duration::from_secs(5);
 /// Pages read of a paginated list, at most.
 const MAX_PAGES: usize = 50;
+/// A forced stop's SIGTERM grace before SIGKILL, and then how long it waits
+/// for the app-server to exit (TS `APP_SERVER_*_SHUTDOWN_TIMEOUT_MS`).
+const FORCE_GRACE: Duration = Duration::from_secs(2);
+const FORCE_EXIT_WAIT: Duration = Duration::from_secs(2);
 
 /// Start `codex app-server` and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
@@ -63,6 +67,9 @@ struct Inner {
     pending_approvals: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
     st: Mutex<St>,
     terminals: Arc<terminals::Terminals>,
+    /// Woken when the turn is named by `turn/started` or ends: an interrupt
+    /// Codex refused before `turn/started` waits for it.
+    turn_changed: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -79,6 +86,8 @@ struct St {
     models: Vec<Value>,
     /// The `session/prompt` being answered.
     turn: Option<Turn>,
+    /// Numbers the turns, so an interrupt can tell its turn ended.
+    turn_seq: u64,
     /// The session's working directory: `skills/list` is scoped to it.
     cwd: Option<String>,
     /// Items whose text arrived as deltas: their completion adds nothing.
@@ -139,11 +148,19 @@ impl St {
 }
 
 struct Turn {
+    seq: u64,
     /// Codex's turn id, once `turn/start` or `turn/started` named it.
     id: Option<String>,
+    /// The id `turn/started` reported. Until then `turn/interrupt` names no
+    /// turn (TS `currentTurnId`).
+    started: Option<String>,
     done: oneshot::Sender<Result<Value, RpcError>>,
-    /// `session/cancel` came before the turn had an id.
+    /// The runtime sent `session/cancel`: the turn ends as cancelled.
     cancel: bool,
+    /// The cancel came before `turn/start` was answered: interrupt once it is.
+    deferred: bool,
+    /// An interrupt request is under way (TS `activeInterrupt`).
+    interrupting: bool,
     /// An `error` notification Codex will not retry.
     error: Option<String>,
     proposal: Option<String>,
@@ -151,6 +168,24 @@ struct Turn {
     // Bind echoed input to the next message at item start, before its first delta.
     consumed: Vec<String>,
     answers: HashMap<String, Vec<String>>,
+}
+
+impl Turn {
+    fn new(seq: u64, done: oneshot::Sender<Result<Value, RpcError>>) -> Self {
+        Self {
+            seq,
+            id: None,
+            started: None,
+            done,
+            cancel: false,
+            deferred: false,
+            interrupting: false,
+            error: None,
+            proposal: None,
+            consumed: Vec::new(),
+            answers: HashMap::new(),
+        }
+    }
 }
 
 impl Inner {
@@ -208,12 +243,6 @@ impl Inner {
                 json!({"sessionId": sid, "update": update}),
             )
             .await;
-    }
-
-    /// Interrupt turn `turn` without waiting on Codex.
-    fn interrupt(&self, thread: String, turn: String) {
-        let Ok(app) = self.app().cloned() else { return };
-        self.terminals.interrupt(app, thread, turn);
     }
 
     async fn can_stop(&self) -> Result<bool, RpcError> {
@@ -280,6 +309,22 @@ fn invalid(msg: impl Into<String>) -> RpcError {
     }
 }
 
+/// Codex refused `turn/interrupt` because no turn is active.
+fn already_idle(e: &RpcError) -> bool {
+    e.code == -32600 && e.message == "no active turn to interrupt"
+}
+
+/// The turn Codex says is active when `turn/interrupt` named another:
+/// `expected active turn id <ours> but found <actual>`.
+fn active_turn_mismatch(e: &RpcError) -> Option<String> {
+    if e.code != -32600 {
+        return None;
+    }
+    let rest = e.message.strip_prefix("expected active turn id ")?;
+    let (_, actual) = rest.rsplit_once(" but found ")?;
+    Some(actual.trim().to_string()).filter(|a| !a.is_empty())
+}
+
 /// Every page of a cursor-paginated list.
 async fn paged(app: &Conn, method: &str, mut params: Value) -> Result<Vec<Value>, RpcError> {
     let mut out = vec![];
@@ -305,20 +350,20 @@ impl Handler for AcpSide {
             return;
         }
         let i = &self.0;
-        let target = {
+        let now = {
             let mut st = i.st();
-            let thread = st.thread.clone();
             match st.turn.as_mut() {
-                Some(t) if t.id.is_none() => {
+                Some(t) => {
                     t.cancel = true;
-                    None
+                    // TS awaits the pending `turn/start` before interrupting.
+                    t.deferred = t.id.is_none();
+                    !t.deferred
                 }
-                Some(t) => thread.zip(t.id.clone()),
-                None => None,
+                None => false,
             }
         };
-        if let Some((thread, turn)) = target {
-            i.interrupt(thread, turn);
+        if now {
+            i.interrupt();
         }
     }
 
@@ -341,6 +386,7 @@ impl Handler for AcpSide {
             "session/set_mode" => i.set("mode", params["modeId"].as_str().unwrap_or_default()),
             "session/set_model" => i.set("model", params["modelId"].as_str().unwrap_or_default()),
             m if m == STEER_METHOD => i.steer(&params).await,
+            FORCE_CANCEL_METHOD => i.force_cancel().await,
             CAN_STOP => Ok(json!(matches!(
                 tokio::time::timeout(Duration::from_secs(10), i.can_stop()).await,
                 Ok(Ok(true))
@@ -495,7 +541,7 @@ impl Inner {
         Ok(json!({"configOptions": self.config_options()}))
     }
 
-    async fn prompt(&self, params: &Value) -> Result<Value, RpcError> {
+    async fn prompt(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
         self.terminals.wait().await;
         let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
         let input = self.prompt_input(&blocks).await;
@@ -509,15 +555,8 @@ impl Inner {
             if st.turn.is_some() {
                 return Err(RpcError::internal("a turn is already running"));
             }
-            st.turn = Some(Turn {
-                id: None,
-                done: tx,
-                cancel: false,
-                error: None,
-                proposal: None,
-                consumed: Vec::new(),
-                answers: HashMap::new(),
-            });
+            st.turn_seq += 1;
+            st.turn = Some(Turn::new(st.turn_seq, tx));
             st.fg_items.clear();
             st.fg_procs.clear();
             let (approval, _, sandbox) = items::mode_policy(&st.mode);
@@ -537,7 +576,6 @@ impl Inner {
             }
             req
         };
-        let thread = req["threadId"].as_str().unwrap_or_default().to_string();
         match self.app()?.request("turn/start", req).await {
             Err(e) => {
                 self.st().turn = None;
@@ -545,7 +583,7 @@ impl Inner {
             }
             Ok(r) => {
                 if let Some(id) = r["turn"]["id"].as_str() {
-                    self.turn_named(&thread, id);
+                    self.turn_named(id, false);
                 }
             }
         }
@@ -583,21 +621,193 @@ impl Inner {
         input
     }
 
-    /// Codex named the running turn: interrupt it if a cancel was waiting.
-    fn turn_named(&self, thread: &str, id: &str) {
-        let cancel = {
+    /// Codex named the running turn, in the `turn/start` answer or by
+    /// `turn/started`: interrupt it if a cancel was waiting.
+    fn turn_named(self: &Arc<Self>, id: &str, started: bool) {
+        let deferred = {
             let mut st = self.st();
-            match st.turn.as_mut() {
-                Some(t) if t.id.is_none() => {
-                    t.id = Some(id.to_string());
-                    t.cancel
-                }
-                _ => false,
+            let Some(t) = st.turn.as_mut() else { return };
+            if t.id.is_none() {
+                t.id = Some(id.to_string());
             }
+            if started && t.started.is_none() {
+                t.started = Some(id.to_string());
+            }
+            std::mem::take(&mut t.deferred)
         };
-        if cancel {
-            self.interrupt(thread.to_string(), id.to_string());
+        if started {
+            self.turn_changed.notify_waiters();
         }
+        if deferred {
+            self.interrupt();
+        }
+    }
+
+    /// Interrupt the running turn, once at a time, without waiting on Codex.
+    fn interrupt(self: &Arc<Self>) {
+        let Ok(app) = self.app().cloned() else { return };
+        let (thread, seq) = {
+            let mut st = self.st();
+            let Some(thread) = st.thread.clone() else {
+                return;
+            };
+            let Some(t) = st.turn.as_mut().filter(|t| !t.interrupting) else {
+                return;
+            };
+            t.interrupting = true;
+            (thread, t.seq)
+        };
+        let this = self.clone();
+        // Tracked, so the next prompt waits for the interrupted turn's cleanup.
+        self.terminals.track(async move {
+            this.interrupt_turn(&app, &thread, seq).await;
+            if let Some(t) = this.st().turn.as_mut().filter(|t| t.seq == seq) {
+                t.interrupting = false;
+            }
+        });
+    }
+
+    /// The running turn's `(started, id)` while it is turn `seq`.
+    fn turn_ids(&self, seq: u64) -> Option<(Option<String>, Option<String>)> {
+        let st = self.st();
+        let t = st.turn.as_ref().filter(|t| t.seq == seq)?;
+        Some((t.started.clone(), t.id.clone()))
+    }
+
+    /// Port of `requestForegroundInterrupt`. Codex answers `turn/interrupt`
+    /// when the turn aborts, so the request has no timeout; the turn ends
+    /// with `turn/completed`, which answers the prompt.
+    async fn interrupt_turn(&self, app: &Arc<Conn>, thread: &str, seq: u64) {
+        let mut named: Option<String> = None;
+        let mut mismatch_retried = false;
+        let mut startup_retried = false;
+        loop {
+            let Some((started, _)) = self.turn_ids(seq) else {
+                return;
+            };
+            let saw_started = named.is_some() || started.is_some();
+            let turn = named.clone().or(started).unwrap_or_default();
+            let result = app
+                .request(
+                    "turn/interrupt",
+                    json!({"threadId": thread, "turnId": turn}),
+                )
+                .await;
+            let error = match result {
+                Ok(_) => {
+                    let target = Some(turn)
+                        .filter(|t| !t.is_empty())
+                        .or_else(|| self.turn_ids(seq).and_then(|(s, id)| s.or(id)));
+                    if let Some(target) = target {
+                        self.terminals.accepted(app, thread, &target);
+                    }
+                    return;
+                }
+                Err(e) => e,
+            };
+            // A Codex exit ends the turn as cancelled (AppSide::closed).
+            if self.turn_ids(seq).is_none() || app.is_closed() {
+                return;
+            }
+            if !mismatch_retried
+                && let Some(actual) = active_turn_mismatch(&error)
+                && actual != turn
+            {
+                mismatch_retried = true;
+                named = Some(actual);
+                continue;
+            }
+            if !already_idle(&error) {
+                // A transient failure leaves the app-server running.
+                tracing::warn!("codex turn/interrupt: {}", error.message);
+                return;
+            }
+            if saw_started {
+                // Codex has no turn left to interrupt: it ended.
+                self.finish_interrupted(seq);
+                return;
+            }
+            let wait = self.turn_changed.notified();
+            tokio::pin!(wait);
+            wait.as_mut().enable();
+            match self.turn_ids(seq) {
+                None => return,
+                Some((Some(_), _)) if !mismatch_retried => {
+                    mismatch_retried = true;
+                    named = None;
+                    continue;
+                }
+                Some((Some(_), _)) => {}
+                Some((None, _)) if !startup_retried => {
+                    // Older Codex refuses before `turn/started`; that is
+                    // not an idle turn. Ask again once Codex names it.
+                    wait.await;
+                    if let Some((Some(_), _)) = self.turn_ids(seq) {
+                        startup_retried = true;
+                        named = None;
+                        continue;
+                    }
+                    if self.turn_ids(seq).is_none() {
+                        return;
+                    }
+                }
+                Some((None, _)) => {}
+            }
+            tracing::warn!("codex turn/interrupt: {}", error.message);
+            return;
+        }
+    }
+
+    /// End turn `seq` (any turn when `None`) as cancelled.
+    fn finish_interrupted(&self, seq: impl Into<Option<u64>>) {
+        let seq = seq.into();
+        let t = {
+            let mut st = self.st();
+            if !st
+                .turn
+                .as_ref()
+                .is_some_and(|t| seq.is_none_or(|s| t.seq == s))
+            {
+                return;
+            }
+            st.fg_items.clear();
+            st.fg_procs.clear();
+            st.output.clear();
+            st.turn.take()
+        };
+        self.turn_changed.notify_waiters();
+        if let Some(t) = t {
+            let _ = t.done.send(Ok(json!({"stopReason": "cancelled"})));
+        }
+    }
+
+    /// Port of `forceInterruptForegroundTurn`: stop the app-server's process
+    /// group, SIGTERM then SIGKILL, and end the turn as cancelled once the
+    /// exit is confirmed. The adapter ends with it; the runtime's next
+    /// prompt resumes the thread in a new app-server.
+    async fn force_cancel(&self) -> Result<Value, RpcError> {
+        let app = self.app()?.clone();
+        {
+            let mut st = self.st();
+            let Some(t) = st.turn.as_mut() else {
+                return Ok(json!({}));
+            };
+            t.cancel = true;
+        }
+        tracing::debug!(thread = ?self.st().thread, "force-stopping Codex app-server");
+        if let Some(pid) = app.pid() {
+            crate::procs::stop_group(pid, FORCE_GRACE).await;
+        }
+        app.kill().await;
+        if tokio::time::timeout(FORCE_EXIT_WAIT, app.wait_for_process_exit())
+            .await
+            .is_err()
+        {
+            // The turn keeps its slot: no prompt may start beside a live turn.
+            return Err(RpcError::internal("Codex app-server did not report exit"));
+        }
+        self.finish_interrupted(None);
+        Ok(json!({}))
     }
 
     /// Answer the `session/prompt` of turn `id`.
@@ -618,6 +828,7 @@ impl Inner {
             st.denied.clear();
             st.turn.take()
         };
+        self.turn_changed.notify_waiters();
         let Some(t) = t else { return };
         let res = match turn["status"].as_str() {
             Some("interrupted") => Ok(json!({"stopReason": "cancelled"})),
@@ -820,8 +1031,7 @@ impl Handler for AppSide {
             }
             "turn/started" => {
                 if let Some(id) = params["turn"]["id"].as_str() {
-                    let thread = params["threadId"].as_str().unwrap_or_default();
-                    i.turn_named(thread, id);
+                    i.turn_named(id, true);
                 }
             }
             "turn/completed" => {
@@ -937,7 +1147,16 @@ impl Handler for AppSide {
     async fn closed(&self, conn: &Arc<Conn>) {
         let i = &self.0;
         let t = i.st().turn.take();
+        i.turn_changed.notify_waiters();
         if let Some(t) = t {
+            if t.cancel {
+                // Stopped: TS settles the interrupted turn when Codex exits.
+                let _ = t.done.send(Ok(json!({"stopReason": "cancelled"})));
+                if let Some(acp) = i.acp.get() {
+                    acp.kill().await;
+                }
+                return;
+            }
             let tail = conn.stderr_tail();
             let msg = if tail.is_empty() {
                 "codex app-server exited".to_string()

@@ -11,7 +11,16 @@
 //!   `answers: <json>`
 //! - contains "hang": runs until `turn/interrupt` (status `interrupted`) or
 //!   a `turn/steer` whose text contains "finish"; every steer is echoed as
-//!   `steered: <text>`
+//!   `steered: <text>`. Like codex-rs, `turn/interrupt` is answered when the
+//!   turn aborts, and an empty `turnId` means the active turn. Variants:
+//!   - "unstarted": `turn/started` only comes after a `turn/interrupt`
+//!   - "legacy": an interrupt naming no turn before `turn/started` fails
+//!     with "no active turn to interrupt", as older Codex does
+//!   - "mismatch": the first interrupt fails with "expected active turn id
+//!     <id> but found <turn>-b"
+//!   - "flaky": the first interrupt fails with an internal error
+//!   - "slow": the turn aborts a second after the interrupt
+//!   - "stuck": interrupts are never answered; only a signal ends it
 //! - contains "background": leaves a background terminal (`sleep 100`,
 //!   process id `bg1`) running, listed by `thread/backgroundTerminals/list`
 //!   until `thread/backgroundTerminals/terminate`
@@ -130,13 +139,16 @@ impl Fake {
         let turn = format!("turn-{}", self.turns);
         let th = self.thread();
         let text = text_of(&params["input"]);
+        let started =
+            json!({"threadId": th, "turn": {"id": turn, "status": "inProgress", "items": []}});
+        let unstarted = text.contains("unstarted");
+        // Before the answer, so a cancel right after `turn/start` names the turn.
+        if !unstarted {
+            notify("turn/started", started.clone());
+        }
         reply(
             id,
             json!({"turn": {"id": turn, "status": "inProgress", "items": []}}),
-        );
-        notify(
-            "turn/started",
-            json!({"threadId": th, "turn": {"id": turn, "status": "inProgress", "items": []}}),
         );
         if let Some(index) = text
             .strip_prefix("usage:")
@@ -280,13 +292,43 @@ impl Fake {
             self.message(&turn, "m-q", &format!("answers: {}", r["answers"]), false);
         } else if text.contains("hang") {
             let mut n = 0;
+            let mut interrupts = 0;
+            // `turn/started` still to come.
+            let mut pending = unstarted.then_some(started);
             loop {
                 let Some(m) = self.next() else { return };
                 match m["method"].as_str() {
                     Some("turn/interrupt") => {
-                        reply(&m["id"], json!({}));
-                        self.complete(&turn, "interrupted", Value::Null);
-                        return;
+                        interrupts += 1;
+                        let named = m["params"]["turnId"].as_str().unwrap_or_default();
+                        let fail = |code: i64, message: String| {
+                            send(
+                                &json!({"id": m["id"], "error": {"code": code, "message": message}}),
+                            );
+                        };
+                        if text.contains("stuck") {
+                            continue;
+                        }
+                        if named.is_empty() && text.contains("legacy") && pending.is_some() {
+                            fail(-32600, "no active turn to interrupt".into());
+                        } else if text.contains("mismatch") && interrupts == 1 {
+                            fail(
+                                -32600,
+                                format!("expected active turn id {named} but found {turn}-b"),
+                            );
+                        } else if text.contains("flaky") && interrupts == 1 {
+                            fail(-32603, "internal interrupt failure".into());
+                        } else {
+                            if text.contains("slow") {
+                                std::thread::sleep(std::time::Duration::from_secs(1));
+                            }
+                            reply(&m["id"], json!({}));
+                            self.complete(&turn, "interrupted", Value::Null);
+                            return;
+                        }
+                        if let Some(started) = pending.take() {
+                            notify("turn/started", started);
+                        }
                     }
                     Some("turn/steer") => {
                         if m["params"]["expectedTurnId"] != turn.as_str() {
