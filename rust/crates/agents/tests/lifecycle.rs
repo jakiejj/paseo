@@ -3697,7 +3697,23 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
         "the adapter's own write was imported as an outside turn"
     );
 
-    // Once the subagent finishes, the adapter idles out as usual.
+    // Once the subagent finishes on a delivered handback (TS `readChildOutcome`),
+    // the adapter idles out as usual.
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(subs.join("agent-a1.jsonl"))?;
+    std::io::Write::write_all(
+        &mut f,
+        lines(&[
+            json!({"type": "assistant", "isSidechain": true,
+                   "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
+                       {"type": "tool_use", "id": "hb", "name": "SubagentHandback", "input": {"message": "done"}}]}}),
+            json!({"type": "user", "isSidechain": true,
+                   "message": {"content": [{"type": "tool_result", "tool_use_id": "hb", "content": "OK"}]}}),
+        ])
+        .as_bytes(),
+    )?;
+    drop(f);
     std::fs::write(
         subs.join("agent-a1.meta.json"),
         json!({"agentType": "Explore", "toolUseId": "toolu_bg", "finished": true}).to_string(),

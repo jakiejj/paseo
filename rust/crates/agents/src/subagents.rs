@@ -334,21 +334,296 @@ struct Decl {
     id: String,
     title: Option<String>,
     description: Option<String>,
-    background: bool,
     at: Option<Timestamp>,
 }
 
 #[derive(Debug, Default)]
 struct ClaudeSummary {
     decls: Vec<Decl>,
-    /// Tool calls with a result, `true` when it is an error.
-    results: HashMap<String, bool>,
     first: Option<Timestamp>,
     last: Option<Timestamp>,
     model: Option<String>,
     tokens: Option<u64>,
-    /// How the last turn ended, while nothing came after.
-    terminal: Option<TranscriptStatus>,
+    /// What the transcript ends on, as a child's own fallback outcome.
+    tail: ChildTail,
+    /// Facts about the Task calls this transcript made, in order, folded
+    /// into their outcomes by [`outcomes`].
+    events: Vec<TaskEvent>,
+}
+
+/// What a child's transcript ends on (TS `ChildTail`). `handback` is set
+/// while its last act was a `SubagentHandback` call: Claude Code ends an
+/// auto-mode child's run with that call, so its last assistant entry stops
+/// on `tool_use`, never `end_turn`. It holds the call id and whether a
+/// successful result delivered it.
+#[derive(Debug, Default, Clone)]
+struct ChildTail {
+    status: Option<TranscriptStatus>,
+    handback: Option<(String, bool)>,
+}
+
+/// A child whose run ended on a delivered handback is complete once its
+/// sidecar says it finished (TS `readChildOutcome`). The parent normally
+/// records that as a task notification, but has none when its session ended
+/// before Claude wrote one.
+fn child_outcome(tail: &ChildTail, meta: &Value) -> Option<TranscriptStatus> {
+    tail.status.or_else(|| {
+        (meta["finished"] == true && matches!(tail.handback, Some((_, true))))
+            .then_some(TranscriptStatus::Completed)
+    })
+}
+
+/// One transcript fact that bears on a Task call's outcome (TS
+/// `readClaudeReplayParentFacts`).
+#[derive(Debug, Clone)]
+enum TaskEvent {
+    /// A `Task`/`Agent` call.
+    Declared {
+        id: String,
+        background: bool,
+    },
+    /// A `SendMessage` call that resumes the child named `to`.
+    Resume {
+        id: String,
+        to: String,
+    },
+    /// A tool result. `launched` when it is a background launch, which is
+    /// not the outcome; `agent` is the legacy `agentId:` its text names.
+    Result {
+        id: String,
+        error: bool,
+        launched: bool,
+        agent: Option<String>,
+        resumed: Option<String>,
+    },
+    Notification(Notice),
+}
+
+/// A `<task-notification>` as a user, system or queued record.
+#[derive(Debug, Clone)]
+struct Notice {
+    tool_use_id: Option<String>,
+    task_ids: Vec<String>,
+    status: TranscriptStatus,
+    /// Claude inferred this stop because the previous session ended.
+    restart_stop: bool,
+}
+
+/// TS `mapTaskStatus`: paused or pending tasks read as running.
+fn task_status(s: &str) -> Option<TranscriptStatus> {
+    match s {
+        "pending" | "running" | "paused" => Some(TranscriptStatus::Running),
+        "completed" => Some(TranscriptStatus::Completed),
+        "failed" => Some(TranscriptStatus::Failed),
+        "killed" | "stopped" => Some(TranscriptStatus::Canceled),
+        _ => None,
+    }
+}
+
+/// The trimmed body of the first `<tag>`, matched case-insensitively.
+fn tag_value(text: &str, tag: &str) -> Option<String> {
+    tag_values(text, tag).into_iter().next()
+}
+
+fn tag_values(text: &str, tag: &str) -> Vec<String> {
+    // ASCII lowercasing keeps byte offsets.
+    let lower = text.to_ascii_lowercase();
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut out = vec![];
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(&open) {
+        let start = from + i + open.len();
+        let Some(j) = lower[start..].find(&close) else {
+            break;
+        };
+        let body = text[start..start + j].trim();
+        if !body.is_empty() {
+            out.push(body.to_string());
+        }
+        from = start + j + close.len();
+    }
+    out
+}
+
+/// A record's task notification (TS
+/// `readTaskNotificationOutcomeFromHistoryRecord`), with a known status.
+fn notice(v: &Value) -> Option<Notice> {
+    let s = |k: &str| v[k].as_str().map(str::trim).filter(|t| !t.is_empty());
+    let text: Option<String> = match v["type"].as_str()? {
+        "user" => {
+            if v["origin"]["kind"] != "task-notification" {
+                return None;
+            }
+            let parts: Vec<&str> = match &v["message"]["content"] {
+                Value::String(t) => vec![t.trim()],
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .flat_map(|b| [b["text"].as_str(), b["input"].as_str()])
+                    .flatten()
+                    .map(str::trim)
+                    .collect(),
+                _ => return None,
+            };
+            let text = parts
+                .into_iter()
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if !text.contains("<task-notification>") {
+                return None;
+            }
+            Some(text)
+        }
+        "system" if s("subtype") == Some("task_notification") => s("content").map(str::to_string),
+        "queue-operation" => {
+            let c = s("content")?;
+            if !(c.starts_with("<task-notification>") && c.ends_with("</task-notification>")) {
+                return None;
+            }
+            Some(c.to_string())
+        }
+        _ => return None,
+    };
+    let text = text.as_deref().unwrap_or_default();
+    let structured = v["type"] != "user";
+    let field = |k: &str| structured.then(|| s(k).map(str::to_string)).flatten();
+    let mut task_ids: Vec<String> = field("task_id").into_iter().collect();
+    for id in tag_values(text, "task-id") {
+        if !task_ids.contains(&id) {
+            task_ids.push(id);
+        }
+    }
+    let status = task_status(
+        &field("status")
+            .or_else(|| tag_value(text, "status"))
+            .unwrap_or_default(),
+    )?;
+    let summary = field("summary").or_else(|| tag_value(text, "summary"));
+    Some(Notice {
+        tool_use_id: field("tool_use_id")
+            .or_else(|| tag_value(text, "tool-use-id"))
+            .or_else(|| tag_value(text, "tool_use_id")),
+        task_ids,
+        status,
+        restart_stop: status == TranscriptStatus::Canceled
+            && summary.is_some_and(|t| {
+                t.starts_with("Background agent \"")
+                    && t.ends_with("\" didn't finish before the previous session ended")
+            }),
+    })
+}
+
+/// The `agentId:` a launch result's text names (TS
+/// `readLegacyClaudeSubagentId`, run on the JSON of the content).
+fn legacy_agent_id(content: &Value) -> Option<String> {
+    let json = content.to_string();
+    let rest = &json[json.find("agentId:")? + "agentId:".len()..];
+    let rest = rest.trim_start_matches(char::is_whitespace);
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    (!id.is_empty()).then_some(id)
+}
+
+/// Each declared Task call's outcome as the transcript that made it records
+/// it: its result, or the latest task notification naming it. `sidecars`
+/// maps a child's agent id to the Task call its meta file names.
+fn outcomes(
+    events: &[TaskEvent],
+    sidecars: &HashMap<String, String>,
+) -> HashMap<String, TranscriptStatus> {
+    // Task call id -> background.
+    let mut calls: HashMap<&str, bool> = HashMap::new();
+    let mut links: HashMap<&str, &str> = HashMap::new();
+    let mut resumes: HashMap<&str, &str> = HashMap::new();
+    let mut latest_resume: HashMap<&str, &str> = HashMap::new();
+    // Call id -> (status, the resume that reported it).
+    let mut out: HashMap<String, (TranscriptStatus, Option<String>)> = HashMap::new();
+    for e in events {
+        match e {
+            TaskEvent::Declared { id, background } => {
+                calls.insert(id, *background);
+            }
+            TaskEvent::Resume { id, to } => {
+                resumes.insert(id, to);
+            }
+            TaskEvent::Result {
+                id,
+                error,
+                launched,
+                agent,
+                resumed,
+            } => {
+                if let Some(r) = resumed
+                    && resumes.contains_key(id.as_str())
+                {
+                    resumes.insert(id, r);
+                    latest_resume.insert(r, id);
+                }
+                // A background call's success is the launch, not the outcome.
+                if !launched && (*error || calls.get(id.as_str()) != Some(&true)) {
+                    let status = if *error {
+                        TranscriptStatus::Failed
+                    } else {
+                        TranscriptStatus::Completed
+                    };
+                    out.insert(id.clone(), (status, None));
+                }
+                if calls.contains_key(id.as_str())
+                    && let Some(a) = agent
+                {
+                    links.insert(a, id);
+                }
+            }
+            TaskEvent::Notification(n) => {
+                let mut found: Vec<(String, Option<String>, Option<&str>)> = vec![];
+                if let Some(tool) = &n.tool_use_id {
+                    // A resumed child keeps its task id, but Claude reports its
+                    // outcome under the SendMessage call.
+                    let launch = resumes
+                        .get(tool.as_str())
+                        .filter(|t| n.task_ids.first().map(String::as_str) == Some(**t))
+                        .and_then(|t| {
+                            sidecars
+                                .get(*t)
+                                .map(String::as_str)
+                                .filter(|c| calls.contains_key(c))
+                                .or_else(|| links.get(*t).copied())
+                        });
+                    match launch {
+                        Some(l) => found.push((l.to_string(), Some(tool.clone()), None)),
+                        None => found.push((tool.clone(), None, None)),
+                    }
+                } else {
+                    // Stopped tasks can omit the tool-use id; their launch
+                    // results already link the task ids.
+                    for t in &n.task_ids {
+                        if let Some(l) = links.get(t.as_str()) {
+                            found.push((l.to_string(), None, n.restart_stop.then_some(t.as_str())));
+                        }
+                    }
+                }
+                for (call, resume, restart) in found {
+                    let prev = out.get(&call);
+                    // Claude infers a restart stop when it cannot find delivery
+                    // of a completion. A queued completion for the latest
+                    // successful resume is direct evidence of the outcome.
+                    if let Some(t) = restart
+                        && let Some((TranscriptStatus::Completed, Some(r))) = prev
+                        && latest_resume.get(t).copied() == Some(r.as_str())
+                    {
+                        continue;
+                    }
+                    out.insert(call, (n.status, resume));
+                }
+            }
+        }
+    }
+    out.into_iter()
+        .filter(|(id, _)| calls.contains_key(id.as_str()))
+        .map(|(id, (s, _))| (id, s))
+        .collect()
 }
 
 static CLAUDE_CACHE: LazyLock<SummaryCache<ClaudeSummary>> = LazyLock::new(Mutex::default);
@@ -385,25 +660,61 @@ fn claude_summary(path: &Path) -> ClaudeSummary {
                         .sum(),
                     );
                 }
+                let mut handback = None;
                 for b in msg["content"].as_array().into_iter().flatten() {
-                    if b["type"] == "tool_use"
-                        && matches!(b["name"].as_str(), Some("Task" | "Agent"))
-                        && let Some(id) = non_empty(&b["id"])
-                    {
-                        let input = &b["input"];
-                        s.decls.push(Decl {
-                            id,
-                            title: non_empty(&input["subagent_type"]),
-                            description: non_empty(&input["description"]),
-                            background: input["run_in_background"] == true,
-                            at,
-                        });
+                    if b["type"] != "tool_use" {
+                        continue;
+                    }
+                    let Some(id) = non_empty(&b["id"]) else {
+                        continue;
+                    };
+                    let input = &b["input"];
+                    match b["name"].as_str() {
+                        Some("Task" | "Agent") => {
+                            let background = input["run_in_background"] == true;
+                            s.events.push(TaskEvent::Declared {
+                                id: id.clone(),
+                                background,
+                            });
+                            s.decls.push(Decl {
+                                id,
+                                title: non_empty(&input["subagent_type"]),
+                                description: non_empty(&input["description"]),
+                                at,
+                            });
+                        }
+                        Some("SendMessage") => {
+                            if let Some(to) =
+                                non_empty(&input["to"]).filter(|t| !t.trim().is_empty())
+                            {
+                                s.events.push(TaskEvent::Resume {
+                                    id,
+                                    to: to.trim().to_string(),
+                                });
+                            }
+                        }
+                        Some("SubagentHandback") => {
+                            handback.get_or_insert((id, false));
+                        }
+                        _ => {}
                     }
                 }
-                s.terminal =
-                    (msg["stop_reason"] == "end_turn").then_some(TranscriptStatus::Completed);
+                s.tail = if msg["stop_reason"] == "end_turn" {
+                    ChildTail {
+                        status: Some(TranscriptStatus::Completed),
+                        handback: None,
+                    }
+                } else {
+                    ChildTail {
+                        status: None,
+                        handback,
+                    }
+                };
             }
             Some("user") => {
+                if let Some(n) = notice(&v) {
+                    s.events.push(TaskEvent::Notification(n));
+                }
                 let content = &msg["content"];
                 let texts: Vec<&str> = match content {
                     Value::String(t) => vec![t.as_str()],
@@ -417,19 +728,49 @@ fn claude_summary(path: &Path) -> ClaudeSummary {
                 // A launch in the background (`run_in_background`, or Claude
                 // Code backgrounding the agent on its own, with no flag in
                 // the input) is not the outcome (TS `async_launched`).
-                let launched = v["toolUseResult"]["status"] == "async_launched";
+                let result = &v["toolUseResult"];
+                let launched = result["status"] == "async_launched";
                 for b in content.as_array().into_iter().flatten() {
-                    if b["type"] == "tool_result"
-                        && !launched
-                        && let Some(id) = non_empty(&b["tool_use_id"])
-                    {
-                        s.results.insert(id, b["is_error"] == true);
+                    if b["type"] != "tool_result" {
+                        continue;
                     }
+                    let Some(id) = b["tool_use_id"].as_str() else {
+                        continue;
+                    };
+                    let error = b["is_error"] == true;
+                    // A handback whose result is an error handed nothing back.
+                    if texts.is_empty()
+                        && let Some((call, delivered)) = &mut s.tail.handback
+                        && call == id
+                    {
+                        *delivered = !error;
+                    }
+                    s.events.push(TaskEvent::Result {
+                        id: id.to_string(),
+                        error,
+                        launched,
+                        agent: legacy_agent_id(&b["content"]),
+                        resumed: (!error && result["success"] == true)
+                            .then(|| non_empty(&result["resumedAgentId"]))
+                            .flatten()
+                            .filter(|r| !r.trim().is_empty()),
+                    });
                 }
-                s.terminal = texts
-                    .iter()
-                    .any(|t| t.starts_with("[Request interrupted by user"))
-                    .then_some(TranscriptStatus::Canceled);
+                // Tool results carry no user text and leave the tail alone.
+                if !texts.is_empty() {
+                    s.tail = ChildTail {
+                        status: texts
+                            .iter()
+                            .any(|t| t.starts_with("[Request interrupted by user"))
+                            .then_some(TranscriptStatus::Canceled),
+                        handback: None,
+                    };
+                }
+            }
+            Some("system" | "queue-operation") => {
+                if let Some(n) = notice(&v) {
+                    s.events.push(TaskEvent::Notification(n));
+                }
             }
             _ => {}
         }
@@ -439,6 +780,8 @@ fn claude_summary(path: &Path) -> ClaudeSummary {
 
 struct ClaudeChild {
     path: PathBuf,
+    /// `<aid>` of `agent-<aid>.jsonl`: Claude's task id for the child.
+    agent_id: String,
     meta: Value,
     summary: Arc<ClaudeSummary>,
 }
@@ -471,9 +814,11 @@ fn claude_files(
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or(Value::Null);
+        let agent_id = name["agent-".len()..name.len() - ".jsonl".len()].to_string();
         let summary = cached(&CLAUDE_CACHE, &path, claude_summary);
         children.push(ClaudeChild {
             path,
+            agent_id,
             meta,
             summary,
         });
@@ -490,29 +835,35 @@ pub(crate) fn claude_list(
         return vec![];
     };
     let parent_summary = cached(&CLAUDE_CACHE, &parent, claude_summary);
-    // Each declaration, with the subagent that made it and its result.
-    let mut declared: HashMap<&str, (&Decl, Option<&str>, Option<bool>)> = HashMap::new();
+    let sidecars: HashMap<String, String> = children
+        .iter()
+        .filter_map(|c| Some((c.agent_id.clone(), c.tool_use_id()?.trim().to_string())))
+        .collect();
+    // Each declaration, with the subagent that made it and the outcome its
+    // transcript records.
+    let mut declared: HashMap<&str, (&Decl, Option<&str>, Option<TranscriptStatus>)> =
+        HashMap::new();
     let sources = std::iter::once((None, &parent_summary))
         .chain(children.iter().map(|c| (c.tool_use_id(), &c.summary)));
     for (by, sum) in sources {
+        let outcomes = outcomes(&sum.events, &sidecars);
         for d in &sum.decls {
             declared
                 .entry(d.id.as_str())
-                .or_insert((d, by, sum.results.get(&d.id).copied()));
+                .or_insert((d, by, outcomes.get(&d.id).copied()));
         }
     }
     let mut out: Vec<TranscriptSubagent> = children
         .iter()
         .filter_map(|c| {
             let id = c.tool_use_id()?;
-            let &(decl, by, result) = declared.get(id)?;
+            let &(decl, by, outcome) = declared.get(id)?;
             let sum = &c.summary;
-            let status = match result {
-                Some(true) => TranscriptStatus::Failed,
-                Some(false) if !decl.background => TranscriptStatus::Completed,
-                _ if c.meta["finished"] == true => TranscriptStatus::Completed,
-                _ => sum.terminal.unwrap_or(TranscriptStatus::Running),
-            };
+            // The parent's outcome wins over the child's own (TS
+            // `link.status ?? readChildOutcome`).
+            let status = outcome
+                .or_else(|| child_outcome(&sum.tail, &c.meta))
+                .unwrap_or(TranscriptStatus::Running);
             let title = decl
                 .title
                 .clone()
@@ -1037,13 +1388,11 @@ mod tests {
             .remove("run_in_background");
         write_jsonl(&parent, &[decl, launched]);
         let subs = parent.with_extension("").join("subagents");
-        write_jsonl(
-            &subs.join("agent-a1.jsonl"),
-            &[
-                json!({"type":"user","isSidechain":true,"timestamp":"2026-01-01T00:00:03Z","message":{"role":"user","content":"review"}}),
-                json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:04Z","message":{"role":"assistant","stop_reason":null,"content":[{"type":"thinking","thinking":"..."}]}}),
-            ],
-        );
+        let mut child = vec![
+            json!({"type":"user","isSidechain":true,"timestamp":"2026-01-01T00:00:03Z","message":{"role":"user","content":"review"}}),
+            json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:04Z","message":{"role":"assistant","stop_reason":null,"content":[{"type":"thinking","thinking":"..."}]}}),
+        ];
+        write_jsonl(&subs.join("agent-a1.jsonl"), &child);
         let meta = subs.join("agent-a1.meta.json");
         let write_meta = |m: Value| std::fs::write(&meta, m.to_string()).expect("test fixture");
         write_meta(json!({"toolUseId":"t1","requestShape":"background"}));
@@ -1059,8 +1408,25 @@ mod tests {
             predate_boot(&subs.join("agent-a1.jsonl"));
             assert_eq!(list(&s)[0].status, SubagentStatus::Canceled);
         }
+        // A finished sidecar alone is not the outcome (TS `readChildOutcome`).
         write_meta(json!({"toolUseId":"t1","requestShape":"background","finished":true}));
+        child.push(json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"more"}]}}));
+        write_jsonl(&subs.join("agent-a1.jsonl"), &child);
+        assert_eq!(list(&s)[0].status, SubagentStatus::Running);
+        // It finished on a delivered handback.
+        child.extend(handback(false));
+        write_jsonl(&subs.join("agent-a1.jsonl"), &child);
         assert_eq!(list(&s)[0].status, SubagentStatus::Completed);
+    }
+
+    /// An auto-mode child's last act: a `SubagentHandback` call and its result.
+    fn handback(error: bool) -> [Value; 2] {
+        [
+            json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:06Z","message":{"role":"assistant","stop_reason":"tool_use","content":[
+                {"type":"tool_use","id":"hb","name":"SubagentHandback","input":{"message":"done"}}]}}),
+            json!({"type":"user","isSidechain":true,"timestamp":"2026-01-01T00:00:07Z","message":{"content":[
+                {"type":"tool_result","tool_use_id":"hb","content":"OK","is_error":error}]}}),
+        ]
     }
 
     #[test]
@@ -1104,7 +1470,7 @@ mod tests {
             ],
             json!({"effort":"xhigh"}),
         );
-        child("a3", "t3", &[], json!({"finished": true}));
+        child("a3", "t3", &handback(false), json!({"finished": true}));
         // Not declared anywhere: skipped.
         child("a4", "zz", &[], json!({}));
 

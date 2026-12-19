@@ -502,19 +502,62 @@ describe("ClaudeAgentSession persisted subagent replay", () => {
     // separate observations so an early "completed" cannot pass on the final state.
     test("records Claude subagent replay for RS parity", async () => {
       const automatic = backgroundLaunch({ automatic: true });
-      const cases = [
+      const finished = { finished: true };
+      const cases: [string, string[], string[], Record<string, unknown>?][] = [
         ["automatic launch", automatic, [sidechainEntry()]],
         ["explicit launch", backgroundLaunch(), [sidechainEntry()]],
         ["completed", automatic, [sidechainEntry({ stopReason: "end_turn" })]],
         ["interrupted", automatic, interruptedChild()],
         ["failed", [taskToolUse(), taskToolResult({ isError: true })], [sidechainEntry()]],
-      ] as const;
+        ["finished on a handback", automatic, handbackChild(), finished],
+        [
+          "parent failure over a finished handback",
+          [...automatic, taskNotification({ status: "failed" })],
+          handbackChild(),
+          finished,
+        ],
+        ["handback without a finished sidecar", automatic, handbackChild()],
+        ["failed handback", automatic, handbackChild({ isError: true }), finished],
+        [
+          "work after the handback",
+          automatic,
+          handbackChild({
+            trailing: [
+              JSON.stringify({
+                type: "user",
+                isSidechain: true,
+                agentId: AGENT_ID,
+                timestamp: "2026-07-26T06:29:00.000Z",
+                message: { role: "user", content: [{ type: "text", text: "Carry on." }] },
+              }),
+            ],
+          }),
+          finished,
+        ],
+        [
+          "system notification",
+          [...automatic, taskNotification({ status: "completed", form: "system" })],
+          [sidechainEntry({ stopReason: null })],
+        ],
+        [
+          "queued task-id-only stop",
+          [
+            ...automatic,
+            taskNotification({
+              status: "stopped",
+              form: "queue-operation",
+              includeToolUseId: false,
+            }),
+          ],
+          [sidechainEntry({ stopReason: "tool_use" })],
+        ],
+      ];
       function parseLine(line: string): unknown {
         return JSON.parse(line);
       }
       const records: string[] = [];
-      for (const [name, parent, child] of cases) {
-        const meta = { toolUseId: TOOL_USE_ID, spawnDepth: 1 };
+      for (const [name, parent, child, extra] of cases) {
+        const meta = { toolUseId: TOOL_USE_ID, spawnDepth: 1, ...extra };
         writeSession({
           parentLines: [...parent],
           sidechainLines: [...child],
