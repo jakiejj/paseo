@@ -298,6 +298,22 @@ impl Prompt {
 }
 
 /// A `<paseo-system kind="agent-instructions">` prompt block.
+/// A permission's tool call (or the `tool_call` update before it) is for
+/// Paseo's `speak` tool, which voice mode approves: over MCP, as a native
+/// tool, and as OpenCode names it (TS `VOICE_SPEAK_TOOLS`).
+fn is_voice_speak(tool: &Value, tl: &Timeline) -> bool {
+    const NAMES: [&str; 3] = ["mcp__paseo__speak", "speak", "paseo_speak"];
+    let known = tool["toolCallId"].as_str().and_then(|id| tl.tool_data(id));
+    let mut names = vec![&tool["_meta"]["claudeCode"]["toolName"], &tool["title"]];
+    if let Some(k) = known {
+        names.extend([&k["tool_name"], &k["title"]]);
+    }
+    names
+        .into_iter()
+        .filter_map(Value::as_str)
+        .any(|name| NAMES.contains(&name))
+}
+
 fn instructions_block(text: &str) -> Value {
     json!({
         "type": "text",
@@ -780,6 +796,12 @@ struct State {
     /// While `deferring`: the adapter sent `usage_update` with no tool call
     /// keeping the turn open, its sign that the reply to them is complete.
     deferred_reply_done: bool,
+    /// Voice mode talks to this agent: its `speak` permission is approved
+    /// unasked (TS `buildVoiceModeToolPolicy`). Set by `agent.voice_mode.set`.
+    voice_mode: bool,
+    /// Voice mode's instructions for the next prompt, sent ahead of it once
+    /// (TS puts them in the system prompt; ACP has none).
+    voice_instructions: Option<String>,
 }
 
 struct AgentRt {
@@ -926,6 +948,8 @@ impl AgentRt {
                 deleted: false,
                 deferring: false,
                 deferred_reply_done: false,
+                voice_mode: false,
+                voice_instructions: None,
             }),
             perms: Mutex::new(HashMap::new()),
             live_tx: broadcast::channel(256).0,
@@ -2595,6 +2619,10 @@ impl AgentRt {
         // this adapter connection; the shared-working-copy addendum on the
         // first prompt while another agent shares it.
         let ws = self.ctx.workspace(&self.agent().workspace_id).await.ok();
+        let voice = self.st.lock().await.voice_instructions.clone();
+        if let Some(voice) = &voice {
+            blocks.insert(0, json!({"type": "text", "text": voice}));
+        }
         let instructions = if live.instructions_sent.load(Ordering::Relaxed) {
             None
         } else {
@@ -2685,6 +2713,12 @@ impl AgentRt {
             .map_err(provider_error)?;
         if instructions.is_some() {
             live.instructions_sent.store(true, Ordering::Relaxed);
+        }
+        if voice.is_some() {
+            let mut st = self.st.lock().await;
+            if st.voice_instructions == voice {
+                st.voice_instructions = None;
+            }
         }
         if addendum {
             live.shared_sent.store(true, Ordering::Relaxed);
@@ -3575,6 +3609,22 @@ impl AgentRt {
     /// `autoAcceptMode`). Elicitations never come here.
     async fn auto_approval(&self, params: &Value) -> Option<String> {
         let st = self.st.lock().await;
+        if st.voice_mode
+            && is_voice_speak(&params["toolCall"], &st.tl)
+            && !(st.busy && st.cancelled)
+            && st
+                .live
+                .as_ref()
+                .is_some_and(|l| params["sessionId"].as_str() == Some(l.session_id.as_str()))
+            && let Some(option) = params["options"]
+                .as_array()?
+                .iter()
+                .find(|o| o["kind"] == "allow_once")
+                .and_then(|o| o["optionId"].as_str())
+        {
+            tracing::info!(agent = %st.agent.id, "speak approved by voice mode");
+            return Some(option.to_string());
+        }
         let auto = self.auto_accept(&st.agent.provider)?;
         let live = st.live.as_ref()?;
         if st.agent.mode.as_deref() != Some(auto.mode.id.as_str())
@@ -5099,6 +5149,22 @@ impl Agents {
         };
         let res = self.prompt(agent_id, prompt, None).await?;
         Ok(res.prompt)
+    }
+
+    /// Voice mode starts or stops talking to an agent: `speak` is approved
+    /// while it does, and `instructions` (`None` clears them) go ahead of the
+    /// agent's next prompt.
+    pub async fn set_voice_mode(
+        &self,
+        agent_id: &str,
+        enabled: bool,
+        instructions: Option<String>,
+    ) -> ApiResult<()> {
+        let rt = self.runtime(agent_id).await?;
+        let mut st = rt.st.lock().await;
+        st.voice_mode = enabled;
+        st.voice_instructions = instructions.filter(|t| !t.trim().is_empty());
+        Ok(())
     }
 
     async fn runtime(&self, id: &str) -> ApiResult<Arc<AgentRt>> {

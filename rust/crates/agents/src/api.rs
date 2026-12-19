@@ -263,6 +263,17 @@ struct QueuePromptParams {
     sender: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct VoiceModeParams {
+    /// Agent on this host.
+    id: String,
+    /// Voice mode is talking to the agent: its `speak` calls are approved unasked.
+    enabled: bool,
+    /// Sent ahead of the agent's next prompt, once; omitted clears what is waiting.
+    #[serde(default)]
+    instructions: Option<String>,
+}
+
 #[derive(Serialize, JsonSchema)]
 struct QueuePromptResult {
     /// The queued prompt's id.
@@ -1376,6 +1387,21 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let prompt = a.queue_prompt(&p.id, p.text, &p.sender).await?;
                 ApiResult::<QueuePromptResult>::Ok(QueuePromptResult { prompt })
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.voice_mode.set",
+        MethodOpts::internal(
+            "Voice mode starts or stops talking to an agent on this host (the extras voice service)",
+        ),
+        move |_req, p: VoiceModeParams| {
+            let a = a.clone();
+            async move {
+                a.set_voice_mode(&p.id, p.enabled, p.instructions).await?;
+                ApiResult::Ok(paseo_core::Done::ok())
             }
         },
     );

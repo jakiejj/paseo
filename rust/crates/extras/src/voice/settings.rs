@@ -1105,6 +1105,8 @@ impl Settings {
                 }
             }
         }
+        check_tree(feature, &mut tree)
+            .map_err(|e| ApiError::bad_request(format!("Invalid speech settings: {e}")))?;
         Ok(tree)
     }
 
@@ -1160,6 +1162,124 @@ fn merge_fields(mut current: Map<String, Value>, patch: &Map<String, Value>) -> 
         }
     }
     current
+}
+
+/// A field's type in the strict `PersistedConfigSchema` feature schemas.
+#[derive(Clone, Copy)]
+enum Field {
+    /// `z.string().min(1)`.
+    Text,
+    /// `z.string()`.
+    AnyText,
+    /// `z.number()`.
+    Number,
+    /// `z.number().int()`.
+    Integer,
+    Bool,
+}
+
+fn check_field(path: &str, value: &Value, field: Field) -> Result<(), String> {
+    let ok = match field {
+        Field::Text => value.as_str().is_some_and(|s| !s.is_empty()),
+        Field::AnyText => value.is_string(),
+        Field::Number => value.is_number(),
+        Field::Integer => value.as_f64().is_some_and(|n| n.fract() == 0.0),
+        Field::Bool => value.is_boolean(),
+    };
+    if ok {
+        return Ok(());
+    }
+    Err(match field {
+        Field::Text | Field::AnyText => format!("{path} must be a string"),
+        Field::Number => format!("{path} must be a number"),
+        Field::Integer => format!("{path} must be an integer"),
+        Field::Bool => format!("{path} must be a boolean"),
+    })
+}
+
+/// A `.strict()` object: only `fields`, each of its type.
+fn check_object(path: &str, value: &Value, fields: &[(&str, Field)]) -> Result<(), String> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| format!("{path} must be an object"))?;
+    for (key, v) in object {
+        let (_, field) = fields
+            .iter()
+            .find(|(name, _)| name == key)
+            .ok_or_else(|| format!("unrecognized key {path}.{key}"))?;
+        check_field(&format!("{path}.{key}"), v, *field)?;
+    }
+    Ok(())
+}
+
+/// `SpeechSttConfigSchema` / `SpeechTtsConfigSchema`, with this fork's `groq` engine.
+fn check_site(path: &str, value: &Value, stt: bool) -> Result<(), String> {
+    use Field::*;
+    let provider = value.get("provider").and_then(Value::as_str);
+    let fields: &[(&str, Field)] = match (stt, provider) {
+        (true, Some("local")) => &[("provider", Text), ("model", Text), ("language", Text)],
+        (true, Some("openai")) => &[
+            ("provider", Text),
+            ("baseUrl", Text),
+            ("model", Text),
+            ("language", Text),
+            ("confidenceThreshold", Number),
+        ],
+        (true, Some("groq")) => &[
+            ("provider", Text),
+            ("baseUrl", Text),
+            ("model", Text),
+            ("language", Text),
+        ],
+        (false, Some("local")) => &[
+            ("provider", Text),
+            ("model", Text),
+            ("speakerId", Integer),
+            ("speed", Number),
+        ],
+        (false, Some("openai" | "groq")) => &[
+            ("provider", Text),
+            ("baseUrl", Text),
+            ("model", Text),
+            ("voice", Text),
+        ],
+        (_, Some(other)) => return Err(format!("{path}.provider: unknown provider '{other}'")),
+        (_, None) => return Err(format!("{path}.provider is required")),
+    };
+    check_object(path, value, fields)
+}
+
+/// `FeatureDictationSchema` / `FeatureVoiceModeSchema` for a merged tree. Normalizes the turn
+/// detection provider as `SpeechProviderIdSchema` does.
+fn check_tree(feature: &str, tree: &mut Map<String, Value>) -> Result<(), String> {
+    use Field::*;
+    let path = format!("features.{feature}");
+    if let Some(Value::Object(td)) = tree.get_mut("turnDetection")
+        && let Some(Value::String(p)) = td.get_mut("provider")
+    {
+        *p = p.trim().to_ascii_lowercase();
+    }
+    for (key, value) in tree.iter() {
+        let at = format!("{path}.{key}");
+        match (feature, key.as_str()) {
+            (_, "enabled") => check_field(&at, value, Bool)?,
+            (_, "stt") => check_site(&at, value, true)?,
+            ("voiceMode", "tts") => check_site(&at, value, false)?,
+            ("voiceMode", "llm") => {
+                check_object(&at, value, &[("provider", AnyText), ("model", Text)])?
+            }
+            ("voiceMode", "turnDetection") => {
+                check_object(&at, value, &[("provider", Text)])?;
+                if let Some(p) = value.get("provider").and_then(Value::as_str)
+                    && !matches!(p, "local" | "openai")
+                {
+                    return Err(format!("{at}.provider: unknown provider '{p}'"));
+                }
+            }
+            _ => return Err(format!("unrecognized key {at}")),
+        }
+    }
+    Ok(())
 }
 
 /// `mergeSite`: a new provider starts the site over. The API key goes to the secret store, never
@@ -1348,6 +1468,50 @@ mod tests {
             .err()
             .map(|e| e.code);
         assert_eq!(e.as_deref(), Some("bad_request"));
+        Ok(())
+    }
+
+    /// TS parses each patched tree with the strict `PersistedConfigSchema` feature schemas.
+    #[tokio::test]
+    async fn a_patch_ts_rejects_is_a_bad_request() -> anyhow::Result<()> {
+        let s = settings(&[], false).await?;
+        let before = s.read();
+        for patch in [
+            json!({"voiceMode": {"stt": {"provider": "whisper"}}}),
+            json!({"voiceMode": {"stt": {"provider": "local", "voice": "nova"}}}),
+            json!({"voiceMode": {"stt": {"provider": "local", "language": 7}}}),
+            json!({"voiceMode": {"stt": {"provider": "openai", "confidenceThreshold": "high"}}}),
+            json!({"voiceMode": {"tts": {"provider": "local", "speed": "fast"}}}),
+            json!({"voiceMode": {"tts": {"provider": "local", "speakerId": 1.5}}}),
+            json!({"voiceMode": {"tts": {"provider": "openai", "language": "de"}}}),
+            json!({"voiceMode": {"turnDetection": {"provider": "groq"}}}),
+            json!({"voiceMode": {"turnDetection": {"mode": "fast"}}}),
+            json!({"voiceMode": {"llm": {"provider": 3}}}),
+            json!({"voiceMode": {"llm": {"temperature": 1}}}),
+            json!({"voiceMode": {"wakeWord": "paseo"}}),
+            json!({"dictation": {"tts": {"provider": "local"}}}),
+            json!({"dictation": {"stt": {"provider": "local", "model": 5}}}),
+            json!({"voiceMode": {"enabled": true, "stt": {"provider": "local", "speed": 1}}}),
+        ] {
+            let e = s.patch(&patch).await.err().map(|e| e.code);
+            assert_eq!(e.as_deref(), Some("bad_request"), "{patch}");
+        }
+        assert_eq!(s.read(), before);
+
+        s.patch(&json!({"voiceMode": {
+            "turnDetection": {"provider": " OpenAI "},
+            "llm": {"provider": "claude", "model": "m"},
+            "stt": {"provider": "openai", "confidenceThreshold": -1.5, "language": "de"},
+            "tts": {"provider": "local", "speakerId": 2, "speed": 1.2},
+        }}))
+        .await?;
+        let vm = s.read()["features"]["voiceMode"].clone();
+        assert_eq!(vm["turnDetection"], json!({"provider": "openai"}));
+        assert_eq!(vm["llm"], json!({"provider": "claude", "model": "m"}));
+        assert_eq!(vm["tts"]["speakerId"], 2);
+        // Clearing a field TS would reject is a delete, as in TS.
+        s.patch(&json!({"voiceMode": {"wakeWord": null, "llm": {"model": ""}}}))
+            .await?;
         Ok(())
     }
 

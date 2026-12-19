@@ -64,6 +64,12 @@ struct FakeAgent {
     status: String,
     prompts: Vec<String>,
     cancels: usize,
+    /// `agent.voice_mode.set` calls.
+    modes: Vec<Value>,
+    /// A turn runs: prompts queue behind it.
+    turn_running: bool,
+    /// `agent.queue.promote` calls.
+    promotes: Vec<Value>,
 }
 
 type Agent = Arc<Mutex<FakeAgent>>;
@@ -161,7 +167,37 @@ fn fake_agent(reg: &mut paseo_core::Registry, agent: Agent) {
             let a = a.clone();
             async move {
                 let text = p["text"].as_str().unwrap_or_default().to_string();
-                paseo_core::lock(&a).prompts.push(text);
+                let mut a = paseo_core::lock(&a);
+                a.prompts.push(text);
+                let n = a.prompts.len();
+                Ok(if a.turn_running {
+                    json!({"prompt": format!("p{n}"), "queued": true, "position": 1})
+                } else {
+                    json!({"prompt": format!("p{n}"), "queued": false, "position": 0})
+                })
+            }
+        },
+    );
+    let a = agent.clone();
+    reg.method(
+        "agent.queue.promote",
+        MethodOpts::client("fake"),
+        move |_req, p: Value| {
+            let a = a.clone();
+            async move {
+                paseo_core::lock(&a).promotes.push(p);
+                Ok(json!({"queue": []}))
+            }
+        },
+    );
+    let a = agent.clone();
+    reg.method(
+        "agent.voice_mode.set",
+        MethodOpts::internal("fake"),
+        move |_req, p: Value| {
+            let a = a.clone();
+            async move {
+                paseo_core::lock(&a).modes.push(p);
                 Ok(json!({"ok": true}))
             }
         },
@@ -338,6 +374,11 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
         .and_then(|c| u16::try_from(c).ok())
         .ok_or_else(|| anyhow::anyhow!("no channel"))?;
     assert_eq!(started["agentId"], AGENT);
+    // `speak` is approved while voice mode talks to the agent.
+    assert_eq!(
+        paseo_core::lock(&agent).modes,
+        vec![json!({"id": AGENT, "enabled": true})]
+    );
 
     // One utterance: quiet, speech, then silence long enough to end the turn.
     let mut audio = tone(500, 0.0005);
@@ -463,6 +504,20 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
         .await?;
     let done = tokio::time::timeout(Duration::from_secs(5), call).await???;
     assert_eq!(done, json!({"ok": true}));
+    // Playback the app reports after the session ended is ignored (TS `handleAudioPlayed`).
+    client
+        .call(
+            "voice.played",
+            json!({"session": session, "id": "aud_late:0"}),
+            None,
+        )
+        .await?;
+    // The agent hears voice mode is off on its next prompt, as TS rewrites its system prompt.
+    let modes = until_modes(&agent, 2).await?;
+    assert_eq!(
+        modes[1],
+        json!({"id": AGENT, "enabled": false, "instructions": "<paseo_voice_mode>\nPaseo voice mode is now off. Ignore any earlier Paseo voice mode instructions in this thread.\n</paseo_voice_mode>"})
+    );
     let e = ctx
         .call(
             &agent_caller(),
@@ -484,7 +539,7 @@ async fn closing_the_socket_ends_voice_mode() -> anyhow::Result<()> {
         status: "idle".into(),
         ..FakeAgent::default()
     }));
-    let (_dir, ctx) = daemon(agent).await?;
+    let (_dir, ctx) = daemon(agent.clone()).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let (_, token) = ctx.auth.issue_client("test").await?;
@@ -515,11 +570,26 @@ async fn closing_the_socket_ends_voice_mode() -> anyhow::Result<()> {
         if r.as_ref()
             .is_err_and(|e| e.message.contains("No speak handler"))
         {
+            // Nothing was said, so the agent never heard voice mode was on: no instructions.
+            let modes = until_modes(&agent, 2).await?;
+            assert_eq!(modes[1], json!({"id": AGENT, "enabled": false}));
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     anyhow::bail!("the voice session outlived its socket")
+}
+
+/// The fake agent's `agent.voice_mode.set` calls, once there are `n`.
+async fn until_modes(agent: &Agent, n: usize) -> anyhow::Result<Vec<Value>> {
+    for _ in 0..100 {
+        let modes = paseo_core::lock(agent).modes.clone();
+        if modes.len() >= n {
+            return Ok(modes);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("agent.voice_mode.set was called fewer than {n} times")
 }
 
 /// Voice mode runs on the host the app is connected to; the agent may run on another cluster
@@ -1592,5 +1662,124 @@ async fn local_dictation_requires_its_model() -> anyhow::Result<()> {
         e.as_deref(),
         Some("Unknown local speech-to-text model: nope")
     );
+    Ok(())
+}
+
+/// An OpenAI audio mock whose transcriptions answer `texts` in order, each after its delay.
+async fn transcripts_mock(texts: Vec<(u64, &'static str)>) -> anyhow::Result<String> {
+    let texts = Arc::new(Mutex::new(std::collections::VecDeque::from(texts)));
+    let app = axum::Router::new().fallback(move |uri: Uri| {
+        let texts = texts.clone();
+        async move {
+            if !uri.path().ends_with("/audio/transcriptions") {
+                return TTS_BYTES.to_vec();
+            }
+            let next = paseo_core::lock(&texts).pop_front();
+            let (delay, text) = next.unwrap_or((0, ""));
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            json!({"text": text}).to_string().into_bytes()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(format!("http://{addr}/v1"))
+}
+
+struct Talk {
+    _dir: tempfile::TempDir,
+    agent: Agent,
+    client: Arc<Client>,
+    channel: u16,
+    rx: mpsc::UnboundedReceiver<CallEvent>,
+}
+
+/// A voice session with the fake agent, transcribing with [`transcripts_mock`].
+async fn talk(agent: FakeAgent, texts: Vec<(u64, &'static str)>) -> anyhow::Result<Talk> {
+    let base = transcripts_mock(texts).await?;
+    let agent: Agent = Arc::new(Mutex::new(agent));
+    let (dir, ctx) = daemon(agent.clone()).await?;
+    let (_, token) = ctx.auth.issue_client("test").await?;
+    let client = Arc::new(Client::connect(&serve(&ctx).await?, &token).await?);
+    enable_voice(&client, &base).await?;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let c = client.clone();
+    tokio::spawn(async move {
+        c.call_with_events("voice.start", json!({"agent": AGENT}), None, tx)
+            .await
+    });
+    let started = next_event(&mut rx, "started").await?;
+    let channel = started["channel"]
+        .as_u64()
+        .and_then(|c| u16::try_from(c).ok())
+        .ok_or_else(|| anyhow::anyhow!("no channel"))?;
+    Ok(Talk {
+        _dir: dir,
+        agent,
+        client,
+        channel,
+        rx,
+    })
+}
+
+/// Quiet, speech, then silence long enough to end the turn.
+fn spoken() -> Vec<u8> {
+    let mut audio = tone(500, 0.0005);
+    audio.extend(tone(1500, 0.3));
+    audio.extend(tone(1500, 0.0005));
+    audio
+}
+
+/// TS sends spoken input with `activeTurnBehavior: "interrupt"`: it does not wait behind a
+/// running turn.
+#[tokio::test]
+async fn spoken_input_interrupts_a_running_turn() -> anyhow::Result<()> {
+    let agent = FakeAgent {
+        status: "idle".into(),
+        turn_running: true,
+        ..FakeAgent::default()
+    };
+    let mut t = talk(agent, vec![(0, "do it now")]).await?;
+    upload(&t.client, t.channel, &spoken()).await?;
+    assert_eq!(
+        next_event(&mut t.rx, "transcription_result").await?["text"],
+        "do it now"
+    );
+    for _ in 0..100 {
+        if !paseo_core::lock(&t.agent).promotes.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        paseo_core::lock(&t.agent).promotes,
+        vec![json!({"id": AGENT, "prompt": "p1", "behavior": "interrupt"})]
+    );
+    Ok(())
+}
+
+/// TS drops an utterance whose transcript is still out when the user speaks again: only the
+/// latest reaches the agent.
+#[tokio::test]
+async fn speaking_again_drops_the_unfinished_transcript() -> anyhow::Result<()> {
+    let agent = FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    };
+    let mut t = talk(agent, vec![(1500, "first"), (0, "second")]).await?;
+    upload(&t.client, t.channel, &spoken()).await?;
+    next_event(&mut t.rx, "activity_log").await?;
+    // The first transcript is still out (1.5s) when the user speaks again.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    upload(&t.client, t.channel, &spoken()).await?;
+    let heard = next_event(&mut t.rx, "transcription_result").await?;
+    assert_eq!(heard["text"], "second");
+    tokio::time::sleep(Duration::from_millis(1800)).await;
+    let prompts = paseo_core::lock(&t.agent).prompts.clone();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert!(prompts[0].contains("second"), "{prompts:?}");
+    while let Ok(e) = t.rx.try_recv() {
+        assert_ne!(e.event, "transcription_result", "{:?}", e.data);
+    }
     Ok(())
 }

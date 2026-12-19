@@ -1426,6 +1426,62 @@ async fn reload_resumes_session_and_runs_queued_prompt_after_interrupted_turn() 
     Ok(())
 }
 
+/// Voice mode (TS `voice-config.ts`): while it talks to the agent, `speak` is approved unasked;
+/// when it stops, its instructions go ahead of the agent's next prompt, once.
+#[tokio::test]
+async fn voice_mode_approves_speak_and_tells_the_agent_when_it_ends() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    let voice = |params: Value| {
+        e.ctx
+            .call_local(Caller::Internal, "agent.voice_mode.set", params, None, None)
+    };
+    voice(json!({"id": a.id, "enabled": true})).await?;
+    e.call(
+        "agent.prompt",
+        json!({"id": a.id, "text": "speak permission"}),
+    )
+    .await?;
+    let done = e.wait(&a.id).await?;
+    assert_eq!(done.status, AgentStatus::Idle);
+    let items = e.items(&a.id).await?;
+    assert_eq!(
+        of_kind(&items, TimelineKind::AssistantMessage)[0].data["text"],
+        "edited"
+    );
+    assert!(of_kind(&items, TimelineKind::Permission).is_empty());
+
+    const OFF: &str = "<paseo_voice_mode>\nPaseo voice mode is now off. Ignore any earlier Paseo voice mode instructions in this thread.\n</paseo_voice_mode>";
+    voice(json!({"id": a.id, "enabled": false, "instructions": OFF})).await?;
+    for text in ["hello", "again"] {
+        e.call("agent.prompt", json!({"id": a.id, "text": text}))
+            .await?;
+        e.wait(&a.id).await?;
+    }
+    let prompts: Vec<Value> = e
+        .log()
+        .into_iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| m["params"]["prompt"].clone())
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[1][0], json!({"type": "text", "text": OFF}));
+    assert!(
+        !prompts[2].to_string().contains("paseo_voice_mode"),
+        "{}",
+        prompts[2]
+    );
+
+    // Off again, speak asks like any tool.
+    e.call(
+        "agent.prompt",
+        json!({"id": a.id, "text": "speak permission"}),
+    )
+    .await?;
+    assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Blocked);
+    Ok(())
+}
+
 #[tokio::test]
 async fn prompts_queue_behind_a_running_turn() -> anyhow::Result<()> {
     let e = env().await?;

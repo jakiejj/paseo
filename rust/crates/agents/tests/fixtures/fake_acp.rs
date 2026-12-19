@@ -5,7 +5,8 @@
 //!   300ms and echoes the reply as `answer: <json>`; with "withdraw late"
 //!   it waits for the reply, then withdraws the answered request and echoes
 //!   the reply. "parallel permission" asks twice before waiting for either
-//!   response; "session permission" offers an allow_always option.
+//!   response; "session permission" offers an allow_always option; "speak
+//!   permission" is for `mcp__paseo__speak`, named only in its `tool_call`.
 //! - contains "question": an AskUserQuestion tool call asked as a form
 //!   elicitation (as claude-agent-acp does); with "withdraw" the agent
 //!   withdraws it with `$/cancel_request` after 300ms. The reply is echoed
@@ -462,10 +463,13 @@ impl Fake {
             }
             for n in 0..count {
                 let call = format!("p{}", n + 1);
-                update(
-                    sid,
-                    json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit main.rs", "kind": "edit", "status": "pending"}),
-                );
+                let tool_call = if text.contains("speak permission") {
+                    json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "mcp__paseo__speak", "kind": "other", "status": "pending",
+                        "_meta": {"claudeCode": {"toolName": "mcp__paseo__speak"}}})
+                } else {
+                    json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Edit main.rs", "kind": "edit", "status": "pending"})
+                };
+                update(sid, tool_call);
                 send(
                     &json!({"jsonrpc": "2.0", "id": self.next_id, "method": "session/request_permission", "params": {
                         "sessionId": sid,

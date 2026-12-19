@@ -59,6 +59,18 @@ const VOICE_PROMPT_BLOCK_END: &str = "</paseo_voice_mode>";
 /// `VOICE_AGENT_SYSTEM_INSTRUCTION` in `voice-config.ts`.
 const VOICE_AGENT_INSTRUCTION: &str = "Paseo voice mode is now on. You are the Paseo voice assistant. The user cannot see your chat messages or tool calls. Always use the speak tool for all user-facing communication. Before calling any non-speak tool, first call speak with a short acknowledgement of what you heard and what you will do next. For long-running work, use speak to provide progress updates before and during execution. Treat the user input as transcribed speech. If the user intent is clear, proceed without extra confirmation. If the transcription seems incomplete, cut off, ambiguous, or may contain a non-obvious mistake or misspelling, ask a clarifying question via speak before taking action. Use concise plain language suitable for speech output.";
 
+/// `VOICE_AGENT_DISABLED_INSTRUCTION` in `voice-config.ts`.
+const VOICE_AGENT_DISABLED_INSTRUCTION: &str =
+    "Paseo voice mode is now off. Ignore any earlier Paseo voice mode instructions in this thread.";
+
+/// The voice mode block for the agent's next prompt after voice mode ends (TS
+/// `buildVoiceModeSystemPrompt(base, false)`).
+pub fn voice_off_block() -> String {
+    format!(
+        "{VOICE_PROMPT_BLOCK_START}\n{VOICE_AGENT_DISABLED_INSTRUCTION}\n{VOICE_PROMPT_BLOCK_END}"
+    )
+}
+
 /// `wrapSpokenInput` in `voice-config.ts`.
 pub fn wrap_spoken_input(text: &str) -> String {
     format!(
@@ -239,6 +251,29 @@ impl Session {
         }
     }
 
+    /// `agent.voice_mode.set` on the agent's host: `speak` is approved while voice mode is on,
+    /// and `instructions` go ahead of the agent's next prompt. Best effort: an agent runtime
+    /// without the method still talks.
+    async fn set_agent_voice_mode(&self, enabled: bool, instructions: Option<String>) {
+        let mut params = json!({"id": self.agent, "enabled": enabled});
+        if let Some(text) = instructions {
+            params["instructions"] = text.into();
+        }
+        if let Err(e) = self
+            .req
+            .ctx
+            .call(
+                &Caller::Internal,
+                self.agent_host.as_deref(),
+                "agent.voice_mode.set",
+                params,
+            )
+            .await
+        {
+            tracing::warn!(session = %self.id, agent = %self.agent, enabled, "agent.voice_mode.set: {}", e.message);
+        }
+    }
+
     async fn agent_status(&self) -> ApiResult<String> {
         let a = self
             .call_agent("agent.get", json!({"id": self.agent}))
@@ -356,10 +391,24 @@ impl Session {
         self.speech_in_progress.store(false, Ordering::SeqCst);
         let first = !self.prompted.swap(true, Ordering::SeqCst);
         let prompt = spoken_prompt(&text, first);
-        if let Err(e) = self
+        let sent = self
             .call_agent("agent.prompt", json!({"id": self.agent, "text": prompt}))
-            .await
+            .await;
+        // Spoken input interrupts a turn still running instead of waiting behind it (TS
+        // `activeTurnBehavior: "interrupt"`).
+        if let Ok(r) = &sent
+            && r["queued"] == true
+            && let Some(queued) = r["prompt"].as_str()
+            && let Err(e) = self
+                .call_agent(
+                    "agent.queue.promote",
+                    json!({"id": self.agent, "prompt": queued, "behavior": "interrupt"}),
+                )
+                .await
         {
+            tracing::warn!(session = %self.id, "spoken prompt stays queued: {}", e.message);
+        }
+        if let Err(e) = sent {
             if first {
                 self.prompted.store(false, Ordering::SeqCst);
             }
@@ -604,6 +653,10 @@ async fn run(
                     match event {
                         TurnEvent::SpeechStarted if !capturing => {
                             capturing = true;
+                            // The utterance before this one is dropped if its transcript has
+                            // not come back: only the latest reaches the agent (TS
+                            // `handleSpeechStarted`).
+                            pending = FuturesOrdered::new();
                             s.on_speech_started().await;
                         }
                         TurnEvent::SpeechStopped if capturing => {
@@ -640,6 +693,9 @@ pub struct Voice {
     by_agent: Mutex<HashMap<String, String>>,
     /// Agents on this host whose voice session runs on another host: agent id to that host.
     remote: Mutex<HashMap<String, String>>,
+    /// Held while a session claims its agent and tells it voice mode is on, and while an ended
+    /// session tells it voice mode is off, so the two reach the agent in order.
+    agent_mode: tokio::sync::Mutex<()>,
 }
 
 /// Removes a session however its call ends, including an abort when the socket closes.
@@ -664,6 +720,20 @@ impl Drop for Registration {
             }
             mine
         };
+        // Tell the agent voice mode is off, unless another session took it over (TS
+        // `disableVoiceModeForActiveAgent`).
+        if mine {
+            let (voice, s) = (self.voice.clone(), s.clone());
+            tokio::spawn(async move {
+                let _order = voice.agent_mode.lock().await;
+                if paseo_core::lock(&voice.by_agent).contains_key(&s.agent) {
+                    return;
+                }
+                let told = s.prompted.load(Ordering::SeqCst);
+                s.set_agent_voice_mode(false, told.then(voice_off_block))
+                    .await;
+            });
+        }
         // The agent's host relays its `speak` calls here; tell it to stop (best effort).
         if let (true, Some(host)) = (mine, s.agent_host.clone()) {
             let (ctx, agent) = (s.req.ctx.clone(), s.agent.clone());
@@ -842,12 +912,15 @@ impl Voice {
             speech_in_progress: AtomicBool::new(false),
             prompted: AtomicBool::new(false),
         });
+        let order = self.agent_mode.lock().await;
         paseo_core::lock(&self.sessions).insert(session.id.clone(), session.clone());
         paseo_core::lock(&self.by_agent).insert(p.agent.clone(), session.id.clone());
         let _registration = Registration {
             voice: self.clone(),
             session: session.clone(),
         };
+        session.set_agent_voice_mode(true, None).await;
+        drop(order);
         tracing::info!(session = %session.id, agent = %p.agent, mime = %mime, "voice mode started");
         session
             .emit(
@@ -936,6 +1009,7 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         sessions: Mutex::new(HashMap::new()),
         by_agent: Mutex::new(HashMap::new()),
         remote: Mutex::new(HashMap::new()),
+        agent_mode: tokio::sync::Mutex::new(()),
     });
 
     let v = voice.clone();
@@ -972,7 +1046,10 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         move |req, p: PlayedParams| {
             let v = v.clone();
             async move {
-                v.session_for(&p.session, req.conn.as_ref())?.played(&p.id);
+                // Playback the app finishes after the session ended is ignored, as in TS.
+                if let Ok(s) = v.session_for(&p.session, req.conn.as_ref()) {
+                    s.played(&p.id);
+                }
                 Ok(Done::ok())
             }
         },
