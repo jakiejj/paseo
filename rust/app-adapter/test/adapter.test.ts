@@ -4372,7 +4372,7 @@ describe("schedules on the Rust daemon", () => {
   const rsRun = (over: Json = {}): Json => ({
     id: "run_1",
     started_at: Date.parse("2029-12-31T23:00:00Z"),
-    status: "sent",
+    status: "succeeded",
     detail: "prm_1",
     ...over,
   });
@@ -4381,7 +4381,13 @@ describe("schedules on the Rust daemon", () => {
     schedules = [rsSchedule(), rsSchedule({ id: "sch_hb", heartbeat: true })];
     daemon.methods.set("schedule.list", () => ({ schedules }));
     daemon.methods.set("schedule.logs", () => ({
-      runs: [rsRun(), rsRun({ id: "run_0", status: "failed", detail: "boom" })],
+      runs: [
+        rsRun(),
+        rsRun({ id: "run_0", status: "failed", detail: "boom" }),
+        // Recorded by an RS daemon from before runs waited for the turn.
+        rsRun({ id: "run_old", status: "sent" }),
+        rsRun({ id: "run_cut", status: "interrupted", detail: "Daemon restarted" }),
+      ],
     }));
   });
 
@@ -4445,6 +4451,8 @@ describe("schedules on the Rust daemon", () => {
     expect(found.schedule?.runs.map((r) => [r.status, r.error])).toEqual([
       ["succeeded", null],
       ["failed", "boom"],
+      ["succeeded", null],
+      ["failed", "Daemon restarted"],
     ]);
     expect(found.schedule?.lastRunAt).toBe("2029-12-31T23:00:00.000Z");
     expect(await c.scheduleInspect({ id: "sch_nope" })).toEqual({
@@ -4652,7 +4660,7 @@ describe("schedules on the Rust daemon", () => {
     const payload = await c.scheduleRunOnce({ id: "sch_1" });
     expect(payload.error).toBeNull();
     expect(calls("schedule.run_once")[0].params).toEqual({ id: "sch_1" });
-    expect(payload.schedule?.runs).toHaveLength(2);
+    expect(payload.schedule?.runs).toHaveLength(4);
     expect(payload.schedule?.status).toBe("active");
   });
 });

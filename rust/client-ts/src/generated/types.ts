@@ -3005,12 +3005,17 @@ export interface Run {
   agent_id?: string;
   /**
    * A failed run's error. A workspace-target run also notes an agent or
-   * workspace it kept although `archive_on_finish` asked to archive it; an
-   * agent-target run gives the queued prompt.
+   * workspace it kept although `archive_on_finish` asked to archive it; a
+   * succeeded agent-target run gives the queued prompt.
    */
   detail: string | null;
   id: string;
   started_at: number;
+  /**
+   * `running`, `succeeded` (the agent's turn ended cleanly), `failed` or
+   * `interrupted`. Runs recorded before RS watched agent-target turns say
+   * `sent` for `succeeded`.
+   */
   status: string;
   /**
    * The workspace a workspace-target run's agent works in: the target

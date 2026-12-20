@@ -116,9 +116,11 @@ function fromCadence(c: ScheduleCadence): RsCadence {
   return { type: "cron", expression: c.expression, timezone: c.timezone ?? null };
 }
 
+// `interrupted` (a daemon restart cut the run short) is failed, as TS records it.
 function runStatus(status: string): ScheduleRun["status"] {
   if (status === "running") return "running";
-  if (status === "sent") return "succeeded";
+  // Runs recorded before RS watched agent-target turns to the end say `sent`.
+  if (status === "succeeded" || status === "sent") return "succeeded";
   return "failed";
 }
 

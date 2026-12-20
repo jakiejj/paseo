@@ -126,15 +126,16 @@ async fn tool(url: &str, token: &str, name: &str, arguments: Value) -> anyhow::R
     Ok(body["result"].clone())
 }
 
-/// A sent run of `schedule` that started at or after `since`.
-async fn sent(client: &Client, schedule: &str, since: i64) -> anyhow::Result<Value> {
+/// A succeeded run of `schedule` that started at or after `since`.
+async fn succeeded(client: &Client, schedule: &str, since: i64) -> anyhow::Result<Value> {
     tokio::time::timeout(TIMEOUT, async {
         loop {
             let logs = client
                 .call("schedule.logs", json!({"id": schedule}), None)
                 .await?;
             if let Some(run) = logs["runs"].as_array().into_iter().flatten().find(|run| {
-                run["status"] == "sent" && run["started_at"].as_i64().is_some_and(|t| t >= since)
+                run["status"] == "succeeded"
+                    && run["started_at"].as_i64().is_some_and(|t| t >= since)
             }) {
                 return anyhow::Ok(run.clone());
             }
@@ -142,7 +143,7 @@ async fn sent(client: &Client, schedule: &str, since: i64) -> anyhow::Result<Val
         }
     })
     .await
-    .with_context(|| format!("schedule {schedule} sent nothing"))?
+    .with_context(|| format!("schedule {schedule} had no succeeded run"))?
 }
 
 async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
@@ -353,7 +354,7 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             .await?;
     }
     for id in &schedules {
-        let run = sent(&ws, id, since).await?;
+        let run = succeeded(&ws, id, since).await?;
         ensure!(
             run["detail"].as_str().is_some_and(|d| !d.is_empty()),
             "{run}"
@@ -618,7 +619,7 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         None,
     )
     .await?;
-    let run = sent(&ws, &nightly, since).await?;
+    let run = succeeded(&ws, &nightly, since).await?;
     ws.call(
         "schedule.pause",
         json!({"id": nightly, "paused": true}),

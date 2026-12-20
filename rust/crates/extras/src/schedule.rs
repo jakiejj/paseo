@@ -230,10 +230,13 @@ struct Runs {
 struct Run {
     id: String,
     started_at: i64,
+    /// `running`, `succeeded` (the agent's turn ended cleanly), `failed` or
+    /// `interrupted`. Runs recorded before RS watched agent-target turns say
+    /// `sent` for `succeeded`.
     status: String,
     /// A failed run's error. A workspace-target run also notes an agent or
-    /// workspace it kept although `archive_on_finish` asked to archive it; an
-    /// agent-target run gives the queued prompt.
+    /// workspace it kept although `archive_on_finish` asked to archive it; a
+    /// succeeded agent-target run gives the queued prompt.
     detail: Option<String>,
     /// The workspace a workspace-target run's agent works in: the target
     /// workspace, or the run's own jj workspace.
@@ -922,7 +925,7 @@ async fn deliver(ctx: Ctx, run: Claim) {
         result = dispatch(&ctx, &run) => result,
     };
     let (status, detail, ended) = match result {
-        Ok(detail) => ("sent", detail, false),
+        Ok(detail) => ("succeeded", detail, false),
         Err(error) => {
             let ended = matches!(error.code.as_str(), "not_found" | "conflict");
             ("failed", Some(error.message), ended)
@@ -975,9 +978,15 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
                 "schedule"
             };
             let sender = format!("{kind}:{}", run.definition.name);
-            ctx.agent_queue_prompt(&Caller::Internal, agent_id, &run.definition.prompt, &sender)
-                .await
-                .map(Some)
+            let prompt = ctx
+                .agent_queue_prompt(&Caller::Internal, agent_id, &run.definition.prompt, &sender)
+                .await?;
+            // As TS, the run lasts the agent's turn and fails as a workspace run does. Each
+            // delivery is its own task, so the wait holds up only this schedule, never the
+            // agent (the prompt went through its normal queue) or other schedules.
+            let view = ctx.agent_wait(&Caller::Internal, agent_id).await?;
+            outcome(ctx, &view).await?;
+            Ok(Some(prompt))
         }
         Target::Workspace {
             workspace_id,
@@ -1042,7 +1051,7 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
 }
 
 /// A run whose agent ended its turn in error, or stopped on a permission or
-/// a question, failed, as on TS. The error is TS's: the agent's last reply,
+/// a question, failed, as on TS, for either target. The error is TS's: the agent's last reply,
 /// else a generic line. Neither ends the schedule.
 async fn outcome(ctx: &Ctx, view: &AgentView) -> ApiResult<()> {
     let id = &view.id;

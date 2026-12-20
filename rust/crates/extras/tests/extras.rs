@@ -461,6 +461,12 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
             }))
         });
+        reg.method("agent.wait", MethodOpts::agent("Wait for agent"), |_, p: WatchParams| async move {
+            Ok(json!({
+                "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
+                "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+            }))
+        });
         reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, mut p: Value| {
             let sent = sent.clone();
             async move {
@@ -539,8 +545,16 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
         json!({"id": heartbeat["id"]}),
     )
     .await?;
-    let runs = call(client(), "schedule.logs", json!({"id": schedule["id"]})).await?;
-    assert_eq!(runs["runs"][0]["status"], "sent");
+    let mut runs = Value::Null;
+    for _ in 0..100 {
+        runs = call(client(), "schedule.logs", json!({"id": schedule["id"]})).await?;
+        if runs["runs"][0]["status"] != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(runs["runs"][0]["status"], "succeeded");
+    assert_eq!(runs["runs"][0]["detail"], "prm_1");
     let schedules = call(client(), "schedule.list", json!({})).await?["schedules"].take();
     assert_eq!(schedules.as_array().map(Vec::len), Some(1));
     assert_eq!(schedules[0]["runs"], 1);
@@ -2279,6 +2293,12 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
                 }))
             }
         });
+        reg.method("agent.wait", MethodOpts::agent("Wait for agent"), |_, p: WatchParams| async move {
+            Ok(json!({
+                "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Busy target",
+                "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+            }))
+        });
         reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
             let sent = sent.clone();
             async move {
@@ -2322,6 +2342,139 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
     Ok(())
 }
 
+/// As TS, an agent-target run (a heartbeat too) lasts the agent's turn: it
+/// succeeds when the turn ends cleanly and fails when the agent stops on a
+/// permission or ends in error. A run waiting on its turn holds up no other
+/// schedule.
+#[tokio::test]
+async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> anyhow::Result<()> {
+    // What `agent.wait` answers for each agent; `agt_slow` waits for the gate.
+    let ends: Arc<Mutex<std::collections::HashMap<String, &'static str>>> = Arc::default();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (_dir, ctx) = daemon(NO_KEYS, {
+        let (ends, gate) = (ends.clone(), gate.clone());
+        move |reg| {
+            reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+                Ok(json!({
+                    "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",
+                    "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+                }))
+            });
+            reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), |_, _: Value| async move {
+                Ok(json!({"prompt": "prm_1"}))
+            });
+            reg.method("agent.timeline.get", MethodOpts::internal("Fake timeline"), |_, _: Value| async move {
+                Ok(json!([{"kind": "assistant_message", "data": {"text": "Out of credits"}}]))
+            });
+            reg.method("agent.wait", MethodOpts::agent("Wait for agent"), move |_, p: WatchParams| {
+                let (ends, gate) = (ends.clone(), gate.clone());
+                async move {
+                    if p.id == "agt_slow" {
+                        gate.acquire().await.map_err(paseo_core::internal)?.forget();
+                    }
+                    let status = ends.lock().unwrap().get(&p.id).copied().unwrap_or("idle");
+                    Ok(json!({
+                        "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",
+                        "status": status, "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+                    }))
+                }
+            });
+        }
+    })
+    .await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(client(), method, params, None, None).await }
+    };
+    let make = |name: &'static str, agent: &'static str, every_ms: u64| {
+        let call = call.clone();
+        async move {
+            call(
+                "schedule.create",
+                json!({
+                    "name": name, "prompt": "Check in",
+                    "cadence": {"type": "every", "every_ms": every_ms},
+                    "target": {"kind": "agent", "agent_id": agent},
+                }),
+            )
+            .await
+        }
+    };
+    let latest = |id: Value| {
+        let call = call.clone();
+        async move { anyhow::Ok(call("schedule.logs", json!({ "id": id })).await?["runs"][0].clone()) }
+    };
+
+    let clean = make("Clean", "agt_ok", 3_600_000).await?;
+    let ran = call("schedule.run_once", json!({"id": clean["id"]})).await?;
+    let run = latest(clean["id"].clone()).await?;
+    assert_eq!(run["status"], "succeeded");
+    assert_eq!(run["detail"], "prm_1");
+    assert_eq!(ran["runs"], 1);
+
+    ends.lock().unwrap().insert("agt_ask".into(), "blocked");
+    let asks = make("Asks", "agt_ask", 3_600_000).await?;
+    let ran = call("schedule.run_once", json!({"id": asks["id"]})).await?;
+    let run = latest(asks["id"].clone()).await?;
+    assert_eq!(run["status"], "failed");
+    assert_eq!(
+        run["detail"],
+        "Scheduled agent agt_ask is waiting for permission"
+    );
+    assert!(
+        ran["next_at"].is_i64(),
+        "a failed run does not end the schedule"
+    );
+
+    ends.lock().unwrap().insert("agt_err".into(), "error");
+    let broke = make("Broke", "agt_err", 3_600_000).await?;
+    call("schedule.run_once", json!({"id": broke["id"]})).await?;
+    let run = latest(broke["id"].clone()).await?;
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["detail"], "Out of credits");
+
+    // A heartbeat whose turn is still running holds up neither the tick nor other schedules.
+    let owner = Caller::Agent {
+        host: ctx.host_id.clone(),
+        agent_id: "agt_slow".into(),
+        workspace_id: "wks_1".into(),
+        name: "agt_slow".into(),
+    };
+    let slow = ctx
+        .call_local(
+            owner,
+            "heartbeat.create",
+            json!({"name": "Slow", "prompt": "Check in", "every_ms": 1000}),
+            None,
+            None,
+        )
+        .await?;
+    let quick = make("Quick", "agt_quick", 1000).await?;
+    let quick_runs = wait_for_runs(&call, &quick["id"], 2).await?;
+    assert!(quick_runs.iter().all(|r| r["status"] == "succeeded"));
+    let slow_runs = wait_for_runs(&call, &slow["id"], 1).await?;
+    assert_eq!(slow_runs.len(), 1, "one run at a time per schedule");
+    assert_eq!(slow_runs[0]["status"], "running");
+    let first = slow_runs[0]["id"].clone();
+    gate.add_permits(1);
+    let mut status = Value::Null;
+    for _ in 0..100 {
+        let runs = call("schedule.logs", json!({ "id": slow["id"] })).await?;
+        status = runs["runs"]
+            .as_array()
+            .and_then(|runs| runs.iter().find(|r| r["id"] == first))
+            .map_or(Value::Null, |r| r["status"].clone());
+        if status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(status, "succeeded");
+    gate.add_permits(100);
+    ctx.cancel.cancel();
+    Ok(())
+}
+
 /// Polls `schedule.logs` until it holds `n` runs; returns them.
 async fn wait_for_runs<F, Fut>(call: &F, id: &Value, n: usize) -> anyhow::Result<Vec<Value>>
 where
@@ -2347,6 +2500,12 @@ async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
         let gate = gate.clone();
         move |reg| {
             reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+                Ok(json!({
+                    "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
+                    "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+                }))
+            });
+            reg.method("agent.wait", MethodOpts::agent("Wait for agent"), |_, p: WatchParams| async move {
                 Ok(json!({
                     "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                     "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
@@ -2411,7 +2570,7 @@ async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
         .expect("a prompt arrives");
     assert_eq!(prompt["sender"], "schedule:Nightly");
     let runs = call("schedule.logs", json!({"id": id})).await?;
-    assert_eq!(runs["runs"][0]["status"], "sent");
+    assert_eq!(runs["runs"][0]["status"], "succeeded");
 
     let missing = call("schedule.run_once", json!({"id": "sch_missing"}))
         .await
@@ -2657,7 +2816,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     );
     assert_eq!(calls[1].1["workspace_id"], "wks_run1");
     assert_eq!(calls[4].1["id"], "wks_run1");
-    assert_eq!(run["status"], "sent");
+    assert_eq!(run["status"], "succeeded");
     assert_eq!(run["workspace_id"], "wks_run1");
     assert_eq!(run["agent_id"], "agt_run1");
     assert_eq!(run["detail"], Value::Null);
@@ -2667,7 +2826,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     call("schedule.run_once", json!({ "id": id })).await?;
     take();
     let run = latest(id.clone()).await?;
-    assert_eq!(run["status"], "sent");
+    assert_eq!(run["status"], "succeeded");
     assert_eq!(
         run["detail"],
         "Workspace wks_run2 stayed active: nested checkout would be lost"
