@@ -4542,6 +4542,18 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
+    /// Hide the agent from auto-opened tabs, or show it again.
+    pub async fn set_hidden(&self, hidden: bool) -> ApiResult<Agent> {
+        let mut st = self.st.lock().await;
+        if st.deleted {
+            return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
+        }
+        if st.agent.hidden != hidden {
+            self.update(&mut st, |a| a.hidden = hidden).await;
+        }
+        Ok(st.agent.clone())
+    }
+
     /// Mark this agent open (or closed) in one client's tab.
     pub async fn set_open_tab(&self, client: &str, open: bool) -> ApiResult<Agent> {
         let client = client.trim();
@@ -4953,6 +4965,8 @@ pub struct NewAgent {
     pub system_prompt: Option<String>,
     /// A background agent (see [`is_background`]). Fixed at creation.
     pub background: bool,
+    /// Kept out of auto-opened tabs until someone opens it (`agent.hidden.set`).
+    pub hidden: bool,
 }
 
 impl Agents {
@@ -5268,6 +5282,7 @@ impl Agents {
             session_metrics: Vec::new(),
             background_tasks: 0,
             background: n.background,
+            hidden: n.hidden,
         };
         // Token and map entry first: once the row is visible (and the upsert
         // sent), `get` must find this runtime, not load a second one.
@@ -6706,6 +6721,7 @@ mod tests {
             session_metrics: Vec::new(),
             background_tasks: 0,
             background: false,
+            hidden: false,
         };
         let rt = AgentRt::new(
             ctx.clone(),

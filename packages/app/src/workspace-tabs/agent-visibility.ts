@@ -71,7 +71,8 @@ function shouldAutoOpenAgent(input: {
   agentDetails: Map<string, Agent> | undefined;
 }): boolean {
   const { agent, sessionAgents, agentDetails } = input;
-  if (agent.background) {
+  // FORK(hidden-items): a hidden agent opens only when someone opens it. Upstream: none.
+  if (agent.background || agent.hidden) {
     return false;
   }
   const parentAgent = agent.parentAgentId

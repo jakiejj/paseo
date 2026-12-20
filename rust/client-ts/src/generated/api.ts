@@ -70,6 +70,11 @@ export interface Methods {
     params: T.HandoffParams;
     result: T.Agent;
   };
+  /** Keep an agent out of auto-opened tabs, or show it again (`Agent.hidden`). Lists and subagent lists still return it. */
+  "agent.hidden.set": {
+    params: T.AgentHiddenSetParams;
+    result: T.Agent;
+  };
   /** Read idle agent runtime cleanup settings */
   "agent.idle_cleanup.get": {
     params: T.Empty;
@@ -1135,6 +1140,11 @@ export interface Methods {
     params: T.IdParams;
     result: T.Workspace;
   };
+  /** Hide a workspace from the app's sidebar, or show it again (`Workspace.hidden`). Lists still return it. */
+  "workspace.hidden.set": {
+    params: T.WorkspaceHiddenSetParams;
+    result: T.Workspace;
+  };
   /** List workspaces (active by default) */
   "workspace.list": {
     params: T.WorkspaceListParams;
@@ -1364,6 +1374,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.fork": { perm: "agent", mcp: true, doc: "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy" },
   "agent.get": { perm: "agent", mcp: true, doc: "One agent: its status, provider, model, mode and title" },
   "agent.handoff": { perm: "agent", mcp: true, doc: "Continue this agent's work in a new agent (another provider, model or host): fork at the latest rev, then archive the source" },
+  "agent.hidden.set": { perm: "client", mcp: false, doc: "Keep an agent out of auto-opened tabs, or show it again (`Agent.hidden`). Lists and subagent lists still return it." },
   "agent.idle_cleanup.get": { perm: "client", mcp: false, doc: "Read idle agent runtime cleanup settings" },
   "agent.idle_cleanup.patch": { perm: "client", mcp: false, doc: "Patch idle agent runtime cleanup settings. A blank hook clears the command." },
   "agent.import": { perm: "client", mcp: false, doc: "Adopt a provider session started outside Paseo, with its history" },
@@ -1577,6 +1588,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished." },
   "workspace.create_local": { perm: "client", mcp: false, doc: "Create a separate workspace at a project checkout" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
+  "workspace.hidden.set": { perm: "client", mcp: false, doc: "Hide a workspace from the app's sidebar, or show it again (`Workspace.hidden`). Lists still return it." },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.mark_unread": { perm: "client", mcp: false, doc: "Restore attention on the newest settled, read root agent" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },

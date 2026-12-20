@@ -155,6 +155,8 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     attentionTimestamp,
     archivedAt,
     background: snapshot.background === true,
+    // FORK(hidden-items): Paseo RS only. Upstream: none.
+    hidden: snapshot.hidden === true,
     parentAgentId,
     parentServerId,
     labels: snapshot.labels,

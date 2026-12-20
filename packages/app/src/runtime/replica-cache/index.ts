@@ -293,6 +293,8 @@ const StoredAgentSnapshotSchema = z.strictObject({
   metadata: z.record(z.string(), z.unknown() as z.ZodType<JsonValue>),
   // Optional: clients without background_agents never received a background agent to cache.
   background: z.boolean().optional(),
+  // FORK(hidden-items): Paseo RS only. Upstream: none.
+  hidden: z.boolean().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),
   attentionTimestamp: IsoDateSchema.nullable().optional(),
@@ -368,6 +370,8 @@ const StoredWorkspaceSchema = z.strictObject({
   workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
   // Require the flag so older rows that lost background visibility invalidate the workspace cursor.
   background: z.boolean(),
+  // FORK(hidden-items): Paseo RS only. Upstream: none.
+  hidden: z.boolean().optional(),
   // Require the tab (null when there is none) for the same reason: a row without it would keep the
   // dot and the click on different sources until the workspace next changed.
   latestTab: StoredLatestTabSchema.nullable(),
@@ -827,6 +831,8 @@ function serializeAgent(agent: Agent): StoredAgent {
     labels: agent.labels,
     metadata: agent.metadata ?? {},
     ...(agent.background ? { background: true } : {}),
+    // FORK(hidden-items): Paseo RS only. Upstream: none.
+    ...(agent.hidden ? { hidden: true } : {}),
     requiresAttention: agent.requiresAttention ?? false,
     backgroundWork: agent.backgroundWork,
     waitingOn: agent.waitingOn,
@@ -889,6 +895,8 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     projectKind: workspace.projectKind,
     workspaceKind: workspace.workspaceKind,
     background: workspace.background ?? false,
+    // FORK(hidden-items): Paseo RS only. Upstream: none.
+    ...(workspace.hidden ? { hidden: true } : {}),
     latestTab: workspace.latestTab ?? null,
     name: workspace.name,
     title: workspace.title ?? null,

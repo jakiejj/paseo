@@ -195,6 +195,17 @@ pub struct CreateParams {
     /// Omitted, it inherits from the calling agent and its workspace (see `inherit_background`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
+    /// Hidden: kept out of the user's sidebar until they open it. Omitted, it is hidden when an
+    /// agent creates it and shown otherwise. Pass `false` when the user asked you to create this
+    /// workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+}
+
+/// Whether a new workspace is hidden: an explicit value wins; otherwise one an agent creates is
+/// hidden. Never inherited from the caller.
+pub(crate) fn default_hidden(explicit: Option<bool>, caller: &Caller) -> bool {
+    explicit.unwrap_or(caller.is_agent())
 }
 
 /// Whether a new workspace is background: an explicit value wins; otherwise a workspace a
@@ -205,6 +216,13 @@ pub(crate) fn inherit_background(
     caller_workspace: bool,
 ) -> bool {
     explicit.unwrap_or(caller_agent || caller_workspace)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct HiddenParams {
+    pub id: String,
+    /// `true` keeps the workspace out of the sidebar; `false` shows it.
+    pub hidden: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -566,6 +584,7 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
         last_opened_at: None,
         archived_at: None,
         background: false,
+        hidden: false,
         origin: paseo_core::origin::current(),
     };
     store::insert_workspace(ctx, &w, store::Insert::default()).await?;
@@ -752,6 +771,7 @@ async fn create_workspace(
         };
     }
     let background = inherit_background(p.background, caller_agent_bg, caller_workspace_bg);
+    let hidden = default_hidden(p.hidden, caller);
     jj_project(&project)?;
     let jj = vcs::host_jj().await?;
     let main = PathBuf::from(&project.path);
@@ -829,6 +849,7 @@ async fn create_workspace(
         op,
         p,
         background,
+        hidden,
         naming,
     };
     tokio::spawn(create_in_background(work))
@@ -853,6 +874,7 @@ struct CreateWork {
     op: Option<String>,
     p: CreateParams,
     background: bool,
+    hidden: bool,
     naming: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -872,6 +894,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         op,
         p,
         background,
+        hidden,
         naming,
     } = work;
     let requested = p
@@ -974,6 +997,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         last_opened_at: None,
         archived_at: None,
         background,
+        hidden,
         origin,
     };
     let insert = store::Insert {
@@ -2270,6 +2294,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.capability("workspace_multiplicity");
     reg.capability("background_workspaces");
+    // `hidden` on workspaces and agents, with `workspace.hidden.set` and `agent.hidden.set`.
+    reg.capability("hidden_items");
     reg.capability("native_file_targets");
     reg.capability("project_config_edit");
     reg.method(
@@ -2343,6 +2369,16 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 );
             }
             Ok(w)
+        },
+    );
+    reg.method(
+        "workspace.hidden.set",
+        MethodOpts::client(
+            "Hide a workspace from the app's sidebar, or show it again (`Workspace.hidden`). Lists still return it.",
+        ),
+        |req, p: HiddenParams| async move {
+            ws_for(&req.ctx, &req.caller, &p.id).await?;
+            store::set_field(&req.ctx, &p.id, store::WsField::Hidden(p.hidden)).await
         },
     );
     reg.method(

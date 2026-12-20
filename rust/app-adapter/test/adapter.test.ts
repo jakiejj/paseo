@@ -4874,6 +4874,39 @@ describe("provider installation", () => {
   });
 });
 
+describe("hidden", () => {
+  it("advertises hidden items only when the host has the capability", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "test",
+      protocol: 1,
+      capabilities: ["hidden_items"],
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.hiddenItems === true);
+  });
+
+  it("does not advertise hidden items on a host without the capability", async () => {
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    expect(c.getLastServerInfoMessage()?.features?.hiddenItems).toBeUndefined();
+  });
+
+  it("carries the hidden flag on agents and workspaces, and leaves it off when false", () => {
+    expect(toAgentSnapshot({ ...agent("a1"), hidden: true }).hidden).toBe(true);
+    expect(toAgentSnapshot(agent("a1")).hidden).toBeUndefined();
+    const hidden: Workspace = { ...workspace, hidden: true };
+    expect(toWorkspaceDescriptor(hidden, project, "running" as never, null).hidden).toBe(true);
+    expect(
+      toWorkspaceDescriptor({ ...hidden, hidden: undefined }, project, "running" as never, null)
+        .hidden,
+    ).toBeUndefined();
+  });
+});
+
 describe("background", () => {
   it("supports background workspaces only when the host advertises the capability", async () => {
     daemon.methods.set("host.info", () => ({

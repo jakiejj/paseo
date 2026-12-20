@@ -640,6 +640,9 @@ export const ServerInfoStatusPayloadSchema = z
         backgroundWorkspaces: z.boolean().optional(),
         // COMPAT(backgroundAgents): added in v0.15.0; remove gate after 2027-05-03.
         backgroundAgents: z.boolean().optional(),
+        // FORK(hidden-items): `hidden` on agents and workspaces, with `agent.hidden.set` and
+        // `workspace.hidden.set`. Rust hosts only (rust/app-adapter sets it). Upstream: none.
+        hiddenItems: z.boolean().optional(),
         providersSnapshot: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),

@@ -9,6 +9,8 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+// FORK(hidden-items): Upstream: none.
+import { revealHiddenOnOpen } from "@/rust-v2/reveal-hidden";
 import { clearSettingsSidebarVisit } from "@/navigation/settings-presentation/session";
 import { createNotificationOpenRouter } from "../model";
 import { createNotificationOpenSource } from "../source";
@@ -30,18 +32,30 @@ function navigateFromNotification(route: string): void {
 
 const notificationRouter = createNotificationOpenRouter({
   source: createNotificationOpenSource(),
-  openAgent: (target) => navigateToAgent({ ...target, pin: true }),
-  openTerminal: ({ serverId, workspaceId, terminalId }) =>
+  // FORK(hidden-items): a notification's agent or workspace shows from then on. Upstream: none.
+  openAgent: (target) => {
+    revealHiddenOnOpen(target);
+    navigateToAgent({ ...target, pin: true });
+  },
+  openTerminal: ({ serverId, workspaceId, terminalId }) => {
+    revealHiddenOnOpen({ serverId, workspaceId });
     navigateToWorkspace({
       serverId,
       workspaceId,
       target: { kind: "terminal", terminalId },
-    }),
+    });
+  },
   openPlugin: (target) =>
     openPluginNotification(target, {
       registry: pluginRegistry,
-      openAgent: (agentTarget) => navigateToAgent({ ...agentTarget, pin: true }),
-      openWorkspace: (workspaceTarget) => navigateToWorkspace(workspaceTarget),
+      openAgent: (agentTarget) => {
+        revealHiddenOnOpen(agentTarget);
+        return navigateToAgent({ ...agentTarget, pin: true });
+      },
+      openWorkspace: (workspaceTarget) => {
+        revealHiddenOnOpen(workspaceTarget);
+        return navigateToWorkspace(workspaceTarget);
+      },
       openRoute: navigateFromNotification,
       isHostRegistered: (targetServerId) =>
         getHostRuntimeStore()

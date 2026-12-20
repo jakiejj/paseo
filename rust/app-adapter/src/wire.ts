@@ -93,6 +93,8 @@ export interface Workspace {
   created_at: number;
   /** A background workspace: hidden from default listings and sidebars. Absent when false. */
   background?: boolean;
+  /** Kept out of the app's sidebar until opened from a link or a subagent list. Absent when false. */
+  hidden?: boolean;
 }
 
 /** `workspace.setup.status` / `workspace.setup`; commands run in order and a failure stops the run. */

@@ -39,6 +39,8 @@ export interface SidebarWorkspacePlacement {
   projectKind: WorkspaceStructureProject["projectKind"] | null;
   workspaceKind: WorkspaceDescriptor["workspaceKind"];
   background?: boolean;
+  // FORK(hidden-items): Upstream: none.
+  hidden?: boolean;
   name: string;
 }
 
@@ -178,6 +180,8 @@ export function createSidebarWorkspaceEntry(input: {
     projectKind: input.workspace.projectKind,
     workspaceKind: input.workspace.workspaceKind,
     background: input.workspace.background,
+    // FORK(hidden-items): Upstream: none.
+    hidden: input.workspace.hidden,
     name: input.workspace.name,
     title: input.workspace.title ?? null,
     lastPromptSortAt: workspaceLastPromptSortAt(input.workspace),
@@ -669,4 +673,14 @@ export function deriveSidebarLoadingState(input: {
   const isLoading = input.isActive && (awaitingHostRegistry || hasPendingServer);
   const isInitialLoad = isLoading && !input.hasProjects;
   return { isLoading, isInitialLoad, isRevalidating: false };
+}
+
+// FORK(hidden-items): hidden workspaces stay out like background ones. Upstream filters
+// `background` inline in the sidebar model.
+/** Whether the sidebar lists the workspace: background and hidden ones only with Show background. */
+export function isShownInSidebar(
+  workspace: { background?: boolean; hidden?: boolean },
+  showBackground: boolean,
+): boolean {
+  return showBackground || (!workspace.background && !workspace.hidden);
 }

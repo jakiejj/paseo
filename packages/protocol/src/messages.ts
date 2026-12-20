@@ -888,6 +888,9 @@ export const AgentSnapshotPayloadSchema = z.object({
   // Background agent: hidden from default discovery, tabs, tracks and notifications.
   // Fixed at creation. Effective background also includes the workspace's flag.
   background: z.boolean().optional(),
+  // FORK(hidden-items): kept out of auto-opened tabs until opened from a link, a subagent list or
+  // a notification. Paseo RS only. Upstream: none.
+  hidden: z.boolean().optional(),
 });
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
@@ -4459,6 +4462,9 @@ export const WorkspaceDescriptorPayloadSchema = z
     // Retained for wire parsing of older daemon descriptors.
     internal: z.boolean().optional(),
     background: z.boolean().optional(),
+    // FORK(hidden-items): kept out of the sidebar until opened from a link or a subagent list.
+    // Paseo RS only. Upstream: none.
+    hidden: z.boolean().optional(),
     archivingAt: z.string().nullable().optional().default(null),
     status: WorkspaceStateBucketSchema,
     /** The sum of `waitingOn` over the workspace's non-background agents. Absent from older daemons. */

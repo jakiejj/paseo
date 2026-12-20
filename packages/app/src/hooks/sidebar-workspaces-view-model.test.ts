@@ -13,6 +13,7 @@ import {
   createSidebarWorkspaceEntry,
   deriveProjectStatusBucket,
   deriveSidebarLoadingState,
+  isShownInSidebar,
   shouldShowSidebarHostLabels,
   type ProjectStatusSession,
   type SidebarProjectEntry,
@@ -52,6 +53,16 @@ function workspaceWithForge(forge: string | undefined, prUrl: string): Workspace
     },
   };
 }
+
+describe("isShownInSidebar", () => {
+  it("leaves hidden and background workspaces out unless Show background is on", () => {
+    expect(isShownInSidebar({}, false)).toBe(true);
+    expect(isShownInSidebar({ hidden: true }, false)).toBe(false);
+    expect(isShownInSidebar({ background: true }, false)).toBe(false);
+    expect(isShownInSidebar({ hidden: true }, true)).toBe(true);
+    expect(isShownInSidebar({ background: true }, true)).toBe(true);
+  });
+});
 
 describe("createSidebarWorkspaceEntry forge threading", () => {
   it("threads a gitlab summary forge onto the prHint", () => {

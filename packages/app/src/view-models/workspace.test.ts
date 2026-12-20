@@ -201,6 +201,19 @@ describe("toWorkspaceDirectory", () => {
     });
   });
 
+  it("carries the hidden flag the sidebar leaves hidden workspaces out by", () => {
+    const directory = toWorkspaceDirectory({
+      workspaces: [workspace("w1", { hidden: true }), workspace("w2")],
+      projects: [project],
+      agents: [],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("w1")?.hidden).toBe(true);
+    expect(directory.workspaces.get("w2")?.hidden).toBe(false);
+  });
+
   it("carries what made the workspace, for the sidebar's From agents", () => {
     const directory = toWorkspaceDirectory({
       workspaces: [

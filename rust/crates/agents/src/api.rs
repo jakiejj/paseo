@@ -178,6 +178,18 @@ pub(crate) struct CreateParams {
     /// it inherits from the calling agent.
     #[serde(default)]
     background: Option<bool>,
+    /// Hidden: no tab opens for it in the user's app until they open it; it still shows in your
+    /// subagent list and raises attention. Omitted, it is hidden when an agent creates it and
+    /// shown otherwise. Pass `false` when the user asked you to create this agent.
+    #[serde(default)]
+    hidden: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct HiddenParams {
+    id: String,
+    /// `true` keeps the agent out of auto-opened tabs; `false` shows it.
+    hidden: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -564,6 +576,8 @@ pub(crate) async fn create_as(
         _ => false,
     };
     let background = p.background.unwrap_or(caller_background);
+    // Never inherited: an agent's own children are hidden unless it says otherwise.
+    let hidden = p.hidden.unwrap_or(caller.is_agent());
     let mode = child_mode(ctx, agents, caller, &p.provider, p.mode).await?;
     let parent = match caller.agent_ref() {
         Some(me) => Some(me),
@@ -611,6 +625,7 @@ pub(crate) async fn create_as(
                 system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
                 create_op: p.op,
                 background,
+                hidden,
             },
             seed,
             first_prompt,
@@ -1649,6 +1664,21 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
 
     let a = agents.clone();
     reg.method(
+        "agent.hidden.set",
+        MethodOpts::client(
+            "Keep an agent out of auto-opened tabs, or show it again (`Agent.hidden`). Lists and subagent lists still return it.",
+        ),
+        move |req, p: HiddenParams| {
+            let a = a.clone();
+            async move {
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.set_hidden(&p.id, p.hidden).await
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
         "agent.session.reload",
         MethodOpts::client("Restart an agent's provider session and keep its timeline and queue"),
         move |req, p: IdParams| {
@@ -1841,6 +1871,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     system_prompt: None,
                     create_op: None,
                     background: false,
+                    hidden: false,
                 })
                 .await
             }

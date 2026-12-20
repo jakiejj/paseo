@@ -433,6 +433,11 @@ function backgroundFeatures(capabilities: readonly string[]): {
     : {};
 }
 
+/** `hidden_items`: `hidden` on agents and workspaces, and their `*.hidden.set` methods. */
+function hiddenItemsFeature(capabilities: readonly string[]): { hiddenItems?: true } {
+  return capabilities.includes("hidden_items") ? { hiddenItems: true } : {};
+}
+
 /** `features?.usageSources` gates usage reports; set while the host advertises `usage`. */
 export function supportsUsageReports(features: ServerInfoStatusPayload["features"]): boolean {
   return features?.usageSources === true || features?.providerUsageList === true;
@@ -1056,6 +1061,7 @@ class AdapterDaemonClient {
           ? { workspaceMultiplicity: true, checkoutWorktreeList: true }
           : {}),
         ...backgroundFeatures(info.capabilities),
+        ...hiddenItemsFeature(info.capabilities),
         ...(info.capabilities.includes("agent_profiles")
           ? { agentProfiles: true, agentConfigApply: true }
           : {}),

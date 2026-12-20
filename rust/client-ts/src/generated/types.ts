@@ -49,6 +49,11 @@ export interface Agent {
    * resumes where it ran (Claude keys its transcripts by folder).
    */
   cwd?: string;
+  /**
+   * Hidden: no tab opens for it on its own until someone opens it from a link or a subagent
+   * list. Lists, subagent lists and attention still include it. Absent when false.
+   */
+  hidden?: boolean;
   id: string;
   /**
    * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
@@ -88,6 +93,12 @@ export interface AgentCreateParams {
    * it inherits from the calling agent.
    */
   background?: boolean | null;
+  /**
+   * Hidden: no tab opens for it in the user's app until they open it; it still shows in your
+   * subagent list and raises attention. Omitted, it is hidden when an agent creates it and
+   * shown otherwise. Pass `false` when the user asked you to create this agent.
+   */
+  hidden?: boolean | null;
   /** Images sent with the first prompt; with no `prompt` text they make the first prompt alone. */
   images?: Image[];
   mode?: string | null;
@@ -150,6 +161,11 @@ export interface AgentDirectoryRow {
    * resumes where it ran (Claude keys its transcripts by folder).
    */
   cwd?: string;
+  /**
+   * Hidden: no tab opens for it on its own until someone opens it from a link or a subagent
+   * list. Lists, subagent lists and attention still include it. Absent when false.
+   */
+  hidden?: boolean;
   id: string;
   /**
    * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
@@ -199,6 +215,12 @@ export type AgentDirectoryRowChange =
     id: string;
     op: "remove";
   };
+
+export interface AgentHiddenSetParams {
+  /** `true` keeps the agent out of auto-opened tabs; `false` shows it. */
+  hidden: boolean;
+  id: string;
+}
 
 export interface AgentListParams {
   archived?: boolean | null;
@@ -4190,6 +4212,11 @@ export interface Workspace {
    * `workspace.update`. Shared by every device connected to this daemon.
    */
   favorite?: boolean;
+  /**
+   * Hidden: kept out of the app's sidebar until someone opens it from a link or a subagent
+   * list. Lists still return it, and it raises attention as usual. Absent when false.
+   */
+  hidden?: boolean;
   id: string;
   /** Absent for a plain directory and for git worktrees made before jj. */
   jj?: WorkspaceJjInfo;
@@ -4258,6 +4285,12 @@ export interface WorkspaceCreateParams {
    */
   from_workspace?: string | null;
   /**
+   * Hidden: kept out of the user's sidebar until they open it. Omitted, it is hidden when an
+   * agent creates it and shown otherwise. Pass `false` when the user asked you to create this
+   * workspace.
+   */
+  hidden?: boolean | null;
+  /**
    * Revset naming one change the workspace starts on: its `@` is a new
    * change on top. Default `trunk()`. A remote bookmark (`feature@origin`)
    * is tracked, and becomes the workspace's bookmark unless `bookmark` is
@@ -4276,6 +4309,12 @@ export interface WorkspaceCreateParams {
    */
   sparse?: string[] | null;
   title?: string | null;
+}
+
+export interface WorkspaceHiddenSetParams {
+  /** `true` keeps the workspace out of the sidebar; `false` shows it. */
+  hidden: boolean;
+  id: string;
 }
 
 export interface WorkspaceJj {

@@ -3034,6 +3034,77 @@ fn a_workspace_is_background_when_asked_or_when_its_caller_is() {
     );
 }
 
+/// A workspace an agent creates is hidden unless the agent says otherwise; user and app
+/// workspaces are not. Lists keep hidden workspaces, and `workspace.hidden.set` changes the flag.
+#[tokio::test]
+async fn a_workspace_an_agent_creates_is_hidden_until_shown() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, main_id) = e.open().await?;
+    let agent = Caller::Agent {
+        name: "a".into(),
+        agent_id: "agt_1".into(),
+        workspace_id: main_id.clone(),
+        host: e.ctx.host_id.clone(),
+    };
+    let as_agent = |params: Value| {
+        e.ctx
+            .call_local(agent.clone(), "workspace.create", params, None, None)
+    };
+    let made = as_agent(json!({"project_id": pid, "bookmark": "agent-made"})).await?;
+    assert_eq!(made["hidden"], json!(true), "{made}");
+    let asked = as_agent(json!({"project_id": pid, "bookmark": "asked", "hidden": false})).await?;
+    assert!(asked.get("hidden").is_none(), "{asked}");
+    let user = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "user-made"}),
+        )
+        .await?;
+    assert!(user.get("hidden").is_none(), "{user}");
+    let user_hidden = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "user-hidden", "hidden": true}),
+        )
+        .await?;
+    assert_eq!(user_hidden["hidden"], json!(true), "{user_hidden}");
+
+    let made_id = made["id"].as_str().unwrap().to_string();
+    let listed = e.call("workspace.list", json!({})).await?;
+    let row = |list: &Value, id: &str| -> Value {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(row(&listed, &made_id)["hidden"], json!(true), "{listed}");
+
+    let shown = e
+        .call(
+            "workspace.hidden.set",
+            json!({"id": made_id, "hidden": false}),
+        )
+        .await?;
+    assert!(shown.get("hidden").is_none(), "{shown}");
+    let listed = e.call("workspace.list", json!({})).await?;
+    assert!(row(&listed, &made_id).get("hidden").is_none(), "{listed}");
+    // The background flag is untouched by it.
+    assert!(
+        row(&listed, &made_id).get("background").is_none(),
+        "{listed}"
+    );
+    let again = e
+        .call(
+            "workspace.hidden.set",
+            json!({"id": made_id, "hidden": true}),
+        )
+        .await?;
+    assert_eq!(again["hidden"], json!(true), "{again}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn background_workspaces_are_listed_only_on_request() -> anyhow::Result<()> {
     let e = env().await?;

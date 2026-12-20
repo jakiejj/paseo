@@ -3,6 +3,8 @@ import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { decodeWorkspaceIdFromPathSegment } from "@/utils/host-routes";
 import { navigateToAgent, type NavigateToAgentInput } from "@/utils/navigate-to-agent";
+// FORK(hidden-items): Upstream: none.
+import { revealHiddenOnOpen } from "@/rust-v2/reveal-hidden";
 
 export interface InternalLinkNavigatorDeps {
   openAgent: (input: NavigateToAgentInput) => void;
@@ -12,9 +14,13 @@ export interface InternalLinkNavigatorDeps {
 
 const DEFAULT_DEPS: InternalLinkNavigatorDeps = {
   openAgent: (input) => {
+    // FORK(hidden-items): a link to a hidden agent shows it from then on. Upstream: none.
+    revealHiddenOnOpen(input);
     navigateToAgent(input);
   },
   openWorkspace: (input) => {
+    // FORK(hidden-items): a link to a hidden workspace shows it from then on. Upstream: none.
+    revealHiddenOnOpen(input);
     navigateToWorkspace(input);
   },
   navigateRoute: (route) => {

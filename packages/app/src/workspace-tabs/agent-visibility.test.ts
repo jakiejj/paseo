@@ -19,6 +19,7 @@ function makeAgent(input: {
   createdAt?: Date;
   lastActivityAt?: Date;
   background?: boolean;
+  hidden?: boolean;
 }): Agent {
   const createdAt = input.createdAt ?? new Date("2026-03-04T00:00:00.000Z");
   const lastActivityAt = input.lastActivityAt ?? createdAt;
@@ -60,6 +61,7 @@ function makeAgent(input: {
     attentionTimestamp: null,
     archivedAt: input.archivedAt ?? null,
     background: input.background ?? false,
+    hidden: input.hidden ?? false,
   };
 }
 
@@ -234,6 +236,26 @@ describe("workspace agent visibility", () => {
       new Set([earliest.id, tieA.id, tieB.id, subagent.id, background.id]),
     );
     expect(result.foreignAgentIds.size).toBe(17_000);
+  });
+
+  it("keeps a hidden agent active without auto-opening its tab", () => {
+    const visible = makeAgent({ id: "visible", cwd: "/repo", workspaceId: WORKSPACE_ID });
+    const agentMade = makeAgent({
+      id: "agent-made",
+      cwd: "/repo",
+      workspaceId: WORKSPACE_ID,
+      hidden: true,
+    });
+    const result = deriveWorkspaceAgentVisibility({
+      workspaceId: WORKSPACE_ID,
+      sessionAgents: new Map([
+        [visible.id, visible],
+        [agentMade.id, agentMade],
+      ]),
+    });
+
+    expect(result.autoOpenAgentIds).toEqual(new Set([visible.id]));
+    expect(result.activeAgentIds).toEqual(new Set([visible.id, agentMade.id]));
   });
 
   it("keeps a background agent active without auto-opening its tab", () => {

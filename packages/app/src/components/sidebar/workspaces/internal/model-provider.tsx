@@ -30,6 +30,8 @@ import {
   useSidebarWorkspaceHighlightEnabled,
 } from "@/components/sidebar/sidebar-selected-workspace";
 import { usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
+// FORK(hidden-items): Upstream: none.
+import { isShownInSidebar } from "@/hooks/sidebar-workspaces-view-model";
 import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entries";
 import {
   formatRegisteredHostIdsKey,
@@ -502,7 +504,8 @@ function useSidebarFilteredData(options: {
       projectFilters: resolvedProjectFilters,
     });
     const filtered = filterWorkspacesByLabels({
-      workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
+      // FORK(hidden-items): Upstream: `showBackground || !workspace.background`.
+      workspaces: byProject.filter((workspace) => isShownInSidebar(workspace, showBackground)),
       ...resolvedLabelFilter,
     });
     return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));

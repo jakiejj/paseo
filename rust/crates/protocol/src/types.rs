@@ -134,6 +134,10 @@ pub struct Workspace {
     /// asks for background items. Set at creation; absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    /// Hidden: kept out of the app's sidebar until someone opens it from a link or a subagent
+    /// list. Lists still return it, and it raises attention as usual. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// How a new workspace got its files (docs/jj.md, "Methods, best first").
@@ -254,6 +258,10 @@ pub struct Agent {
     /// creation. Its workspace's flag also makes it background. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub background: bool,
+    /// Hidden: no tab opens for it on its own until someone opens it from a link or a subagent
+    /// list. Lists, subagent lists and attention still include it. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 fn is_zero(n: &u32) -> bool {

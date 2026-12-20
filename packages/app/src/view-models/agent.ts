@@ -78,6 +78,8 @@ export interface Agent {
   archivedAt?: Date | null;
   /** Background agents stay out of tabs, the subagent track and agent lists. Open them by id. */
   background?: boolean;
+  /** Made by an agent: no tab opens for it on its own; it still shows in subagent tracks. */
+  hidden?: boolean;
   /** Parsed once from the wire `parent`. `parentServerId` is set only for a parent on another server. */
   parentAgentId: string | null;
   parentServerId?: string | null;
@@ -358,6 +360,7 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
       ? { backgroundWork: { count: agent.background_tasks } }
       : {}),
     background: false,
+    hidden: agent.hidden === true,
     parentAgentId: parent?.agentId ?? null,
     parentServerId: parent && parent.serverId !== ctx.serverId ? parent.serverId : null,
     // An absent parent-server label means the child's own server.

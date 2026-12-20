@@ -457,6 +457,10 @@ impl Agents {
         self.runtime(id).await?.unarchive().await
     }
 
+    pub(crate) async fn set_hidden(&self, id: &str, hidden: bool) -> ApiResult<Agent> {
+        self.runtime(id).await?.set_hidden(hidden).await
+    }
+
     pub(crate) async fn rename(&self, id: &str, title: &str) -> ApiResult<Agent> {
         self.runtime(id).await?.rename(title).await
     }

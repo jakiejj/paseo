@@ -274,7 +274,8 @@ An agent is effectively background when it or its workspace is background:
 `agent.background || workspace.background`. Background controls discovery only. Background agents
 and the agents in background workspaces are ordinary durable agents: provider history, plugin
 hooks, parentage, finish notifications to a caller, archive, and restart recovery keep their
-normal behavior. Both flags are fixed at creation.
+normal behavior. Both flags are fixed at creation. [Hidden items](#hidden-items) are a separate,
+changeable flag.
 
 - **Agent.** `create_agent_request.background` marks the agent. Use it for helpers the user does
   not watch, such as a plugin's classifier in the user's open workspace. A background agent never
@@ -304,6 +305,26 @@ scopes, so changing scope requires a fresh snapshot rather than reusing an incom
 Clients gate background workspaces and inclusive discovery on `features.backgroundWorkspaces`.
 They gate a background agent placed in an existing workspace or under a caller on
 `features.backgroundAgents`.
+
+### Hidden items
+
+Paseo RS only. `hidden` on an agent or a workspace keeps it out of the app's sidebar and out of
+auto-opened tabs, and nothing else: hidden subagents stay in the parent's subagent track and in
+agent lists, and they raise attention, status, the badge and the favicon, so permission prompts
+still surface. Use it for work an agent starts on its own, so the user's sidebar holds only what
+they asked for.
+
+- **Default.** An agent caller that omits `hidden` makes the workspace or agent hidden; it passes
+  `hidden: false` when the user asked for it. User and app callers default to shown. `hidden` is
+  never inherited from the caller.
+- **Lists return hidden items.** The daemon never filters on `hidden`; the sidebar
+  (`isShownInSidebar`) and tab auto-open (`workspace-tabs/agent-visibility.ts`) do. **Show
+  background** shows hidden workspaces too.
+- **Opening shows it.** Opening a hidden agent or workspace from a subagent row, a `paseo://`
+  link, or a notification calls `agent.hidden.set` / `workspace.hidden.set` with `hidden: false`
+  (`packages/app/src/rust-v2/reveal-hidden.ts`). The workspace then joins the sidebar on every
+  device. Items kept out only by `background` are unaffected.
+- **Gate.** The host advertises `hidden_items`; the adapter maps it to `features.hiddenItems`.
 
 ### Private daemon helpers
 

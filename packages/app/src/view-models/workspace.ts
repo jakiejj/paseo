@@ -234,6 +234,7 @@ export function toWorkspaceDescriptor(
     projectKind: isGit ? "git" : "directory",
     workspaceKind: workspaceKind(worktree, isGit),
     background: false,
+    hidden: workspace.hidden === true,
     name: workspace.title || workspaceBookmark(workspace) || baseName(workspace.path),
     title: workspace.title || null,
     pinnedAt: null,

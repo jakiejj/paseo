@@ -26,6 +26,8 @@ import { SubagentsTrack } from "@/subagents/track";
 import { isInOtherWorkspace } from "@/subagents/workspace-meta";
 import type { TodoEntry } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+// FORK(hidden-items): Upstream: none.
+import { revealHiddenOnOpen } from "@/rust-v2/reveal-hidden";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { openPreferredWorkspaceTarget } from "@/workspace-tabs/open-beside";
 import { openComposerChanges } from "@/workspace-tabs/open-supporting-view";
@@ -96,6 +98,8 @@ export const AgentTracks = memo(function AgentTracks({
   );
   const handleOpenSubagent = useCallback(
     ({ serverId: targetServerId, agentId: subagentId }: AgentAddress) => {
+      // FORK(hidden-items): opening a hidden subagent shows it from then on. Upstream: none.
+      revealHiddenOnOpen({ serverId: targetServerId, agentId: subagentId });
       const session = useSessionStore.getState().sessions[targetServerId];
       const agent = session?.agents.get(subagentId) ?? session?.agentDetails.get(subagentId);
       // A subagent in another workspace lives in that workspace's tabs.

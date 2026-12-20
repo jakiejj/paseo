@@ -85,6 +85,9 @@ export interface WorkspaceDescriptor {
   projectKind: WorkspaceProjectDescriptorPayload["projectKind"] | null;
   workspaceKind: WorkspaceDescriptorPayload["workspaceKind"];
   background?: boolean;
+  // FORK(hidden-items): kept out of the sidebar until opened from a link or a subagent list.
+  // Upstream: none.
+  hidden?: boolean;
   name: string;
   title?: string | null;
   branch?: string | null;
@@ -159,6 +162,8 @@ export function normalizeWorkspaceDescriptor(
     projectKind: payload.projectKind,
     workspaceKind: payload.workspaceKind,
     background: payload.background ?? false,
+    // FORK(hidden-items): Paseo RS only. Upstream: none.
+    hidden: payload.hidden ?? false,
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
     name: payload.name,
     title: payload.title ?? null,

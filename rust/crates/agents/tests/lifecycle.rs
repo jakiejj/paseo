@@ -57,6 +57,7 @@ impl WorkspaceService for FakeWorkspaces {
             last_opened_at: None,
             archived_at: None,
             background: false,
+            hidden: false,
             origin: None,
         })
     }
@@ -9006,6 +9007,71 @@ async fn overlapping_reviews_keep_the_agent_blocked_until_both_are_answered() ->
     )
     .await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    Ok(())
+}
+
+/// An agent an agent creates is hidden unless it says otherwise; it does not inherit the flag,
+/// and user agents are not hidden. `agent.hidden.set` changes it, and the change is stored.
+#[tokio::test]
+async fn an_agent_an_agent_creates_is_hidden_until_shown() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = e
+        .call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "hidden": true}),
+        )
+        .await?;
+    assert_eq!(parent["hidden"], json!(true), "{parent}");
+    let user = e.create(None).await?;
+    assert!(
+        serde_json::to_value(&user)?.get("hidden").is_none(),
+        "a user's agent is shown"
+    );
+    let me = Caller::Agent {
+        name: "agent".into(),
+        agent_id: user.id.clone(),
+        workspace_id: WS.into(),
+        host: e.ctx.host_id.clone(),
+    };
+    let as_agent = |params: Value| {
+        e.ctx
+            .call_local(me.clone(), "agent.create", params, None, None)
+    };
+    let child = as_agent(json!({"workspace_id": WS, "provider": "fake"})).await?;
+    assert_eq!(child["hidden"], json!(true), "{child}");
+    let asked = as_agent(json!({"workspace_id": WS, "provider": "fake", "hidden": false})).await?;
+    assert!(asked.get("hidden").is_none(), "{asked}");
+
+    let child_id = child["id"].as_str().unwrap().to_string();
+    let listed = e.call("agent.list", json!({})).await?;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == child_id && a["hidden"] == json!(true)),
+        "lists keep hidden agents: {listed}"
+    );
+
+    let shown = e
+        .call("agent.hidden.set", json!({"id": child_id, "hidden": false}))
+        .await?;
+    assert!(shown.get("hidden").is_none(), "{shown}");
+    let got = e.call("agent.get", json!({"id": child_id})).await?;
+    assert!(got.get("hidden").is_none(), "{got}");
+    let saved: String = e
+        .ctx
+        .db
+        .call({
+            let id = child_id.clone();
+            move |c| Ok(c.query_row("SELECT json FROM agents WHERE id=?1", [id], |r| r.get(0))?)
+        })
+        .await?;
+    assert!(!saved.contains("\"hidden\""), "{saved}");
+    for id in [&parent["id"], &child["id"], &asked["id"]] {
+        e.wait(id.as_str().unwrap()).await?;
+    }
+    e.wait(&user.id).await?;
     Ok(())
 }
 

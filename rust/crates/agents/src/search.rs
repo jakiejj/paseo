@@ -182,6 +182,7 @@ mod tests {
             session_metrics: Vec::new(),
             background_tasks: 0,
             background: false,
+            hidden: false,
         }
     }
 

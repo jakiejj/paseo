@@ -35,6 +35,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         add_custom_name,
         // 8: background workspaces: hidden from default listings until asked for.
         add_background,
+        // 9: hidden workspaces, kept out of the app's sidebar until opened.
+        add_hidden,
     ],
 };
 
@@ -81,6 +83,17 @@ fn add_archive_record(c: &Connection) -> anyhow::Result<()> {
         if !has {
             c.execute_batch(&format!("ALTER TABLE workspaces ADD COLUMN {name} {ty};"))?;
         }
+    }
+    Ok(())
+}
+
+/// Step 9. Existing workspaces are shown.
+fn add_hidden(c: &Connection) -> anyhow::Result<()> {
+    let has: bool = c
+        .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'hidden'")?
+        .exists([])?;
+    if !has {
+        c.execute_batch("ALTER TABLE workspaces ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;")?;
     }
     Ok(())
 }
@@ -181,7 +194,7 @@ fn jj(c: &Connection) -> anyhow::Result<()> {
 
 const PROJECT_COLS: &str =
     "id, path, COALESCE(custom_name, name), jj_colocated, created_at, remote, custom_name";
-const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by, background";
+const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by, background, hidden";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
@@ -237,6 +250,7 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         archived_at: r.get(15)?,
         origin: origin(r.get(16)?, r.get(17)?),
         background: r.get(18)?,
+        hidden: r.get(19)?,
     })
 }
 
@@ -396,6 +410,7 @@ pub async fn insert_project(
         last_opened_at: None,
         archived_at: None,
         background: false,
+        hidden: false,
         origin: paseo_core::origin::current(),
     };
     let (pp, ww) = (p.clone(), w.clone());
@@ -496,8 +511,8 @@ pub struct Insert {
 
 fn insert_ws_row(c: &rusqlite::Connection, w: &Workspace, x: &Insert) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO workspaces (id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, created_by, jj_name, jj_colocated, populate, create_op, auto_bookmark, title_auto, origin, background)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+        "INSERT INTO workspaces (id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, created_by, jj_name, jj_colocated, populate, create_op, auto_bookmark, title_auto, origin, background, hidden)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
         params![
             w.id,
             w.project_id,
@@ -516,7 +531,8 @@ fn insert_ws_row(c: &rusqlite::Connection, w: &Workspace, x: &Insert) -> rusqlit
             x.auto_bookmark,
             x.title_auto,
             w.origin.as_ref().map(|o| json!(o).to_string()),
-            w.background
+            w.background,
+            w.hidden
         ],
     )
 }
@@ -563,6 +579,8 @@ pub enum WsField {
     AutoArchiveOnMerge(bool),
     /// Starred (Favorites group).
     Favorite(bool),
+    /// Kept out of the app's sidebar.
+    Hidden(bool),
 }
 
 /// Apply one field change; publishes the row when it changed. Returns the
@@ -599,6 +617,10 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
                 WsField::Favorite(f) => tx.execute(
                     "UPDATE workspaces SET favorite=?2 WHERE id=?1 AND favorite<>?2",
                     params![id, f],
+                )?,
+                WsField::Hidden(h) => tx.execute(
+                    "UPDATE workspaces SET hidden=?2 WHERE id=?1 AND hidden<>?2",
+                    params![id, h],
                 )?,
                 // At most once a minute: a write inside the minute changes no row, so it
                 // neither persists nor publishes.
@@ -830,6 +852,8 @@ mod migration_tests {
         add_archive_record(&c)?;
         add_custom_name(&c)?;
         add_archive_record(&c)?;
+        add_background(&c)?;
+        add_hidden(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         Ok(())
     }
@@ -860,7 +884,6 @@ mod migration_tests {
             columns(&c)?.iter().filter(|n| *n == "background").count(),
             1
         );
-        c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         // Existing rows read as visible workspaces.
         c.execute_batch(
             "INSERT INTO projects (id, path, name, created_at) VALUES ('p', '/p', 'p', 0);
@@ -873,6 +896,34 @@ mod migration_tests {
             |r| r.get(0),
         )?;
         assert!(!background);
+        Ok(())
+    }
+
+    #[test]
+    fn a_database_gains_hidden_and_keeps_it_once() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        baseline(&c)?;
+        add_favorite(&c)?;
+        jj(&c)?;
+        add_last_opened_at(&c)?;
+        add_archive_record(&c)?;
+        add_custom_name(&c)?;
+        add_background(&c)?;
+        assert!(!columns(&c)?.contains(&"hidden".to_string()));
+        add_hidden(&c)?;
+        add_hidden(&c)?;
+        assert_eq!(columns(&c)?.iter().filter(|n| *n == "hidden").count(), 1);
+        c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
+        // Existing rows read as shown in the sidebar.
+        c.execute_batch(
+            "INSERT INTO projects (id, path, name, created_at) VALUES ('p', '/p', 'p', 0);
+             INSERT INTO workspaces (id, project_id, kind, path, title, archived, created_by_daemon, created_at, favorite, auto_archive_on_merge)
+             VALUES ('w', 'p', 'main', '/p', 'p', 0, 0, 0, 0, 0);",
+        )?;
+        let hidden: bool = c.query_row("SELECT hidden FROM workspaces WHERE id='w'", [], |r| {
+            r.get(0)
+        })?;
+        assert!(!hidden);
         Ok(())
     }
 }
@@ -897,6 +948,9 @@ mod tests {
         jj(&c)?;
         add_last_opened_at(&c)?;
         add_archive_record(&c)?;
+        add_custom_name(&c)?;
+        add_background(&c)?;
+        add_hidden(&c)?;
         let p = c.query_row(
             &format!("SELECT {PROJECT_COLS} FROM projects"),
             [],

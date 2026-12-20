@@ -56,6 +56,7 @@ impl WorkspaceService for FixtureWorkspace {
             last_opened_at: None,
             archived_at: None,
             background: false,
+            hidden: false,
             origin: None,
         })
     }
