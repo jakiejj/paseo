@@ -1133,6 +1133,13 @@ pub(crate) async fn verify_landed(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
             "Workspace checkout no longer matches jj",
         ));
     }
+    // Edits plus a rewrite of this checkout's change from another workspace
+    // leave it stale, and then every jj command here fails, `jj restore`
+    // included. Agents may not run `jj workspace update-stale`: update it
+    // here, as the status watcher does, so the answer is one they can act on.
+    if let Some(ws) = vcs::jj_workspace(&jj, w) {
+        vcs::status::snapshot(&ws).await?;
+    }
     // Snapshot first. A read alone misses edits since the last jj command.
     let pending = jj
         .write(root)

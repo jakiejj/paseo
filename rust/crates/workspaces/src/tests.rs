@@ -1557,6 +1557,14 @@ async fn agent_workspace_cleanup() -> anyhow::Result<()> {
         false
     );
     jj(&dir, &["new", "trunk()"]);
+    // Recorded edits plus a rewrite from another workspace leave the checkout
+    // stale, and every jj command in it fails. The agent cannot run
+    // `jj workspace update-stale`, so archiving updates it: the change was
+    // abandoned elsewhere, nothing is pending, and the workspace archives.
+    std::fs::write(dir.join("scratch.txt"), "left behind")?;
+    jj(&dir, &["status"]);
+    let name = w["jj"]["name"].as_str().unwrap_or_default().to_owned();
+    jj(&e.repo, &["abandon", &format!("{name}@")]);
     assert_eq!(archive("creator").await?["archived"], true);
     assert!(!dir.exists());
     assert_eq!(archive("creator").await?["archived"], true);
