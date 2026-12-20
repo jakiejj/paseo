@@ -19,6 +19,7 @@ mod report;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use auth::hash_account_key;
 use auth::{Input, read_auth};
 
 pub const SOURCE_ID: &str = "codex";
@@ -117,6 +118,7 @@ impl UsageSource for CodexUsage {
             icon: Some(ICON.into()),
             provider: Some("codex".into()),
             providers: ["codex", "opencode", "pi", "omp"].map(Into::into).into(),
+            refresh: Default::default(),
         }
     }
 

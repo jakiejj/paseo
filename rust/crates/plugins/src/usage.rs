@@ -10,6 +10,9 @@
 //! - All logins of a report are fetched at once with a 20 s deadline each; the first available
 //!   report in login order wins. When every login fails, `login_errors` lists them all.
 //! - A report that is not available carries `last_successful`, the last available one.
+//! - A [`Refresh::Manual`] source is fetched only with `force`. Until then its report is
+//!   `not_fetched`; after that the last result stands, with no TTL or error retry, and its cache
+//!   belongs to the report id, not the login inputs.
 //! - Sources run in parallel and each streams its reports as soon as they are fetched, so a slow
 //!   source never delays another.
 
@@ -24,7 +27,7 @@ use futures::future::{BoxFuture, Shared};
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, lock};
 use paseo_plugin::UsageSource;
 use paseo_plugin::usage::{
-    ProfileTarget, ProfileUsage, ProfileUsageReport, ScopeKind, UsageAccount, UsageReport,
+    ProfileTarget, ProfileUsage, ProfileUsageReport, Refresh, ScopeKind, UsageAccount, UsageReport,
     UsageScope, UsageSourceMeta, UsageWindow,
 };
 use schemars::JsonSchema;
@@ -68,7 +71,12 @@ pub struct ReportEntry {
     /// `false` when none of the providers this report belongs to is installed: hide it by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_enabled: Option<bool>,
-    /// `{status:"available", ...}`, `{status:"unavailable", problem}` or `{status:"error", error}`.
+    /// `manual` when the source fetches only on the user's Refresh; absent means `automatic`.
+    #[serde(default, skip_serializing_if = "Refresh::is_automatic")]
+    #[schemars(with = "Option<String>")]
+    pub refresh: Refresh,
+    /// `{status:"available", ...}`, `{status:"unavailable", problem}`, `{status:"error", error}`
+    /// or, for a manual source not refreshed yet, `{status:"not_fetched"}`.
     #[schemars(with = "Value")]
     pub report: UsageReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +170,8 @@ fn merge_into(into: &mut Reports, reports: &Reports) {
 struct Cached {
     at: Instant,
     entry: ReportEntry,
+    /// Kept past the TTL: only a forced fetch replaces it.
+    manual: bool,
 }
 
 struct Session {
@@ -515,6 +525,19 @@ impl UsageEngine {
             }
             match st.pending.get(&key) {
                 Some((_, p)) => p.clone(),
+                None if !force && known.meta.refresh == Refresh::Manual => {
+                    let mut entry = base_entry(&id, &known, iso_now());
+                    entry.report = UsageReport::NotFetched;
+                    st.cache.insert(
+                        key,
+                        Cached {
+                            at: Instant::now(),
+                            entry: entry.clone(),
+                            manual: true,
+                        },
+                    );
+                    return entry;
+                }
                 None => {
                     let token = self.next_pending.fetch_add(1, Ordering::Relaxed);
                     let fallback = base_entry(&id, &known, iso_now());
@@ -540,6 +563,9 @@ impl UsageEngine {
     }
 
     fn fresh_for(&self, st: &State, key: &str, entry: &ReportEntry) -> Duration {
+        if entry.refresh == Refresh::Manual {
+            return Duration::MAX;
+        }
         if !matches!(entry.report, UsageReport::Error { .. }) {
             return self.timing.ttl;
         }
@@ -580,18 +606,20 @@ impl UsageEngine {
             }
             _ => entry.last_successful = st.successful.get(&key).cloned(),
         }
-        if matches!(entry.report, UsageReport::Error { .. }) {
+        let manual = entry.refresh == Refresh::Manual;
+        if matches!(entry.report, UsageReport::Error { .. }) && !manual {
             *st.failures.entry(key.clone()).or_default() += 1;
         } else {
             st.failures.remove(&key);
         }
         let ttl = self.timing.ttl;
-        st.cache.retain(|_, c| c.at.elapsed() < ttl);
+        st.cache.retain(|_, c| c.manual || c.at.elapsed() < ttl);
         st.cache.insert(
             key,
             Cached {
                 at: Instant::now(),
                 entry: entry.clone(),
+                manual,
             },
         );
     }
@@ -680,6 +708,7 @@ fn base_entry(id: &str, known: &Known, fetched_at: String) -> ReportEntry {
         fetched_at,
         successful_at: None,
         default_enabled: None,
+        refresh: known.meta.refresh,
         report: UsageReport::Error {
             error: "not fetched".into(),
         },
@@ -688,8 +717,12 @@ fn base_entry(id: &str, known: &Known, fetched_at: String) -> ReportEntry {
     }
 }
 
-/// Cache identity: the report id and its ordered login inputs.
+/// Cache identity: the report id and its ordered login inputs. A manual result belongs to the
+/// report: agents that join or leave the account change its logins without making it stale.
 fn identity(id: &str, known: &Known) -> String {
+    if known.meta.refresh == Refresh::Manual {
+        return id.into();
+    }
     let inputs: Vec<String> = known.logins.iter().map(|l| canonical(&l.input)).collect();
     format!("{id}\n{}", inputs.join("\n"))
 }
@@ -857,6 +890,7 @@ pub fn compact_report(entry: &ReportEntry) -> Value {
         UsageReport::Available(_) => "available",
         UsageReport::Unavailable { .. } => "unavailable",
         UsageReport::Error { .. } => "error",
+        UsageReport::NotFetched => "not_fetched",
     };
     out.insert("status".into(), json!(status));
     if let UsageReport::Error { error } = &entry.report {
@@ -949,6 +983,7 @@ mod compact_tests {
             fetched_at: "2026-12-06T00:00:00.000Z".into(),
             successful_at: Some("2026-12-06T00:00:01.000Z".into()),
             default_enabled: None,
+            refresh: Refresh::Automatic,
             report: UsageReport::Error {
                 error: "rate limited".into(),
             },

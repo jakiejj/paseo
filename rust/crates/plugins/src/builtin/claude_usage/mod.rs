@@ -28,6 +28,7 @@ mod store;
 mod tests;
 
 pub use keychain::{Keychain, SecurityKeychain, SecurityRunner, default_keychain};
+pub(crate) use report::tone_from_used_pct;
 use store::{Credentials, Env, Route, UsageInput};
 
 pub const API_BASE: &str = "https://api.anthropic.com";
@@ -552,6 +553,7 @@ impl UsageSource for ClaudeUsage {
             icon: Some(ICON.into()),
             provider: Some("claude".into()),
             providers: vec!["claude".into()],
+            refresh: Default::default(),
         }
     }
 

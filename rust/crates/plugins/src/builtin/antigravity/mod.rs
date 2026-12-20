@@ -1,7 +1,8 @@
 //! Port of `plugins/antigravity-provider`: runs `agy acp`, refuses agy older than 1.5.1, says
-//! which sign-in agy uses, and maps agy's tool calls and slash commands.
+//! which sign-in agy uses, maps agy's tool calls and slash commands, and reports agy's quota.
 
 mod tool_calls;
+mod usage;
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -61,6 +62,10 @@ impl Plugin for P {
 
     fn providers(&self) -> Vec<Arc<dyn ProviderPlugin>> {
         vec![provider()]
+    }
+
+    fn usage_sources(&self) -> Vec<Arc<dyn paseo_plugin::UsageSource>> {
+        vec![Arc::new(usage::AntigravityUsage)]
     }
 }
 

@@ -37,6 +37,7 @@ impl UsageSource for Source {
             icon: None,
             provider: None,
             providers: Vec::new(),
+            refresh: Default::default(),
         }
     }
 

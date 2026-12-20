@@ -111,8 +111,33 @@ pub struct AvailableReport {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum UsageReport {
     Available(AvailableReport),
-    Unavailable { problem: UsageProblem },
-    Error { error: String },
+    Unavailable {
+        problem: UsageProblem,
+    },
+    Error {
+        error: String,
+    },
+    /// A [`Refresh::Manual`] source's report before the user first refreshes it. The engine makes
+    /// it; sources never return it.
+    NotFetched,
+}
+
+/// When the engine fetches a source.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Refresh {
+    /// On every list, cached for the engine's TTL.
+    #[default]
+    Automatic,
+    /// Only on the user's Refresh, never on a list or poll. For sources whose every fetch costs
+    /// the user something, such as a vendor's quota check.
+    Manual,
+}
+
+impl Refresh {
+    pub fn is_automatic(&self) -> bool {
+        *self == Refresh::Automatic
+    }
 }
 
 /// One login a source found. `key` is stable across token rotation, `[A-Za-z0-9._-]{1,128}`, and
@@ -179,6 +204,8 @@ pub struct UsageSourceMeta {
     /// Provider ids associated with this source; a hint for default visibility.
     #[serde(default)]
     pub providers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Refresh::is_automatic")]
+    pub refresh: Refresh,
 }
 
 #[async_trait::async_trait]

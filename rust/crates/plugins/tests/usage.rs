@@ -11,7 +11,7 @@ use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::{ApiResult, Ctx, Done, Empty, MethodOpts};
 use paseo_plugin::usage::{
-    AvailableReport, UsageAccount, UsageReport, UsageScope, UsageSourceMeta,
+    AvailableReport, Refresh, UsageAccount, UsageReport, UsageScope, UsageSourceMeta,
 };
 use paseo_plugin::{ProviderPluginSource, UsageSource};
 use paseo_plugins::usage::{ListOptions, StaticSources, Timing, UsageEngine};
@@ -25,6 +25,7 @@ struct TestSource {
     delay: Duration,
     fail: Mutex<bool>,
     fetches: AtomicUsize,
+    refresh: Refresh,
 }
 
 impl TestSource {
@@ -35,6 +36,14 @@ impl TestSource {
             delay,
             fail: Mutex::new(false),
             fetches: AtomicUsize::new(0),
+            refresh: Refresh::Automatic,
+        })
+    }
+
+    fn manual(id: &'static str, global: Vec<&'static str>) -> Arc<Self> {
+        Arc::new(Self {
+            refresh: Refresh::Manual,
+            ..Arc::into_inner(Self::new(id, Duration::ZERO, global)).expect("sole owner")
         })
     }
 }
@@ -48,6 +57,7 @@ impl UsageSource for TestSource {
             icon: None,
             provider: None,
             providers: vec!["claude".into()],
+            refresh: self.refresh,
         }
     }
 
@@ -116,6 +126,58 @@ fn plan(e: &paseo_plugins::ReportEntry) -> Option<&str> {
         UsageReport::Available(r) => r.plan_label.as_deref(),
         _ => None,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_manual_source_fetches_only_when_forced_and_keeps_its_report() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let src = TestSource::manual("agy", vec!["a"]);
+    let e = engine(vec![src.clone()], Timing::default());
+
+    let first = e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].report, UsageReport::NotFetched);
+    assert_eq!(first[0].refresh, Refresh::Manual);
+    assert_eq!(
+        src.fetches.load(Ordering::SeqCst),
+        0,
+        "a list never fetches"
+    );
+
+    let forced = e
+        .list(
+            &ctx,
+            ListOptions {
+                force: true,
+                ids: Some(vec!["agy:a".into()]),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(plan(&forced[0]), Some("a"));
+    assert_eq!(src.fetches.load(Ordering::SeqCst), 1);
+
+    // Well past the TTL, a list still answers with the refreshed report and does not fetch.
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    let later = e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(plan(&later[0]), Some("a"));
+    assert_eq!(src.fetches.load(Ordering::SeqCst), 1);
+
+    // A failed refresh is not retried by later lists.
+    *src.fail.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = true;
+    e.list(
+        &ctx,
+        ListOptions {
+            force: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let after = e.list(&ctx, ListOptions::default()).await?;
+    assert!(matches!(after[0].report, UsageReport::Error { .. }));
+    assert_eq!(src.fetches.load(Ordering::SeqCst), 2);
+    Ok(())
 }
 
 #[tokio::test(start_paused = true)]

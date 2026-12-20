@@ -2906,7 +2906,12 @@ export interface ReportEntry {
   last_successful?: LastSuccessful;
   /** Every login's failure when none succeeded, in login order. */
   login_errors?: LoginError[];
-  /** `{status:"available", ...}`, `{status:"unavailable", problem}` or `{status:"error", error}`. */
+  /** `manual` when the source fetches only on the user's Refresh; absent means `automatic`. */
+  refresh?: string;
+  /**
+   * `{status:"available", ...}`, `{status:"unavailable", problem}`, `{status:"error", error}`
+   * or, for a manual source not refreshed yet, `{status:"not_fetched"}`.
+   */
   report: unknown;
   source_id: string;
   source_label: string;

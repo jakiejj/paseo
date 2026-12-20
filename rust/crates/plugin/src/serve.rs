@@ -223,6 +223,7 @@ mod tests {
                 icon: None,
                 provider: None,
                 providers: vec!["claude".into()],
+                refresh: Default::default(),
             }
         }
         async fn discover(&self, scope: &UsageScope) -> anyhow::Result<Vec<UsageAccount>> {
