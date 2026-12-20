@@ -2670,7 +2670,7 @@ test("Mac update panel counts down and accepts clicks without keyboard focus", (
   assert.match(risky.views[1].text, /Terminals stay open/);
   assert.deepEqual(risky.labels, automatic.labels);
   assert.equal(dialog(undefined, 4).answer, "Hidden");
-  assert.equal(dialog(undefined, -1, -1, true).answer, "Hidden");
+  assert.equal(dialog(undefined, -1, -1, true).answer, "Away");
   assert.equal(dialog(undefined, -1, 4).answer, "Cancelled");
   assert.equal(automatic.answer, "Automatic");
   assert.deepEqual(
@@ -2827,6 +2827,9 @@ esac
     tick("987654321", "Update now");
     assert.match(prompts(), /Agents — The daemon waits for running turns/);
     assert.equal(readFileSync(join(root, "installed"), "utf8"), "987654321\n");
+    // Nobody is at a locked or sleeping Mac to see the prompt, so it updates.
+    tick("bbbbbbbbb", "Away");
+    assert.equal(readFileSync(join(root, "installed"), "utf8"), "987654321\nbbbbbbbbb\n");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

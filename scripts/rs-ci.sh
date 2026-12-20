@@ -368,11 +368,14 @@ function run(args) {
     return mouse.x >= origin.x && mouse.x <= origin.x + size.width &&
       mouse.y >= origin.y && mouse.y <= origin.y + size.height;
   }
-  function visible() {
+  // Nobody can see a prompt on a locked, asleep or switched-out session, so the update proceeds.
+  function away() {
     const session = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary()));
-    return session && session.kCGSSessionOnConsoleKey && !session.CGSSessionScreenIsLocked &&
-      !$.CGDisplayIsAsleep($.CGMainDisplayID()) &&
-      (panel.occlusionState & $.NSWindowOcclusionStateVisible);
+    return !session || !session.kCGSSessionOnConsoleKey || session.CGSSessionScreenIsLocked ||
+      $.CGDisplayIsAsleep($.CGMainDisplayID());
+  }
+  function visible() {
+    return panel.occlusionState & $.NSWindowOcclusionStateVisible;
   }
   render();
   panel.center;
@@ -394,6 +397,7 @@ function run(args) {
       }
       if (!$.NSFileManager.defaultManager.fileExistsAtPath(args[4])) return "Cancelled";
       const now = Date.now();
+      if (away()) return "Away";
       if (!visible() || now - previous > 2000) return "Hidden";
       previous = now;
       if (panel.isKeyWindow || pointerIsOverPanel()) {
@@ -413,7 +417,7 @@ JXA
   # A request can land between the final timer tick and the shell waking up.
   if ! rm "$marker" 2>/dev/null; then choice=Cancelled; fi
   case "$choice" in
-    "Update now"|Automatic) log "$TARGET update confirmed: $choice"; return 0 ;;
+    "Update now"|Automatic|Away) log "$TARGET update confirmed: $choice"; return 0 ;;
     *) log "$TARGET countdown stopped: ${choice:-dialog unavailable}; retry next tick" ;;
   esac
   return 1
