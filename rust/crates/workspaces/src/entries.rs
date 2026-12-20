@@ -105,7 +105,7 @@ pub(crate) fn existing(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> 
 /// A path that must not exist yet: `conflict` when it does.
 fn fresh(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> {
     match existing(root, rel) {
-        Ok(_) => return Err(ApiError::conflict(format!("{} already exists", rel.trim()))),
+        Ok(_) => return Err(ApiError::conflict(format!("{rel} already exists"))),
         Err(e) if e.code == paseo_protocol::code::NOT_FOUND => {}
         Err(e) => return Err(e),
     }

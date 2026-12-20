@@ -361,7 +361,7 @@ async fn resolve_read_target(
         .cwd
         .as_deref()
         .ok_or_else(|| ApiError::bad_request("specify exactly one of workspace_id or cwd"))?;
-    let joined = expand_home(Path::new(cwd.trim())).join(expand_home(Path::new(p.path.trim())));
+    let joined = expand_home(Path::new(cwd.trim())).join(expand_home(Path::new(&p.path)));
     if !joined.is_absolute() {
         return Err(ApiError::bad_request("expected an absolute path or cwd"));
     }
@@ -403,7 +403,8 @@ pub async fn resolve_file_target(
         }
     };
     let base = expand_home(Path::new(cwd.trim()));
-    let input = expand_home(Path::new(path.trim()));
+    // The path is kept exact, as TS does; only the cwd is trimmed.
+    let input = expand_home(Path::new(path));
     let joined = base.join(input);
     if !joined.is_absolute() {
         return Err(ApiError::bad_request("expected an absolute path or cwd"));

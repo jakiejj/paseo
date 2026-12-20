@@ -178,7 +178,7 @@ pub(crate) fn lexical_entry(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathB
 /// ancestor plus the missing components. Rejects escapes, the root itself,
 /// directories and anything under `.git`.
 pub(crate) fn resolve_target(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> {
-    if rel.trim().is_empty() || rel.trim_end().ends_with('/') {
+    if rel.is_empty() || rel.ends_with('/') {
         return Err(ApiError::bad_request("path must name a file"));
     }
     let (root, lexical) = lexical_entry(root, rel)?;

@@ -16,7 +16,8 @@ const SEARCH_WALK_CAP: usize = 200_000;
 pub(crate) fn lexical(root: &Path, rel: Option<&str>) -> ApiResult<(PathBuf, PathBuf)> {
     let root = std::fs::canonicalize(root)
         .map_err(|e| ApiError::not_found(format!("workspace directory: {e}")))?;
-    let rel = rel.unwrap_or("").trim();
+    // Exact: a listed name can start or end with whitespace (TS keeps it too).
+    let rel = rel.unwrap_or("");
     let joined = if Path::new(rel).is_absolute() {
         PathBuf::from(rel)
     } else {
@@ -48,7 +49,7 @@ pub fn resolve(root: &Path, rel: Option<&str>) -> ApiResult<PathBuf> {
     // Lexical check first so a non-existent `../x` gets the same answer as an existing one.
     let (root, lexical) = lexical(root, rel)?;
     let real = std::fs::canonicalize(&lexical)
-        .map_err(|e| ApiError::not_found(format!("{}: {e}", rel.unwrap_or("").trim())))?;
+        .map_err(|e| ApiError::not_found(format!("{}: {e}", rel.unwrap_or(""))))?;
     if !real.starts_with(&root) {
         return Err(ApiError::forbidden("path is outside the workspace"));
     }

@@ -989,6 +989,59 @@ async fn list_reports_a_symlinked_files_target_size_and_mtime() -> anyhow::Resul
     Ok(())
 }
 
+/// Upstream filesystem.e2e "keeps whitespace in existing file names
+/// distinct": a listed name is used exactly, leading and trailing spaces too.
+#[tokio::test]
+async fn keeps_whitespace_in_existing_file_names_distinct() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::write(e.root.join("notes.txt"), "original")?;
+    std::fs::write(e.root.join(" notes.txt"), "draft")?;
+    std::fs::write(e.root.join("notes.txt "), "copy")?;
+    let list = e
+        .call("file.list", json!({"cwd": e.root, "path": "."}))
+        .await?;
+    let size = |path: &str| {
+        list.as_array()
+            .and_then(|l| l.iter().find(|x| x["path"] == path))
+            .map(|x| x["size"].clone())
+    };
+    assert_eq!(size("notes.txt"), Some(json!(8)), "{list}");
+    assert_eq!(size(" notes.txt"), Some(json!(5)), "{list}");
+    assert_eq!(size("notes.txt "), Some(json!(4)), "{list}");
+    let draft = e
+        .call("file.read", json!({"cwd": e.root, "path": " notes.txt"}))
+        .await?;
+    assert_eq!(draft["text"], json!("draft"), "{draft}");
+    let by_id = e
+        .call(
+            "file.read",
+            json!({"workspace_id": e.wid, "path": "notes.txt "}),
+        )
+        .await?;
+    assert_eq!(by_id["text"], json!("copy"), "{by_id}");
+    e.call(
+        "fs.entry.delete",
+        json!({"cwd": e.root, "path": "notes.txt "}),
+    )
+    .await?;
+    assert!(!e.root.join("notes.txt ").exists());
+    assert!(e.root.join(" notes.txt").exists() && e.root.join("notes.txt").exists());
+    e.call(
+        "file.write",
+        json!({"workspace_id": e.wid, "path": " notes.txt", "text": "edited"}),
+    )
+    .await?;
+    assert_eq!(
+        std::fs::read_to_string(e.root.join(" notes.txt"))?,
+        "edited"
+    );
+    assert_eq!(
+        std::fs::read_to_string(e.root.join("notes.txt"))?,
+        "original"
+    );
+    Ok(())
+}
+
 /// Upstream `service.posix.test.ts` "lists symlinks to directories as
 /// directories"; links out of the workspace and dangling links are left out,
 /// as the TS daemon leaves them out.
