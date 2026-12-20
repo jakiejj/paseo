@@ -391,12 +391,24 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     )
     .await?;
     ensure!(status == 200, "{status}: {tools}");
-    ensure!(
-        tools["result"]["tools"]
-            .as_array()
-            .is_some_and(|t| t.iter().any(|t| t["name"] == "heartbeat_create")),
-        "{tools}"
-    );
+    for name in [
+        "heartbeat_create",
+        "schedule_create",
+        "schedule_list",
+        "schedule_inspect",
+        "schedule_logs",
+        "schedule_pause",
+        "schedule_update",
+        "schedule_run_once",
+        "schedule_delete",
+    ] {
+        ensure!(
+            tools["result"]["tools"]
+                .as_array()
+                .is_some_and(|t| t.iter().any(|t| t["name"] == name)),
+            "{name}: {tools}"
+        );
+    }
     let (status, beat) = mcp(
         &url,
         &bearer,
@@ -420,6 +432,28 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
                 && s["definition"]["target"]["agent_id"] == id.as_str()
         })),
         "{listed}"
+    );
+    // Over MCP the agent sees the workspace schedule and reads its runs;
+    // schedules it may not see (heartbeats, the agent-target one) stay hidden.
+    let text = |r: &Value| -> anyhow::Result<Value> {
+        ensure!(r["isError"] != true, "{r}");
+        Ok(serde_json::from_str(
+            r["content"][0]["text"].as_str().context("tool text")?,
+        )?)
+    };
+    let listed = text(&tool(&url, &bearer, "schedule_list", json!({})).await?)?;
+    ensure!(
+        listed
+            .as_array()
+            .is_some_and(|l| l.len() == 1 && l[0]["id"] == nightly.as_str()),
+        "{listed}"
+    );
+    let logs = text(&tool(&url, &bearer, "schedule_logs", json!({"id": nightly})).await?)?;
+    ensure!(logs.is_array(), "{logs}");
+    let hidden = tool(&url, &bearer, "schedule_logs", json!({"id": schedules[0]})).await?;
+    ensure!(
+        hidden["isError"] == true && hidden.to_string().contains("not found"),
+        "{hidden}"
     );
     let (status, _) = mcp(
         &url,

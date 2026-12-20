@@ -549,6 +549,143 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     Ok(())
 }
 
+/// Agents reach schedules over MCP as on TS: only schedules that start a new
+/// agent in a workspace (heartbeats and agent-target schedules stay hidden).
+/// Any agent reads them; changing one needs its workspace in the agent's scope.
+#[tokio::test]
+async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::Result<()> {
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+            Ok(json!({
+                "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
+                "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+            }))
+        });
+    })
+    .await?;
+    let ws: Arc<dyn paseo_core::services::WorkspaceService> = Arc::new(FakeWorkspaces);
+    ctx.services.put(ws);
+    let agent = Caller::Agent {
+        host: ctx.host_id.clone(),
+        agent_id: "agt_1".into(),
+        workspace_id: "wks_1".into(),
+        name: "agt_1".into(),
+    };
+    let call = |caller: Caller, method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(caller, method, params, None, None).await }
+    };
+    let def = |name: &str, target: Value| {
+        json!({
+            "name": name, "prompt": "Check the queue",
+            "cadence": {"type": "every", "every_ms": 3_600_000}, "target": target,
+        })
+    };
+    let in_wks = |id: &str| json!({"kind": "workspace", "workspace_id": id, "provider": "fake"});
+    let on_agent = json!({"kind": "agent", "agent_id": "agt_1"});
+
+    let review = call(client(), "schedule.create", def("Review", on_agent.clone())).await?;
+    let other = call(client(), "schedule.create", def("Other", in_wks("wks_2"))).await?;
+    let beat = call(
+        agent.clone(),
+        "heartbeat.create",
+        json!({"name": "Check in", "prompt": "Send your status", "every_ms": 3_600_000}),
+    )
+    .await?;
+    let own = call(
+        agent.clone(),
+        "schedule.create",
+        def("Own", in_wks("wks_1")),
+    )
+    .await?;
+    for target in [in_wks("wks_2"), on_agent] {
+        let err = call(agent.clone(), "schedule.create", def("Nope", target))
+            .await
+            .expect_err("out of scope or not a new-agent schedule");
+        assert_eq!(err.code, "forbidden");
+    }
+
+    let listed = call(agent.clone(), "schedule.list", json!({})).await?;
+    let mut names: Vec<_> = listed
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["definition"]["name"].as_str())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Other", "Own"]);
+    let inspected = call(
+        agent.clone(),
+        "schedule.inspect",
+        json!({"id": other["id"]}),
+    )
+    .await?;
+    assert_eq!(inspected["schedule"]["id"], other["id"]);
+    assert_eq!(inspected["runs"], json!([]));
+    assert_eq!(
+        call(agent.clone(), "schedule.logs", json!({"id": other["id"]})).await?,
+        json!([])
+    );
+    for hidden in [&review["id"], &beat["id"]] {
+        for method in [
+            "schedule.inspect",
+            "schedule.logs",
+            "schedule.run_once",
+            "schedule.delete",
+        ] {
+            let err = call(agent.clone(), method, json!({"id": hidden}))
+                .await
+                .expect_err("hidden from agents");
+            assert_eq!(err.code, "not_found", "{method}");
+        }
+    }
+
+    // Out of scope: readable, not changeable.
+    let err = call(
+        agent.clone(),
+        "schedule.pause",
+        json!({"id": other["id"], "paused": true}),
+    )
+    .await
+    .expect_err("another workspace");
+    assert_eq!(err.code, "forbidden");
+    let err = call(agent.clone(), "schedule.delete", json!({"id": other["id"]}))
+        .await
+        .expect_err("another workspace");
+    assert_eq!(err.code, "forbidden");
+
+    // In scope: pause, resume (the same method), update and delete.
+    call(
+        agent.clone(),
+        "schedule.pause",
+        json!({"id": own["id"], "paused": true}),
+    )
+    .await?;
+    let paused = call(agent.clone(), "schedule.inspect", json!({"id": own["id"]})).await?;
+    assert_eq!(paused["schedule"]["paused"], true);
+    call(
+        agent.clone(),
+        "schedule.pause",
+        json!({"id": own["id"], "paused": false}),
+    )
+    .await?;
+    let renamed = call(
+        agent.clone(),
+        "schedule.update",
+        json!({"id": own["id"], "name": "Own nightly"}),
+    )
+    .await?;
+    assert_eq!(renamed["paused"], false);
+    assert_eq!(renamed["definition"]["name"], "Own nightly");
+    call(agent.clone(), "schedule.delete", json!({"id": own["id"]})).await?;
+
+    // A client still sees everything.
+    let all = call(client(), "schedule.list", json!({})).await?;
+    assert_eq!(all.as_array().map(Vec::len), Some(3));
+    ctx.cancel.cancel();
+    Ok(())
+}
+
 #[tokio::test]
 async fn notifications_skip_watched_and_debounce() -> anyhow::Result<()> {
     let (url, hits) = mock().await?;

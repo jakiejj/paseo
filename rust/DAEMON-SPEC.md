@@ -657,6 +657,7 @@ Shared plumbing:
   - A tick runs every 1s. Missed slots are skipped; there is no catch-up.
   - Schedules end when they reach `maxRuns`, when they pass `expiresAt`, or when the target agent is gone.
 - **WS messages:** `schedule/{create,list,inspect,logs,pause,resume,delete,run-once,update}` plus `/response`. They require `automation.manage`. The same operations exist as MCP tools.
+- **Built:** `schedule.{create,list,inspect,logs,pause,update,run_once,delete}`, each also an MCP tool (`schedule_list` and so on); `schedule.pause {paused: false}` is resume. RS has no `automation.manage`: agents reach the tools with their own token, see only workspace-target schedules (TS `new-agent`), and change only those in their workspace scope. API.md "extras" has the contract.
 - **Persisted:** `schedules/<8hex>.json` holds `{id,name,prompt,cadence,target,status,createdAt,updatedAt,nextRunAt,lastRunAt,pausedAt,expiresAt,maxRuns,runs[]}`.
   - `runs[]` is unbounded. Cap it in Rust and note the difference.
 - **Gotchas:**
@@ -672,7 +673,7 @@ Shared plumbing:
 
 ### 5.2 Heartbeats
 
-- **Behavior:** agent-target schedules created through MCP (`create_heartbeat`, `delete_heartbeat`). They appear as background work in the "heartbeat" namespace, and stopping that work deletes the schedule.
+- **Behavior:** agent-target schedules created through MCP (`create_heartbeat`, `delete_heartbeat`). **Built:** `heartbeat_create` and `heartbeat_delete`, limited to the calling agent's own heartbeats; agent schedule tools never show heartbeats. They appear as background work in the "heartbeat" namespace, and stopping that work deletes the schedule.
 
 ### 5.3 Workspace scripts, service proxy, ports, health
 

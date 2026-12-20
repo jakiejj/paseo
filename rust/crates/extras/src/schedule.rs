@@ -133,6 +133,13 @@ struct Schedule {
 }
 
 #[derive(Serialize, JsonSchema)]
+struct Inspected {
+    schedule: Schedule,
+    /// Recent runs, newest first, as `schedule.logs` returns them.
+    runs: Vec<Run>,
+}
+
+#[derive(Serialize, JsonSchema)]
 struct Run {
     id: String,
     started_at: i64,
@@ -143,38 +150,88 @@ struct Run {
 pub fn register(reg: &mut Registry) {
     reg.method(
         "schedule.create",
-        MethodOpts::client("Create or replace a recurring prompt"),
-        |req, d: Definition| async move { create(&req.ctx, d, false).await },
+        MethodOpts::agent("Create or replace a recurring prompt").mcp(),
+        |req, d: Definition| async move {
+            if let Caller::Agent { .. } = req.caller {
+                match &d.target {
+                    Target::Workspace { workspace_id, .. } => {
+                        req.ctx.check_workspace(&req.caller, workspace_id).await?;
+                    }
+                    Target::Agent { .. } => {
+                        return Err(ApiError::forbidden(
+                            "agents create schedules that start a new agent in a workspace; use heartbeat.create to prompt yourself",
+                        ));
+                    }
+                }
+            }
+            create(&req.ctx, d, false).await
+        },
     );
     reg.method(
         "schedule.list",
-        MethodOpts::client("List recurring prompts and heartbeats"),
-        |req, _: Empty| async move { list(&req.ctx).await },
+        MethodOpts::agent("List recurring prompts and heartbeats; an agent sees only schedules that start a new agent in a workspace").mcp(),
+        |req, _: Empty| async move {
+            let mut all = list(&req.ctx).await?;
+            if let Caller::Agent { .. } = req.caller {
+                all.retain(|s| agent_visible(s).is_some());
+            }
+            Ok(all)
+        },
+    );
+    reg.method(
+        "schedule.inspect",
+        MethodOpts::agent("Read one schedule and its recent runs").mcp(),
+        |req, p: Id| async move {
+            let schedule = get(&req.ctx, p.id.clone()).await?;
+            if let Caller::Agent { .. } = req.caller {
+                agent_visible(&schedule).ok_or_else(not_found)?;
+            }
+            let runs = logs(&req.ctx, p.id).await?;
+            Ok(Inspected { schedule, runs })
+        },
     );
     reg.method(
         "schedule.logs",
-        MethodOpts::client("Read recent runs for a schedule"),
-        |req, p: Id| async move { logs(&req.ctx, p.id).await },
+        MethodOpts::agent("Read recent runs for a schedule").mcp(),
+        |req, p: Id| async move {
+            if let Caller::Agent { .. } = req.caller {
+                let schedule = get(&req.ctx, p.id.clone()).await?;
+                agent_visible(&schedule).ok_or_else(not_found)?;
+            }
+            logs(&req.ctx, p.id).await
+        },
     );
     reg.method(
         "schedule.pause",
-        MethodOpts::client("Pause or resume a recurring prompt"),
-        |req, p: Pause| async move { pause(&req.ctx, p.id, p.paused).await },
+        MethodOpts::agent("Pause or resume a recurring prompt").mcp(),
+        |req, p: Pause| async move {
+            agent_may_change(&req.ctx, &req.caller, &p.id).await?;
+            pause(&req.ctx, p.id, p.paused).await
+        },
     );
     reg.method(
         "schedule.update",
-        MethodOpts::client("Change a recurring prompt's name, prompt, cadence or limits"),
-        |req, p: Update| async move { update(&req.ctx, p).await },
+        MethodOpts::agent("Change a recurring prompt's name, prompt, cadence or limits").mcp(),
+        |req, p: Update| async move {
+            agent_may_change(&req.ctx, &req.caller, &p.id).await?;
+            update(&req.ctx, p).await
+        },
     );
     reg.method(
         "schedule.run_once",
-        MethodOpts::client("Run a recurring prompt now, outside its cadence"),
-        |req, p: Id| async move { run_once(&req.ctx, p.id).await },
+        MethodOpts::agent("Run a recurring prompt now, outside its cadence").mcp(),
+        |req, p: Id| async move {
+            agent_may_change(&req.ctx, &req.caller, &p.id).await?;
+            run_once(&req.ctx, p.id).await
+        },
     );
     reg.method(
         "schedule.delete",
-        MethodOpts::client("Remove a recurring prompt"),
-        |req, p: Id| async move { delete(&req.ctx, p.id, None).await },
+        MethodOpts::agent("Remove a recurring prompt").mcp(),
+        |req, p: Id| async move {
+            agent_may_change(&req.ctx, &req.caller, &p.id).await?;
+            delete(&req.ctx, p.id, None).await
+        },
     );
     reg.method(
         "heartbeat.create",
@@ -213,6 +270,31 @@ fn own_agent(ctx: &Ctx, caller: &Caller) -> ApiResult<String> {
         Caller::Agent { agent_id, host, .. } if host == &ctx.host_id => Ok(agent_id.clone()),
         _ => Err(ApiError::forbidden("a local agent must own the heartbeat")),
     }
+}
+
+/// The workspace of a schedule an agent may see, as on TS, where agent tools
+/// reach only `new-agent` schedules: heartbeats and schedules that prompt an
+/// existing agent stay hidden.
+fn agent_visible(s: &Schedule) -> Option<&str> {
+    match &s.definition.target {
+        Target::Workspace { workspace_id, .. } if !s.heartbeat => Some(workspace_id),
+        _ => None,
+    }
+}
+
+fn not_found() -> ApiError {
+    ApiError::not_found("schedule not found")
+}
+
+/// An agent may change a schedule it can see whose workspace is in its scope
+/// ([`Ctx::check_workspace`]); reading is open to any agent, like `agent.get`.
+async fn agent_may_change(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()> {
+    if !matches!(caller, Caller::Agent { .. }) {
+        return Ok(());
+    }
+    let schedule = get(ctx, id.to_owned()).await?;
+    let workspace_id = agent_visible(&schedule).ok_or_else(not_found)?;
+    ctx.check_workspace(caller, workspace_id).await
 }
 
 fn require_found(changed: usize) -> ApiResult<Empty> {

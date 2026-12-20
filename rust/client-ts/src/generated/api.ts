@@ -850,7 +850,12 @@ export interface Methods {
     params: T.Id;
     result: T.Empty;
   };
-  /** List recurring prompts and heartbeats */
+  /** Read one schedule and its recent runs */
+  "schedule.inspect": {
+    params: T.Id;
+    result: T.Inspected;
+  };
+  /** List recurring prompts and heartbeats; an agent sees only schedules that start a new agent in a workspace */
   "schedule.list": {
     params: T.Empty;
     result: T.Schedule[];
@@ -1513,13 +1518,14 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "provider.profiles.set": { perm: "client", mcp: false, doc: "Create or replace a provider profile, chosen at agent.create {profile}" },
   "provider.settings.set_enabled": { perm: "client", mcp: false, doc: "Set which providers can be selected for new agents on this host" },
   "rpc.list": { perm: "agent", mcp: false, doc: "Every method and topic with JSON schemas" },
-  "schedule.create": { perm: "client", mcp: false, doc: "Create or replace a recurring prompt" },
-  "schedule.delete": { perm: "client", mcp: false, doc: "Remove a recurring prompt" },
-  "schedule.list": { perm: "client", mcp: false, doc: "List recurring prompts and heartbeats" },
-  "schedule.logs": { perm: "client", mcp: false, doc: "Read recent runs for a schedule" },
-  "schedule.pause": { perm: "client", mcp: false, doc: "Pause or resume a recurring prompt" },
-  "schedule.run_once": { perm: "client", mcp: false, doc: "Run a recurring prompt now, outside its cadence" },
-  "schedule.update": { perm: "client", mcp: false, doc: "Change a recurring prompt's name, prompt, cadence or limits" },
+  "schedule.create": { perm: "agent", mcp: true, doc: "Create or replace a recurring prompt" },
+  "schedule.delete": { perm: "agent", mcp: true, doc: "Remove a recurring prompt" },
+  "schedule.inspect": { perm: "agent", mcp: true, doc: "Read one schedule and its recent runs" },
+  "schedule.list": { perm: "agent", mcp: true, doc: "List recurring prompts and heartbeats; an agent sees only schedules that start a new agent in a workspace" },
+  "schedule.logs": { perm: "agent", mcp: true, doc: "Read recent runs for a schedule" },
+  "schedule.pause": { perm: "agent", mcp: true, doc: "Pause or resume a recurring prompt" },
+  "schedule.run_once": { perm: "agent", mcp: true, doc: "Run a recurring prompt now, outside its cadence" },
+  "schedule.update": { perm: "agent", mcp: true, doc: "Change a recurring prompt's name, prompt, cadence or limits" },
   "script.list": { perm: "agent", mcp: true, doc: "Scripts from the project config with their running terminal" },
   "script.start": { perm: "agent", mcp: true, doc: "Run a project script in a terminal; returns the running one if already started" },
   "script.stop": { perm: "agent", mcp: true, doc: "Stop a running project script" },

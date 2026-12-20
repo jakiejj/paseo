@@ -1575,6 +1575,12 @@ export interface InspectProviderCliParams {
   refresh?: boolean;
 }
 
+export interface Inspected {
+  /** Recent runs, newest first, as `schedule.logs` returns them. */
+  runs: Run[];
+  schedule: Schedule;
+}
+
 export interface Inspection {
   paths: string[];
 }
