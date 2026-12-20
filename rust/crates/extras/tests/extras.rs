@@ -3233,3 +3233,157 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
     ctx.cancel.cancel();
     Ok(())
 }
+
+/// Upstream #14108: raising `max_runs` while the final slot runs gives the
+/// schedule its next slot when that run ends, stepped forward from the slot
+/// the claim took (TS's phase), instead of leaving it completed.
+#[tokio::test]
+async fn raising_max_runs_during_the_final_run_recovers_the_next_slot() -> anyhow::Result<()> {
+    let (started, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let lookups = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (_dir, ctx) = daemon(NO_KEYS, {
+        let gate = gate.clone();
+        move |reg| {
+            // After `schedule.create` checks the target, the run holds here,
+            // then finds the agent busy: a failed run that still counts, the
+            // schedule left alone.
+            reg.method("agent.get", MethodOpts::agent("Find agent"), move |_, p: WatchParams| {
+                let (gate, started, lookups) = (gate.clone(), started.clone(), lookups.clone());
+                async move {
+                    if lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                        started.send(()).map_err(paseo_core::internal)?;
+                        gate.acquire().await.map_err(paseo_core::internal)?.forget();
+                    }
+                    Ok(json!({
+                        "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Busy",
+                        "status": "running", "capabilities": [], "created_at": 0,
+                        "updated_at": 0, "archived": false
+                    }))
+                }
+            });
+        }
+    })
+    .await?;
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(client(), method, params, None, None).await }
+    };
+    let schedule = call(
+        "schedule.create",
+        json!({
+            "name": "Final", "prompt": "Check",
+            "cadence": {"type": "every", "every_ms": 1000},
+            "target": {"kind": "agent", "agent_id": "agt_1"}, "max_runs": 1
+        }),
+    )
+    .await?;
+    let id = schedule["id"].clone();
+    tokio::time::timeout(Duration::from_secs(10), started_rx.recv()).await?;
+    let claimed = call("schedule.inspect", json!({"id": id})).await?;
+    assert_eq!(claimed["schedule"]["next_at"], Value::Null, "{claimed}");
+    call("schedule.update", json!({"id": id, "max_runs": 3})).await?;
+    gate.add_permits(1);
+    let mut inspected = Value::Null;
+    for _ in 0..100 {
+        inspected = call("schedule.inspect", json!({"id": id})).await?;
+        if inspected["runs"][0]["status"] != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(inspected["runs"][0]["status"], "failed", "{inspected}");
+    // `schedule.inspect` reads the schedule before its runs; read it again.
+    let inspected = call("schedule.inspect", json!({"id": id})).await?;
+    let started_at = inspected["runs"][0]["started_at"]
+        .as_i64()
+        .unwrap_or_default();
+    let next_at = inspected["schedule"]["next_at"].as_i64();
+    assert!(
+        next_at.is_some_and(|at| at > started_at && (at - started_at) % 1000 == 0),
+        "{inspected}"
+    );
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+/// Upstream schedule service test "recovers an interrupted final slot": a
+/// restart that cuts the final slot short completes the schedule only if its
+/// limit is still reached; otherwise the next slot steps on from the
+/// interrupted one past now.
+#[tokio::test]
+async fn recovers_an_interrupted_final_slot() -> anyhow::Result<()> {
+    for max_runs in [json!(1), json!(2), Value::Null] {
+        let db = Db::open_in_memory()?;
+        // As `daemon_on`, plus the agent `schedule.create` checks.
+        let _dir = tempfile::tempdir()?;
+        std::fs::write(_dir.path().join("config.toml"), NO_KEYS)?;
+        let ctx = Ctx::with_db(Config::load(_dir.path())?, db.clone())?;
+        paseo_core::secrets::use_sqlite(&ctx);
+        let mut reg = ctx.new_registry();
+        paseo_core::agent_api::register_events(&mut reg);
+        paseo_extras::init(&ctx, &mut reg).await?;
+        reg.method(
+            "agent.get",
+            MethodOpts::agent("Find agent"),
+            |_, p: WatchParams| async move {
+                Ok(json!({
+                    "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",
+                    "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0,
+                    "archived": false
+                }))
+            },
+        );
+        ctx.install_registry(reg);
+        let schedule = ctx
+            .call_local(
+                client(),
+                "schedule.create",
+                json!({
+                    "name": "Interval", "prompt": "Check",
+                    "cadence": {"type": "every", "every_ms": 60_000},
+                    "target": {"kind": "agent", "agent_id": "agt_1"}, "max_runs": max_runs
+                }),
+                None,
+                None,
+            )
+            .await?;
+        let id = schedule["id"].as_str().unwrap_or_default().to_owned();
+        // The final slot was claimed 90 s ago and was still running at the restart.
+        let started_at = paseo_core::ids::now_ms() - 90_000;
+        db.call({
+            let id = id.clone();
+            move |c| {
+                c.execute(
+                    "UPDATE schedules SET runs=1, next_at=NULL WHERE id=?1",
+                    [&id],
+                )?;
+                c.execute(
+                    "INSERT INTO schedule_runs(id, schedule_id, started_at, status)
+                     VALUES ('run_final', ?1, ?2, 'running')",
+                    rusqlite::params![id, started_at],
+                )?;
+                Ok(())
+            }
+        })
+        .await?;
+        let (_dir2, ctx2) = daemon_on(NO_KEYS, db).await?;
+        paseo_extras::start(&ctx2).await?;
+        let inspected = ctx2
+            .call_local(client(), "schedule.inspect", json!({"id": id}), None, None)
+            .await?;
+        let expected = if max_runs == json!(1) {
+            Value::Null
+        } else {
+            json!(started_at + 120_000)
+        };
+        assert_eq!(
+            inspected["schedule"]["next_at"], expected,
+            "{max_runs}: {inspected}"
+        );
+        assert_eq!(inspected["runs"][0]["status"], "interrupted", "{inspected}");
+        ctx.cancel.cancel();
+        ctx2.cancel.cancel();
+    }
+    Ok(())
+}

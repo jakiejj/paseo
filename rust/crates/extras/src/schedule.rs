@@ -141,6 +141,25 @@ impl Cadence {
             } => cron::next(expression, timezone.as_deref(), now),
         }
     }
+
+    /// The first slot after `slot` that is later than `now`, stepping on from
+    /// `slot` so the cadence keeps its phase (TS `advanceNextRunAtPast`).
+    fn next_past(&self, slot: i64, now: i64) -> Result<i64, String> {
+        let next = self.next(slot)?;
+        match self {
+            Self::Every { every_ms } if next <= now => {
+                Ok(next + ((now - next) / every_ms + 1) * every_ms)
+            }
+            Self::Every { .. } => Ok(next),
+            Self::Cron { .. } => {
+                let mut next = next;
+                while next <= now {
+                    next = self.next(next)?;
+                }
+                Ok(next)
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -634,11 +653,20 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
                 )?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<Result<_, _>>()?;
+            let slots: Vec<(String, i64)> = tx
+                .prepare(
+                    "SELECT schedule_id, started_at FROM schedule_runs WHERE status='running'",
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
             tx.execute(
                 "UPDATE schedule_runs SET status='interrupted', detail=?1 WHERE status='running'",
                 [INTERRUPTED],
             )?;
             let now = now_ms();
+            for (schedule_id, started_at) in slots {
+                recover_final_slot(&tx, &schedule_id, started_at, now)?;
+            }
             let missed: Vec<(String, String)> = tx
                 .prepare("SELECT id, definition FROM schedules WHERE next_at<=?1 AND paused=0")?
                 .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -724,6 +752,44 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             }
         }
     });
+    Ok(())
+}
+
+/// A final slot leaves `next_at` NULL when it is claimed. If the limit was
+/// raised or cleared before that run ended (or before the restart that cut it
+/// short), the schedule gets the slot after it, as TS's `nextRunAfterSlot`.
+/// The claim set `next_at` from the claim time, so stepping on from the run's
+/// start is the slot that claim would have kept.
+fn recover_final_slot(
+    tx: &rusqlite::Transaction,
+    schedule_id: &str,
+    started_at: i64,
+    now: i64,
+) -> anyhow::Result<()> {
+    let row: Option<(String, Option<i64>, bool, u32)> = tx
+        .query_row(
+            "SELECT definition, next_at, paused, runs FROM schedules WHERE id=?1",
+            [schedule_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let Some((definition, None, false, runs)) = row else {
+        return Ok(());
+    };
+    let d: Definition = serde_json::from_str(&definition)?;
+    if d.max_runs.is_some_and(|max| runs >= max) || d.expires_at.is_some_and(|end| end <= now) {
+        return Ok(());
+    }
+    let Ok(next) = d.cadence.next_past(started_at, now) else {
+        return Ok(());
+    };
+    if d.expires_at.is_some_and(|end| next >= end) {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE schedules SET next_at=?2 WHERE id=?1",
+        params![schedule_id, next],
+    )?;
     Ok(())
 }
 
@@ -977,6 +1043,15 @@ async fn deliver(ctx: Ctx, run: Claim) {
                     "UPDATE schedules SET next_at=NULL WHERE id=?1",
                     [run.schedule_id],
                 )?;
+            } else if let Some(started_at) = tx
+                .query_row(
+                    "SELECT started_at FROM schedule_runs WHERE id=?1",
+                    [&run.run_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+            {
+                recover_final_slot(&tx, &run.schedule_id, started_at, now_ms())?;
             }
             tx.commit()?;
             Ok(())
