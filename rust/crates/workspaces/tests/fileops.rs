@@ -989,6 +989,39 @@ async fn list_reports_a_symlinked_files_target_size_and_mtime() -> anyhow::Resul
     Ok(())
 }
 
+/// Upstream `service.posix.test.ts` "lists symlinks to directories as
+/// directories"; links out of the workspace and dangling links are left out,
+/// as the TS daemon leaves them out.
+#[tokio::test]
+async fn list_reports_a_symlinked_directory_as_a_directory() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::create_dir_all(e.root.join("private/tmp"))?;
+    std::fs::write(e.root.join("private/tmp/inside.txt"), "inside\n")?;
+    std::fs::write(e.root.join("notes.txt"), "notes\n")?;
+    std::os::unix::fs::symlink("private/tmp", e.root.join("tmp"))?;
+    std::os::unix::fs::symlink("notes.txt", e.root.join("notes-link.txt"))?;
+    std::os::unix::fs::symlink(&e.outside, e.root.join("out"))?;
+    std::os::unix::fs::symlink("missing.txt", e.root.join("dangling.txt"))?;
+    let list = e.call("file.list", json!({"workspace_id": e.wid})).await?;
+    let kind = |name: &str| {
+        list.as_array()
+            .and_then(|l| l.iter().find(|x| x["name"] == name))
+            .map(|x| x["kind"].clone())
+    };
+    assert_eq!(kind("tmp"), Some(json!("dir")), "{list}");
+    assert_eq!(kind("private"), Some(json!("dir")), "{list}");
+    assert_ne!(kind("notes-link.txt"), Some(json!("dir")), "{list}");
+    assert_eq!(kind("out"), None, "{list}");
+    assert_eq!(kind("dangling.txt"), None, "{list}");
+    let nested = e
+        .call("file.list", json!({"workspace_id": e.wid, "path": "tmp"}))
+        .await?;
+    assert_eq!(nested[0]["name"], json!("inside.txt"), "{nested}");
+    assert_eq!(nested[0]["path"], json!("tmp/inside.txt"), "{nested}");
+    assert_eq!(nested.as_array().map(Vec::len), Some(1), "{nested}");
+    Ok(())
+}
+
 /// Outside every workspace a client reads any file but daemon state, as the
 /// TypeScript daemon allows (chat links to `/tmp` previews and provider image
 /// outputs); agents keep workspace scope.

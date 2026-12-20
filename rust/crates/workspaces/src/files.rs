@@ -67,7 +67,8 @@ pub struct Entry {
     pub name: String,
     /// Relative to the workspace root.
     pub path: String,
-    /// `file`, `dir` or `symlink`.
+    /// `file`, `dir` or `symlink`; a symlink to a directory in the workspace
+    /// is a `dir`.
     pub kind: String,
     /// For a symlink to a file in the workspace, of that file (as `file.read`
     /// reports it); for any other symlink, of the link itself.
@@ -88,28 +89,29 @@ pub(crate) fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
 }
 
 /// Kind and metadata of an entry, not following a final symlink for the
-/// kind. A symlink to a file inside `root` (and outside `.git`) reports that
-/// file's size and mtime; nothing outside the workspace is described.
+/// kind, except that a symlink to a directory inside `root` (and outside
+/// `.git`) is a `dir`, as the TS daemon lists it. A symlink to a file inside
+/// `root` reports that file's size and mtime; nothing outside the workspace
+/// is described.
 pub(crate) fn entry_of(root: &Path, path: &Path) -> ApiResult<Entry> {
     let meta = std::fs::symlink_metadata(path)
         .map_err(|e| ApiError::not_found(format!("{}: {e}", rel_of(root, path))))?;
-    let stat = if meta.is_symlink() {
+    let target = if meta.is_symlink() {
         std::fs::canonicalize(path)
             .ok()
             .filter(|real| real.starts_with(root) && !crate::fileops::under_git(root, real))
             .and_then(|real| std::fs::metadata(real).ok())
-            .filter(|m| m.is_file())
-            .unwrap_or_else(|| meta.clone())
+            .filter(|m| m.is_file() || m.is_dir())
     } else {
-        meta.clone()
+        None
     };
-    let kind = if meta.is_symlink() {
-        "symlink"
-    } else if meta.is_dir() {
-        "dir"
-    } else {
-        "file"
+    let kind = match &target {
+        Some(target) if target.is_dir() => "dir",
+        _ if meta.is_symlink() => "symlink",
+        _ if meta.is_dir() => "dir",
+        _ => "file",
     };
+    let stat = target.unwrap_or(meta);
     Ok(Entry {
         name: path
             .file_name()
@@ -124,7 +126,8 @@ pub(crate) fn entry_of(root: &Path, path: &Path) -> ApiResult<Entry> {
 
 pub fn list(root: &Path, rel: Option<&str>) -> ApiResult<Vec<Entry>> {
     let dir = resolve(root, rel)?;
-    let root = std::fs::canonicalize(root).map_err(|e| ApiError::from_io(&e))?;
+    // Children keep the path they were asked by, through a symlinked directory too.
+    let (root, requested) = lexical(root, rel)?;
     let mut out = vec![];
     for e in std::fs::read_dir(&dir)
         .map_err(|e| ApiError::bad_request(format!("not a directory: {e}")))?
@@ -133,7 +136,14 @@ pub fn list(root: &Path, rel: Option<&str>) -> ApiResult<Vec<Entry>> {
         if e.file_name() == ".git" || e.file_name() == ".jj" {
             continue;
         }
-        if let Ok(entry) = entry_of(&root, &e.path()) {
+        // As in TS, dangling links and links out of the workspace are not listed.
+        if e.file_type().is_ok_and(|t| t.is_symlink())
+            && !std::fs::canonicalize(e.path()).is_ok_and(|real| real.starts_with(&root))
+        {
+            continue;
+        }
+        if let Ok(mut entry) = entry_of(&root, &e.path()) {
+            entry.path = rel_of(&root, &requested.join(e.file_name()));
             out.push(entry);
         }
     }
