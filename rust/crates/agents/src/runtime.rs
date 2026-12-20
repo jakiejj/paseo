@@ -5657,7 +5657,13 @@ impl Agents {
     /// Archive an agent and, recursively, its live children on this host in
     /// the same workspace. Open tabs and children in other workspaces become roots.
     pub(crate) async fn archive(&self, id: &str) -> ApiResult<Agent> {
-        self.archive_runtime(&self.runtime(id).await?).await
+        let agent = self.archive_runtime(&self.runtime(id).await?).await?;
+        // The workspace may be finished now (workspaces::auto_archive).
+        self.ctx.events.emit(
+            "agent.archived",
+            json!({"agent_id": agent.id, "workspace_id": agent.workspace_id}),
+        );
+        Ok(agent)
     }
 
     async fn archive_runtime(&self, rt: &Arc<AgentRt>) -> ApiResult<Agent> {

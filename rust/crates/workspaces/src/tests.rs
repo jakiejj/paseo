@@ -1563,6 +1563,108 @@ async fn agent_workspace_cleanup() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn is_archived(e: &Env, ws: &Value) -> anyhow::Result<bool> {
+    Ok(e.call("workspace.get", json!({"id": ws["id"]})).await?["archived"] == true)
+}
+
+/// An agent-created workspace is archived once its agents are closed or
+/// archived and nothing in it is unlanded; every other case stays visible.
+#[tokio::test]
+async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let terminals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let e = env_with_activity(agents.clone(), terminals.clone()).await?;
+    let (project, main) = e.open().await?;
+    let caller = |id: &str| Caller::Agent {
+        name: id.into(),
+        agent_id: id.into(),
+        workspace_id: main.clone(),
+        host: e.ctx.host_id.clone(),
+    };
+    let create = |who: &str, bookmark: &str| {
+        e.ctx.call_local(
+            caller(who),
+            "workspace.create",
+            json!({"project_id":project,"bookmark":bookmark}),
+            None,
+            None,
+        )
+    };
+    let device = e
+        .call(
+            "workspace.create",
+            json!({"project_id":project,"bookmark":"device"}),
+        )
+        .await?;
+    let finished = create("done", "finished").await?;
+    assert_eq!(finished["origin"]["kind"], "agent");
+    let terminal = create("term", "terminal").await?;
+    let unlanded = create("unlanded", "unlanded").await?;
+    let idle = create("idle", "idle").await?;
+    let in_ws = |id: &str, ws: &Value, status: &str| {
+        let mut a = fake_agent(id, &ws["id"], id, now_ms(), None);
+        a["status"] = json!(status);
+        add_agent(&agents, a);
+    };
+    in_ws("done", &finished, "closed");
+    in_ws("term", &terminal, "closed");
+    in_ws("unlanded", &unlanded, "closed");
+    in_ws("idle", &idle, "idle");
+    let dir = PathBuf::from(unlanded["path"].as_str().unwrap_or_default());
+
+    // Not an agent's workspace.
+    auto_archive::archive_if_finished(&e.ctx, device["id"].as_str().unwrap_or_default()).await?;
+    assert!(!is_archived(&e, &device).await?);
+    // An agent that is still idle keeps its workspace.
+    auto_archive::archive_if_finished(&e.ctx, idle["id"].as_str().unwrap_or_default()).await?;
+    assert!(!is_archived(&e, &idle).await?);
+    // A running terminal keeps it too.
+    paseo_core::lock(&terminals).push(json!({"id":"term", "workspace_id":terminal["id"], "title":"shell", "cols":80, "rows":24, "running":true, "created_at":now_ms()}));
+    auto_archive::archive_if_finished(&e.ctx, terminal["id"].as_str().unwrap_or_default()).await?;
+    assert!(!is_archived(&e, &terminal).await?);
+    paseo_core::lock(&terminals).clear();
+    // Work that is in neither trunk nor a pushed bookmark keeps it.
+    std::fs::write(dir.join("a.txt"), "unpublished")?;
+    auto_archive::archive_if_finished(&e.ctx, unlanded["id"].as_str().unwrap_or_default()).await?;
+    assert!(!is_archived(&e, &unlanded).await?);
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "unpublished");
+
+    // The sweep takes the finished one and only that one.
+    auto_archive::pass(&e.ctx).await?;
+    assert!(is_archived(&e, &finished).await?);
+    assert!(!Path::new(finished["path"].as_str().unwrap_or_default()).exists());
+    assert_eq!(agent_archived(&agents, "done"), Some(true));
+    assert!(is_archived(&e, &terminal).await?);
+    assert!(!is_archived(&e, &idle).await?);
+    assert!(!is_archived(&e, &unlanded).await?);
+    assert!(!is_archived(&e, &device).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_archive_is_off_when_the_config_says_so() -> anyhow::Result<()> {
+    let e = env_with("[workspaces]\nauto_archive_finished = false\n").await?;
+    let (project, main) = e.open().await?;
+    let finished = e
+        .ctx
+        .call_local(
+            Caller::Agent {
+                name: "done".into(),
+                agent_id: "done".into(),
+                workspace_id: main.clone(),
+                host: e.ctx.host_id.clone(),
+            },
+            "workspace.create",
+            json!({"project_id":project,"bookmark":"finished"}),
+            None,
+            None,
+        )
+        .await?;
+    auto_archive::pass(&e.ctx).await?;
+    assert!(!is_archived(&e, &finished).await?);
+    Ok(())
+}
+
 #[tokio::test]
 async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;

@@ -1,5 +1,6 @@
 //! Projects, workspaces, jj, diffs and files (spec §3, docs/jj.md). Method names: API.md.
 
+mod auto_archive;
 mod caches;
 mod clone;
 mod download;
@@ -41,6 +42,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+pub use auto_archive::start as start_auto_archive;
 pub use clone::CloneProgress;
 pub use files::{Entry, FileContent};
 pub use reconcile::start;
@@ -51,7 +53,7 @@ pub use store::{MIGRATIONS, read_created_by, read_workspace};
 pub use vcs::default_bookmark;
 
 /// `[workspaces]` in the daemon config.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspacesConfig {
     /// Where daemon-created workspaces go; default `<home>/worktrees`.
@@ -64,6 +66,24 @@ pub struct WorkspacesConfig {
     /// copy-on-write populate leaves out of new workspaces.
     #[serde(default)]
     pub populate_exclude: Vec<String>,
+    /// Archive an agent-created workspace once it is finished ([`auto_archive`]).
+    #[serde(default = "auto_archive_default")]
+    pub auto_archive_finished: bool,
+}
+
+fn auto_archive_default() -> bool {
+    true
+}
+
+impl Default for WorkspacesConfig {
+    fn default() -> Self {
+        Self {
+            worktree_root: None,
+            clone_root: None,
+            populate_exclude: Vec::new(),
+            auto_archive_finished: auto_archive_default(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- params
@@ -1077,6 +1097,13 @@ async fn check_agent_cleanup(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
     if terminals.iter().any(|t| t.running) {
         return Err(ApiError::conflict("Workspace still has running terminals"));
     }
+    verify_landed(ctx, w).await
+}
+
+/// Whether `w`'s checkout is the jj workspace jj lists, and holds no change
+/// absent from trunk or a pushed bookmark. Shared by the agent cleanup check and
+/// the automatic archive of finished workspaces ([`auto_archive`]).
+pub(crate) async fn verify_landed(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
     let root = Path::new(&w.path);
     let project = store::project(ctx, &w.project_id).await?;
     let jj = vcs::host_jj().await?;
@@ -1096,7 +1123,7 @@ async fn check_agent_cleanup(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
             "log",
             "--no-graph",
             "-r",
-            "(::@ ~ ::remote_bookmarks()) & (~empty() | conflicts())",
+            "(::@ ~ ::remote_bookmarks() ~ ::trunk()) & (~empty() | conflicts())",
             "-T",
             "commit_id",
             "--limit",
@@ -1128,8 +1155,13 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
 /// Paseo leaves its directory, which may hold the only copy of the edits made
 /// since ([`forgotten`]); archiving it again is that cleanup, and removes it.
 async fn archive_as(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
-    let before = store::workspace(ctx, id).await?;
-    let _checkout = create_lock(&before.project_id).lock_owned().await;
+    let project_id = store::workspace(ctx, id).await?.project_id;
+    let _checkout = create_lock(&project_id).lock_owned().await;
+    archive_locked(ctx, caller, id).await
+}
+
+/// [`archive_as`] for a caller that already holds the project's [`create_lock`].
+pub(crate) async fn archive_locked(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
     let before = store::workspace(ctx, id).await?;
     if let Caller::Agent {
         workspace_id,

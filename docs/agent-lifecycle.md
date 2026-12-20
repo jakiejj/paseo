@@ -377,6 +377,10 @@ archived. A failed worktree recreation leaves the workspace and its agents archi
 Each recovered agent runs the provider's native unarchive hook before interactive resume and
 history hydration.
 
+### Finished agent workspaces (Paseo RS)
+
+The daemon archives an agent-created workspace once it is finished: every agent in it is archived or closed, no setup or terminal is running, no nested checkout exists, and no change is absent from trunk or a pushed bookmark. It checks when an agent in the workspace is archived and on a five-minute sweep. A favorite is never archived. `[workspaces] auto_archive_finished = false` in the host's config turns it off. Each archive is logged as `auto-archive: archived finished agent workspace`. The check is `rust/crates/workspaces/src/auto_archive.rs`.
+
 ### Archive heads
 
 The host keeps the latest archives in memory as two synced collections

@@ -196,6 +196,7 @@ pub async fn build_with(mut config: Config, process: upgrade::Process) -> anyhow
         }
         // After the agents: archiving a vanished workspace archives its agents.
         paseo_workspaces::start(&ctx);
+        paseo_workspaces::start_auto_archive(&ctx);
         #[cfg(feature = "extras")]
         paseo_extras::start(&ctx).await?;
         // Writes the selected skills into the agents' real skill dirs.
