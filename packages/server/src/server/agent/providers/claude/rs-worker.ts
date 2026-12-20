@@ -69,6 +69,17 @@ const frameSchema = z.object({
 type Frame = Record<string, unknown>;
 const value = z.string().min(1);
 
+// A failed turn's SDK error code (TS turn_failed.code), sent as the RPC error's
+// data.errorKind, where RS reads it as it does from claude-agent-acp.
+class ClaudeTurnError extends Error {
+  constructor(
+    message: string,
+    readonly errorKind: string,
+  ) {
+    super(message);
+  }
+}
+
 class WorkerSession {
   private readonly events: ClaudeWorkerEvents;
   private readonly unsubscribe: () => void;
@@ -79,6 +90,7 @@ class WorkerSession {
   private fast = false;
   private effort = "default";
   private commandsRequested = false;
+  private failureCode: string | undefined;
   private resumeMetadata: string;
 
   constructor(
@@ -244,6 +256,15 @@ class WorkerSession {
     }
     if (event.type === "thinking_option_changed") this.effort = event.thinkingOptionId ?? "default";
     if (event.type === "turn_started") void this.publishCommands();
+    // As ClaudeWorkerEvents.finishTurn, a stale terminal does not end the prompt's turn.
+    const turnId = this.events.activeTurnId;
+    if (
+      event.type === "turn_failed" &&
+      this.busy &&
+      !(event.turnId && turnId && event.turnId !== turnId)
+    ) {
+      this.failureCode = event.code;
+    }
     this.events.observe(event);
     this.publishResumeMetadata();
     // Claude's SDK message pump holds a safety veto during subscriber callbacks.
@@ -268,6 +289,7 @@ class WorkerSession {
     if (this.busy) throw new Error("Claude prompt already active");
     const blocks = prompt.parse(params.prompt);
     this.busy = true;
+    this.failureCode = undefined;
     this.events.setForeground(true);
     this.events.setCanStopRuntime(false);
     try {
@@ -275,6 +297,9 @@ class WorkerSession {
       return { stopReason: result.canceled || this.events.cancelled ? "cancelled" : "end_turn" };
     } catch (error) {
       if (this.events.cancelled) return { stopReason: "cancelled" };
+      if (this.failureCode && error instanceof Error) {
+        throw new ClaudeTurnError(error.message, this.failureCode);
+      }
       throw error;
     } finally {
       this.events.setForeground(false);
@@ -465,6 +490,7 @@ export class ClaudeWorker {
           error: {
             code: -32000,
             message: error instanceof z.ZodError ? "Invalid Claude worker parameters" : message,
+            ...(error instanceof ClaudeTurnError ? { data: { errorKind: error.errorKind } } : {}),
           },
         });
       }

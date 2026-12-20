@@ -678,3 +678,42 @@ test("Claude worker streams a plugin prompt into the live timeline once, without
     ]),
   );
 });
+
+// claude/agent.interrupt-restart-regression.test.ts "scopes SDK error codes to the failed
+// parent turn": RS reads the code from data.errorKind, as from claude-agent-acp.
+test.each([
+  [
+    { type: "assistant", error: "authentication_failed", message: { content: "Denied" } },
+    "authentication_failed",
+  ],
+  [{ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }, "rate_limit"],
+  [{ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } }, undefined],
+  [
+    {
+      type: "assistant",
+      error: "rate_limit",
+      parent_tool_use_id: "tool-1",
+      message: { content: "Denied" },
+    },
+    undefined,
+  ],
+] as const)(
+  "Claude worker keeps the SDK error code of a failed prompt (%#)",
+  async (frame, code) => {
+    const { sessionId, frames, output } = await open();
+    output.write({ ...frame, session_id: sessionId });
+    output.write({
+      type: "result",
+      subtype: "error_during_execution",
+      errors: ["Something broke while the turn was running."],
+      num_turns: 0,
+      is_error: true,
+      usage: { input_tokens: 1, output_tokens: 1 },
+      total_cost_usd: 0,
+      session_id: sessionId,
+    });
+    await vi.waitFor(() => expect(frames.find((f) => f.id === 3)).toBeDefined());
+    const { error } = frames.find((f) => f.id === 3) as { error: { data?: unknown } };
+    expect(error.data).toEqual(code ? { errorKind: code } : undefined);
+  },
+);
