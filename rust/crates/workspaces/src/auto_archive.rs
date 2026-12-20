@@ -12,6 +12,7 @@
 use std::time::Duration;
 
 use paseo_core::agent_api::AgentApi;
+use paseo_core::ids::now_ms;
 use paseo_core::{ApiResult, Caller, Ctx, internal};
 use paseo_protocol::types::{Terminal, Workspace, WorkspaceKind};
 use serde_json::json;
@@ -60,12 +61,15 @@ pub fn start(ctx: &Ctx) {
 
 /// One sweep over every active agent-created workspace.
 pub(crate) async fn pass(ctx: &Ctx) -> ApiResult<()> {
-    if !enabled(ctx)? {
+    if !config(ctx)?.auto_archive_finished {
         return Ok(());
     }
     for w in store::workspaces(ctx, None, Some(false)).await? {
-        if candidate(&w) {
-            archive_if_finished(ctx, &w.id).await?;
+        if candidate(&w)
+            && let Err(e) = archive_if_finished(ctx, &w.id).await
+        {
+            // One workspace's failure must not hold back the others.
+            tracing::warn!(workspace_id = %w.id, "auto-archive failed: {}", e.message);
         }
     }
     Ok(())
@@ -74,7 +78,7 @@ pub(crate) async fn pass(ctx: &Ctx) -> ApiResult<()> {
 /// Archive `id` if it is an active agent-created workspace that is finished.
 /// Anything else, including an unfinished workspace, is a no-op.
 pub(crate) async fn archive_if_finished(ctx: &Ctx, id: &str) -> ApiResult<()> {
-    if !enabled(ctx)? {
+    if !config(ctx)?.auto_archive_finished {
         return Ok(());
     }
     let project_id = store::workspace(ctx, id).await?.project_id;
@@ -93,12 +97,10 @@ pub(crate) async fn archive_if_finished(ctx: &Ctx, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-fn enabled(ctx: &Ctx) -> ApiResult<bool> {
-    Ok(ctx
-        .config
+fn config(ctx: &Ctx) -> ApiResult<WorkspacesConfig> {
+    ctx.config
         .section::<WorkspacesConfig>("workspaces")
-        .map_err(internal)?
-        .auto_archive_finished)
+        .map_err(internal)
 }
 
 /// Active, daemon-made jj workspaces that an agent created. Favorites stay
@@ -117,14 +119,36 @@ async fn unfinished(ctx: &Ctx, w: &Workspace) -> ApiResult<Option<String>> {
     if setup::running(ctx, &w.id)? {
         return Ok(Some("setup is running".into()));
     }
-    for agent in ctx
-        .agent_list(&Caller::Internal, Some(&w.id), Some(false))
-        .await?
-    {
+    // Archived agents count too: a workspace whose agents were all archived has had some.
+    let agents = ctx.agent_list(&Caller::Internal, Some(&w.id), None).await?;
+    if agents.is_empty() {
+        return Ok(Some("it has no agent yet".into()));
+    }
+    for agent in agents.iter().filter(|a| !a.archived) {
         // `closed` is the status an archived or closed agent reports.
         if agent.status != "closed" {
             return Ok(Some(format!("agent {} is {}", agent.id, agent.status)));
         }
+    }
+    // The latest change to any of its agents: created, prompted, or archived.
+    let last = agents
+        .iter()
+        .map(|a| {
+            a.created_at
+                .max(a.updated_at)
+                .max(a.last_user_message_at.unwrap_or(0))
+        })
+        .max()
+        .unwrap_or(0);
+    let quiet_ms = config(ctx)?
+        .auto_archive_quiet_minutes
+        .saturating_mul(60_000) as i64;
+    let quiet_for = now_ms() - last;
+    if quiet_for < quiet_ms {
+        return Ok(Some(format!(
+            "its agents changed {} s ago, inside the quiet period",
+            quiet_for / 1000
+        )));
     }
     let terminals: Vec<Terminal> = ctx
         .call_internal("terminal.list", json!({"workspace_id": w.id}))

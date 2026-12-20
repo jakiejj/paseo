@@ -1601,6 +1601,8 @@ async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<(
     let terminal = create("term", "terminal").await?;
     let unlanded = create("unlanded", "unlanded").await?;
     let idle = create("idle", "idle").await?;
+    // Created with no agent yet, like a workspace an agent is about to use.
+    let fresh = create("fresh", "fresh").await?;
     let in_ws = |id: &str, ws: &Value, status: &str| {
         let mut a = fake_agent(id, &ws["id"], id, now_ms(), None);
         a["status"] = json!(status);
@@ -1629,7 +1631,15 @@ async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<(
     assert!(!is_archived(&e, &unlanded).await?);
     assert_eq!(std::fs::read_to_string(dir.join("a.txt"))?, "unpublished");
 
-    // The sweep takes the finished one and only that one.
+    // A workspace with no agent yet stays.
+    auto_archive::archive_if_finished(&e.ctx, fresh["id"].as_str().unwrap_or_default()).await?;
+    assert!(!is_archived(&e, &fresh).await?);
+    // A finished workspace stays while its agents are inside the quiet period.
+    auto_archive::archive_if_finished(&e.ctx, finished["id"].as_str().unwrap_or_default()).await?;
+    assert!(!is_archived(&e, &finished).await?);
+
+    // Once the quiet period has passed, the sweep takes the finished ones and no others.
+    age_agents(&agents, &["done", "term", "unlanded", "idle"]);
     auto_archive::pass(&e.ctx).await?;
     assert!(is_archived(&e, &finished).await?);
     assert!(!Path::new(finished["path"].as_str().unwrap_or_default()).exists());
@@ -1638,7 +1648,19 @@ async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<(
     assert!(!is_archived(&e, &idle).await?);
     assert!(!is_archived(&e, &unlanded).await?);
     assert!(!is_archived(&e, &device).await?);
+    assert!(!is_archived(&e, &fresh).await?);
     Ok(())
+}
+
+/// Moves the agents' last change past the auto-archive quiet period (30 minutes).
+fn age_agents(agents: &FakeAgents, ids: &[&str]) {
+    let old = now_ms() - 31 * 60_000;
+    for a in paseo_core::lock(agents).iter_mut() {
+        if ids.contains(&a["id"].as_str().unwrap_or_default()) {
+            a["created_at"] = json!(old);
+            a["updated_at"] = json!(old);
+        }
+    }
 }
 
 #[tokio::test]

@@ -69,10 +69,18 @@ pub struct WorkspacesConfig {
     /// Archive an agent-created workspace once it is finished ([`auto_archive`]).
     #[serde(default = "auto_archive_default")]
     pub auto_archive_finished: bool,
+    /// Minutes with no agent created, changed or archived in a workspace before
+    /// the auto-archive may take it.
+    #[serde(default = "auto_archive_quiet_default")]
+    pub auto_archive_quiet_minutes: u64,
 }
 
 fn auto_archive_default() -> bool {
     true
+}
+
+fn auto_archive_quiet_default() -> u64 {
+    30
 }
 
 impl Default for WorkspacesConfig {
@@ -82,6 +90,7 @@ impl Default for WorkspacesConfig {
             clone_root: None,
             populate_exclude: Vec::new(),
             auto_archive_finished: auto_archive_default(),
+            auto_archive_quiet_minutes: auto_archive_quiet_default(),
         }
     }
 }
