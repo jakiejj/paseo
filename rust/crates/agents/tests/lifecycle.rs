@@ -9010,7 +9010,7 @@ async fn overlapping_reviews_keep_the_agent_blocked_until_both_are_answered() ->
 }
 
 #[tokio::test]
-async fn background_agents_are_listed_by_default_and_filtered_on_request() -> anyhow::Result<()> {
+async fn background_agents_are_listed_only_on_request() -> anyhow::Result<()> {
     let e = env().await?;
     let background = e
         .call(
@@ -9034,18 +9034,9 @@ async fn background_agents_are_listed_by_default_and_filtered_on_request() -> an
     let background_id = background["id"].as_str().unwrap().to_string();
 
     let default = e.call("agent.list", json!({})).await?;
-    assert!(ids(&default).contains(&background_id), "{default}");
+    assert!(!ids(&default).contains(&background_id), "{default}");
     assert!(ids(&default).contains(&visible.id), "{default}");
 
-    let foreground = e.call("agent.list", json!({"background": false})).await?;
-    assert!(!ids(&foreground).contains(&background_id), "{foreground}");
-    assert!(ids(&foreground).contains(&visible.id), "{foreground}");
-
-    let only = e.call("agent.list", json!({"background": true})).await?;
-    assert!(ids(&only).contains(&background_id), "{only}");
-    assert!(!ids(&only).contains(&visible.id), "{only}");
-
-    // COMPAT(include_background): the old opt-in still lists everything.
     let all = e
         .call("agent.list", json!({"include_background": true}))
         .await?;

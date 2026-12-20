@@ -158,11 +158,7 @@ pub struct ListParams {
     /// `false` (default) lists active workspaces, `true` archived ones.
     #[serde(default)]
     pub archived: Option<bool>,
-    /// Only background workspaces (`true`) or only the others (`false`). Omitted, all of them.
-    #[serde(default)]
-    pub background: Option<bool>,
-    /// Ignored: background workspaces are listed unless `background` is `false`.
-    // COMPAT(include_background): the old opt-in, now the default; added in v0.1.0, remove after 2027-06-30.
+    /// Include background workspaces. Omitted, they are left out.
     #[serde(default)]
     pub include_background: Option<bool>,
 }
@@ -195,7 +191,7 @@ pub struct CreateParams {
     /// workspace the first call made instead of making another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
-    /// Background: hidden from the app's lists and sidebars, and it raises no attention.
+    /// Background: hidden from default listings and sidebars, and it raises no attention.
     /// Omitted, it inherits from the calling agent and its workspace (see `inherit_background`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
@@ -1871,11 +1867,7 @@ pub struct ArchiveListParams {
     /// Only this workspace.
     #[serde(default)]
     pub workspace_id: Option<String>,
-    /// Only background workspaces (`true`) or only the others (`false`). Omitted, all of them.
-    #[serde(default)]
-    pub background: Option<bool>,
-    /// Ignored: background workspaces are listed unless `background` is `false`.
-    // COMPAT(include_background): the old opt-in, now the default; added in v0.1.0, remove after 2027-06-30.
+    /// Include background workspaces. Omitted, they are left out.
     #[serde(default)]
     pub include_background: Option<bool>,
 }
@@ -1953,7 +1945,7 @@ async fn archive_list(
         .into_iter()
         .filter(|w| projects.contains_key(&w.project_id))
         .filter(|w| p.workspace_id.as_ref().is_none_or(|id| id == &w.id))
-        .filter(|w| p.background.is_none_or(|bg| bg == w.background))
+        .filter(|w| p.include_background == Some(true) || !w.background)
         .collect();
     ctx.retain_in_scope(caller, &mut candidates, |w| &w.id)
         .await;
@@ -2229,8 +2221,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             let mut out =
                 store::workspaces(&req.ctx, p.project_id, Some(p.archived.unwrap_or(false)))
                     .await?;
-            if let Some(bg) = p.background {
-                out.retain(|w| w.background == bg);
+            if p.include_background != Some(true) {
+                out.retain(|w| !w.background);
             }
             req.ctx
                 .retain_in_scope(&req.caller, &mut out, |w| &w.id)

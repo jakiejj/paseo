@@ -22,7 +22,7 @@ use crate::runtime::{
     BackgroundTask, PromoteBehavior, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult,
     TASKS_TOPIC,
 };
-use crate::runtime::{Page, SessionOptions, retain_background};
+use crate::runtime::{Page, SessionOptions, without_background};
 use crate::{profiles, search, subagents};
 
 /// How long `provider.list` waits for the catalog probes it starts.
@@ -174,7 +174,7 @@ pub(crate) struct CreateParams {
     /// options apply where this call gives none (options key by key).
     #[serde(default)]
     profile: Option<String>,
-    /// A background agent: hidden from the app's lists, and it raises no attention. Omitted,
+    /// A background agent: hidden from default listings, and it raises no attention. Omitted,
     /// it inherits from the calling agent.
     #[serde(default)]
     background: Option<bool>,
@@ -186,14 +186,8 @@ struct ListParams {
     workspace_id: Option<String>,
     #[serde(default)]
     archived: Option<bool>,
-    /// Only background agents, counting agents in background workspaces (`true`), or only the
-    /// others (`false`). Omitted, all of them.
+    /// Include background agents and agents in background workspaces. Omitted, they are left out.
     #[serde(default)]
-    background: Option<bool>,
-    /// Ignored: background agents are listed unless `background` is `false`.
-    // COMPAT(include_background): the old opt-in, now the default; added in v0.1.0, remove after 2027-06-30.
-    #[serde(default)]
-    #[allow(dead_code)]
     include_background: Option<bool>,
 }
 
@@ -1274,8 +1268,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     req.ctx.check_workspace(&req.caller, ws).await?;
                 }
                 let mut all = a.list(p.workspace_id, p.archived).await?;
-                if let Some(bg) = p.background {
-                    retain_background(&req.ctx, &mut all, bg).await;
+                if p.include_background != Some(true) {
+                    without_background(&req.ctx, &mut all).await;
                 }
                 req.ctx
                     .retain_in_scope(&req.caller, &mut all, |a| &a.workspace_id)

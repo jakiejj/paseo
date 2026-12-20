@@ -33,7 +33,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         add_archive_record,
         // 7: preserve the derived name across project renames and resets.
         add_custom_name,
-        // 8: background workspaces, hidden from the app's lists.
+        // 8: background workspaces: hidden from default listings until asked for.
         add_background,
     ],
 };

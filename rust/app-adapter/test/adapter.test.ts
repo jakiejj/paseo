@@ -1114,7 +1114,6 @@ describe("archived workspaces", () => {
     expect(calls("workspace.archive.list")[0].params).toEqual({
       limit: 2,
       query: "login",
-      background: false,
       before: { archived_at: Date.UTC(2026, 11, 9, 12, 0, 0, 1), workspace_id: "w2" },
     });
   });
@@ -1133,11 +1132,7 @@ describe("archived workspaces", () => {
     await c.connect();
     const filter = { workspaceId: "w1", archivedOnly: true, excludeSubagents: true };
     const first = await c.fetchAgentHistory({ filter, search: "trmnl", page: { limit: 1 } });
-    expect(calls("agent.list")[0].params).toEqual({
-      background: false,
-      workspace_id: "w1",
-      archived: true,
-    });
+    expect(calls("agent.list")[0].params).toEqual({ workspace_id: "w1", archived: true });
     expect(first.entries).toMatchObject([{ agent: { id: "a" } }]);
     expect(first.pageInfo.hasMore).toBe(true);
     const cursor = first.pageInfo.nextCursor;
@@ -1165,7 +1160,7 @@ describe("archived workspaces", () => {
     });
     await until(() => calls("workspace.archive.list").length === 1);
     const request = calls("workspace.archive.list")[0];
-    expect(request.params).toEqual({ limit: 25, query: "fix", background: false });
+    expect(request.params).toEqual({ limit: 25, query: "fix" });
     const reason = new Error("search superseded");
     controller.abort(reason);
     await expect(pending).rejects.toBe(reason);
@@ -1206,12 +1201,6 @@ describe("archived workspaces", () => {
       limit: 2,
       query: "fix",
       workspace_id: "w2",
-      background: false,
-    });
-    await c.listArchivedWorkspaces({ limit: 2, includeBackground: true });
-    expect(calls("workspace.archive.list")[1]?.params).toEqual({
-      limit: 2,
-      include_background: true,
     });
     expect(listed).toEqual({
       workspaces: [

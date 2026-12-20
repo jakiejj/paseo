@@ -293,11 +293,6 @@ Default workspace and agent lists, including History requests, exclude backgroun
 `includeBackground` includes it. Exact-ID operations bypass discovery filtering. The app
 replicates inclusively and filters at each surface.
 
-Paseo RS lists the other way round: `workspace.list`, `agent.list` and `workspace.archive.list`
-return background items unless the caller passes `background: false` (`true` returns only
-background items). Its `include_background` is ignored. The app adapter (`rust/app-adapter`) sends
-`background: false` unless the app asked for `includeBackground`, so the app sees TS semantics.
-
 Sources without the `background_agents` hello capability get workspace-only visibility on
 inclusive reads and subscriptions: agents in background workspaces, but no agent-level background
 agents. Older apps replicate inclusively and auto-open a tab for every root agent, so a classifier
