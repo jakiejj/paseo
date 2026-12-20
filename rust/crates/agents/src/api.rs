@@ -969,7 +969,8 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
 /// [`profiles::ProfileReader`]. Profile listings read the usage of the
 /// [`ProfileUsage`] in `ctx.services`, when the daemon put one there.
 pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
-    ctx.db.with(|c| profiles::init_schema(c))?;
+    ctx.db
+        .with(|c| profiles::init_schema(c).and_then(|()| profiles::init_preferences(c)))?;
     reg.method(
         "daemon.mcp_injection.get",
         MethodOpts::client("Read the host MCP injection preference"),

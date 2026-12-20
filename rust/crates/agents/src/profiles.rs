@@ -90,7 +90,17 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (provider, name));",
     )?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS daemon_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+    Ok(())
+}
+
+/// The `daemon_preferences` table. Its own agents migration step, since the
+/// released baseline calls [`init_schema`]; also run by
+/// [`crate::register_profiles`], because a daemon whose holder owns the agents
+/// skips the agents steps.
+pub fn init_preferences(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS daemon_preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    )?;
     Ok(())
 }
 
