@@ -72,6 +72,7 @@ impl Fixture {
             "PASEO_BUILD_PERMIT",
             "PASEO_BUILD_OWNER",
             "PASEO_BUILD_ACTIVE",
+            "PASEO_BUILD_PRIORITY",
             "PASEO_CARGO_GATED",
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -132,6 +133,58 @@ fn nested_exec_uses_one_permit_while_other_builds_queue() {
         fs::read_dir(p.root().join("queue")).expect("queue").count(),
         0
     );
+}
+
+#[test]
+fn deploy_priority_waiters_pass_normal_waiters_in_arrival_order() {
+    let p = Fixture::new();
+    let mut holder = Job::start(p.command(BIN).args([
+        "exec",
+        "--",
+        "sh",
+        "-ec",
+        "touch started; while [ -d \"$HOME\" ] && [ ! -e release ]; do sleep 0.05; done",
+    ]));
+    until(|| p.root().join("started").exists());
+    let waiter = |name: &str, priority: Option<&str>| {
+        let mut cmd = p.command(BIN);
+        if let Some(priority) = priority {
+            cmd.env("PASEO_BUILD_PRIORITY", priority);
+        }
+        cmd.args(["exec", "--", "sh", "-c", &format!("echo {name} >> order")])
+            .stderr(p.log(&format!("{name}.log")));
+        let job = Job::start(&mut cmd);
+        p.wait_log(&format!("{name}.log"), "waiting");
+        job
+    };
+    let mut normal = waiter("normal", None);
+    let mut first = waiter("first", Some("deploy"));
+    let mut second = waiter("second", Some("deploy"));
+    // A priority waiter waits for the running holder instead of preempting it.
+    assert!(!p.root().join("order").exists());
+    fs::write(p.root().join("release"), "").expect("release");
+    assert!(holder.wait().success());
+    for job in [&mut normal, &mut first, &mut second] {
+        assert!(job.wait().success());
+    }
+    assert_eq!(
+        fs::read_to_string(p.root().join("order")).expect("order"),
+        "first\nsecond\nnormal\n"
+    );
+}
+
+#[test]
+fn unknown_build_priority_is_rejected() {
+    let p = Fixture::new();
+    let out = p
+        .command(BIN)
+        .env("PASEO_BUILD_PRIORITY", "urgent")
+        .args(["exec", "--", "touch", "entered"])
+        .output()
+        .expect("run");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("PASEO_BUILD_PRIORITY"));
+    assert!(!p.root().join("entered").exists());
 }
 
 #[test]

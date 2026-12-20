@@ -208,12 +208,14 @@ impl Pool {
     }
     pub async fn acquire(&self, slot: bool, heavy: bool) -> Result<Vec<Lease>> {
         let kind = if heavy { "heavy" } else { "light" };
+        let lane = priority_lane()?;
         let ticket = tempfile::NamedTempFile::new_in(&self.root)?;
         ticket.as_file().lock()?;
-        let path =
-            self.root
-                .join("queue")
-                .join(format!("{:030}-{kind}-{}", stamp(), std::process::id()));
+        let path = self.root.join("queue").join(format!(
+            "{lane}{:030}-{kind}-{}",
+            stamp(),
+            std::process::id()
+        ));
         let _ticket = ticket.persist_noclobber(&path)?;
         let _remove = Ticket(path.clone());
         let mut reason = String::new();
@@ -226,7 +228,7 @@ impl Pool {
             } else if self.waiters()?.iter().any(|p| {
                 p < &path
                     && p.file_name()
-                        .is_some_and(|f| f.to_string_lossy().contains(kind))
+                        .is_some_and(|f| f.to_string_lossy().split('-').any(|s| s == kind))
             }) {
                 "queued"
             } else {
@@ -251,6 +253,19 @@ impl Pool {
             }
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
+    }
+}
+/// Queue tickets are `{lane}{stamp:030}-{kind}-{pid}` and waiters yield to
+/// any ticket of their kind that sorts first. Normal tickets have an empty
+/// lane, the format older binaries write. Deploy tickets start with `0-`,
+/// which sorts before every all-digit stamp, so normal waiters of either
+/// binary yield to them while deploys keep arrival order among themselves.
+/// Nothing preempts a held permit.
+fn priority_lane() -> Result<&'static str> {
+    match std::env::var("PASEO_BUILD_PRIORITY").as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("" | "normal") => Ok(""),
+        Ok("deploy") => Ok("0-"),
+        _ => anyhow::bail!("PASEO_BUILD_PRIORITY must be deploy or normal"),
     }
 }
 struct Ticket(PathBuf);

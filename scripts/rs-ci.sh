@@ -12,9 +12,11 @@
 set -uo pipefail
 
 # Installed independently on each host. Let paseo-build validate nested permits.
+# Deploy priority queues ahead of agent builds; set it per call so the daemon
+# this script starts never inherits it.
 build_phase() {
   if [ -x "$HOME/.local/bin/paseo-build" ]; then
-    "$HOME/.local/bin/paseo-build" exec -- "$@"
+    PASEO_BUILD_PRIORITY=deploy "$HOME/.local/bin/paseo-build" exec -- "$@"
   else
     "$@"
   fi

@@ -141,7 +141,11 @@ when the pool is idle. Defaults are
 
 Use one slot on M1. Each host schedules independently. The slot limit covers
 temporary build trees. It leaves agent editing workspaces and iOS installation
-slots alone. Jobs wait in arrival order within each class. Low disk space pauses
+slots alone. Jobs wait in arrival order within each class, except that
+`PASEO_BUILD_PRIORITY=deploy` queues a job ahead of normal waiters. It never
+preempts a running build. The deploy wrappers and `rs-ci.sh` set it on each
+`paseo-build exec` call only, so the daemon they start and its agents keep
+normal priority. Don't set it for agent work. Low disk space pauses
 admission and low available memory holds heavy work. Check `status` for capacity
 and the waiting count before raising concurrency. Commands outside the pool can
 still consume resources.
