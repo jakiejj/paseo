@@ -6,7 +6,7 @@ import {
   resolveDaemonVersionLabel,
 } from "./app-version";
 
-import { buildEnv } from "./build-env.generated";
+import { buildEnv } from "@paseo/build-env";
 import { buildBugReportUrl } from "./bug-report";
 
 describe("app version", () => {

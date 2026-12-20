@@ -141,6 +141,9 @@ else
   log "timing: web export $((SECONDS-T0))s"
 fi
 rm -rf "$WEB"; cp -R --reflink=auto "$WEB_CACHE" "$WEB"
+# The bundle may come from an earlier build's cache: stamp this build's label on the copy served.
+(cd packages/app && EXPO_PUBLIC_SNAPSHOT_REVISION="$C" EXPO_PUBLIC_SNAPSHOT_STAMP="$PASEO_BUILD_STAMP" \
+  node build-env.cjs "$WEB")
 # Keep the three newest bundles.
 (cd "$H/upgrade/web-cache" && ls -1t | tail -n +4 | xargs rm -rf 2>/dev/null) || true
 

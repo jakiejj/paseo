@@ -4,9 +4,11 @@ import path from "path";
 import fs from "fs";
 import { transformSync } from "@babel/core";
 import { build } from "esbuild";
+import { BUILD_ENV_TARGET, writeBuildEnvModule } from "./build-env.cjs";
 
 // Set this before Vite resolves dependencies and Vitest starts its workers.
 Object.assign(process.env, { NODE_ENV: "test" });
+writeBuildEnvModule(process.env);
 
 const appNodeModules = path.resolve(__dirname, "node_modules");
 const rootNodeModules = path.resolve(__dirname, "../../node_modules");
@@ -31,6 +33,13 @@ function lucideIconStub(file) {
 export default defineConfig({
   ...(process.env.PASEO_VITEST_CACHE_DIR ? { cacheDir: process.env.PASEO_VITEST_CACHE_DIR } : {}),
   plugins: [
+    {
+      name: "build-env-module",
+      enforce: "pre",
+      resolveId(source) {
+        if (source === "@paseo/build-env") return BUILD_ENV_TARGET;
+      },
+    },
     {
       name: "lucide-icon-stubs",
       enforce: "pre",

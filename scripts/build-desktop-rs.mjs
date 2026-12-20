@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildRevision, buildStamp } from "./build-revision.mjs";
+import { stampWebBuildLabel } from "../packages/app/build-env.cjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const rustDir = path.join(root, "rust");
@@ -112,20 +113,25 @@ chmodSync(stagedBin, 0o755);
 if (process.env.PASEO_RS_SKIP_APP_DEPS !== "1") {
   phase("app deps", () => run("npm", ["run", "build:app-deps"], root));
 }
+// Snapshot builds (not the release config) show `<stamp>-<revision>` instead of the version.
+const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ? "" : revision;
+const snapshotLabel = {
+  EXPO_PUBLIC_SNAPSHOT_REVISION: snapshotRevision,
+  EXPO_PUBLIC_SNAPSHOT_STAMP: snapshotRevision ? stamp : "",
+};
 if (process.env.PASEO_RS_SKIP_WEB !== "1") {
   phase("web export", () => {
-    // Snapshot builds (not the release config) show `<stamp>-<revision>` instead of the version.
-    const snapshotRevision = process.env.PASEO_RS_ELECTRON_BUILDER_CONFIG ? "" : revision;
     run("npx", ["expo", "export", "--platform", "web"], appDir, {
       PASEO_WEB_PLATFORM: "electron",
       APP_VARIANT: "rust",
-      EXPO_PUBLIC_SNAPSHOT_REVISION: snapshotRevision,
-      EXPO_PUBLIC_SNAPSHOT_STAMP: snapshotRevision ? stamp : "",
+      ...snapshotLabel,
     });
     // FORK(rs-icon): the export copies the black PWA icons from packages/app/public; swap in the blue ones.
     run("node", ["scripts/apply-rs-web-icons.mjs", path.join(appDir, "dist")], root);
   });
 }
+// A reused export (PASEO_RS_SKIP_WEB=1) carries the label of the build that made it: stamp this build's.
+stampWebBuildLabel(path.join(appDir, "dist"), snapshotLabel);
 
 // 3. The main process. tsc needs the server's declarations; the bundle inlines the helpers it uses.
 run("npm", ["run", "build:server"], root);

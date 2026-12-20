@@ -1,7 +1,7 @@
 const { getDefaultConfig } = require("expo/metro-config");
 const { resolve } = require("metro-resolver");
 const path = require("path");
-const { writeBuildEnvModule } = require("./build-env.cjs");
+const { BUILD_ENV_TARGET, writeBuildEnvModule } = require("./build-env.cjs");
 
 const projectRoot = __dirname;
 
@@ -158,6 +158,9 @@ function resolveWithRustOverlay(context, moduleName, platform) {
 }
 
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (moduleName === "@paseo/build-env") {
+    return { type: "sourceFile", filePath: BUILD_ENV_TARGET };
+  }
   if (rustAdapterDir && moduleName.startsWith("@getpaseo/client")) {
     const file = rustAdapterSubpaths[moduleName.slice("@getpaseo/client".length)];
     if (file) {

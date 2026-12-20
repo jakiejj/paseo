@@ -3,7 +3,18 @@ import Constants from "expo-constants";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import { isNightlyVersion } from "@getpaseo/protocol/release-track";
 import appPackage from "../../package.json";
-import { buildEnv } from "./build-env.generated";
+import { buildEnv } from "@paseo/build-env";
+
+// Set by a stamped web export (packages/app/build-env.cjs). A reused export keeps the label of the
+// build that made it, so the deploy stamps its copy with the label of the build that uses it.
+interface StampedBuildLabel {
+  snapshotRevision: string;
+  snapshotStamp: string;
+}
+
+function readStampedBuildLabel(): StampedBuildLabel | null {
+  return (globalThis as { __PASEO_BUILD__?: StampedBuildLabel }).__PASEO_BUILD__ ?? null;
+}
 
 export interface AppVersionSource {
   packageVersion?: unknown;
@@ -33,13 +44,15 @@ function toVersionOrNull(value: unknown): string | null {
 /**
  * The version shown to people: snapshot builds (not releases) show `<stamp>-<revision>` from the
  * EXPO_PUBLIC_SNAPSHOT_STAMP and EXPO_PUBLIC_SNAPSHOT_REVISION the build scripts pass. The values
- * come from build-env.generated.ts, not process.env: babel would inline process.env reads into a
- * transform Metro caches by file content. Compare versions with resolveAppVersion.
+ * come from the `@paseo/build-env` module, not process.env: babel would inline process.env reads
+ * into a transform Metro caches by file content. A stamped web export overrides them. Compare
+ * versions with resolveAppVersion.
  */
 export function resolveAppVersionLabel(): string | null {
   const version = resolveAppVersion();
-  const revision = toVersionOrNull(buildEnv.snapshotRevision);
-  const stamp = toVersionOrNull(buildEnv.snapshotStamp);
+  const stamped = readStampedBuildLabel();
+  const revision = toVersionOrNull(stamped ? stamped.snapshotRevision : buildEnv.snapshotRevision);
+  const stamp = toVersionOrNull(stamped ? stamped.snapshotStamp : buildEnv.snapshotStamp);
   const iosSlot = toVersionOrNull(buildEnv.iosSlot);
   return version
     ? `${buildVersionLabel(version, revision, stamp)}${iosSlot ? ` (${iosSlot})` : ""}`

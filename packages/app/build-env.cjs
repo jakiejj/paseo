@@ -13,12 +13,35 @@ const BUILD_ENV_VARS = {
 
 const BUILD_ENV_TARGET = path.join(__dirname, "src/utils/build-env.generated.ts");
 
-function buildEnvModuleSource(env) {
+function buildEnvValues(env) {
   const values = {};
   for (const [key, name] of Object.entries(BUILD_ENV_VARS)) {
     values[key] = (env[name] ?? "").trim();
   }
-  return `// Written by packages/app/build-env.cjs from the build environment. Do not edit.\nexport const buildEnv = ${JSON.stringify(values, null, 2)};\n`;
+  return values;
+}
+
+function buildEnvModuleSource(env) {
+  return `// Written by packages/app/build-env.cjs from the build environment. Do not edit.\nexport const buildEnv = ${JSON.stringify(buildEnvValues(env), null, 2)};\n`;
+}
+
+// A reused web export keeps the label of the build that made it, because Metro's cache and the
+// export cache both key on inputs that do not include the label. Each deploy stamps its copy of the
+// export: a script sets window.__PASEO_BUILD__, which the app prefers over the compiled value.
+const WEB_LABEL_SCRIPT = "build-label.js";
+
+function stampWebBuildLabel(distDir, env) {
+  const indexPath = path.join(distDir, "index.html");
+  const html = readFileSync(indexPath, "utf8");
+  if (!html.includes("</head>")) throw new Error(`${indexPath} has no </head> to stamp`);
+  writeFileSync(
+    path.join(distDir, WEB_LABEL_SCRIPT),
+    `window.__PASEO_BUILD__=${JSON.stringify(buildEnvValues(env))};\n`,
+  );
+  const tag = `<script src="/${WEB_LABEL_SCRIPT}"></script>`;
+  if (!html.includes(tag)) {
+    writeFileSync(indexPath, html.replace("</head>", `    ${tag}\n  </head>`));
+  }
 }
 
 function writeBuildEnvModule(env = process.env, target = BUILD_ENV_TARGET) {
@@ -32,7 +55,12 @@ function writeBuildEnvModule(env = process.env, target = BUILD_ENV_TARGET) {
   writeFileSync(target, source);
 }
 
-module.exports = { BUILD_ENV_TARGET, buildEnvModuleSource, writeBuildEnvModule };
+module.exports = {
+  BUILD_ENV_TARGET,
+  buildEnvModuleSource,
+  stampWebBuildLabel,
+  writeBuildEnvModule,
+};
 
-// Run by the root postinstall so a fresh checkout typechecks before the first Metro start.
-if (require.main === module) writeBuildEnvModule(process.env);
+// `node build-env.cjs <dist>` stamps an export with the EXPO_PUBLIC_SNAPSHOT_* values in the env.
+if (require.main === module && process.argv[2]) stampWebBuildLabel(process.argv[2], process.env);
