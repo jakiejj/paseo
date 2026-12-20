@@ -34,7 +34,7 @@ M1 owns the build counter and installation records. Check `paseo-rs-ios-sign sta
 
 ## The loop
 
-`scripts/rs-ci.sh <host> run` runs every minute (launchd `StartInterval` on the Macs, the `paseo-rs-ci.timer` user timer on bakery). Each run:
+`scripts/rs-ci.sh <host> run` runs every five minutes (launchd `StartInterval` on the Macs, the `paseo-rs-ci.timer` user timer on bakery). Each run:
 
 1. Takes a lock. A run that finds a build or trial still going exits.
 2. Fetches `main` from `RS_CI_REMOTE`. The M2 uses `origin` in `~/github/paseo`. The M1 and Bakery default to `fork`. If it has not moved since the last run, it exits.
