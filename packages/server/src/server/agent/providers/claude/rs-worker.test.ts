@@ -650,3 +650,31 @@ test("declines unoffered session choices for RS parity", () => {
     ).toEqual({ behavior: "deny" });
   }
 });
+
+// claude/agent.plugin-prompt.real.e2e.test.ts: a Claude Code plugin's prompt starts an idle
+// turn, and only the replay stream carries it. RS saved its own prompt when it sent it.
+test("Claude worker streams a plugin prompt into the live timeline once, without echoing RS prompts", async () => {
+  const { sessionId, frames, output, finish } = await open();
+  await finish();
+  const userChunks = () =>
+    frames.flatMap((frame) => {
+      const update = (frame.params as { update?: { sessionUpdate?: string; content?: unknown } })
+        ?.update;
+      return update?.sessionUpdate === "user_message_chunk" ? [update.content] : [];
+    });
+  expect(userChunks()).toEqual([]);
+  output.write({
+    type: "user",
+    isReplay: true,
+    origin: { kind: "plugin" },
+    uuid: randomUUID(),
+    session_id: sessionId,
+    parent_tool_use_id: null,
+    message: { role: "user", content: "For the plugin probe, reply with PLUGIN_REPLY." },
+  });
+  await vi.waitFor(() =>
+    expect(userChunks()).toEqual([
+      { type: "text", text: "For the plugin probe, reply with PLUGIN_REPLY." },
+    ]),
+  );
+});

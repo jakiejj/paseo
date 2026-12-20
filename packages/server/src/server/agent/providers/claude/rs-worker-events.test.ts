@@ -20,7 +20,7 @@ function capture() {
 
 it("preserves provider deltas and tool ids without interpreting text as work", () => {
   const { timeline, updates } = capture();
-  timeline({ type: "user_message", text: "already on the RS timeline" });
+  timeline({ type: "user_message", text: "already on the RS timeline", clientMessageId: "rs" });
   timeline({ type: "reasoning", text: "step" });
   timeline({ type: "assistant_message", text: "Async agent launched successfully." });
   const tool = { type: "tool_call", callId: "t", name: "Bash", error: null } as const;
@@ -49,6 +49,15 @@ it("preserves provider deltas and tool ids without interpreting text as work", (
       status: "completed",
       rawOutput: { output: "/tmp", exitCode: 0 },
     },
+  ]);
+});
+
+it("forwards a live prompt RS did not send, such as a Claude Code plugin's", () => {
+  const { timeline, updates } = capture();
+  timeline({ type: "user_message", text: "sent by RS", clientMessageId: "rs" });
+  timeline({ type: "user_message", text: "from a plugin" });
+  expect(updates).toEqual([
+    { sessionUpdate: "user_message_chunk", content: { type: "text", text: "from a plugin" } },
   ]);
 });
 

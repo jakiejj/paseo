@@ -330,6 +330,15 @@ export class ClaudeWorkerEvents {
 
   private timeline(item: AgentTimelineItem): void {
     switch (item.type) {
+      // RS saved the prompts it sent (the echo carries the worker's clientMessageId).
+      // Others, such as a Claude Code plugin's prompt, reach the timeline only here.
+      case "user_message":
+        if (item.clientMessageId) return;
+        this.update({
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: item.text },
+        });
+        break;
       case "assistant_message":
       case "reasoning":
         this.update({

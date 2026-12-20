@@ -271,7 +271,7 @@ class WorkerSession {
     this.events.setForeground(true);
     this.events.setCanStopRuntime(false);
     try {
-      const result = await this.session.run(blocks);
+      const result = await this.session.run(blocks, { clientMessageId: randomUUID() });
       return { stopReason: result.canceled || this.events.cancelled ? "cancelled" : "end_turn" };
     } catch (error) {
       if (this.events.cancelled) return { stopReason: "cancelled" };
