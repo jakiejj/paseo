@@ -113,8 +113,9 @@ function servePeer(
   }
   async function refreshDirectories(client: PaseoClient) {
     const [agents, workspaces, projects] = await Promise.all([
-      client.call("agent.list", {}),
-      client.call("workspace.list", {}),
+      // The app hides background items; RS lists them unless `background: false`.
+      client.call("agent.list", { background: false }),
+      client.call("workspace.list", { background: false }),
       client.call("project.list", {}),
     ]);
     for (const p of projects) projectRows.set(p.id, p);

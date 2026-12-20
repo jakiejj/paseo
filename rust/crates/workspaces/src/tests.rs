@@ -3035,7 +3035,8 @@ fn a_workspace_is_background_when_asked_or_when_its_caller_is() {
 }
 
 #[tokio::test]
-async fn background_workspaces_are_listed_only_on_request() -> anyhow::Result<()> {
+async fn background_workspaces_are_listed_by_default_and_filtered_on_request() -> anyhow::Result<()>
+{
     let e = env().await?;
     let (pid, _main) = e.open().await?;
     let bg = e
@@ -3063,14 +3064,44 @@ async fn background_workspaces_are_listed_only_on_request() -> anyhow::Result<()
     let bg_id = bg["id"].as_str().unwrap().to_string();
     let fg_id = fg["id"].as_str().unwrap().to_string();
 
-    let default = e.call("workspace.list", json!({})).await?;
-    assert!(!ids(&default).contains(&bg_id), "{default}");
+    let list = |params: Value| e.call("workspace.list", params);
+    let default = list(json!({})).await?;
+    assert!(ids(&default).contains(&bg_id), "{default}");
     assert!(ids(&default).contains(&fg_id), "{default}");
 
-    let all = e
-        .call("workspace.list", json!({"include_background": true}))
-        .await?;
+    let foreground = list(json!({"background": false})).await?;
+    assert!(!ids(&foreground).contains(&bg_id), "{foreground}");
+    assert!(ids(&foreground).contains(&fg_id), "{foreground}");
+
+    let background = list(json!({"background": true})).await?;
+    assert!(ids(&background).contains(&bg_id), "{background}");
+    assert!(!ids(&background).contains(&fg_id), "{background}");
+
+    // COMPAT(include_background): the old opt-in still lists everything.
+    let all = list(json!({"include_background": true})).await?;
     assert!(ids(&all).contains(&bg_id), "{all}");
     assert!(ids(&all).contains(&fg_id), "{all}");
+
+    for id in [&bg_id, &fg_id] {
+        e.call("workspace.archive", json!({"id": id})).await?;
+    }
+    let archived = |params: Value| e.call("workspace.archive.list", params);
+    let archived_ids = |v: &Value| -> Vec<String> {
+        v["workspaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["workspace_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let default = archived(json!({"limit": 50})).await?;
+    assert!(archived_ids(&default).contains(&bg_id), "{default}");
+    assert!(archived_ids(&default).contains(&fg_id), "{default}");
+    let foreground = archived(json!({"limit": 50, "background": false})).await?;
+    assert!(!archived_ids(&foreground).contains(&bg_id), "{foreground}");
+    assert!(archived_ids(&foreground).contains(&fg_id), "{foreground}");
+    let background = archived(json!({"limit": 50, "background": true})).await?;
+    assert!(archived_ids(&background).contains(&bg_id), "{background}");
+    assert!(!archived_ids(&background).contains(&fg_id), "{background}");
     Ok(())
 }

@@ -28,7 +28,7 @@ export interface AdvisorProfiles {
 export interface Agent {
   archived: boolean;
   /**
-   * A background agent: hidden from default listings, and it raises no attention. Fixed at
+   * A background agent: hidden from the app's lists, and it raises no attention. Fixed at
    * creation. Its workspace's flag also makes it background. Absent when false.
    */
   background?: boolean;
@@ -84,7 +84,7 @@ export interface Agent {
 
 export interface AgentCreateParams {
   /**
-   * A background agent: hidden from default listings, and it raises no attention. Omitted,
+   * A background agent: hidden from the app's lists, and it raises no attention. Omitted,
    * it inherits from the calling agent.
    */
   background?: boolean | null;
@@ -128,7 +128,7 @@ export interface AgentCreateParams {
 export interface AgentDirectoryRow {
   archived: boolean;
   /**
-   * A background agent: hidden from default listings, and it raises no attention. Fixed at
+   * A background agent: hidden from the app's lists, and it raises no attention. Fixed at
    * creation. Its workspace's flag also makes it background. Absent when false.
    */
   background?: boolean;
@@ -202,7 +202,12 @@ export type AgentDirectoryRowChange =
 
 export interface AgentListParams {
   archived?: boolean | null;
-  /** Include background agents and agents in background workspaces. Omitted, they are left out. */
+  /**
+   * Only background agents, counting agents in background workspaces (`true`), or only the
+   * others (`false`). Omitted, all of them.
+   */
+  background?: boolean | null;
+  /** Ignored: background agents are listed unless `background` is `false`. */
   include_background?: boolean | null;
   workspace_id?: string | null;
 }
@@ -275,9 +280,11 @@ export interface ArchiveCursor {
 }
 
 export interface ArchiveListParams {
+  /** Only background workspaces (`true`) or only the others (`false`). Omitted, all of them. */
+  background?: boolean | null;
   /** Continue strictly after this row in newest-first order. */
   before?: ArchiveCursor | null;
-  /** Include background workspaces. Omitted, they are left out. */
+  /** Ignored: background workspaces are listed unless `background` is `false`. */
   include_background?: boolean | null;
   /** At most this many workspaces, 1 to 200. */
   limit: number;
@@ -4159,7 +4166,7 @@ export interface Workspace {
    */
   auto_archive_on_merge?: boolean;
   /**
-   * Background: hidden from default listings, sidebars and notifications until a client
+   * Background: hidden from the app's lists, sidebars and notifications until a client
    * asks for background items. Set at creation; absent when false.
    */
   background?: boolean;
@@ -4233,7 +4240,7 @@ export type WorkspaceChange =
 
 export interface WorkspaceCreateParams {
   /**
-   * Background: hidden from default listings and sidebars, and it raises no attention.
+   * Background: hidden from the app's lists and sidebars, and it raises no attention.
    * Omitted, it inherits from the calling agent and its workspace (see `inherit_background`).
    */
   background?: boolean | null;
@@ -4323,7 +4330,9 @@ export type WorkspaceKind =
 export interface WorkspaceListParams {
   /** `false` (default) lists active workspaces, `true` archived ones. */
   archived?: boolean | null;
-  /** Include background workspaces. Omitted, they are left out. */
+  /** Only background workspaces (`true`) or only the others (`false`). Omitted, all of them. */
+  background?: boolean | null;
+  /** Ignored: background workspaces are listed unless `background` is `false`. */
   include_background?: boolean | null;
   project_id?: string | null;
 }

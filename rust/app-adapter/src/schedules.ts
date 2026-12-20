@@ -221,7 +221,7 @@ function runSettings(config: NewAgentConfigInput): {
 
 export function createScheduleApi(call: Call, normalizePath: (path: string) => string) {
   const workspaces = async (): Promise<Map<string, Workspace>> => {
-    const list = await call<Workspace[]>("workspace.list", {});
+    const list = await call<Workspace[]>("workspace.list", { background: false });
     return new Map(list.map((ws) => [ws.id, ws]));
   };
   const listRaw = async (): Promise<RsSchedule[]> =>

@@ -6493,8 +6493,9 @@ pub(crate) fn raises_attention(agent: bool, workspace: bool) -> bool {
     !is_background(agent, workspace)
 }
 
-/// Drops the background agents, and the ones in background workspaces, from `agents`.
-pub(crate) async fn without_background(ctx: &Ctx, agents: &mut Vec<Agent>) {
+/// Keeps the agents whose effective background (their own flag, or their workspace's) is
+/// `background`.
+pub(crate) async fn retain_background(ctx: &Ctx, agents: &mut Vec<Agent>, background: bool) {
     let mut workspace_background: HashMap<String, bool> = HashMap::new();
     let mut kept = Vec::with_capacity(agents.len());
     for agent in std::mem::take(agents) {
@@ -6509,7 +6510,7 @@ pub(crate) async fn without_background(ctx: &Ctx, agents: &mut Vec<Agent>) {
                 bg
             }
         };
-        if !is_background(agent.background, bg) {
+        if is_background(agent.background, bg) == background {
             kept.push(agent);
         }
     }

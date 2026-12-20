@@ -547,10 +547,16 @@ function historyOrder(
   return right.updated_at - left.updated_at || left.id.localeCompare(right.id);
 }
 
+/**
+ * The app's lists hide background items unless it asks for them (upstream TS semantics). RS lists
+ * them unless `background: false`; older RS hosts ignore the field and hide them already.
+ */
+const FOREGROUND = { background: false } as const;
+
 function historyParams(
   filter: FetchAgentHistoryOptions["filter"],
 ): Methods["agent.list"]["params"] {
-  const params: Methods["agent.list"]["params"] = {};
+  const params: Methods["agent.list"]["params"] = { ...FOREGROUND };
   if (filter?.workspaceId) params.workspace_id = filter.workspaceId;
   if (filter?.archivedOnly) params.archived = true;
   else if (filter?.includeArchived === false) params.archived = false;
@@ -1569,7 +1575,7 @@ class AdapterDaemonClient {
   /** The workspace id for an old cwd-keyed request. */
   private async workspaceIdFor(cwd: string): Promise<string> {
     const want = normalizePath(cwd);
-    const listed = await this.call<Workspace[]>("workspace.list", {});
+    const listed = await this.call<Workspace[]>("workspace.list", FOREGROUND);
     const found = listed.find((ws) => normalizePath(ws.path) === want && !ws.archived);
     if (!found) throw new DaemonRpcError("not_found", `No workspace at ${cwd}`);
     return found.id;
@@ -1975,7 +1981,7 @@ class AdapterDaemonClient {
     const params = historyParams(filter);
     const [agents, workspaceList, projectList] = await Promise.all([
       this.call<Agent[]>("agent.list", params),
-      this.call<Workspace[]>("workspace.list", {}),
+      this.call<Workspace[]>("workspace.list", FOREGROUND),
       this.call<Project[]>("project.list", {}),
     ]);
     const workspaces = new Map(workspaceList.map((w) => [w.id, w]));
@@ -2475,7 +2481,7 @@ class AdapterDaemonClient {
 
   /** `project.remove`; the files stay. The removed workspaces are the project's, listed first. */
   async removeProject(projectId: string, _requestId?: string) {
-    const listed = await this.call<Workspace[]>("workspace.list", {});
+    const listed = await this.call<Workspace[]>("workspace.list", FOREGROUND);
     const removedWorkspaceIds = listed
       .filter((ws) => ws.project_id === projectId)
       .map((ws) => ws.id);
@@ -2657,9 +2663,8 @@ class AdapterDaemonClient {
       limit: options.limit,
       ...(options.query !== undefined ? { query: options.query } : {}),
       ...(options.workspaceId !== undefined ? { workspace_id: options.workspaceId } : {}),
-      ...(options.includeBackground !== undefined
-        ? { include_background: options.includeBackground }
-        : {}),
+      // Older hosts hide background workspaces unless asked; newer ones unless `background: false`.
+      ...(options.includeBackground ? { include_background: true } : FOREGROUND),
     };
     const result = await this.call<Methods["workspace.archive.list"]["result"]>(
       "workspace.archive.list",
@@ -2895,7 +2900,7 @@ class AdapterDaemonClient {
     let dirs: string[];
     if (options?.cwd) dirs = [options.cwd];
     else {
-      const workspaces = await this.call<Workspace[]>("workspace.list", {});
+      const workspaces = await this.call<Workspace[]>("workspace.list", FOREGROUND);
       dirs = [...new Set(workspaces.filter((w) => !w.archived).map((w) => w.path))];
     }
     const [lists, providers] = await Promise.all([
