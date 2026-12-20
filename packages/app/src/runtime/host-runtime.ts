@@ -747,6 +747,11 @@ function createRoutedTransportFactory(
   serverId: string,
   scopeId: string,
 ): ReturnType<typeof createHostChannelTransport> {
+  // FORK(rs-clusters): the Rust adapter reads the origin from the factory's route marker when it
+  // builds the client and never calls the factory, so resolve the origin now, as before.
+  if (isRustDaemonAdapterBuild) {
+    return createHostChannelTransport(getOrigin(), serverId, scopeId, null);
+  }
   // Resolve the gateway for each attempt, including retries of an adopted probe client.
   return (options) => createHostChannelTransport(getOrigin(), serverId, scopeId, null)(options);
 }

@@ -7836,6 +7836,57 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     expect(cancelledScopes).toEqual([openedScopes[0]]);
   });
 
+  it("resolves the origin while building an RS routed probe, because the Rust adapter reads the route at construction", async () => {
+    const origin = { isConnected: true } as unknown as DaemonClient;
+    const getOrigin = vi.fn(() => origin);
+    vi.resetModules();
+    vi.doMock("@/rust-host/adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
+    try {
+      const { buildRoutedProbeClientConfig: buildRsProbe } = await import("./host-runtime");
+      const config = await buildRsProbe({
+        getOrigin,
+        serverId: "srv_routed_target",
+        getClientId: async () => "cid_rs_probe",
+        resolveClientIdentity: () => ({
+          clientType: "browser",
+          clientInfo: {
+            appKind: "desktop",
+            platform: "linux",
+            name: "workstation",
+            osName: "Linux",
+            osVersion: "Ubuntu 24.04",
+          },
+        }),
+      });
+      expect(getOrigin).toHaveBeenCalledTimes(1);
+      expect(config.transportFactory).toEqual(expect.any(Function));
+    } finally {
+      vi.doUnmock("@/rust-host/adapter-build");
+      vi.resetModules();
+    }
+  });
+
+  it("keeps resolving the origin per attempt in TS routed probes", async () => {
+    const origin = {
+      subscribeRawMessages: () => () => undefined,
+      subscribeHostFrames: () => () => undefined,
+      subscribeConnectionStatus: () => () => undefined,
+      openHostRoute: () => new Promise<never>(() => undefined),
+      cancelHostRoute: () => undefined,
+      closeHostRoute: () => undefined,
+    } as unknown as DaemonClient;
+    const getOrigin = vi.fn(() => origin);
+    const config = await buildRoutedProbeClientConfig({
+      getOrigin,
+      serverId: "srv_routed_target",
+      getClientId: async () => "cid_ts_probe",
+    });
+    expect(getOrigin).not.toHaveBeenCalled();
+    const transport = config.transportFactory!({ url: "ws://routed-host/ws" });
+    transport.close();
+    expect(getOrigin).toHaveBeenCalledTimes(1);
+  });
+
   it("submitHostPassword connects with user password", async () => {
     const createAuthServerTransport = (): DaemonTransport => {
       let onOpen = () => {};
