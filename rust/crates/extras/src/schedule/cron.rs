@@ -73,6 +73,26 @@ fn parse_field(source: &str, (min, max, name): (i8, i8, &str)) -> Result<Field, 
     })
 }
 
+const MINUTE_MS: i64 = 60_000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+// Leap years and weekdays repeat every 400 years in the Gregorian calendar.
+const GREGORIAN_CYCLE_DAYS: i64 = 146_097;
+
+/// Month (1-12), day of month and Sunday-zero weekday of a UTC day.
+fn civil_from_millis(time: i64) -> (i8, i8, i8) {
+    let days = time.div_euclid(DAY_MS);
+    let weekday = (days + 4).rem_euclid(7) as i8;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as i8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as i8;
+    (month, day, weekday)
+}
+
 pub fn next(expression: &str, timezone: Option<&str>, after: i64) -> Result<i64, String> {
     let parts: Vec<_> = expression.split_whitespace().collect();
     let [minute, hour, dom, month, dow] = parts.as_slice() else {
@@ -86,37 +106,93 @@ pub fn next(expression: &str, timezone: Option<&str>, after: i64) -> Result<i64,
         parse_field(dow, BOUNDS[4])?,
     ];
     let zone = match timezone {
-        Some(zone) => TimeZone::get(zone).map_err(|_| format!("Invalid cron time zone: {zone}"))?,
-        None => TimeZone::UTC,
+        None | Some("UTC") => None,
+        Some(zone) => {
+            Some(TimeZone::get(zone).map_err(|_| format!("Invalid cron time zone: {zone}"))?)
+        }
+    };
+    let unable = || format!("Unable to compute next run time for cron expression: {expression}");
+    // Cron observes whole local minutes.
+    let read_offset = |time: i64| -> Result<i64, String> {
+        let Some(zone) = &zone else { return Ok(0) };
+        let instant = Timestamp::from_millisecond(time).map_err(|_| unable())?;
+        Ok(i64::from(zone.to_offset(instant).seconds()).div_euclid(60) * MINUTE_MS)
+    };
+    let wildcard_day = dom.wildcard || dow.wildcard;
+    let matches_utc_date = |time: i64| {
+        let (m, d, w) = civil_from_millis(time);
+        let (d, w) = (dom.contains(d), dow.contains(w));
+        month.contains(m) && if wildcard_day { d && w } else { d || w }
+    };
+    let matching_minutes: Vec<i64> = (0..24)
+        .filter(|h| hour.contains(*h))
+        .flat_map(|h| {
+            (0..60)
+                .filter(|m| minute.contains(*m))
+                .map(move |m| (i64::from(h) * 60 + i64::from(m)) * MINUTE_MS)
+        })
+        .collect();
+    // First matching instant in [start, end), where the zone offset is constant.
+    let find_match = |start: i64, end: i64, offset: i64| -> Option<i64> {
+        let (local_start, local_end) = (start + offset, end + offset);
+        let mut day = local_start.div_euclid(DAY_MS) * DAY_MS;
+        while day < local_end {
+            if matches_utc_date(day)
+                && let Some(minute) = matching_minutes
+                    .iter()
+                    .find(|value| day + **value >= local_start)
+                && day + minute < local_end
+            {
+                return Some(day + minute - offset);
+            }
+            day += DAY_MS;
+        }
+        None
     };
 
-    // Scan UTC instants so both occurrences of a fall-back minute are visited.
-    let mut cursor = after.div_euclid(60_000) * 60_000;
-    for _ in 0..366 * 24 * 60 {
-        cursor += 60_000;
-        let date = Timestamp::from_millisecond(cursor)
-            .map_err(|error| error.to_string())?
-            .to_zoned_datetime(zone.clone());
-        if !minute.contains(date.minute())
-            || !hour.contains(date.hour())
-            || !month.contains(date.month())
+    let first_minute = (after.div_euclid(MINUTE_MS) + 1) * MINUTE_MS;
+    let first_day = first_minute.div_euclid(DAY_MS) * DAY_MS;
+    let limit = first_day + (GREGORIAN_CYCLE_DAYS + 2) * DAY_MS;
+    let mut day = first_day;
+    while day < limit {
+        // A UTC day can contain parts of the preceding and following local dates.
+        if !matches_utc_date(day)
+            && (zone.is_none()
+                || (!matches_utc_date(day - DAY_MS) && !matches_utc_date(day + DAY_MS)))
         {
+            day += DAY_MS;
             continue;
         }
-        let both = dom.contains(date.day()) && dow.contains(date.weekday().to_sunday_zero_offset());
-        let either =
-            dom.contains(date.day()) || dow.contains(date.weekday().to_sunday_zero_offset());
-        if if dom.wildcard || dow.wildcard {
-            both
+        let start = day.max(first_minute);
+        let end = day + DAY_MS;
+        let start_offset = read_offset(start)?;
+        let end_offset = read_offset(end - MINUTE_MS)?;
+        // IANA offset transitions are spaced more than a day apart.
+        let change = if start_offset != end_offset {
+            let (mut low, mut high) = (start, end - MINUTE_MS);
+            while high - low > MINUTE_MS {
+                let middle = (low + high).div_euclid(2 * MINUTE_MS) * MINUTE_MS;
+                if read_offset(middle)? == start_offset {
+                    low = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            high
         } else {
-            either
-        } {
-            return Ok(cursor);
+            end
+        };
+        if let Some(found) = find_match(start, change, start_offset) {
+            return Ok(found);
         }
+        if change < end
+            && let Some(found) = find_match(change, end, end_offset)
+        {
+            return Ok(found);
+        }
+        day += DAY_MS;
     }
-    Err(format!(
-        "Unable to compute next run time for cron expression: {expression}"
-    ))
+    Err(unable())
 }
 
 #[cfg(test)]
@@ -182,6 +258,126 @@ mod tests {
             next("0 9 * * *", Some("Not/AZone"), 0).err().as_deref(),
             Some("Invalid cron time zone: Not/AZone")
         );
+        Ok(())
+    }
+
+    fn at(value: &str) -> anyhow::Result<i64> {
+        Ok(value.parse::<Timestamp>()?.as_millisecond())
+    }
+
+    #[test]
+    fn finds_sparse_and_leap_day_runs_beyond_the_following_year() -> anyhow::Result<()> {
+        for (expression, zone, after, expected) in [
+            (
+                "0 0 */31 4 1",
+                Some("UTC"),
+                "2030-04-01T00:00:00Z",
+                "2041-04-01T00:00:00Z",
+            ),
+            (
+                "0 0 29 2 */7",
+                Some("UTC"),
+                "2032-02-29T00:00:00Z",
+                "2060-02-29T00:00:00Z",
+            ),
+            (
+                "0 0 29 2 */7",
+                Some("UTC"),
+                "2088-02-29T00:00:00Z",
+                "2128-02-29T00:00:00Z",
+            ),
+            (
+                "0 0 29 2 *",
+                None,
+                "2026-10-17T00:00:00Z",
+                "2028-02-29T00:00:00Z",
+            ),
+            (
+                "0 0 29 2 *",
+                None,
+                "2028-02-29T00:00:00Z",
+                "2032-02-29T00:00:00Z",
+            ),
+            (
+                "0 0 29 2 *",
+                None,
+                "2096-02-29T00:00:00Z",
+                "2104-02-29T00:00:00Z",
+            ),
+            (
+                "0 0 29 2 *",
+                Some("America/New_York"),
+                "2026-10-17T00:00:00Z",
+                "2028-02-29T05:00:00Z",
+            ),
+            (
+                "0 0 29 2 *",
+                Some("Pacific/Kiritimati"),
+                "2026-10-17T00:00:00Z",
+                "2028-02-28T10:00:00Z",
+            ),
+            (
+                "30 2 14 3 *",
+                Some("America/New_York"),
+                "2026-03-14T06:30:00Z",
+                "2028-03-14T06:30:00Z",
+            ),
+            (
+                "0 0 1 1 *",
+                Some("Pacific/Kiritimati"),
+                "2026-12-30T23:59:00Z",
+                "2026-12-31T10:00:00Z",
+            ),
+            (
+                "0 0 1 1 *",
+                Some("Etc/GMT+12"),
+                "2026-12-31T23:59:00Z",
+                "2027-01-01T12:00:00Z",
+            ),
+            (
+                "0 0 31 2,4,6,9,11,12 *",
+                Some("America/New_York"),
+                "2026-10-17T00:00:00Z",
+                "2026-12-31T05:00:00Z",
+            ),
+        ] {
+            assert_eq!(
+                next(expression, zone, at(after)?).map_err(anyhow::Error::msg)?,
+                at(expected)?,
+                "{expression} {zone:?} after {after}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_calendar_dates_and_wall_clock_times_that_never_occur() -> anyhow::Result<()> {
+        for (expression, zone, after) in [
+            ("0 0 30 2 *", None, "2026-10-17T00:00:00Z"),
+            (
+                "30 2 8-14 3 */7",
+                Some("America/New_York"),
+                "2026-01-01T00:00:00Z",
+            ),
+            (
+                "0 0 31 2,4,6,9,11 *",
+                Some("America/New_York"),
+                "2026-10-17T00:00:00Z",
+            ),
+            (
+                "0 0 31 2,4,6,9,11 */2",
+                Some("America/New_York"),
+                "2026-10-17T00:00:00Z",
+            ),
+        ] {
+            assert_eq!(
+                next(expression, zone, at(after)?).err(),
+                Some(format!(
+                    "Unable to compute next run time for cron expression: {expression}"
+                )),
+                "{expression}"
+            );
+        }
         Ok(())
     }
 }
