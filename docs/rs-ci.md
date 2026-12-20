@@ -18,7 +18,7 @@ M2 publishes its last two passed desktop builds in `~/.paseo-rs/ci/mac-bundles/<
 
 Desktop transfers require direct SSH between `m1.local` and `m2.local` with existing host trust and noninteractive login. CI binds to the local address on a directly connected Ethernet or Wi-Fi interface. A gateway, tunnel, missing Bonjour record or unavailable peer means a cache miss. Desktop archives never travel through Bakery.
 
-On a miss M2 builds immediately. M1 waits for a verified M2 bundle and retries on each timer tick, even if the revision stays the same. A missing or invalid archive leaves the installed app running. The iOS job runs independently.
+On a miss M2 builds immediately. M1 has no build of its own. M2 deploys at most every 30 minutes, so it rarely has a bundle for the newest main. When the newest main has no bundle, M1 deploys the newest published bundle that descends from its installed revision, is an ancestor of main and is not skipped on M1. CI records that revision as seen and in the verdict, so the next tick still treats main as new and tries it again after the gap. With no eligible bundle, M1 retries on each timer tick, even if the revision stays the same. A tip bundle, when M2 has one, always wins. A missing or invalid archive leaves the installed app running. The iOS job runs independently.
 
 ## iFirst updates
 

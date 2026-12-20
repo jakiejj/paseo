@@ -169,6 +169,28 @@ pull_bundle() {
   echo "$dir/x/Paseo RS.app"
 }
 
+# M2 deploys at most every 30 minutes, so it rarely has a bundle for main's tip. When it has none,
+# M1 takes the newest one M2 still publishes that lies between M1's installed build and the tip.
+# Prints those revisions newest first; prints nothing when the installed revision is unknown.
+older_bundles() { # tip
+  local tip=$1 installed listing rev
+  installed=$("$PASEO" --version 2>/dev/null | awk 'NR==1 {print $2}')
+  [[ "$installed" =~ -([a-f0-9]{8,9})$ ]] || return 0
+  installed=$(git -C "$REPO" rev-parse --verify -q "${BASH_REMATCH[1]}^{commit}") || return 0
+  listing=$(peer_ssh "ls -1 \$HOME/$BUNDLES" 2>/dev/null) || return 0
+  while IFS= read -r rev; do
+    [[ "$rev" =~ ^[a-f0-9]{9}$ ]] || continue
+    [ "$rev" != "$tip" ] && [ ! -e "$STATE/skipped.$rev" ] || continue
+    if grep -qx "$rev" "$STATE/skipped" 2>/dev/null; then continue; fi
+    git -C "$REPO" rev-parse --verify -q "$rev^{commit}" >/dev/null || continue
+    git -C "$REPO" merge-base --is-ancestor "$rev" "$tip" || continue
+    git -C "$REPO" merge-base --is-ancestor "$installed" "$rev" || continue
+    [ "$(git -C "$REPO" rev-parse "$rev^{commit}")" != "$installed" ] || continue
+    # A descendant has more ancestors, so the newest sorts first.
+    echo "$(git -C "$REPO" rev-list --count "$rev") $rev"
+  done <<<"$listing" | sort -rn | cut -d' ' -f2
+}
+
 # The upgrade id comes only from the deploy's marker line ("ATTEMPT <id> <label>"); any other
 # output is build noise and is never parsed. Prints the id, fails when there is no marker.
 marker_attempt() {
@@ -686,8 +708,11 @@ fi
 [ "$PAUSED" = 0 ] || { log "$TARGET not built: deploys paused"; put seen "$SEEN"; exit 0; }
 
 # A commit whose upgrade the daemon refused is tried again once the gap has passed since then.
-if [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] \
-  && [ $(( $(date +%s) - $(get refused_at || echo 0) )) -lt "$MIN_GAP" ]; then
+refused_recently() {
+  [ "$(get "verdict.$TARGET" | cut -d' ' -f1)" = refused ] \
+    && [ $(( $(date +%s) - $(get refused_at || echo 0) )) -lt "$MIN_GAP" ]
+}
+if refused_recently; then
   put seen "$SEEN"
   exit 0
 fi
@@ -699,10 +724,23 @@ if [ "$ROLE" != bakery ]; then
   if bundle=$(pull_bundle "$TARGET"); then
     INPUT=$bundle
   elif [ "$ROLE" = m1 ]; then
-    # M1 only deploys a verified desktop bundle. Retry even if main stays put.
-    log "waiting for a passed Mac bundle for $TARGET from M2"
-    put seen "$SEEN"
-    exit 0
+    # M1 only deploys a verified desktop bundle. Without one for the tip, it deploys an older one
+    # and records that revision, so the tip stays new for the next tick.
+    for rev in $(older_bundles "$TARGET"); do
+      if bundle=$(pull_bundle "$rev"); then
+        log "no passed Mac bundle for $TARGET yet; deploying the older $rev"
+        TARGET=$rev INPUT=$bundle
+        export PASEO_BUILD_REVISION=$TARGET
+        break
+      fi
+    done
+    if [ "$INPUT" = "$TARGET" ]; then
+      # Retry even if main stays put.
+      log "waiting for a passed Mac bundle for $TARGET from M2"
+      put seen "$SEEN"
+      exit 0
+    fi
+    if refused_recently; then rm -rf "$STATE/pull-$TARGET"; put seen "$SEEN"; exit 0; fi
   fi
   # Keep the target eligible if the prompt or login session is interrupted.
   put seen "$SEEN"
