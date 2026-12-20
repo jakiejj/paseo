@@ -7247,6 +7247,39 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The app's question form keys each answer by both its header and its
+/// question text (headers may repeat); that is one answer per question.
+#[tokio::test]
+async fn question_form_decide_takes_header_and_question_keys() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (a, perm) = ask(&e, "ask a question").await?;
+    let answered: TimelineItem = serde_json::from_value(
+        e.call(
+            "agent.permission.decide",
+            json!({"id": a.id, "request_id": perm.data["request_id"], "behavior": "allow", "answers": {
+                "Path": "Wide",
+                "Which path should we take?": "Wide",
+                "Langs": "Rust, Zig, Haskell",
+                "Which languages?": "Rust, Zig, Haskell",
+                "DB": "DuckDB",
+                "Which database?": "DuckDB",
+            }}),
+        )
+        .await?,
+    )?;
+    assert!(answered.done);
+    assert_eq!(
+        echoed_answer(&e, &a.id).await?,
+        json!({"action": "accept", "content": {
+            "question_0": "Wide",
+            "question_1": ["Rust", "Zig"],
+            "question_1_custom": "Haskell",
+            "question_2_custom": "DuckDB",
+        }})
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn question_form_dismiss_declines() -> anyhow::Result<()> {
     let e = env().await?;

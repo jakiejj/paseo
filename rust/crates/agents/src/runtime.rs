@@ -630,7 +630,11 @@ impl PermissionDecisionParams {
                     header = format!("{base} ({n})");
                     n += 1;
                 }
-                if let Some(v) = keyed.remove(&header) {
+                // The app keys each answer by both header and question text.
+                // Prefer the text, which is unique (a repeated header holds
+                // only the last answer), and drop the header copy.
+                let by_header = keyed.remove(&header);
+                if let Some(v) = keyed.remove(text).or(by_header) {
                     mapped.insert(q["field"].as_str().unwrap_or(text).to_string(), v);
                 }
             }
