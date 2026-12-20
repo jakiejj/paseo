@@ -148,7 +148,7 @@ fn every_past_version_upgrades_to_the_current_schema() -> anyhow::Result<()> {
                 if n > 0 {
                     tx.execute(
                         "INSERT INTO schema_migrations VALUES (?1, ?2)",
-                        (m.owner, n),
+                        (m.owner, i64::try_from(n)?),
                     )?;
                 }
             }
