@@ -1221,10 +1221,12 @@ async fn check_candidate(home: &Path, candidate: &Path, protocol: u32) -> anyhow
 }
 
 /// After the candidate passed [`check_candidate`]: a holder refresh when the
-/// candidate is another build than the running holder (`running`; `None`
-/// when it does not say) and no agent is busy, waiting up to `wait` for busy
-/// agents to go idle. An agent blocked on a permission or question keeps
-/// the holder at once, without the wait. The standby replaces the holder
+/// candidate's holder is another build than the running holder (`running`;
+/// `None` when it does not say) and no agent is busy. A build is the holder's
+/// code id ([`crate::HOLDER_CODE`]), so a candidate with the same holder code
+/// keeps the holder at once, busy agents or not. Otherwise it waits up to
+/// `wait` for busy agents to go idle. An agent blocked on a permission or
+/// question keeps the holder at once, without the wait. The standby replaces the holder
 /// only if it is still idle then; a holder that stays busy is kept until a
 /// later upgrade. A candidate that cannot say its build keeps the holder.
 #[cfg(unix)]
@@ -1243,6 +1245,7 @@ async fn holder_refresh(
         .strip_prefix(HOLDER_BUILD)?
         .to_string();
     if running == Some(to.as_str()) {
+        tracing::info!(build = to, "upgrade: agent holder kept: same holder code");
         return None;
     }
     let from = running.unwrap_or("unknown");

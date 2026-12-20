@@ -1199,7 +1199,7 @@ async fn real_main() -> anyhow::Result<i32> {
             println!(
                 "{}{}",
                 paseo_daemon::upgrade::HOLDER_BUILD,
-                paseo_agents::holder::build()
+                paseo_agents::holder::build(Some(paseo_daemon::HOLDER_CODE))
             );
             return Ok(0);
         }

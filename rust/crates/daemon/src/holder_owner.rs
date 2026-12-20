@@ -254,6 +254,10 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     ctx.services.put(mcp_injection);
     paseo_agents::init(&ctx, &mut registry).await?;
     ctx.install_registry(registry);
+    // What the holder reports as its build: an upgrade keeps it while the
+    // candidate's holder code is the same.
+    ctx.services
+        .put(Arc::new(paseo_agents::holder::Code(crate::HOLDER_CODE)));
     let agents = ctx.services.get::<Agents>().context("agent runtime")?;
     let mut listener = Listener::bind_for_store(agents, &store, &owner)?;
     paseo_agents::start(&ctx).await?;

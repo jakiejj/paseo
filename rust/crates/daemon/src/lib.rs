@@ -14,8 +14,15 @@ pub mod diagnostics;
 pub mod dump;
 #[cfg(feature = "cluster")]
 pub mod et;
+/// Computed by build.rs; compiled here for its tests.
+#[cfg(test)]
+mod holder_code;
 #[cfg(unix)]
 mod holder_fixture;
+/// The agent session holder's code id (`holder-<hex>`, from build.rs and
+/// `src/holder_code.rs`): what the holder reports as its build, so an
+/// upgrade refreshes the holder only when its code changed.
+pub const HOLDER_CODE: &str = env!("PASEO_HOLDER_CODE");
 /// `paseo daemon holder-probe`: the passive check an upgrade runs against
 /// the candidate and the standby before the drain.
 #[cfg(unix)]

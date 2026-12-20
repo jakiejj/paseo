@@ -77,17 +77,27 @@ pub fn protocol() -> u32 {
     #[cfg(not(feature = "holder-fault"))]
     PROTOCOL
 }
-/// This build, as a holder reports it in its acks: an upgrade replaces an
-/// idle holder whose build differs from the candidate's (a holder refresh),
-/// without a protocol bump. The version label (`0.1.0-<revision>`, what
-/// `--version` prints): the bare version is the same for every build.
+/// The holder's code id, as the process that runs the holder knows it
+/// (`paseo_daemon::HOLDER_CODE`). Put it in the runtime's services before
+/// binding the [`Listener`].
+pub struct Code(pub &'static str);
+
+/// The build a holder reports in its acks: an upgrade replaces an idle
+/// holder whose build differs from the candidate's (a holder refresh),
+/// without a protocol bump. `code` is the holder's code id, so a deploy that
+/// changes no holder code keeps the holder; without one (a holder the daemon
+/// did not start, as in tests) the version label (`<stamp>-<revision>`).
 /// `holder-fault` builds take it from `$PASEO_HOLDER_FAULT_BUILD`.
-pub fn build() -> String {
+pub fn build(code: Option<&str>) -> String {
     #[cfg(feature = "holder-fault")]
     if let Ok(b) = std::env::var("PASEO_HOLDER_FAULT_BUILD") {
         return b;
     }
-    paseo_protocol::build_label()
+    code.map_or_else(paseo_protocol::build_label, str::to_owned)
+}
+
+fn build_of(agents: &Agents) -> String {
+    build(agents.ctx.services.get::<Code>().map(|c| c.0))
 }
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HELLO: usize = 8 * 1024;
@@ -588,7 +598,7 @@ impl Listener {
                     stop_supported: false,
                     host_calls: true,
                     routing: true,
-                    build: Some(build()),
+                    build: Some(build_of(&self.agents)),
                 };
                 if ack.refused.is_some() {
                     let _ = tokio::time::timeout(
@@ -619,7 +629,7 @@ impl Listener {
                     stop_supported: allow_stop,
                     host_calls: true,
                     routing: true,
-                    build: Some(build()),
+                    build: Some(build_of(&self.agents)),
                 };
                 let written =
                     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE))
@@ -687,7 +697,7 @@ async fn serve_controller(
         stop_supported: false,
         host_calls: true,
         routing: true,
-        build: Some(build()),
+        build: Some(build_of(&agents)),
     };
     tokio::time::timeout(IO_TIMEOUT, write_frame(&mut stream, &ack, MAX_RESPONSE)).await??;
     loop {

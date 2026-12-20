@@ -19,7 +19,8 @@
 //! - [`refreshes`]: candidates of the same protocol but another build. With
 //!   the agent idle the standby replaces the holder (a holder refresh) and
 //!   the session carries on. With a turn running, preflight waits for it to
-//!   end and then refreshes. With a turn waiting on its approval, preflight
+//!   end and then refreshes. Another binary with the same holder code keeps
+//!   the holder at once, with a turn running. With a turn waiting on its approval, preflight
 //!   keeps the holder and the turn at once: only a person can end that turn,
 //!   so waiting `refresh_wait_secs` would only delay the upgrade. A turn that starts
 //!   after preflight chose a refresh (held at the test-only refresh gate)
@@ -378,7 +379,7 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
         last.holder_bump.is_none()
             && last.holder_refresh
                 == Some(HolderRefresh {
-                    from: Some(paseo_agents::holder::build()),
+                    from: Some(paseo_daemon::HOLDER_CODE.into()),
                     to: "refresh-1".into(),
                 }),
         "{last:?}"
@@ -428,6 +429,45 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
     );
     let replaced = holder_pid(home)?;
     ensure!(replaced != holder && alive(replaced) && !alive(holder));
+
+    // Another binary with the same holder code (an app, docs or script
+    // change): preflight keeps the holder at once, without waiting for the
+    // running turn, and the turn carries on.
+    let client = local(home).await?;
+    idle(&client, &h.id).await?;
+    running(&client, &h.id, "hang-at-same-code").await?;
+    client.shutdown().await;
+    config_upgrade(home, h.port, "refresh_wait_secs = 60\n", ENABLED)?;
+    let waits = said(home, WAITS);
+    let same = said(home, SAME);
+    let script = built(home, h.protocol, "refresh-2")?;
+    let other = home.join("bin/paseo-refresh-2-again");
+    let text = std::fs::read_to_string(&script)?;
+    std::fs::write(&other, format!("{text}# another binary\n"))?;
+    std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
+    let (attempt, passed) = deploy(&h.bin, home, &other, "same-code", &[]).await?;
+    let records = outcome(home, &attempt);
+    ensure!(passed, "the same-code deploy did not pass: {records:?}");
+    ensure!(
+        said(home, SAME) > same && said(home, WAITS) == waits,
+        "preflight waited for busy agents on the same holder code"
+    );
+    ensure!(
+        records
+            .iter()
+            .all(|r| r.holder_refresh.is_none() && r.holder_bump.is_none()),
+        "{records:?}"
+    );
+    ensure!(
+        holder_pid(home)? == replaced && alive(replaced),
+        "the holder with the same code was replaced"
+    );
+    let client = local(home).await?;
+    ensure!(get(&client, &h.id).await?.status == AgentStatus::Running);
+    client
+        .call("agent.cancel", json!({"id": h.id}), None)
+        .await?;
+    client.shutdown().await;
 
     // Waiting on its approval: only a person can end the turn, so the next
     // build keeps the holder without waiting for it.
@@ -520,6 +560,8 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
 const WAITS: &str = "refresh waits for busy agents to go idle";
 /// What the daemon logs when a busy agent waits on a person.
 const SKIPS: &str = "agents wait on a person";
+/// What the daemon logs when the candidate has the running holder's code.
+const SAME: &str = "agent holder kept: same holder code";
 
 /// Prompt `id` with a turn that runs until it is cancelled, and wait until
 /// it runs.
