@@ -788,13 +788,40 @@ impl Fake {
                     }
                     if text.contains("inventory") {
                         let active = text.contains("active");
+                        let settled = text.contains("settled");
+                        // The worker's runtime safety frame (labels only) comes
+                        // before the inventory with the real fields.
+                        let (input, expected) = if active {
+                            (
+                                json!({"type":"tasks","tasks":[{"task_id":"v1","task_type":"other"}]}),
+                                json!({"canStopRuntime":false,"hasPendingWakeup":true,
+                                    "inventory":[{"id":"v1","kind":"other","description":null,"canStop":false}]}),
+                            )
+                        } else if settled {
+                            (
+                                json!({"type":"notification","id":"v1"}),
+                                json!({"canStopRuntime":true,"hasPendingWakeup":false}),
+                            )
+                        } else {
+                            // The completion is not delivered yet.
+                            (
+                                json!({"type":"tasks","tasks":[]}),
+                                json!({"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[]}),
+                            )
+                        };
+                        update(
+                            &sid,
+                            json!({"sessionUpdate":"paseo_claude_runtime_safety",
+                                "input":input,"expected":expected}),
+                        );
                         update(
                             &sid,
                             json!({
                                 "sessionUpdate":"paseo_background_tasks",
-                                "tasks":if active {json!([{"id":"wake","kind":"other","canStop":false}])} else {json!([])},
+                                "tasks":if active {json!([{"id":"wake","kind":"other","canStop":false,"safetyId":"v1"}])} else {json!([])},
                                 "subagents":if active {json!([{"id":"child","status":"running","created_at":1,"updated_at":2}])} else {json!([])},
-                                "canStopRuntime": text.contains("settled")
+                                "canStopRuntime": settled,
+                                "idle": !active
                             }),
                         );
                     }

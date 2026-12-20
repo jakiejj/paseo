@@ -1,5 +1,6 @@
-// Shadow the real provider. The shadow receives equality-preserving labels for
-// private strings, never SDK messages, commands, descriptions or cron prompts.
+// Records each runtime safety transition for the Rust daemon, which decides from these frames
+// and compares with `expected`. It receives equality-preserving labels for private strings,
+// never SDK messages, commands, descriptions or cron prompts.
 import { createHash } from "node:crypto";
 import type { SDKMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
@@ -112,17 +113,28 @@ export class RecordedClaudeRuntimeSafety extends ClaudeRuntimeSafety {
     return;
   }
 
+  private static wakeup(item: AgentBackgroundWorkInput) {
+    return item.id.startsWith("wakeup:") && item.description === "Scheduled wakeup";
+  }
+
+  /** The item's id in recorded inventories. The worker's inventory carries it so Rust,
+   * which decides from these labels, can find each task's real fields. */
+  safetyId(item: AgentBackgroundWorkInput) {
+    return RecordedClaudeRuntimeSafety.wakeup(item)
+      ? "wakeup:" + this.label(item.id.slice(7))
+      : this.label(item.id);
+  }
+
   private record(input: Input, items?: AgentBackgroundWorkInput[]) {
-    const inventory = items?.map((item) => {
-      const wake = item.id.startsWith("wakeup:") && item.description === "Scheduled wakeup";
-      return {
-        id: wake ? "wakeup:" + this.label(item.id.slice(7)) : this.label(item.id),
-        kind: item.kind,
-        canStop: item.canStop,
-        description: wake ? "Scheduled wakeup" : (this.text(item.description) ?? null),
-        command: this.text(item.command),
-      };
-    });
+    const inventory = items?.map((item) => ({
+      id: this.safetyId(item),
+      kind: item.kind,
+      canStop: item.canStop,
+      description: RecordedClaudeRuntimeSafety.wakeup(item)
+        ? "Scheduled wakeup"
+        : (this.text(item.description) ?? null),
+      command: this.text(item.command),
+    }));
     this.publish({
       input,
       expected: {

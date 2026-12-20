@@ -94,6 +94,28 @@ it("replaces the inventory and keeps subagent status through partial updates", (
   expect(updates.at(-1)).toMatchObject({ tasks: [], subagents: [], canStopRuntime: true });
 });
 
+it("reports idle apart from background work and labels each task for Rust", () => {
+  const updates: unknown[] = [];
+  const events = new ClaudeWorkerEvents(
+    "session",
+    (_method, params) => updates.push(params.update),
+    (item) => "label-" + item.id,
+  );
+  events.observe({
+    provider: "claude",
+    type: "background_work",
+    items: [{ id: "bg", kind: "shell", canStop: true }],
+  });
+  events.setCanStopRuntime(false, true);
+  expect(updates.at(-1)).toMatchObject({
+    tasks: [{ id: "bg", safetyId: "label-bg" }],
+    canStopRuntime: false,
+    idle: true,
+  });
+  events.observe({ type: "turn_started", provider: "claude", turnId: "a" });
+  expect(events.inventory()).toMatchObject({ canStopRuntime: false, idle: false });
+});
+
 it("sends safety before turn ends and reserves async tasks for autonomous turns", () => {
   const { observe, updates, events } = capture();
   events.setForeground(true);

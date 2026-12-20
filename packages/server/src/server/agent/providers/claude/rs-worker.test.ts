@@ -438,18 +438,24 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
       expected: { canStopRuntime: false, hasPendingWakeup: true },
     });
     expect(JSON.stringify(shadow())).not.toContain("private");
-    expect(frames.at(-2)).toMatchObject({
+    expect(frames.at(-3)).toMatchObject({
       params: {
         sessionId,
         update: { sessionUpdate: "paseo_session_metrics", metrics: expect.any(Array) },
       },
     });
-    expect(frames.at(-3)).toMatchObject({
+    // Rust decides from the labels and takes the real fields by them. The session is
+    // idle; the wakeup alone holds the runtime.
+    const label = (shadow().at(-1) as unknown as { expected: { inventory: { id: string }[] } })
+      .expected.inventory[0].id;
+    expect(label).toMatch(/^wakeup:v\d+$/);
+    expect(frames.at(-2)).toMatchObject({
       params: {
         update: {
           sessionUpdate: "paseo_background_tasks",
           canStopRuntime: false,
-          tasks: [{ id: "wakeup:private-wake" }],
+          idle: true,
+          tasks: [{ id: "wakeup:private-wake", safetyId: label }],
         },
       },
     });

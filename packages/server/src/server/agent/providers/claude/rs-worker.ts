@@ -85,9 +85,14 @@ class WorkerSession {
     readonly id: string,
     private readonly session: AgentSession,
     private readonly send: (message: Frame) => void,
+    runtimeSafety: RecordedClaudeRuntimeSafety,
   ) {
     this.resumeMetadata = this.currentResumeMetadata();
-    this.events = new ClaudeWorkerEvents(id, (method, params) => this.send({ method, params }));
+    this.events = new ClaudeWorkerEvents(
+      id,
+      (method, params) => this.send({ method, params }),
+      (item) => runtimeSafety.safetyId(item),
+    );
     this.unsubscribe = session.subscribe((event) => this.observe(event));
   }
 
@@ -216,7 +221,9 @@ class WorkerSession {
 
   private async refreshSafety() {
     const safe = await this.session.canStopRuntime?.().catch(() => false);
-    if (!this.closed) this.events.setCanStopRuntime(!this.busy && safe === true);
+    const idle = this.session.isRuntimeIdle?.() === true;
+    if (!this.closed)
+      this.events.setCanStopRuntime(!this.busy && safe === true, !this.busy && idle);
   }
 
   private observe(event: AgentStreamEvent) {
@@ -418,7 +425,7 @@ export class ClaudeWorker {
               context,
             )
           : await this.client.createSession(config, context, { freshSessionId: id });
-        const worker = new WorkerSession(id, session, this.send);
+        const worker = new WorkerSession(id, session, this.send, runtimeSafety);
         try {
           if (this.closed) throw new Error("Worker closed");
           const response = await worker.start(resuming);

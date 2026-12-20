@@ -40,17 +40,20 @@ pub struct BackgroundTask {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct BackgroundTasks {
     pub tasks: Vec<BackgroundTask>,
-    /// Claude sessions run by the SDK worker only: how this session's runtime safety decisions
-    /// in Rust compared with the worker's. Absent for other sessions.
+    /// Claude sessions run by the SDK worker only: which side decided this session's runtime
+    /// safety, and how the Rust and TypeScript decisions compared. Absent for other sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_safety: Option<RuntimeSafetyComparison>,
 }
 
-/// Counts of the Rust shadow's runtime safety decisions (background inventory, pending wakeup,
-/// can stop the runtime) checked against the TypeScript worker's, since the session started.
-/// A frame can disagree on more than one kind.
+/// Counts of the Rust runtime safety decisions (background inventory, pending wakeup, can stop
+/// the runtime) checked against the TypeScript worker's, since the session started. A frame
+/// can disagree on more than one kind.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RuntimeSafetyComparison {
+    /// The side whose decisions the runtime follows (`[agents] claude_runtime_safety`).
+    #[serde(default)]
+    pub authority: crate::providers::RuntimeSafetyAuthority,
     /// Frames replayed and compared.
     pub compared: u64,
     pub matched: u64,
@@ -141,11 +144,14 @@ impl AgentRt {
             })
         };
         if conn.sdk_worker {
+            let cfg: crate::providers::AgentsConfig =
+                self.ctx.config.section("agents").unwrap_or_default();
             let worker = Arc::new(worker::Worker::new(
                 conn.clone(),
                 &agent.id,
                 session_id.into(),
                 sink,
+                cfg.claude_runtime_safety,
             ));
             return Some(guard(worker.clone(), Some(worker)));
         }

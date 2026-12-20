@@ -50,6 +50,22 @@ pub struct AgentsConfig {
     /// newest items stay verbatim and older ones are summarized or dropped.
     #[serde(default)]
     pub seed_max_chars: Option<usize>,
+    /// Which side decides a Claude SDK worker session's background inventory and whether
+    /// its runtime can stop: `rust` (default) or `typescript`. The other side's decision is
+    /// still compared on every frame. Read when a session opens.
+    #[serde(default)]
+    pub claude_runtime_safety: RuntimeSafetyAuthority,
+}
+
+/// Owner of the Claude runtime safety decisions (`[agents] claude_runtime_safety`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeSafetyAuthority {
+    /// The daemon's port of `runtime-safety.ts`, replaying the worker's frames.
+    #[default]
+    Rust,
+    /// The SDK worker's own inventory and `canStopRuntime`.
+    Typescript,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -799,6 +815,23 @@ mod tests {
     use super::*;
     use paseo_core::config::Config;
     use paseo_core::db::Db;
+
+    #[test]
+    fn claude_runtime_safety_defaults_to_rust_and_switches_back() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let read = |body: &str| -> anyhow::Result<RuntimeSafetyAuthority> {
+            std::fs::write(dir.path().join("config.toml"), body)?;
+            let cfg: AgentsConfig = Config::load(dir.path())?.section("agents")?;
+            Ok(cfg.claude_runtime_safety)
+        };
+        assert_eq!(read("[agents]\n")?, RuntimeSafetyAuthority::Rust);
+        assert_eq!(
+            read("[agents]\nclaude_runtime_safety = \"typescript\"\n")?,
+            RuntimeSafetyAuthority::Typescript
+        );
+        assert!(read("[agents]\nclaude_runtime_safety = \"ts\"\n").is_err());
+        Ok(())
+    }
 
     /// Set in the child process of [`path_adapter_is_required`]: what
     /// `resolve("claude")` must give with the `PATH` it was started with.

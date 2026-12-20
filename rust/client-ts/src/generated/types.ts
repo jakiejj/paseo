@@ -419,8 +419,8 @@ export interface BackgroundTask {
 /** `agent.tasks`'s result. */
 export interface BackgroundTasks {
   /**
-   * Claude sessions run by the SDK worker only: how this session's runtime safety decisions
-   * in Rust compared with the worker's. Absent for other sessions.
+   * Claude sessions run by the SDK worker only: which side decided this session's runtime
+   * safety, and how the Rust and TypeScript decisions compared. Absent for other sessions.
    */
   runtime_safety?: RuntimeSafetyComparison;
   tasks: BackgroundTask[];
@@ -3055,12 +3055,21 @@ export interface Runs {
   runs: Run[];
 }
 
+/** Owner of the Claude runtime safety decisions (`[agents] claude_runtime_safety`). */
+export type RuntimeSafetyAuthority =
+  /** The daemon's port of `runtime-safety.ts`, replaying the worker's frames. */
+  | "rust"
+  /** The SDK worker's own inventory and `canStopRuntime`. */
+  | "typescript";
+
 /**
- * Counts of the Rust shadow's runtime safety decisions (background inventory, pending wakeup,
- * can stop the runtime) checked against the TypeScript worker's, since the session started.
- * A frame can disagree on more than one kind.
+ * Counts of the Rust runtime safety decisions (background inventory, pending wakeup, can stop
+ * the runtime) checked against the TypeScript worker's, since the session started. A frame
+ * can disagree on more than one kind.
  */
 export interface RuntimeSafetyComparison {
+  /** The side whose decisions the runtime follows (`[agents] claude_runtime_safety`). */
+  authority: RuntimeSafetyAuthority;
   can_stop_mismatches: number;
   /** Frames replayed and compared. */
   compared: number;

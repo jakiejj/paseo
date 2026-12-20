@@ -1,3 +1,4 @@
+import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 import type {
   AgentUsage,
   AgentStreamEvent,
@@ -16,6 +17,8 @@ interface WorkerTask {
   command?: string;
   startedAt: number;
   canStop: boolean;
+  /** The task's label in paseo_claude_runtime_safety frames. */
+  safetyId?: string;
 }
 
 interface WorkerChild {
@@ -35,6 +38,8 @@ export interface WorkerInventory {
   tasks: WorkerTask[];
   subagents: WorkerChild[];
   canStopRuntime: boolean;
+  /** canStopRuntime without the background-work veto, for a daemon that decides that itself. */
+  idle: boolean;
 }
 
 type Notify = (method: string, params: Record<string, unknown>) => void;
@@ -110,10 +115,12 @@ export class ClaudeWorkerEvents {
   private autonomousId: string | undefined;
   private turnSequence = 0;
   private canStopRuntime: boolean | undefined;
+  private idle: boolean | undefined;
 
   constructor(
     private readonly sessionId: string,
     private readonly notify: Notify,
+    private readonly safetyId?: (item: AgentBackgroundWorkInput) => string,
   ) {}
 
   setForeground(foreground: boolean): void {
@@ -129,11 +136,18 @@ export class ClaudeWorkerEvents {
     return this.promptCancelled;
   }
 
-  setCanStopRuntime(safe: boolean): void {
+  setCanStopRuntime(safe: boolean, idle = safe): void {
     // The worker probes after every event, including incremental text chunks.
-    if (this.canStopRuntime === safe) return;
+    if (this.canStopRuntime === safe && this.idle === idle) return;
     this.canStopRuntime = safe;
+    this.idle = idle;
     this.publishInventory();
+  }
+
+  /** Hold the runtime until the next probe. */
+  private hold(): void {
+    this.canStopRuntime = false;
+    this.idle = false;
   }
 
   private update(update: object): void {
@@ -144,15 +158,16 @@ export class ClaudeWorkerEvents {
     const subagents = [...this.children.values()].filter(
       (child) => child.status !== "running" || !this.historicalChildren.has(child.id),
     );
+    const idle =
+      this.idle === true &&
+      !this.autonomousId &&
+      !subagents.some((child) => child.status === "running");
     return {
       sessionUpdate: "paseo_background_tasks",
       tasks: [...this.tasks.values()],
       subagents,
-      canStopRuntime:
-        this.canStopRuntime === true &&
-        !this.autonomousId &&
-        !this.tasks.size &&
-        !subagents.some((child) => child.status === "running"),
+      canStopRuntime: idle && this.canStopRuntime === true && !this.tasks.size,
+      idle,
     };
   }
 
@@ -187,11 +202,12 @@ export class ClaudeWorkerEvents {
         command: item.command,
         startedAt: this.tasks.get(item.id)?.startedAt ?? Date.now(),
         canStop: item.canStop === true,
+        safetyId: this.safetyId?.(item),
       });
     }
     // A completion may already have queued another autonomous turn. The safety
     // probe after the SDK callback must confirm whether release is allowed.
-    this.canStopRuntime = false;
+    this.hold();
     this.tasks = next;
     this.publishInventory();
   }
@@ -235,7 +251,7 @@ export class ClaudeWorkerEvents {
       case "turn_started":
         this.canceledCalls.clear();
         this.turnId = event.turnId;
-        this.canStopRuntime = false;
+        this.hold();
         if (!this.foreground && !this.autonomousId) {
           this.autonomousId = event.turnId ?? "autonomous-" + ++this.turnSequence;
           this.update({
@@ -265,7 +281,7 @@ export class ClaudeWorkerEvents {
     if (event.type === "turn_completed") this.publishUsage(event.usage);
     // Foreground prompts end through the RPC result. Send the complete inventory first
     // for both paths, before Rust is free to consider releasing the idle runtime.
-    this.canStopRuntime = false;
+    this.hold();
     this.publishInventory();
     if (this.autonomousId) {
       this.update({
@@ -307,7 +323,7 @@ export class ClaudeWorkerEvents {
       });
     }
     if (!replay) {
-      this.canStopRuntime = false;
+      this.hold();
       this.publishInventory();
     }
   }

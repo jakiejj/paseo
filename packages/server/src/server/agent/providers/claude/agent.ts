@@ -3637,16 +3637,19 @@ class ClaudeAgentSession implements AgentSession {
     return this.isRuntimeSafeToStop();
   }
 
-  private isRuntimeSafeToStop(): boolean {
+  isRuntimeIdle(): boolean {
     return (
       !this.activeForegroundTurnId &&
       !this.autonomousTurn &&
       !this.mainTurnInFlight &&
       this.unstartedMessages.size === 0 &&
       this.pendingPermissions.size === 0 &&
-      this.processingSdkMessages === 0 &&
-      this.runtimeSafety.canStopRuntime()
+      this.processingSdkMessages === 0
     );
+  }
+
+  private isRuntimeSafeToStop(): boolean {
+    return this.isRuntimeIdle() && this.runtimeSafety.canStopRuntime();
   }
 
   async close(): Promise<void> {

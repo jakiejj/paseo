@@ -7615,7 +7615,7 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
                 // The reload ends the first worker, which logs its counts.
                 let summaries: Vec<_> = logs
                     .lines()
-                    .filter(|l| l.contains("runtime safety shadow summary"))
+                    .filter(|l| l.contains("Claude runtime safety summary"))
                     .collect();
                 assert!(
                     !summaries.is_empty()
@@ -7679,7 +7679,18 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
     assert_eq!(idle.status, AgentStatus::Idle, "{items:?}");
     assert_eq!(idle.background_tasks, 1);
     let tasks = e.call("agent.tasks", json!({"id":a.id})).await?;
+    assert_eq!(tasks["tasks"][0]["id"], "wake", "{tasks}");
     assert_eq!(tasks["tasks"][0]["can_stop"], false);
+    let safety = &tasks["runtime_safety"];
+    assert_eq!(
+        (
+            &safety["authority"],
+            &safety["compared"],
+            &safety["mismatched"]
+        ),
+        (&json!("rust"), &json!(1), &json!(0)),
+        "{tasks}"
+    );
     let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
     assert_eq!(subs["subagents"][0]["id"], "child");
     assert!(

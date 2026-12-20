@@ -1,6 +1,7 @@
-//! Shadow of providers/claude/runtime-safety.ts. The worker projects SDK
+//! Port of providers/claude/runtime-safety.ts. The worker projects SDK
 //! messages into these operations and replaces private strings with opaque
-//! identifiers. Its regular inventory remains authoritative.
+//! identifiers, and sends its own decision with each. Both decisions are
+//! kept; `[agents] claude_runtime_safety` picks the one the runtime follows.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +11,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::super::RuntimeSafetyComparison;
+use crate::providers::RuntimeSafetyAuthority;
 
 #[derive(Deserialize)]
 struct Frame {
@@ -62,14 +64,17 @@ struct ToolInput {
     command: Option<String>,
 }
 
+/// One inventory entry. Its id, description and command are the worker's
+/// opaque labels; the worker's inventory carries each task's label as
+/// `safetyId` next to the real values.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct Item {
-    id: String,
-    kind: String,
+pub(super) struct Item {
+    pub(super) id: String,
+    pub(super) kind: String,
     description: Option<String>,
     command: Option<String>,
-    can_stop: bool,
+    pub(super) can_stop: bool,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -89,12 +94,16 @@ enum Support {
     Retired,
 }
 
-/// Replays each frame and counts how its decision compared with the
-/// worker's. A worker reset clears the decision state, not the counts.
+/// Replays each frame into the Rust decision and counts how it compared
+/// with the worker's. A worker reset clears the decision state, not the
+/// counts.
 #[derive(Default)]
-pub(super) struct Shadow {
+pub(super) struct Decisions {
     state: State,
     counts: RuntimeSafetyComparison,
+    /// A frame failed to parse since the last reset, so the state missed an
+    /// input. Holds the runtime until the worker resets.
+    lost: bool,
 }
 
 #[derive(Default)]
@@ -123,21 +132,34 @@ fn label(value: &Option<String>) -> Option<String> {
         .map(String::from)
 }
 
-impl Shadow {
-    pub(super) fn compare(&mut self, update: &Value) {
+impl Decisions {
+    pub(super) fn new(authority: RuntimeSafetyAuthority) -> Self {
+        let mut decisions = Self::default();
+        decisions.counts.authority = authority;
+        decisions
+    }
+
+    /// Applies one frame and compares the decisions. True when the Rust
+    /// inventory changed.
+    pub(super) fn compare(&mut self, update: &Value) -> bool {
         let counts = &mut self.counts;
         let Ok(frame) = Frame::deserialize(update) else {
             counts.invalid += 1;
-            tracing::warn!("invalid Claude runtime safety shadow frame");
-            return;
+            self.lost = true;
+            tracing::warn!("invalid Claude runtime safety frame");
+            return false;
         };
+        if matches!(frame.input, Input::Reset | Input::Retire) {
+            self.lost = false;
+        }
         let actual = self.state.apply(frame.input);
         let expected = frame.expected;
+        let changed = actual.inventory.is_some();
         counts.compared += 1;
         if actual == expected {
             counts.matched += 1;
-            tracing::debug!("Claude runtime safety shadow matched TypeScript");
-            return;
+            tracing::debug!("Claude runtime safety: Rust matched TypeScript");
+            return changed;
         }
         let can_stop = actual.can_stop_runtime != expected.can_stop_runtime;
         let pending = actual.has_pending_wakeup != expected.has_pending_wakeup;
@@ -146,12 +168,31 @@ impl Shadow {
         counts.can_stop_mismatches += u64::from(can_stop);
         counts.pending_wakeup_mismatches += u64::from(pending);
         counts.inventory_mismatches += u64::from(inventory);
+        // Inventory entries hold only the worker's opaque labels.
         tracing::warn!(
-            can_stop_mismatch = can_stop,
-            pending_mismatch = pending,
-            inventory_mismatch = inventory,
-            "Claude runtime safety shadow disagrees with TypeScript"
+            authority = ?counts.authority,
+            rust_can_stop = actual.can_stop_runtime,
+            typescript_can_stop = expected.can_stop_runtime,
+            rust_pending_wakeup = actual.has_pending_wakeup,
+            typescript_pending_wakeup = expected.has_pending_wakeup,
+            rust_inventory = ?actual.inventory,
+            typescript_inventory = ?expected.inventory,
+            "Claude runtime safety: Rust and TypeScript disagree"
         );
+        changed
+    }
+
+    pub(super) fn can_stop_runtime(&self) -> bool {
+        !self.lost && self.state.can_stop()
+    }
+
+    pub(super) fn has_pending_wakeup(&self) -> bool {
+        self.lost || self.state.pending()
+    }
+
+    /// The last inventory Rust published.
+    pub(super) fn inventory(&self) -> &[Item] {
+        self.state.published.as_deref().unwrap_or_default()
     }
 
     pub(super) fn counts(&self) -> RuntimeSafetyComparison {
@@ -242,17 +283,23 @@ impl State {
                 self.refresh_tools()
             }
         };
-        let pending =
-            !self.tasks.is_empty() || !self.awaiting.is_empty() || !self.wakeups.is_empty();
         Decision {
-            can_stop_runtime: (self.support == Support::Unknown && !self.turn_seen)
-                || (self.support == Support::Supported
-                    && self.crons == 0
-                    && !self.crons_unknown
-                    && !pending),
-            has_pending_wakeup: pending,
+            can_stop_runtime: self.can_stop(),
+            has_pending_wakeup: self.pending(),
             inventory,
         }
+    }
+
+    fn pending(&self) -> bool {
+        !self.tasks.is_empty() || !self.awaiting.is_empty() || !self.wakeups.is_empty()
+    }
+
+    fn can_stop(&self) -> bool {
+        (self.support == Support::Unknown && !self.turn_seen)
+            || (self.support == Support::Supported
+                && self.crons == 0
+                && !self.crons_unknown
+                && !self.pending())
     }
 
     fn refresh_tools(&mut self) -> Option<Vec<Item>> {
@@ -319,8 +366,8 @@ fn claude_provider_parity_runtime_safety() {
 // A quiet warning log cannot show that comparisons ran, so the readout
 // counts each outcome. A worker reset clears the decision state only.
 #[test]
-fn shadow_counts_each_comparison_by_outcome() {
-    let mut shadow = Shadow::default();
+fn decisions_count_each_comparison_by_outcome() {
+    let mut shadow = Decisions::new(RuntimeSafetyAuthority::Rust);
     let frame = |input: Value, can_stop: bool, inventory: Option<Value>| {
         let mut expected = json!({"canStopRuntime": can_stop, "hasPendingWakeup": false});
         if let Some(inventory) = inventory {
@@ -340,6 +387,7 @@ fn shadow_counts_each_comparison_by_outcome() {
     assert_eq!(
         shadow.counts(),
         RuntimeSafetyComparison {
+            authority: RuntimeSafetyAuthority::Rust,
             compared: 4,
             matched: 3,
             mismatched: 1,
