@@ -38,8 +38,8 @@ const OUTPUT_EVERY: Duration = Duration::from_millis(250);
 const OUTPUT_TAIL: usize = 64 * 1024;
 /// How long a steer waits for `turn/start` to name the turn.
 const TURN_ID_WAIT: Duration = Duration::from_secs(5);
-/// Pages read of a paginated list, at most.
-const MAX_PAGES: usize = 50;
+/// Pages read of a paginated list, at most (TS `readCodexModelPages`).
+const MAX_PAGES: usize = 100;
 /// A forced stop's SIGTERM grace before SIGKILL, and then how long it waits
 /// for the app-server to exit (TS `APP_SERVER_*_SHUTDOWN_TIMEOUT_MS`).
 const FORCE_GRACE: Duration = Duration::from_secs(2);
@@ -340,18 +340,42 @@ fn active_turn_mismatch(e: &RpcError) -> Option<String> {
     Some(actual.trim().to_string()).filter(|a| !a.is_empty())
 }
 
-/// Every page of a cursor-paginated list.
+/// Every page of a cursor-paginated list, each entry with an `id` once (a
+/// later page's copy replaces it in place), as TS `readCodexModelPages`
+/// reads `model/list`. A repeated cursor or more than [`MAX_PAGES`] pages
+/// fails rather than loops or drops the rest.
 async fn paged(app: &Conn, method: &str, mut params: Value) -> Result<Vec<Value>, RpcError> {
-    let mut out = vec![];
+    let mut out: Vec<Value> = vec![];
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut cursors: HashSet<String> = HashSet::new();
     for _ in 0..MAX_PAGES {
         let r = app.request(method, params.clone()).await?;
-        out.extend(r["data"].as_array().cloned().unwrap_or_default());
-        match r["nextCursor"].as_str() {
-            Some(c) if !c.is_empty() => params["cursor"] = json!(c),
-            _ => break,
+        for entry in r["data"].as_array().cloned().unwrap_or_default() {
+            match entry["id"].as_str().map(String::from) {
+                Some(id) => match at.get(&id) {
+                    Some(&i) => out[i] = entry,
+                    None => {
+                        at.insert(id, out.len());
+                        out.push(entry);
+                    }
+                },
+                None => out.push(entry),
+            }
         }
+        let next = match r["nextCursor"].as_str() {
+            Some(c) if !c.is_empty() => c.to_string(),
+            _ => return Ok(out),
+        };
+        if !cursors.insert(next.clone()) {
+            return Err(RpcError::internal(format!(
+                "Codex {method} repeated a cursor"
+            )));
+        }
+        params["cursor"] = json!(next);
     }
-    Ok(out)
+    Err(RpcError::internal(format!(
+        "Codex {method} exceeded {MAX_PAGES} pages"
+    )))
 }
 
 // ----- the runtime's side: ACP in, Codex out -----
@@ -1325,8 +1349,62 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
-    use super::{failed_turn, may_change_tasks};
+    use super::{failed_turn, may_change_tasks, paged};
+    use crate::acp::{Conn, Handler, RpcError};
+    use async_trait::async_trait;
     use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    /// An app-server whose `model/list` answers each request's params.
+    struct Pages(fn(&Value) -> Value);
+
+    #[async_trait]
+    impl Handler for Pages {
+        async fn notification(&self, _: &Arc<Conn>, _: &str, _: Value) {}
+        async fn closed(&self, _: &Arc<Conn>) {}
+        async fn request(&self, _: &Arc<Conn>, _: &str, params: Value) -> Result<Value, RpcError> {
+            Ok((self.0)(&params))
+        }
+    }
+
+    async fn model_ids(list: fn(&Value) -> Value) -> Result<Vec<String>, RpcError> {
+        let (app, _server) = Conn::in_process(
+            Arc::new(Pages(|_| Value::Null)),
+            Arc::new(Pages(list)),
+            None,
+        );
+        let models = paged(&app, "model/list", json!({})).await?;
+        Ok(models
+            .iter()
+            .map(|m| m["id"].as_str().unwrap_or_default().to_string())
+            .collect())
+    }
+
+    /// TS `codex-model-pages.test.ts`: "the Codex catalog follows
+    /// model/list cursors and includes each model once".
+    #[tokio::test]
+    async fn model_list_follows_cursors_and_includes_each_model_once() {
+        let ids = model_ids(|p| {
+            if p["cursor"] == "page-two" {
+                json!({"data": [{"id": "first"}, {"id": "second"}], "nextCursor": null})
+            } else {
+                json!({"data": [{"id": "first"}], "nextCursor": "page-two"})
+            }
+        })
+        .await
+        .expect("the pages read");
+        assert_eq!(ids, ["first", "second"]);
+    }
+
+    /// TS `codex-model-pages.test.ts`: "a repeating model/list cursor fails
+    /// instead of looping".
+    #[tokio::test]
+    async fn a_repeating_model_list_cursor_fails_instead_of_looping() {
+        let e = model_ids(|_| json!({"data": [{"id": "first"}], "nextCursor": "again"}))
+            .await
+            .expect_err("a repeated cursor fails");
+        assert!(e.message.contains("repeated a cursor"), "{}", e.message);
+    }
 
     /// TS `codex-app-server-agent.test.ts` "forwards only the failure
     /// variant of $info as the turn_failed code": the variant is the code,
