@@ -138,6 +138,42 @@ struct NormalizedCloneRepo {
     name: String,
 }
 
+/// Whether `name` can be a checkout folder on this host (`windows` picks the
+/// rule set). A full remote URL checks out into its last path segment, which
+/// the forge mints: GitLab and Gitea allow `+`, `~` and non-ASCII where GitHub
+/// does not, so only what the filesystem refuses is rejected, as in TS.
+fn valid_checkout_dir_name(name: &str, windows: bool) -> bool {
+    if matches!(name, "" | "." | "..")
+        || name
+            .chars()
+            .any(|c| c == '/' || c == '\\' || c.is_control())
+    {
+        return false;
+    }
+    if !windows {
+        return true;
+    }
+    // Windows forbids these characters, strips trailing dots and spaces, and
+    // reserves device names with or without an extension.
+    if name.contains(['<', '>', ':', '"', '|', '?', '*']) || name.ends_with(['.', ' ']) {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let reserved = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    !reserved
+}
+
+fn valid_checkout_name(name: &str) -> bool {
+    valid_checkout_dir_name(name, cfg!(windows))
+}
+
 fn valid_repo_segment(s: &str) -> bool {
     !s.is_empty()
         && s != "."
@@ -188,7 +224,7 @@ fn normalize_github_clone_repo(
         let path = path.trim().trim_matches('/');
         let display = path.strip_suffix(".git").unwrap_or(path);
         let name = display.rsplit('/').next().unwrap_or_default();
-        if !valid_repo_segment(name) {
+        if !valid_checkout_name(name) {
             return Err(ApiError::bad_request(
                 "Repository name contains invalid characters",
             ));
@@ -260,7 +296,7 @@ fn github_clone_dir(target_directory: &str, name: &str) -> ApiResult<String> {
     } else {
         Path::new(trimmed_parent)
     };
-    if !valid_repo_segment(name) {
+    if !valid_checkout_name(name) {
         return Err(ApiError::bad_request(
             "Repository name contains invalid characters",
         ));
@@ -956,6 +992,36 @@ mod tests {
     }
 
     #[test]
+    fn checkout_directory_names_follow_the_host_filesystem() {
+        for name in [
+            "my-app",
+            "weird+name",
+            "group.sub",
+            "~user-project",
+            "héllo-世界",
+        ] {
+            assert!(valid_checkout_dir_name(name, false), "{name}");
+        }
+        for name in ["", ".", "..", "team/name", "team\\name", "nul\u{0}name"] {
+            assert!(!valid_checkout_dir_name(name, false), "{name:?}");
+        }
+        for name in ["my-app", "weird+name", "héllo"] {
+            assert!(valid_checkout_dir_name(name, true), "{name}");
+        }
+        for name in [
+            "my-app.",
+            "my-app ",
+            "CON",
+            "con.txt",
+            "COM1",
+            "file:name",
+            "a*b",
+        ] {
+            assert!(!valid_checkout_dir_name(name, true), "{name}");
+        }
+    }
+
+    #[test]
     fn repo_names() {
         assert_eq!(repo_name("https://h/o/r.git/").as_deref(), Some("r"));
         assert_eq!(repo_name("git@h:o/r").as_deref(), Some("r"));
@@ -1003,7 +1069,38 @@ mod tests {
             github_clone_dir("~/repos/", "repo")?,
             crate::expand_home(Path::new("~/repos/repo")).to_string_lossy()
         );
-        assert!(normalize_github_clone_repo("https://git.example/o/bad%20name", None).is_err());
+        // A full URL's name only has to be a directory name (upstream #13010).
+        for (url, name) in [
+            ("https://git.example/o/bad%20name", "bad name"),
+            ("http://127.0.0.1:8080/weird+name.git", "weird+name"),
+            (
+                "https://git.example/g/h%C3%A9llo-%E4%B8%96%E7%95%8C.git",
+                "héllo-世界",
+            ),
+            ("git@git.example:g/~user-project.git", "~user-project"),
+            ("git@git.example:g/group.sub", "group.sub"),
+        ] {
+            assert_eq!(normalize_github_clone_repo(url, None)?.name, name, "{url}");
+            assert!(github_clone_dir("/tmp", name).is_ok(), "{name}");
+        }
+        for url in [
+            "git@127.0.0.1:team/..",
+            "https://git.example/o/a%5Cb",
+            "https://git.example/o/a%00b",
+        ] {
+            assert_eq!(
+                normalize_github_clone_repo(url, None)
+                    .err()
+                    .map(|e| e.message),
+                Some("Repository name contains invalid characters".to_string()),
+                "{url}"
+            );
+        }
+        // Shorthand builds a GitHub URL, so it keeps GitHub's character class.
+        assert!(
+            normalize_github_clone_repo("owner/weird+name", Some(GithubCloneProtocol::Https))
+                .is_err()
+        );
         for id in ["", "   ", "bad\nrequest", &"x".repeat(129)] {
             assert!(validate_clone_id(id).is_err());
         }
