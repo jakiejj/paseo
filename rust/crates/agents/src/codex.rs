@@ -285,20 +285,35 @@ impl Inner {
     }
 }
 
-/// A failed turn's error: its message, and the turn's error object as the
-/// data, which keeps `codexErrorInfo` for [`RpcError::unavailable`], as
-/// codex-acp does.
+/// A failed turn's error: its message, with the failure variant as its code
+/// the way TS `formatTurnFailedMessage` shows a `turn_failed` code, and the
+/// turn's error object as the data, which keeps `codexErrorInfo` for
+/// [`RpcError::unavailable`], as codex-acp does.
 fn failed_turn(error: &Value, notified: Option<String>) -> RpcError {
-    let msg = error["message"]
+    let mut msg = error["message"]
         .as_str()
         .map(String::from)
         .or(notified)
         .unwrap_or_else(|| "Codex turn failed".into());
+    if let Some(code) = turn_error_code(&error["codexErrorInfo"]) {
+        msg = format!("{msg}\n\ncode: {code}");
+    }
     let mut e = RpcError::internal(msg);
     if error.get("codexErrorInfo").is_some_and(|i| !i.is_null()) {
         e.data = Some(error.clone());
     }
     e
+}
+
+/// The variant of a turn's `codexErrorInfo` (TS `codexTurnErrorCode`).
+/// Codex serializes unit variants as strings and data-bearing variants as
+/// single-key objects; only the variant name is the code.
+fn turn_error_code(info: &Value) -> Option<&str> {
+    match info {
+        Value::String(s) => Some(s.as_str()).filter(|s| !s.is_empty()),
+        Value::Object(o) if o.len() == 1 => o.keys().next().map(String::as_str),
+        _ => None,
+    }
 }
 
 fn invalid(msg: impl Into<String>) -> RpcError {
@@ -1313,11 +1328,42 @@ mod tests {
     use super::{failed_turn, may_change_tasks};
     use serde_json::{Value, json};
 
+    /// TS `codex-app-server-agent.test.ts` "forwards only the failure
+    /// variant of $info as the turn_failed code": the variant is the code,
+    /// shown as TS `formatTurnFailedMessage` shows it.
+    #[test]
+    fn a_failed_turn_names_only_its_failure_variant() {
+        let cases = [
+            (
+                json!({"httpConnectionFailed": {"httpStatusCode": 503}}),
+                Some("httpConnectionFailed"),
+            ),
+            (json!("serverOverloaded"), Some("serverOverloaded")),
+            (Value::Null, None),
+            (json!({}), None),
+            (json!({"one": 1, "two": 2}), None),
+        ];
+        for (info, code) in cases {
+            let e = failed_turn(
+                &json!({"message": "Request failed.", "codexErrorInfo": info}),
+                None,
+            );
+            let want = match code {
+                Some(c) => format!("Request failed.\n\ncode: {c}"),
+                None => "Request failed.".into(),
+            };
+            assert_eq!(e.message, want, "{info}");
+        }
+    }
+
     #[test]
     fn a_failed_turn_keeps_codex_error_info() {
         let limit = json!({"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"});
         let e = failed_turn(&limit, None);
-        assert_eq!(e.message, "You've hit your usage limit.");
+        assert_eq!(
+            e.message,
+            "You've hit your usage limit.\n\ncode: usageLimitExceeded"
+        );
         assert_eq!(e.unavailable(), Some("usage_limit"));
         let plain = failed_turn(&json!({"message": "boom", "codexErrorInfo": null}), None);
         assert_eq!((plain.data, plain.message.as_str()), (None, "boom"));
