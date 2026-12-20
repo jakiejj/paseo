@@ -172,16 +172,13 @@ fn sqlite_turn_rev(turn_rev: Option<u64>) -> ApiResult<Option<i64>> {
 }
 
 fn turn_rev_from_sqlite(turn_rev: Option<i64>) -> rusqlite::Result<Option<u64>> {
-    turn_rev
-        .map(u64::try_from)
-        .transpose()
-        .map_err(|error| {
-            rusqlite::Error::FromSqlConversionFailure(
-                7,
-                rusqlite::types::Type::Integer,
-                Box::new(error),
-            )
-        })
+    turn_rev.map(u64::try_from).transpose().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            7,
+            rusqlite::types::Type::Integer,
+            Box::new(error),
+        )
+    })
 }
 
 fn row(r: &Row) -> rusqlite::Result<Label> {
