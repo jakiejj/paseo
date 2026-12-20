@@ -132,6 +132,9 @@ pub struct NewAgent {
     /// Idempotency key: a retried create returns the first agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
+    /// A background agent. Omitted, the daemon's default applies (the calling agent's own value).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
 }
 
 /// Where an [`EVENTS`] subscription starts.

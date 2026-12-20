@@ -330,6 +330,7 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
     ...(agent.background_tasks && !agent.archived
       ? { backgroundWork: { count: agent.background_tasks } }
       : {}),
+    ...(agent.background ? { background: true } : {}),
   } as AgentSnapshotPayload;
 }
 
@@ -401,6 +402,7 @@ export function toWorkspaceDescriptor(
     projectRootPath: projectPath,
     workspaceDirectory: ws.path,
     ...(ws.kind !== "main" ? { worktreeSlug: baseName(ws.path) } : {}),
+    ...(ws.background ? { background: true } : {}),
     projectKind: isGit ? "git" : "directory",
     workspaceKind: workspaceKind(ws, isGit),
     name: ws.title || workspaceBookmark(ws) || baseName(ws.path),

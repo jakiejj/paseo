@@ -28,6 +28,11 @@ export interface AdvisorProfiles {
 export interface Agent {
   archived: boolean;
   /**
+   * A background agent: hidden from default listings, and it raises no attention. Fixed at
+   * creation. Its workspace's flag also makes it background. Absent when false.
+   */
+  background?: boolean;
+  /**
    * How many background tasks the agent's live session runs (`agent.tasks`); absent when
    * none. Clients count them from here without listing them.
    */
@@ -78,6 +83,11 @@ export interface Agent {
 }
 
 export interface AgentCreateParams {
+  /**
+   * A background agent: hidden from default listings, and it raises no attention. Omitted,
+   * it inherits from the calling agent.
+   */
+  background?: boolean | null;
   /** Images sent with the first prompt; with no `prompt` text they make the first prompt alone. */
   images?: Image[];
   mode?: string | null;
@@ -117,6 +127,11 @@ export interface AgentCreateParams {
 /** Client-only projection. Keep tool arguments off the agent-facing list and get methods. */
 export interface AgentDirectoryRow {
   archived: boolean;
+  /**
+   * A background agent: hidden from default listings, and it raises no attention. Fixed at
+   * creation. Its workspace's flag also makes it background. Absent when false.
+   */
+  background?: boolean;
   /**
    * How many background tasks the agent's live session runs (`agent.tasks`); absent when
    * none. Clients count them from here without listing them.
@@ -187,6 +202,8 @@ export type AgentDirectoryRowChange =
 
 export interface AgentListParams {
   archived?: boolean | null;
+  /** Include background agents and agents in background workspaces. Omitted, they are left out. */
+  include_background?: boolean | null;
   workspace_id?: string | null;
 }
 
@@ -260,7 +277,7 @@ export interface ArchiveCursor {
 export interface ArchiveListParams {
   /** Continue strictly after this row in newest-first order. */
   before?: ArchiveCursor | null;
-  /** Include background workspaces and agents. RS has none, so this changes nothing yet. */
+  /** Include background workspaces. Omitted, they are left out. */
   include_background?: boolean | null;
   /** At most this many workspaces, 1 to 200. */
   limit: number;
@@ -3459,6 +3476,11 @@ export type Target =
      * out keeps the stored value, as on TS.
      */
     archive_on_finish?: boolean;
+    /**
+     * Whether a run's workspace and agent are background. Absent means true: unattended
+     * work stays out of the sidebar and notifications.
+     */
+    background?: boolean;
     isolation: Isolation;
     kind: "workspace";
     /**
@@ -3481,6 +3503,11 @@ export type TargetInput =
      * out keeps the stored value, as on TS.
      */
     archive_on_finish?: boolean | null;
+    /**
+     * Whether a run's workspace and agent are background. Absent means true: unattended
+     * work stays out of the sidebar and notifications.
+     */
+    background?: boolean | null;
     isolation?: Isolation;
     kind: "workspace";
     /**
@@ -4131,6 +4158,11 @@ export interface Workspace {
    */
   auto_archive_on_merge?: boolean;
   /**
+   * Background: hidden from default listings, sidebars and notifications until a client
+   * asks for background items. Set at creation; absent when false.
+   */
+  background?: boolean;
+  /**
    * The bookmark push and pull requests use. Only a name: jj gets the
    * bookmark on the first push.
    */
@@ -4199,6 +4231,11 @@ export type WorkspaceChange =
   };
 
 export interface WorkspaceCreateParams {
+  /**
+   * Background: hidden from default listings and sidebars, and it raises no attention.
+   * Omitted, it inherits from the calling agent and its workspace (see `inherit_background`).
+   */
+  background?: boolean | null;
   /**
    * The bookmark push and pull requests use. Default: generated from the
    * title, and renamed by autoname until it is pushed.
@@ -4285,6 +4322,8 @@ export type WorkspaceKind =
 export interface WorkspaceListParams {
   /** `false` (default) lists active workspaces, `true` archived ones. */
   archived?: boolean | null;
+  /** Include background workspaces. Omitted, they are left out. */
+  include_background?: boolean | null;
   project_id?: string | null;
 }
 

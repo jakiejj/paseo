@@ -33,6 +33,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         add_archive_record,
         // 7: preserve the derived name across project renames and resets.
         add_custom_name,
+        // 8: background workspaces: hidden from default listings until asked for.
+        add_background,
     ],
 };
 
@@ -79,6 +81,19 @@ fn add_archive_record(c: &Connection) -> anyhow::Result<()> {
         if !has {
             c.execute_batch(&format!("ALTER TABLE workspaces ADD COLUMN {name} {ty};"))?;
         }
+    }
+    Ok(())
+}
+
+/// Step 8. Existing workspaces are foreground.
+fn add_background(c: &Connection) -> anyhow::Result<()> {
+    let has: bool = c
+        .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'background'")?
+        .exists([])?;
+    if !has {
+        c.execute_batch(
+            "ALTER TABLE workspaces ADD COLUMN background INTEGER NOT NULL DEFAULT 0;",
+        )?;
     }
     Ok(())
 }
@@ -166,7 +181,7 @@ fn jj(c: &Connection) -> anyhow::Result<()> {
 
 const PROJECT_COLS: &str =
     "id, path, COALESCE(custom_name, name), jj_colocated, created_at, remote, custom_name";
-const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by";
+const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by, background";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
@@ -221,6 +236,7 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         last_opened_at: r.get(14)?,
         archived_at: r.get(15)?,
         origin: origin(r.get(16)?, r.get(17)?),
+        background: r.get(18)?,
     })
 }
 
@@ -379,6 +395,7 @@ pub async fn insert_project(
         favorite: false,
         last_opened_at: None,
         archived_at: None,
+        background: false,
         origin: paseo_core::origin::current(),
     };
     let (pp, ww) = (p.clone(), w.clone());
@@ -479,8 +496,8 @@ pub struct Insert {
 
 fn insert_ws_row(c: &rusqlite::Connection, w: &Workspace, x: &Insert) -> rusqlite::Result<usize> {
     c.execute(
-        "INSERT INTO workspaces (id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, created_by, jj_name, jj_colocated, populate, create_op, auto_bookmark, title_auto, origin)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+        "INSERT INTO workspaces (id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, created_by, jj_name, jj_colocated, populate, create_op, auto_bookmark, title_auto, origin, background)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
         params![
             w.id,
             w.project_id,
@@ -498,7 +515,8 @@ fn insert_ws_row(c: &rusqlite::Connection, w: &Workspace, x: &Insert) -> rusqlit
             x.create_op,
             x.auto_bookmark,
             x.title_auto,
-            w.origin.as_ref().map(|o| json!(o).to_string())
+            w.origin.as_ref().map(|o| json!(o).to_string()),
+            w.background
         ],
     )
 }
@@ -823,6 +841,38 @@ mod migration_tests {
         add_favorite(&c)?;
         add_favorite(&c)?;
         assert_eq!(columns(&c)?.iter().filter(|n| *n == "favorite").count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_database_gains_background_and_keeps_it_once() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        baseline(&c)?;
+        add_favorite(&c)?;
+        jj(&c)?;
+        add_last_opened_at(&c)?;
+        add_archive_record(&c)?;
+        add_custom_name(&c)?;
+        assert!(!columns(&c)?.contains(&"background".to_string()));
+        add_background(&c)?;
+        add_background(&c)?;
+        assert_eq!(
+            columns(&c)?.iter().filter(|n| *n == "background").count(),
+            1
+        );
+        c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
+        // Existing rows read as visible workspaces.
+        c.execute_batch(
+            "INSERT INTO projects (id, path, name, created_at) VALUES ('p', '/p', 'p', 0);
+             INSERT INTO workspaces (id, project_id, kind, path, title, archived, created_by_daemon, created_at, favorite, auto_archive_on_merge)
+             VALUES ('w', 'p', 'main', '/p', 'p', 0, 0, 0, 0, 0);",
+        )?;
+        let background: bool = c.query_row(
+            &format!("SELECT background FROM workspaces WHERE id='w'"),
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(!background);
         Ok(())
     }
 }

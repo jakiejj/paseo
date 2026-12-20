@@ -423,6 +423,16 @@ function bookmarkRefs(
   return refs;
 }
 
+/** `background_workspaces` covers background workspaces and background agents together. */
+function backgroundFeatures(capabilities: readonly string[]): {
+  backgroundWorkspaces?: true;
+  backgroundAgents?: true;
+} {
+  return capabilities.includes("background_workspaces")
+    ? { backgroundWorkspaces: true, backgroundAgents: true }
+    : {};
+}
+
 /** `features?.usageSources` gates usage reports; set while the host advertises `usage`. */
 export function supportsUsageReports(features: ServerInfoStatusPayload["features"]): boolean {
   return features?.usageSources === true || features?.providerUsageList === true;
@@ -983,8 +993,9 @@ class AdapterDaemonClient {
     return this.conn.lastRttMs;
   }
 
+  /** The host advertises background workspaces and agents (`features.backgroundWorkspaces`). */
   supportsBackgroundWorkspaces(): boolean {
-    return false;
+    return this.getLastServerInfoMessage()?.features?.backgroundWorkspaces === true;
   }
 
   /** Routed: the member's daemon changed under the origin; re-read its `host.info`. */
@@ -1044,6 +1055,7 @@ class AdapterDaemonClient {
         ...(info.capabilities.includes("workspace_multiplicity")
           ? { workspaceMultiplicity: true, checkoutWorktreeList: true }
           : {}),
+        ...backgroundFeatures(info.capabilities),
         ...(info.capabilities.includes("agent_profiles")
           ? { agentProfiles: true, agentConfigApply: true }
           : {}),

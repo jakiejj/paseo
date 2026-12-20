@@ -4873,3 +4873,34 @@ describe("provider installation", () => {
     await subscription.release();
   });
 });
+
+describe("background", () => {
+  it("supports background workspaces only when the host advertises the capability", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "test",
+      protocol: 1,
+      capabilities: ["background_workspaces"],
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.backgroundWorkspaces === true);
+    expect(c.supportsBackgroundWorkspaces()).toBe(true);
+    expect(c.getLastServerInfoMessage()?.features?.backgroundAgents).toBe(true);
+  });
+
+  it("does not support background workspaces on a host without the capability", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "test",
+      protocol: 1,
+      capabilities: [],
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage() !== null);
+    expect(c.supportsBackgroundWorkspaces()).toBe(false);
+  });
+});

@@ -117,6 +117,7 @@ async fn add_workspace(
         favorite: false,
         last_opened_at: None,
         archived_at: None,
+        background: false,
         origin: None,
     };
     store::insert_workspace(&e.ctx, &w, store::Insert::default()).await?;

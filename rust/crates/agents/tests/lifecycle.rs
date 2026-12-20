@@ -56,6 +56,7 @@ impl WorkspaceService for FakeWorkspaces {
             favorite: false,
             last_opened_at: None,
             archived_at: None,
+            background: false,
             origin: None,
         })
     }
@@ -8994,5 +8995,42 @@ async fn overlapping_reviews_keep_the_agent_blocked_until_both_are_answered() ->
     )
     .await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_agents_are_listed_only_on_request() -> anyhow::Result<()> {
+    let e = env().await?;
+    let background = e
+        .call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "background": true}),
+        )
+        .await?;
+    assert_eq!(background["background"], json!(true));
+    let visible = e.create(None).await?;
+    assert!(
+        serde_json::to_value(&visible)?.get("background").is_none(),
+        "a foreground agent omits the flag"
+    );
+    let ids = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let background_id = background["id"].as_str().unwrap().to_string();
+
+    let default = e.call("agent.list", json!({})).await?;
+    assert!(!ids(&default).contains(&background_id), "{default}");
+    assert!(ids(&default).contains(&visible.id), "{default}");
+
+    let all = e
+        .call("agent.list", json!({"include_background": true}))
+        .await?;
+    assert!(ids(&all).contains(&background_id), "{all}");
+    assert!(ids(&all).contains(&visible.id), "{all}");
+    e.wait(&visible.id).await?;
     Ok(())
 }

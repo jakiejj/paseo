@@ -713,6 +713,7 @@ mod tests {
                 favorite: false,
                 last_opened_at: None,
                 archived_at: None,
+                background: false,
                 origin: None,
             })
         }
@@ -872,6 +873,7 @@ mod tests {
             last_usage: None,
             session_metrics: Vec::new(),
             background_tasks: 0,
+            background: false,
         };
         ctx.db.with(|c| store::save_agent(c, &agent, false))?;
 

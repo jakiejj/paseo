@@ -91,6 +91,8 @@ export interface Workspace {
   archived_at?: number;
   created_by_daemon: boolean;
   created_at: number;
+  /** A background workspace: hidden from default listings and sidebars. Absent when false. */
+  background?: boolean;
 }
 
 /** `workspace.setup.status` / `workspace.setup`; commands run in order and a failure stops the run. */

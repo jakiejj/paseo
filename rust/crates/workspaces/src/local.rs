@@ -93,6 +93,7 @@ pub(super) async fn create(ctx: &Ctx, p: LocalParams) -> ApiResult<Workspace> {
         favorite: false,
         last_opened_at: None,
         archived_at: None,
+        background: false,
         origin: paseo_core::origin::current(),
     };
     store::insert_workspace(ctx, &workspace, insert).await?;

@@ -43,6 +43,7 @@ impl WorkspaceService for FakeWorkspaces {
             favorite: false,
             last_opened_at: None,
             archived_at: None,
+            background: false,
             origin: None,
         })
     }

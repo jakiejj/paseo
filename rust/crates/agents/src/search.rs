@@ -181,6 +181,7 @@ mod tests {
             last_usage: None,
             session_metrics: Vec::new(),
             background_tasks: 0,
+            background: false,
         }
     }
 

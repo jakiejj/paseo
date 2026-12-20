@@ -130,6 +130,10 @@ pub struct Workspace {
     /// a project opened before origins were recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::MessageOrigin>,
+    /// Background: hidden from default listings, sidebars and notifications until a client
+    /// asks for background items. Set at creation; absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 /// How a new workspace got its files (docs/jj.md, "Methods, best first").
@@ -246,6 +250,10 @@ pub struct Agent {
     /// none. Clients count them from here without listing them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub background_tasks: u32,
+    /// A background agent: hidden from default listings, and it raises no attention. Fixed at
+    /// creation. Its workspace's flag also makes it background. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
 }
 
 fn is_zero(n: &u32) -> bool {

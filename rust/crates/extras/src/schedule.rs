@@ -76,6 +76,10 @@ enum Target {
         /// out keeps the stored value, as on TS.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         archive_on_finish: Option<bool>,
+        /// Whether a run's workspace and agent are background. Absent means true: unattended
+        /// work stays out of the sidebar and notifications.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
     },
 }
 
@@ -994,8 +998,10 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
             provider,
             isolation,
             archive_on_finish,
+            background,
         } => {
             let archive = archive_on_finish.unwrap_or(true);
+            let background = background.unwrap_or(true);
             let isolated = *isolation == Isolation::Jj;
             let workspace = if isolated {
                 let project_id = ctx.workspace(workspace_id).await?.project_id;
@@ -1006,6 +1012,7 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
                             "project_id": project_id,
                             "title": run.definition.name,
                             "op": run.run_id,
+                            "background": background,
                         }),
                     )
                     .await?;
@@ -1020,6 +1027,7 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
                 prompt: Some(run.definition.prompt.clone()),
                 title: Some(run.definition.name.clone()),
                 op: Some(run.run_id.clone()),
+                background: Some(background),
             };
             let created = ctx.agent_create(&Caller::Internal, &new).await;
             let agent = created.as_ref().ok().map(|a| a.id.clone());

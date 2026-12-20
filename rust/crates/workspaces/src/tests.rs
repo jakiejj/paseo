@@ -2882,3 +2882,63 @@ async fn local_workspace_multiplicity_cleans_up_last_managed_reference() -> anyh
     }
     Ok(())
 }
+
+#[test]
+fn a_workspace_is_background_when_asked_or_when_its_caller_is() {
+    use super::inherit_background;
+    assert!(!inherit_background(None, false, false));
+    assert!(
+        inherit_background(None, true, false),
+        "a background caller agent"
+    );
+    assert!(
+        inherit_background(None, false, true),
+        "a background caller workspace"
+    );
+    assert!(inherit_background(Some(true), false, false));
+    assert!(
+        !inherit_background(Some(false), true, true),
+        "an explicit false wins"
+    );
+}
+
+#[tokio::test]
+async fn background_workspaces_are_listed_only_on_request() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _main) = e.open().await?;
+    let bg = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "bg-task", "background": true}),
+        )
+        .await?;
+    assert_eq!(bg["background"], json!(true));
+    let fg = e
+        .call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": "fg-task"}),
+        )
+        .await?;
+    assert!(fg.get("background").is_none(), "{fg}");
+
+    let ids = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let bg_id = bg["id"].as_str().unwrap().to_string();
+    let fg_id = fg["id"].as_str().unwrap().to_string();
+
+    let default = e.call("workspace.list", json!({})).await?;
+    assert!(!ids(&default).contains(&bg_id), "{default}");
+    assert!(ids(&default).contains(&fg_id), "{default}");
+
+    let all = e
+        .call("workspace.list", json!({"include_background": true}))
+        .await?;
+    assert!(ids(&all).contains(&bg_id), "{all}");
+    assert!(ids(&all).contains(&fg_id), "{all}");
+    Ok(())
+}

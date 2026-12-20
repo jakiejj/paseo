@@ -1318,10 +1318,11 @@ impl AgentRt {
         if reason == "cancelled" || reason == "interrupted" {
             return;
         }
-        let (id, ws, title) = (
+        let (id, ws, title, bg) = (
             st.agent.id.clone(),
             st.agent.workspace_id.clone(),
             st.agent.title.clone(),
+            st.agent.background,
         );
         let ctx = self.ctx.clone();
         // Outside the state lock, as `turn_loop` raises them.
@@ -1333,7 +1334,7 @@ impl AgentRt {
                 json!({"agent_id": id, "workspace_id": ws, "title": title}),
             )
             .await;
-            attention::raise_for_agent(&ctx, AttentionKind::AgentFinished, &id, &ws, &title).await;
+            raise_attention(&ctx, bg, AttentionKind::AgentFinished, &id, &ws, &title).await;
         });
     }
 
@@ -2514,20 +2515,15 @@ impl AgentRt {
                     st.busy = false;
                     self.update(&mut st, |a| a.status = AgentStatus::Error)
                         .await;
-                    let (id, ws, title) = (
+                    let (id, ws, title, bg) = (
                         st.agent.id.clone(),
                         st.agent.workspace_id.clone(),
                         st.agent.title.clone(),
+                        st.agent.background,
                     );
                     drop(st);
-                    attention::raise_for_agent(
-                        &self.ctx,
-                        AttentionKind::AgentError,
-                        &id,
-                        &ws,
-                        &title,
-                    )
-                    .await;
+                    raise_attention(&self.ctx, bg, AttentionKind::AgentError, &id, &ws, &title)
+                        .await;
                     let mut event = json!({"agent_id": id, "workspace_id": ws, "message": message});
                     if let Some(kind) = unavailable {
                         event[PROVIDER_UNAVAILABLE] = kind;
@@ -2575,10 +2571,11 @@ impl AgentRt {
             st.busy = false;
             st.last_active = Instant::now();
             self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
-            let (id, ws, title) = (
+            let (id, ws, title, bg) = (
                 st.agent.id.clone(),
                 st.agent.workspace_id.clone(),
                 st.agent.title.clone(),
+                st.agent.background,
             );
             drop(st);
             // A turn the user cancelled is not finished work worth a notification.
@@ -2595,8 +2592,15 @@ impl AgentRt {
             // Always raised: the app clears it when the user is looking at
             // the agent. An open timeline subscription says nothing about
             // that (the app keeps it after navigating away).
-            attention::raise_for_agent(&self.ctx, AttentionKind::AgentFinished, &id, &ws, &title)
-                .await;
+            raise_attention(
+                &self.ctx,
+                bg,
+                AttentionKind::AgentFinished,
+                &id,
+                &ws,
+                &title,
+            )
+            .await;
             return;
         }
     }
@@ -4947,6 +4951,8 @@ pub struct NewAgent {
     /// `agent.create`'s idempotency key, stored with the new agent.
     pub create_op: Option<String>,
     pub system_prompt: Option<String>,
+    /// A background agent (see [`is_background`]). Fixed at creation.
+    pub background: bool,
 }
 
 impl Agents {
@@ -5261,6 +5267,7 @@ impl Agents {
             last_usage: None,
             session_metrics: Vec::new(),
             background_tasks: 0,
+            background: n.background,
         };
         // Token and map entry first: once the row is visible (and the upsert
         // sent), `get` must find this runtime, not load a second one.
@@ -6470,9 +6477,69 @@ pub fn first_line(s: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+/// Effective background: the agent's own flag, or its workspace's (TS `effectiveBackground`).
+pub(crate) fn is_background(agent: bool, workspace: bool) -> bool {
+    agent || workspace
+}
+
+/// Background agents report to whoever created them, never to the user (TS `raisesAttention`).
+pub(crate) fn raises_attention(agent: bool, workspace: bool) -> bool {
+    !is_background(agent, workspace)
+}
+
+/// Drops the background agents, and the ones in background workspaces, from `agents`.
+pub(crate) async fn without_background(ctx: &Ctx, agents: &mut Vec<Agent>) {
+    let mut workspace_background: HashMap<String, bool> = HashMap::new();
+    let mut kept = Vec::with_capacity(agents.len());
+    for agent in std::mem::take(agents) {
+        let bg = match workspace_background.get(&agent.workspace_id) {
+            Some(bg) => *bg,
+            None => {
+                let bg = ctx
+                    .workspace(&agent.workspace_id)
+                    .await
+                    .is_ok_and(|w| w.background);
+                workspace_background.insert(agent.workspace_id.clone(), bg);
+                bg
+            }
+        };
+        if !is_background(agent.background, bg) {
+            kept.push(agent);
+        }
+    }
+    *agents = kept;
+}
+
+/// [`attention::raise_for_agent`], unless the agent or its workspace is background.
+async fn raise_attention(
+    ctx: &Ctx,
+    agent_background: bool,
+    kind: AttentionKind,
+    id: &str,
+    ws: &str,
+    title: &str,
+) {
+    let workspace_background =
+        !agent_background && ctx.workspace(ws).await.is_ok_and(|w| w.background);
+    if raises_attention(agent_background, workspace_background) {
+        attention::raise_for_agent(ctx, kind, id, ws, title).await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_agent_or_workspace_is_background_and_raises_no_attention() {
+        assert!(!is_background(false, false));
+        assert!(is_background(true, false), "its own flag");
+        assert!(is_background(false, true), "its workspace's flag");
+        assert!(raises_attention(false, false));
+        assert!(!raises_attention(true, false));
+        assert!(!raises_attention(false, true));
+        assert!(!raises_attention(true, true));
+    }
 
     /// What `respond` sends.
     fn allow() -> Value {
@@ -6632,6 +6699,7 @@ mod tests {
             last_usage: None,
             session_metrics: Vec::new(),
             background_tasks: 0,
+            background: false,
         };
         let rt = AgentRt::new(
             ctx.clone(),

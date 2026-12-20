@@ -22,7 +22,7 @@ use crate::runtime::{
     BackgroundTask, PromoteBehavior, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult,
     TASKS_TOPIC,
 };
-use crate::runtime::{Page, SessionOptions};
+use crate::runtime::{Page, SessionOptions, without_background};
 use crate::{profiles, search, subagents};
 
 /// How long `provider.list` waits for the catalog probes it starts.
@@ -174,6 +174,10 @@ pub(crate) struct CreateParams {
     /// options apply where this call gives none (options key by key).
     #[serde(default)]
     profile: Option<String>,
+    /// A background agent: hidden from default listings, and it raises no attention. Omitted,
+    /// it inherits from the calling agent.
+    #[serde(default)]
+    background: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -182,6 +186,9 @@ struct ListParams {
     workspace_id: Option<String>,
     #[serde(default)]
     archived: Option<bool>,
+    /// Include background agents and agents in background workspaces. Omitted, they are left out.
+    #[serde(default)]
+    include_background: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -550,6 +557,13 @@ pub(crate) async fn create_as(
             "agents may not set their children's mode through options",
         ));
     }
+    let caller_background = match caller {
+        Caller::Agent { agent_id, host, .. } if host == &ctx.host_id => {
+            agents.get(agent_id).await?.background
+        }
+        _ => false,
+    };
+    let background = p.background.unwrap_or(caller_background);
     let mode = child_mode(ctx, agents, caller, &p.provider, p.mode).await?;
     let parent = match caller.agent_ref() {
         Some(me) => Some(me),
@@ -596,6 +610,7 @@ pub(crate) async fn create_as(
                 options: p.options,
                 system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
                 create_op: p.op,
+                background,
             },
             seed,
             first_prompt,
@@ -1253,6 +1268,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     req.ctx.check_workspace(&req.caller, ws).await?;
                 }
                 let mut all = a.list(p.workspace_id, p.archived).await?;
+                if p.include_background != Some(true) {
+                    without_background(&req.ctx, &mut all).await;
+                }
                 req.ctx
                     .retain_in_scope(&req.caller, &mut all, |a| &a.workspace_id)
                     .await;
@@ -1822,6 +1840,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     options: Default::default(),
                     system_prompt: None,
                     create_op: None,
+                    background: false,
                 })
                 .await
             }

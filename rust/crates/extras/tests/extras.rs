@@ -2868,6 +2868,11 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         "workspace.create starts on trunk()"
     );
     assert_eq!(calls[1].1["workspace_id"], "wks_run1");
+    assert_eq!(
+        calls[0].1["background"], true,
+        "an unattended run's workspace is background by default"
+    );
+    assert_eq!(calls[1].1["background"], true, "and so is the run's agent");
     assert_eq!(calls[4].1["id"], "wks_run1");
     assert_eq!(run["status"], "succeeded");
     assert_eq!(run["workspace_id"], "wks_run1");
@@ -3029,6 +3034,85 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     .await
     .expect_err("agent targets have no workspace");
     assert_eq!(err.code, "bad_request");
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+/// An unattended run's workspace and agent are background; a schedule that says `background:
+/// false` makes them visible. Both creates carry the value.
+#[tokio::test]
+async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> anyhow::Result<()> {
+    let made = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        let m = made.clone();
+        reg.method(
+            "workspace.create",
+            MethodOpts::internal("Fake create"),
+            move |_, p: Value| {
+                let m = m.clone();
+                async move {
+                    m.lock()
+                        .unwrap()
+                        .push(("workspace.create".into(), p.clone()));
+                    Ok(json!({
+                        "id": "wks_bg", "project_id": p["project_id"], "kind": "added",
+                        "path": "/tmp/bg", "title": p["title"], "archived": false,
+                        "created_by_daemon": true, "created_at": 0,
+                    }))
+                }
+            },
+        );
+        let m = made.clone();
+        reg.method(
+            "agent.create",
+            MethodOpts::internal("Fake agent"),
+            move |_, p: Value| {
+                let m = m.clone();
+                async move {
+                    m.lock().unwrap().push(("agent.create".into(), p.clone()));
+                    Ok(json!({
+                        "id": "agt_bg", "workspace_id": p["workspace_id"], "provider": "fake",
+                        "title": "Run", "status": "idle", "created_at": 0, "updated_at": 0,
+                        "archived": false,
+                    }))
+                }
+            },
+        );
+    })
+    .await?;
+    let ws: Arc<dyn paseo_core::services::WorkspaceService> = Arc::new(FakeWorkspaces);
+    ctx.services.put(ws);
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(client(), method, params, None, None).await }
+    };
+    let take = || std::mem::take(&mut *made.lock().unwrap());
+    let def = |name: &str, background: Option<bool>| {
+        let mut target = json!({
+            "kind": "workspace", "workspace_id": "wks_1", "provider": "fake", "isolation": "jj",
+        });
+        if let Some(bg) = background {
+            target["background"] = json!(bg);
+        }
+        json!({
+            "name": name, "prompt": "Tidy up",
+            "cadence": {"type": "every", "every_ms": 3_600_000}, "target": target,
+        })
+    };
+
+    let nightly = call("schedule.create", def("Nightly", None)).await?;
+    call("schedule.run_once", json!({ "id": nightly["id"].clone() })).await?;
+    let unattended = take();
+    assert_eq!(unattended[0].0, "workspace.create");
+    assert_eq!(unattended[0].1["background"], true);
+    assert_eq!(unattended[1].0, "agent.create");
+    assert_eq!(unattended[1].1["background"], true);
+
+    let visible = call("schedule.create", def("Visible", Some(false))).await?;
+    call("schedule.run_once", json!({ "id": visible["id"].clone() })).await?;
+    let explicit = take();
+    assert_eq!(explicit[0].1["background"], false, "explicit override");
+    assert_eq!(explicit[1].1["background"], false, "explicit override");
     ctx.cancel.cancel();
     Ok(())
 }

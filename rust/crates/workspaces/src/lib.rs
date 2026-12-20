@@ -129,6 +129,9 @@ pub struct ListParams {
     /// `false` (default) lists active workspaces, `true` archived ones.
     #[serde(default)]
     pub archived: Option<bool>,
+    /// Include background workspaces. Omitted, they are left out.
+    #[serde(default)]
+    pub include_background: Option<bool>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -159,6 +162,20 @@ pub struct CreateParams {
     /// workspace the first call made instead of making another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
+    /// Background: hidden from default listings and sidebars, and it raises no attention.
+    /// Omitted, it inherits from the calling agent and its workspace (see `inherit_background`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+}
+
+/// Whether a new workspace is background: an explicit value wins; otherwise a workspace a
+/// background agent or a background workspace creates is background too.
+pub(crate) fn inherit_background(
+    explicit: Option<bool>,
+    caller_agent: bool,
+    caller_workspace: bool,
+) -> bool {
+    explicit.unwrap_or(caller_agent || caller_workspace)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -519,6 +536,7 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
         favorite: false,
         last_opened_at: None,
         archived_at: None,
+        background: false,
         origin: paseo_core::origin::current(),
     };
     store::insert_workspace(ctx, &w, store::Insert::default()).await?;
@@ -671,8 +689,12 @@ async fn create_workspace(
     // Agents may branch off the project they work in, nothing else. Their
     // workspace lives on their own host, so that is the only host where this
     // can be checked: routed here from another host, refuse.
+    let (mut caller_agent_bg, mut caller_workspace_bg) = (false, false);
     if let Caller::Agent {
-        workspace_id, host, ..
+        workspace_id,
+        agent_id,
+        host,
+        ..
     } = caller
     {
         if host != &ctx.host_id {
@@ -686,7 +708,13 @@ async fn create_workspace(
                 "agents may only create workspaces in their own project",
             ));
         }
+        caller_workspace_bg = own.background;
+        let agent: Value = ctx
+            .call_internal("agent.get", json!({ "id": agent_id }))
+            .await?;
+        caller_agent_bg = agent["background"].as_bool().unwrap_or(false);
     }
+    let background = inherit_background(p.background, caller_agent_bg, caller_workspace_bg);
     jj_project(&project)?;
     let jj = vcs::host_jj().await?;
     let main = PathBuf::from(&project.path);
@@ -763,6 +791,7 @@ async fn create_workspace(
         sparse,
         op,
         p,
+        background,
         naming,
     };
     tokio::spawn(create_in_background(work))
@@ -786,6 +815,7 @@ struct CreateWork {
     sparse: Option<Vec<String>>,
     op: Option<String>,
     p: CreateParams,
+    background: bool,
     naming: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -804,6 +834,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         sparse,
         op,
         p,
+        background,
         naming,
     } = work;
     let requested = p
@@ -905,6 +936,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         favorite: false,
         last_opened_at: None,
         archived_at: None,
+        background,
         origin,
     };
     let insert = store::Insert {
@@ -1779,7 +1811,7 @@ pub struct ArchiveListParams {
     /// Only this workspace.
     #[serde(default)]
     pub workspace_id: Option<String>,
-    /// Include background workspaces and agents. RS has none, so this changes nothing yet.
+    /// Include background workspaces. Omitted, they are left out.
     #[serde(default)]
     pub include_background: Option<bool>,
 }
@@ -1857,6 +1889,7 @@ async fn archive_list(
         .into_iter()
         .filter(|w| projects.contains_key(&w.project_id))
         .filter(|w| p.workspace_id.as_ref().is_none_or(|id| id == &w.id))
+        .filter(|w| p.include_background == Some(true) || !w.background)
         .collect();
     ctx.retain_in_scope(caller, &mut candidates, |w| &w.id)
         .await;
@@ -2132,6 +2165,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             let mut out =
                 store::workspaces(&req.ctx, p.project_id, Some(p.archived.unwrap_or(false)))
                     .await?;
+            if p.include_background != Some(true) {
+                out.retain(|w| !w.background);
+            }
             req.ctx
                 .retain_in_scope(&req.caller, &mut out, |w| &w.id)
                 .await;
@@ -2177,6 +2213,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         |req, p: IdParams| async move { archive_as(&req.ctx, &req.caller, &p.id).await },
     );
     reg.capability("workspace_multiplicity");
+    reg.capability("background_workspaces");
     reg.capability("native_file_targets");
     reg.capability("project_config_edit");
     reg.method(
