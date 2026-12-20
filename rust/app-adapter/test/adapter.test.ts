@@ -4379,11 +4379,10 @@ describe("schedules on the Rust daemon", () => {
   let schedules: Json[];
   beforeEach(() => {
     schedules = [rsSchedule(), rsSchedule({ id: "sch_hb", heartbeat: true })];
-    daemon.methods.set("schedule.list", () => schedules);
-    daemon.methods.set("schedule.logs", () => [
-      rsRun(),
-      rsRun({ id: "run_0", status: "failed", detail: "boom" }),
-    ]);
+    daemon.methods.set("schedule.list", () => ({ schedules }));
+    daemon.methods.set("schedule.logs", () => ({
+      runs: [rsRun(), rsRun({ id: "run_0", status: "failed", detail: "boom" })],
+    }));
   });
 
   it("lists schedules in the TS shape, leaving out heartbeats", async () => {

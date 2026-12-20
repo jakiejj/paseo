@@ -133,7 +133,7 @@ async fn sent(client: &Client, schedule: &str, since: i64) -> anyhow::Result<Val
             let logs = client
                 .call("schedule.logs", json!({"id": schedule}), None)
                 .await?;
-            if let Some(run) = logs.as_array().into_iter().flatten().find(|run| {
+            if let Some(run) = logs["runs"].as_array().into_iter().flatten().find(|run| {
                 run["status"] == "sent" && run["started_at"].as_i64().is_some_and(|t| t >= since)
             }) {
                 return anyhow::Ok(run.clone());
@@ -332,7 +332,7 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         "{hosts}"
     );
     let listed = ws.call("schedule.list", json!({}), None).await?;
-    let mut ids: Vec<_> = listed
+    let mut ids: Vec<_> = listed["schedules"]
         .as_array()
         .context("schedules")?
         .iter()
@@ -426,11 +426,13 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
     );
     let listed = ws.call("schedule.list", json!({}), None).await?;
     ensure!(
-        listed.as_array().is_some_and(|all| all.iter().any(|s| {
-            s["heartbeat"] == true
-                && s["definition"]["name"] == "self-check"
-                && s["definition"]["target"]["agent_id"] == id.as_str()
-        })),
+        listed["schedules"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|s| {
+                s["heartbeat"] == true
+                    && s["definition"]["name"] == "self-check"
+                    && s["definition"]["target"]["agent_id"] == id.as_str()
+            })),
         "{listed}"
     );
     // Over MCP the agent sees the workspace schedule and reads its runs;
@@ -441,15 +443,22 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
             r["content"][0]["text"].as_str().context("tool text")?,
         )?)
     };
-    let listed = text(&tool(&url, &bearer, "schedule_list", json!({})).await?)?;
+    // Both results are objects, so MCP returns them as structured content too, as on TS.
+    let raw = tool(&url, &bearer, "schedule_list", json!({})).await?;
+    let listed = text(&raw)?;
+    ensure!(raw["structuredContent"] == listed, "{raw}");
     ensure!(
-        listed
+        listed["schedules"]
             .as_array()
             .is_some_and(|l| l.len() == 1 && l[0]["id"] == nightly.as_str()),
         "{listed}"
     );
-    let logs = text(&tool(&url, &bearer, "schedule_logs", json!({"id": nightly})).await?)?;
-    ensure!(logs.is_array(), "{logs}");
+    let raw = tool(&url, &bearer, "schedule_logs", json!({"id": nightly})).await?;
+    let logs = text(&raw)?;
+    ensure!(
+        logs["runs"].is_array() && raw["structuredContent"] == logs,
+        "{raw}"
+    );
     let hidden = tool(&url, &bearer, "schedule_logs", json!({"id": schedules[0]})).await?;
     ensure!(
         hidden["isError"] == true && hidden.to_string().contains("not found"),

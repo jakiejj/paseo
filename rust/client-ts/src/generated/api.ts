@@ -858,12 +858,12 @@ export interface Methods {
   /** List recurring prompts and heartbeats; an agent sees only schedules that start a new agent in a workspace */
   "schedule.list": {
     params: T.Empty;
-    result: T.Schedule[];
+    result: T.Schedules;
   };
   /** Read recent runs for a schedule */
   "schedule.logs": {
     params: T.Id;
-    result: T.Run[];
+    result: T.Runs;
   };
   /** Pause or resume a recurring prompt */
   "schedule.pause": {

@@ -200,8 +200,11 @@ export function createScheduleApi(call: Call, normalizePath: (path: string) => s
     return new Map(list.map((ws) => [ws.id, ws]));
   };
   const listRaw = async (): Promise<RsSchedule[]> =>
-    (await call<RsSchedule[]>("schedule.list", {})).filter((rs) => !rs.heartbeat);
-  const logsOf = (id: string) => call<RsRun[]>("schedule.logs", { id });
+    (await call<{ schedules: RsSchedule[] }>("schedule.list", {})).schedules.filter(
+      (rs) => !rs.heartbeat,
+    );
+  const logsOf = async (id: string): Promise<RsRun[]> =>
+    (await call<{ runs: RsRun[] }>("schedule.logs", { id })).runs;
   const findRaw = async (id: string): Promise<RsSchedule> => {
     const found = (await listRaw()).find((rs) => rs.id === id);
     if (!found) throw new Error("schedule not found");

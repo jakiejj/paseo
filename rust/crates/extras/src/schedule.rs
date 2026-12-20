@@ -39,6 +39,9 @@ enum Target {
     },
     Workspace {
         workspace_id: String,
+        /// Required from clients. An agent may leave it out to use its own
+        /// provider, like TS's agent-scoped `create_schedule`.
+        #[serde(default)]
         provider: String,
     },
 }
@@ -139,6 +142,18 @@ struct Inspected {
     runs: Vec<Run>,
 }
 
+/// `schedule.list`, wrapped like TS's `list_schedules` so MCP returns structured content.
+#[derive(Serialize, JsonSchema)]
+struct Schedules {
+    schedules: Vec<Schedule>,
+}
+
+/// `schedule.logs`, wrapped like TS's `schedule_logs`.
+#[derive(Serialize, JsonSchema)]
+struct Runs {
+    runs: Vec<Run>,
+}
+
 #[derive(Serialize, JsonSchema)]
 struct Run {
     id: String,
@@ -151,11 +166,22 @@ pub fn register(reg: &mut Registry) {
     reg.method(
         "schedule.create",
         MethodOpts::agent("Create or replace a recurring prompt").mcp(),
-        |req, d: Definition| async move {
-            if let Caller::Agent { .. } = req.caller {
-                match &d.target {
-                    Target::Workspace { workspace_id, .. } => {
+        |req, mut d: Definition| async move {
+            if let Caller::Agent { agent_id, host, .. } = &req.caller {
+                match &mut d.target {
+                    Target::Workspace {
+                        workspace_id,
+                        provider,
+                    } => {
                         req.ctx.check_workspace(&req.caller, workspace_id).await?;
+                        if provider.trim().is_empty() {
+                            let agent = if req.ctx.is_local_host(Some(host)) {
+                                agent_id.clone()
+                            } else {
+                                format!("{host}/{agent_id}")
+                            };
+                            *provider = req.ctx.agent_get(&Caller::Internal, &agent).await?.provider;
+                        }
                     }
                     Target::Agent { .. } => {
                         return Err(ApiError::forbidden(
@@ -171,11 +197,11 @@ pub fn register(reg: &mut Registry) {
         "schedule.list",
         MethodOpts::agent("List recurring prompts and heartbeats; an agent sees only schedules that start a new agent in a workspace").mcp(),
         |req, _: Empty| async move {
-            let mut all = list(&req.ctx).await?;
+            let mut schedules = list(&req.ctx).await?;
             if let Caller::Agent { .. } = req.caller {
-                all.retain(|s| agent_visible(s).is_some());
+                schedules.retain(|s| agent_visible(s).is_some());
             }
-            Ok(all)
+            Ok(Schedules { schedules })
         },
     );
     reg.method(
@@ -198,7 +224,9 @@ pub fn register(reg: &mut Registry) {
                 let schedule = get(&req.ctx, p.id.clone()).await?;
                 agent_visible(&schedule).ok_or_else(not_found)?;
             }
-            logs(&req.ctx, p.id).await
+            Ok(Runs {
+                runs: logs(&req.ctx, p.id).await?,
+            })
         },
     );
     reg.method(
@@ -321,7 +349,13 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
                 return Err(ApiError::conflict("agent is archived"));
             }
         }
-        Target::Workspace { workspace_id, .. } => {
+        Target::Workspace {
+            workspace_id,
+            provider,
+        } => {
+            if provider.trim().is_empty() {
+                return Err(ApiError::bad_request("provider is required"));
+            }
             if ctx.workspace(workspace_id).await?.archived {
                 return Err(ApiError::conflict("workspace is archived"));
             }
@@ -354,6 +388,7 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
     })
 }
 
+/// Pausing or resuming a completed schedule is a conflict, as on TS.
 async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
     let changed = ctx
         .db
@@ -367,9 +402,13 @@ async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
                 )
                 .optional()?;
             let Some((definition, next_at)) = row else {
-                return Ok(0);
+                return Ok(Ok(0));
             };
-            let next_at = if paused || next_at.is_none() {
+            // The claim path clears next_at once a schedule completes, so NULL means completed.
+            if next_at.is_none() {
+                return Ok(Err(ApiError::conflict("schedule is already completed")));
+            }
+            let next_at = if paused {
                 next_at
             } else {
                 let d: Definition = serde_json::from_str(&definition)?;
@@ -380,10 +419,10 @@ async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
                 params![id, paused, next_at],
             )?;
             tx.commit()?;
-            Ok(changed)
+            Ok(Ok(changed))
         })
         .await
-        .map_err(internal)?;
+        .map_err(internal)??;
     require_found(changed)
 }
 

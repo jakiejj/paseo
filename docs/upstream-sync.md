@@ -12,7 +12,7 @@ ports and their regression tests. Read this runbook from `main@fork` on every ru
 Work in an [independent jj clone](#jj). The shared workspace blocks Git writes,
 including the first fetch in `scripts/upstream-sync.sh`.
 
-Inspect the job with `paseo-rs call schedule.list '{}' | jq '.[] | select(.definition.name == "upstream-sync")'`.
+Inspect the job with `paseo-rs call schedule.list '{}' | jq '.schedules[] | select(.definition.name == "upstream-sync")'`.
 Check `paseo-rs call schedule.logs '{"id":"sch_78e14859ecbf2a3c"}'` and follow the agent
 ID in `detail`. A status of `sent` confirms dispatch only. Check the agent's result and
 pending permission requests before counting a run as complete.

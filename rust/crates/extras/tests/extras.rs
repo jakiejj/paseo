@@ -540,11 +540,23 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     )
     .await?;
     let runs = call(client(), "schedule.logs", json!({"id": schedule["id"]})).await?;
-    assert_eq!(runs[0]["status"], "sent");
-    let schedules = call(client(), "schedule.list", json!({})).await?;
+    assert_eq!(runs["runs"][0]["status"], "sent");
+    let schedules = call(client(), "schedule.list", json!({})).await?["schedules"].take();
     assert_eq!(schedules.as_array().map(Vec::len), Some(1));
     assert_eq!(schedules[0]["runs"], 1);
     assert_eq!(schedules[0]["next_at"], Value::Null);
+    // A completed schedule cannot be paused or resumed, as on TS.
+    for paused in [true, false] {
+        let err = call(
+            client(),
+            "schedule.pause",
+            json!({"id": schedule["id"], "paused": paused}),
+        )
+        .await
+        .expect_err("completed");
+        assert_eq!(err.code, "conflict");
+        assert_eq!(err.message, "schedule is already completed");
+    }
     ctx.cancel.cancel();
     Ok(())
 }
@@ -598,6 +610,26 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
         def("Own", in_wks("wks_1")),
     )
     .await?;
+    // Without a provider, an agent's schedule uses the agent's own provider, as on
+    // TS's agent scope; a client must name one.
+    let no_provider = json!({"kind": "workspace", "workspace_id": "wks_1"});
+    let defaulted = call(
+        agent.clone(),
+        "schedule.create",
+        def("Defaulted", no_provider.clone()),
+    )
+    .await?;
+    assert_eq!(defaulted["definition"]["target"]["provider"], "fake");
+    let err = call(client(), "schedule.create", def("No provider", no_provider))
+        .await
+        .expect_err("clients pass a provider");
+    assert_eq!(err.code, "bad_request");
+    call(
+        agent.clone(),
+        "schedule.delete",
+        json!({"id": defaulted["id"]}),
+    )
+    .await?;
     for target in [in_wks("wks_2"), on_agent] {
         let err = call(agent.clone(), "schedule.create", def("Nope", target))
             .await
@@ -606,7 +638,7 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
     }
 
     let listed = call(agent.clone(), "schedule.list", json!({})).await?;
-    let mut names: Vec<_> = listed
+    let mut names: Vec<_> = listed["schedules"]
         .as_array()
         .into_iter()
         .flatten()
@@ -624,7 +656,7 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
     assert_eq!(inspected["runs"], json!([]));
     assert_eq!(
         call(agent.clone(), "schedule.logs", json!({"id": other["id"]})).await?,
-        json!([])
+        json!({"runs": []})
     );
     for hidden in [&review["id"], &beat["id"]] {
         for method in [
@@ -681,7 +713,7 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
 
     // A client still sees everything.
     let all = call(client(), "schedule.list", json!({})).await?;
-    assert_eq!(all.as_array().map(Vec::len), Some(3));
+    assert_eq!(all["schedules"].as_array().map(Vec::len), Some(3));
     ctx.cancel.cancel();
     Ok(())
 }
@@ -2298,8 +2330,8 @@ where
 {
     for _ in 0..100 {
         let logs = call("schedule.logs", json!({ "id": id })).await?;
-        if logs.as_array().map_or(0, Vec::len) >= n {
-            return Ok(logs.as_array().cloned().unwrap_or_default());
+        if logs["runs"].as_array().map_or(0, Vec::len) >= n {
+            return Ok(logs["runs"].as_array().cloned().unwrap_or_default());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -2379,7 +2411,7 @@ async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
         .expect("a prompt arrives");
     assert_eq!(prompt["sender"], "schedule:Nightly");
     let runs = call("schedule.logs", json!({"id": id})).await?;
-    assert_eq!(runs[0]["status"], "sent");
+    assert_eq!(runs["runs"][0]["status"], "sent");
 
     let missing = call("schedule.run_once", json!({"id": "sch_missing"}))
         .await

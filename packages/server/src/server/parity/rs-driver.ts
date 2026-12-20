@@ -99,16 +99,11 @@ export async function createRsDriver(): Promise<ParityDriver> {
   const mainWorkspace = (opened as { workspace: { id: string } }).workspace.id;
   let agentId: string | null = null;
   const runsOf = async (scheduleId: string) => {
-    // `schedule.logs` answers with the run list itself.
-    const runs = (await call(rsBin, env, listen, token, "schedule.logs", { id: scheduleId })) as
-      | Array<{ status: string; error: string | null }>
-      | { runs?: Array<{ status: string; error: string | null }> };
-    const list = Array.isArray(runs) ? runs : (runs.runs ?? []);
+    const { runs } = (await call(rsBin, env, listen, token, "schedule.logs", {
+      id: scheduleId,
+    })) as { runs: Array<{ status: string; detail: string | null }> };
     // RS keeps a failed run's message in `detail`; TS calls it `error`.
-    return list.map((entry) => ({
-      status: entry.status,
-      error: (entry as { detail?: string | null }).detail ?? entry.error ?? null,
-    }));
+    return runs.map((entry) => ({ status: entry.status, error: entry.detail ?? null }));
   };
 
   const requireAgent = (): string => {

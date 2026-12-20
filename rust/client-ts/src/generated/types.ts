@@ -987,7 +987,7 @@ export interface DefinitionInput {
   max_runs?: number | null;
   name: string;
   prompt: string;
-  target: Target;
+  target: TargetInput;
 }
 
 export interface DelegationProfile {
@@ -2998,6 +2998,11 @@ export interface Run {
   status: string;
 }
 
+/** `schedule.logs`, wrapped like TS's `schedule_logs`. */
+export interface Runs {
+  runs: Run[];
+}
+
 /**
  * Counts of the Rust shadow's runtime safety decisions (background inventory, pending wakeup,
  * can stop the runtime) checked against the TypeScript worker's, since the session started.
@@ -3022,6 +3027,11 @@ export interface Schedule {
   next_at: number | null;
   paused: boolean;
   runs: number;
+}
+
+/** `schedule.list`, wrapped like TS's `list_schedules` so MCP returns structured content. */
+export interface Schedules {
+  schedules: Schedule[];
 }
 
 export interface ScriptInfo {
@@ -3417,7 +3427,26 @@ export type Target =
   }
   | {
     kind: "workspace";
+    /**
+     * Required from clients. An agent may leave it out to use its own
+     * provider, like TS's agent-scoped `create_schedule`.
+     */
     provider: string;
+    workspace_id: string;
+  };
+
+export type TargetInput =
+  | {
+    agent_id: string;
+    kind: "agent";
+  }
+  | {
+    kind: "workspace";
+    /**
+     * Required from clients. An agent may leave it out to use its own
+     * provider, like TS's agent-scoped `create_schedule`.
+     */
+    provider?: string;
     workspace_id: string;
   };
 
