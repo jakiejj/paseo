@@ -467,6 +467,9 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
             }))
         });
+        reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, _: Value| async move {
+            Ok(turn_page(Some("prm_1"), true))
+        });
         reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, mut p: Value| {
             let sent = sent.clone();
             async move {
@@ -2299,6 +2302,9 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
             }))
         });
+        reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, _: Value| async move {
+            Ok(turn_page(Some("prm_1"), true))
+        });
         reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
             let sent = sent.clone();
             async move {
@@ -2365,6 +2371,15 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
             });
             reg.method("agent.timeline.get", MethodOpts::internal("Fake timeline"), |_, _: Value| async move {
                 Ok(json!([{"kind": "assistant_message", "data": {"text": "Out of credits"}}]))
+            });
+            reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, p: WatchParams| async move {
+                Ok(match p.id.as_str() {
+                    // A paused queue: only an earlier prompt's turn is in the timeline.
+                    "agt_queued" => turn_page(Some("prm_earlier"), true),
+                    // `agent.wait` gave up while the run's turn still runs.
+                    "agt_long" => turn_page(Some("prm_1"), false),
+                    _ => turn_page(Some("prm_1"), true),
+                })
             });
             reg.method("agent.wait", MethodOpts::agent("Wait for agent"), move |_, p: WatchParams| {
                 let (ends, gate) = (ends.clone(), gate.clone());
@@ -2433,6 +2448,18 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "Out of credits");
 
+    // Succeeded needs the run's turn_end. A prompt still queued (a paused
+    // queue) or a turn still running when `agent.wait` gives up is `sent`.
+    let queued = make("Queued", "agt_queued", 3_600_000).await?;
+    call("schedule.run_once", json!({"id": queued["id"]})).await?;
+    let run = latest(queued["id"].clone()).await?;
+    assert_eq!(run["status"], "sent");
+    assert_eq!(run["detail"], "prm_1");
+    ends.lock().unwrap().insert("agt_long".into(), "running");
+    let long = make("Long", "agt_long", 3_600_000).await?;
+    call("schedule.run_once", json!({"id": long["id"]})).await?;
+    assert_eq!(latest(long["id"].clone()).await?["status"], "sent");
+
     // A heartbeat whose turn is still running holds up neither the tick nor other schedules.
     let owner = Caller::Agent {
         host: ctx.host_id.clone(),
@@ -2475,6 +2502,19 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     Ok(())
 }
 
+/// An `agent.timeline.page` answer: the run's user message (carrying
+/// `prompt`, when given), then its `turn_end` when `ended`.
+fn turn_page(prompt: Option<&str>, ended: bool) -> Value {
+    let mut items = vec![json!({
+        "index": 0, "kind": "user_message",
+        "data": {"text": "Check in", "prompt": prompt},
+    })];
+    if ended {
+        items.push(json!({"index": 1, "kind": "turn_end", "data": {"reason": "end_turn"}}));
+    }
+    json!({ "items": items, "has_more": false })
+}
+
 /// Polls `schedule.logs` until it holds `n` runs; returns them.
 async fn wait_for_runs<F, Fut>(call: &F, id: &Value, n: usize) -> anyhow::Result<Vec<Value>>
 where
@@ -2510,6 +2550,9 @@ async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
                     "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                     "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
                 }))
+            });
+            reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, _: Value| async move {
+                Ok(turn_page(Some("prm_1"), true))
             });
             reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
                 let (sent, gate, started) = (sent.clone(), gate.clone(), started.clone());
@@ -2657,6 +2700,8 @@ struct RunWorld {
     refuse_archive: bool,
     /// `agent.timeline.get` answers with this assistant message, or fails.
     reply: Option<&'static str>,
+    /// The run's turn has no `turn_end` yet (`agent.wait` gave up).
+    open_turn: bool,
     workspaces_made: usize,
     agents_made: usize,
 }
@@ -2730,6 +2775,14 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
                     {"kind": "assistant_message", "data": {"text": text}},
                     {"kind": "error", "data": {"message": "boom"}},
                 ]))
+            }
+        });
+        let w = world.clone();
+        reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), move |_, _: Value| {
+            let w = w.clone();
+            async move {
+                let open = w.lock().unwrap().open_turn;
+                Ok(turn_page(None, !open))
             }
         });
         for method in ["agent.get", "agent.wait", "agent.archive"] {
@@ -2879,6 +2932,20 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     // Failed runs count toward max_runs and leave the schedule active.
     assert_eq!(after["runs"], 5);
     assert!(after["next_at"].is_i64(), "a failed run does not end it");
+
+    // `agent.wait` gave up while the turn still runs: handed off, outcome
+    // unknown, and the busy agent keeps its workspace.
+    world.lock().unwrap().status = "running";
+    world.lock().unwrap().open_turn = true;
+    call("schedule.run_once", json!({ "id": id })).await?;
+    take();
+    let run = latest(id.clone()).await?;
+    assert_eq!(run["status"], "sent");
+    assert_eq!(
+        run["detail"],
+        "Kept agent agt_run6 and workspace wks_run6: the agent is still running"
+    );
+    world.lock().unwrap().open_turn = false;
     world.lock().unwrap().status = "idle";
 
     // Turned off, each run keeps its own workspace and agent.
@@ -2893,7 +2960,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         methods(&take()),
         ["workspace.create", "agent.create", "agent.wait"]
     );
-    assert_eq!(latest(id.clone()).await?["workspace_id"], "wks_run6");
+    assert_eq!(latest(id.clone()).await?["workspace_id"], "wks_run7");
 
     // A repeated create that leaves archive_on_finish out keeps the stored choice, as on TS.
     let again = call(
@@ -2919,7 +2986,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     let run = latest(id.clone()).await?;
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "provider misconfigured");
-    assert_eq!(run["workspace_id"], "wks_run7");
+    assert_eq!(run["workspace_id"], "wks_run8");
     assert_eq!(run.get("agent_id"), None);
     world.lock().unwrap().fail_create = false;
 

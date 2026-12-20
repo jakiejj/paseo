@@ -3012,9 +3012,10 @@ export interface Run {
   id: string;
   started_at: number;
   /**
-   * `running`, `succeeded` (the agent's turn ended cleanly), `failed` or
-   * `interrupted`. Runs recorded before RS watched agent-target turns say
-   * `sent` for `succeeded`.
+   * `running`, `succeeded` (the timeline shows the run's turn ended),
+   * `sent` (handed off, outcome unknown: the prompt is still queued, or
+   * `agent.wait` gave up while the turn ran), `failed` or `interrupted`.
+   * Older builds recorded every agent-target delivery as `sent`.
    */
   status: string;
   /**

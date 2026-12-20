@@ -230,9 +230,10 @@ struct Runs {
 struct Run {
     id: String,
     started_at: i64,
-    /// `running`, `succeeded` (the agent's turn ended cleanly), `failed` or
-    /// `interrupted`. Runs recorded before RS watched agent-target turns say
-    /// `sent` for `succeeded`.
+    /// `running`, `succeeded` (the timeline shows the run's turn ended),
+    /// `sent` (handed off, outcome unknown: the prompt is still queued, or
+    /// `agent.wait` gave up while the turn ran), `failed` or `interrupted`.
+    /// Older builds recorded every agent-target delivery as `sent`.
     status: String,
     /// A failed run's error. A workspace-target run also notes an agent or
     /// workspace it kept although `archive_on_finish` asked to archive it; a
@@ -925,7 +926,7 @@ async fn deliver(ctx: Ctx, run: Claim) {
         result = dispatch(&ctx, &run) => result,
     };
     let (status, detail, ended) = match result {
-        Ok(detail) => ("succeeded", detail, false),
+        Ok((status, detail)) => (status.label(), detail, false),
         Err(error) => {
             let ended = matches!(error.code.as_str(), "not_found" | "conflict");
             ("failed", Some(error.message), ended)
@@ -955,12 +956,12 @@ async fn deliver(ctx: Ctx, run: Claim) {
 }
 
 /// Run one claimed firing. Its prompt records the schedule as its origin (heartbeats too).
-async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
+async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
     let origin = paseo_core::origin::MessageOrigin::source("schedule", &run.schedule_id);
     paseo_core::origin::scope(Some(origin), dispatch_run(ctx, run)).await
 }
 
-async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
+async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
     match &run.definition.target {
         Target::Agent { agent_id } => {
             // A firing while the agent has a turn in flight is skipped, not queued: it is recorded
@@ -985,8 +986,8 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
             // delivery is its own task, so the wait holds up only this schedule, never the
             // agent (the prompt went through its normal queue) or other schedules.
             let view = ctx.agent_wait(&Caller::Internal, agent_id).await?;
-            outcome(ctx, &view).await?;
-            Ok(Some(prompt))
+            let done = outcome(ctx, &view, Some(&prompt)).await?;
+            Ok((done, Some(prompt)))
         }
         Target::Workspace {
             workspace_id,
@@ -1027,7 +1028,7 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
             }
             let waited = match created {
                 Ok(a) => match ctx.agent_wait(&Caller::Internal, &a.id).await {
-                    Ok(view) => outcome(ctx, &view).await,
+                    Ok(view) => outcome(ctx, &view, None).await,
                     Err(e) => Err(e),
                 },
                 Err(e) => Err(e),
@@ -1039,7 +1040,7 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
             };
             let note = finish(ctx, &place, archive).await;
             match (waited, note) {
-                (Ok(()), note) => Ok(note),
+                (Ok(done), note) => Ok((done, note)),
                 (Err(mut e), Some(note)) => {
                     e.message = format!("{}. {note}", e.message);
                     Err(e)
@@ -1050,24 +1051,106 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
     }
 }
 
-/// A run whose agent ended its turn in error, or stopped on a permission or
-/// a question, failed, as on TS, for either target. The error is TS's: the agent's last reply,
-/// else a generic line. Neither ends the schedule.
-async fn outcome(ctx: &Ctx, view: &AgentView) -> ApiResult<()> {
+/// How a run that did not fail ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Done {
+    /// The run's turn ended cleanly: the timeline has its `turn_end`.
+    Succeeded,
+    /// Handed off, outcome unknown: the prompt is still queued (a paused
+    /// queue), or `agent.wait` gave up while the turn was still running.
+    Sent,
+}
+
+impl Done {
+    fn label(self) -> &'static str {
+        match self {
+            Done::Succeeded => "succeeded",
+            Done::Sent => "sent",
+        }
+    }
+}
+
+/// How a run went once `agent.wait` returned `view`. As on TS, for either
+/// target: an agent stopped on a permission or a question, or ended in error,
+/// failed the run (the error is TS's: the agent's last reply, else a generic
+/// line); neither ends the schedule. Otherwise the run succeeded only when
+/// the timeline shows its turn ended. `prompt` names the run's prompt (its
+/// `user_message` carries the id); without it (a workspace run's new agent)
+/// the run's turn is the agent's first.
+async fn outcome(ctx: &Ctx, view: &AgentView, prompt: Option<&str>) -> ApiResult<Done> {
     let id = &view.id;
     match view.status.as_str() {
-        "blocked" => Err(ApiError::new(
-            "agent_blocked",
-            format!("Scheduled agent {id} is waiting for permission"),
-        )),
-        "error" => Err(ApiError::new(
-            "agent_error",
-            last_reply(ctx, id)
-                .await
-                .unwrap_or_else(|| format!("Scheduled agent {id} failed")),
-        )),
-        _ => Ok(()),
+        "blocked" => {
+            return Err(ApiError::new(
+                "agent_blocked",
+                format!("Scheduled agent {id} is waiting for permission"),
+            ));
+        }
+        "error" => {
+            return Err(ApiError::new(
+                "agent_error",
+                last_reply(ctx, id)
+                    .await
+                    .unwrap_or_else(|| format!("Scheduled agent {id} failed")),
+            ));
+        }
+        _ => {}
     }
+    Ok(match turn_end(ctx, id, prompt).await {
+        Some(_) => Done::Succeeded,
+        None => Done::Sent,
+    })
+}
+
+/// Reads `agent`'s timeline from the newest item back (pages of 1000, at
+/// most 50) to the run's `user_message` (with `data.prompt` = `prompt`, or
+/// the agent's first), and returns the `reason` of the first `turn_end` after
+/// it: `None` while that turn has not ended or the prompt is still queued.
+async fn turn_end(ctx: &Ctx, agent: &str, prompt: Option<&str>) -> Option<String> {
+    let (host, id) = match agent.split_once('/') {
+        Some((host, id)) => (Some(host), id),
+        None => (None, agent),
+    };
+    let mut before: Option<u64> = None;
+    let mut end: Option<String> = None;
+    for _ in 0..50 {
+        let mut params = json!({ "id": id, "limit": 1000 });
+        if let Some(before) = before {
+            params["before"] = json!(before);
+        }
+        let page = ctx
+            .call(&Caller::Internal, host, "agent.timeline.page", params)
+            .await
+            .ok()?;
+        let items = page["items"].as_array()?;
+        for item in items.iter().rev() {
+            match item["kind"].as_str() {
+                Some("turn_end") => {
+                    end = Some(
+                        item["data"]["reason"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    );
+                }
+                Some("user_message") if prompt.is_some_and(|p| item["data"]["prompt"] == p) => {
+                    return end;
+                }
+                _ => {}
+            }
+        }
+        let first = items.first().and_then(|item| item["index"].as_u64());
+        if page["has_more"] != true || first.is_none() {
+            // Without a prompt id the run's turn is the agent's first.
+            return if prompt.is_none() && items.iter().any(|i| i["kind"] == "user_message") {
+                end
+            } else {
+                None
+            };
+        }
+        before = first;
+    }
+    None
 }
 
 /// The text of the agent's latest assistant message, if it has one.
