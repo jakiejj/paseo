@@ -14,11 +14,15 @@ set -uo pipefail
 # Installed independently on each host. Let paseo-build validate nested permits.
 # Deploy priority queues ahead of agent builds; set it per call so the daemon
 # this script starts never inherits it.
+# Under CI, RS_CI_PHASE names a symlink: the first build step that holds its permit, or the
+# upgrade, points it at "started"; CI points it at "cancel" to drop a queued run for a newer
+# main. Creating a symlink is atomic, so one side wins, and a cancelled run builds nothing.
+CLAIM_STARTED='[ -z "${RS_CI_PHASE:-}" ] || { ln -s started "$RS_CI_PHASE" 2>/dev/null; [ "$(readlink "$RS_CI_PHASE")" = started ] || exit 75; }; exec "$@"'
 build_phase() {
   if [ -x "$HOME/.local/bin/paseo-build" ]; then
-    PASEO_BUILD_PRIORITY=deploy "$HOME/.local/bin/paseo-build" exec -- "$@"
+    PASEO_BUILD_PRIORITY=deploy "$HOME/.local/bin/paseo-build" exec -- /bin/bash -c "$CLAIM_STARTED" claim "$@"
   else
-    "$@"
+    /bin/bash -c "$CLAIM_STARTED" claim "$@"
   fi
 }
 
@@ -685,7 +689,11 @@ if ! mkdir "$STATE/lock" 2>/dev/null; then
   rm -rf "$STATE/lock"; mkdir "$STATE/lock" || exit 0
 fi
 echo $$ > "$STATE/lock/pid"
-trap 'rm -rf "$STATE/lock"' EXIT
+# A run killed after a successor reclaimed the lock must leave the successor's lock alone.
+trap '[ -z "${WATCHER:-}" ] || kill "$WATCHER" 2>/dev/null
+  [ "$(cat "$STATE/lock/pid" 2>/dev/null)" != $$ ] || rm -rf "$STATE/lock"' EXIT
+PHASE=$STATE/lock/phase
+unset RS_CI_PHASE
 if [ -e "$STATE/paused" ]; then log "deploys paused ($(cat "$STATE/paused")); building only"; PAUSED=1; else PAUSED=0; fi
 if [ "$ROLE" = m1 ]; then
   IOS_CI="$REPO/scripts/ci/rs-ios-m1.sh"
@@ -747,6 +755,52 @@ if refused_recently; then
   exit 0
 fi
 
+# Timer ticks never overlap, so the run itself watches main while it is queued, that is before its
+# first build step holds a pool permit (build_phase) or the upgrade starts. When main moves past
+# TARGET, it claims the phase as "cancel", stops its queued work and starts over on the new main.
+# M1 deploys M2's bundles, and a newer main does not give it a newer bundle, so it never cancels.
+kill_tree() { # pid, pid whose subtree to spare
+  local p
+  for p in $(pgrep -P "$1"); do
+    [ "$p" != "$2" ] || continue
+    kill_tree "$p" "$2"
+    kill -TERM "$p" 2>/dev/null
+  done
+}
+watch_main() { # run pid
+  local self tip full
+  self=$(exec sh -c 'echo $PPID')
+  full=$(git -C "$REPO" rev-parse --verify -q "$TARGET^{commit}") || return 0
+  while [ ! -L "$PHASE" ] && kill -0 "$1" 2>/dev/null; do
+    sleep "${RS_CI_WATCH_SECS:-60}"
+    tip=$(git -C "$REPO" ls-remote "$REMOTE" refs/heads/main 2>/dev/null | awk '{print $1; exit}')
+    [[ "$tip" =~ ^[a-f0-9]{40}$ ]] && [ "$tip" != "$full" ] || continue
+    # A main moved back to an ancestor is not newer.
+    ! git -C "$REPO" merge-base --is-ancestor "$tip" "$full" 2>/dev/null || continue
+    ln -s cancel "$PHASE" 2>/dev/null
+    [ "$(readlink "$PHASE")" = cancel ] || return 0
+    echo "${tip:0:9}" > "$STATE/lock/newer"
+    kill_tree "$1" "$self"
+    return 0
+  done
+}
+# Called after each step a cancel can interrupt. Not a failure: no skip, no count, no alert, and
+# the deploy gap is unchanged.
+restart_if_cancelled() {
+  [ "$(readlink "$PHASE" 2>/dev/null)" = cancel ] || return 0
+  log "cancelled queued $TARGET for $(cat "$STATE/lock/newer" 2>/dev/null)"
+  rm -rf "$STATE/pull-$TARGET"
+  put seen "$SEEN"
+  wait "$WATCHER" 2>/dev/null
+  rm -rf "$STATE/lock"
+  trap - EXIT
+  exec "$BASH" "$0" "$ROLE" run
+}
+if [ "$ROLE" != m1 ]; then
+  export RS_CI_PHASE=$PHASE
+  watch_main $$ & WATCHER=$!
+fi
+
 INPUT=$TARGET
 if [ "$ROLE" != bakery ]; then
   export PASEO_DEPLOY_REMOTE="${PASEO_DEPLOY_REMOTE:-$REMOTE}"
@@ -775,6 +829,7 @@ if [ "$ROLE" != bakery ]; then
   # Keep the target eligible if the prompt or login session is interrupted.
   put seen "$SEEN"
   if ! confirm_mac_update; then
+    restart_if_cancelled
     if [ "$INPUT" != "$TARGET" ]; then rm -rf "$STATE/pull-$TARGET"; fi
     exit 0
   fi
@@ -782,7 +837,9 @@ if [ "$ROLE" != bakery ]; then
 fi
 
 update_providers "$TARGET"
+restart_if_cancelled
 if ! WHY=$(holder_upgrade_test "$TARGET"); then
+  restart_if_cancelled
   # The commit cannot take over this home's holder: skipped and counted like a failed trial, with
   # the live daemon untouched.
   log "$TARGET: the holder upgrade test failed: $WHY"
@@ -802,8 +859,14 @@ if [ "$INPUT" = "$TARGET" ]; then
 else
   log "deploying bundle $TARGET from the other Mac over LAN"
 fi
+# A wrapper from before RS_CI_PHASE could start its build unseen: treat the run as started.
+if [ -n "${RS_CI_PHASE:-}" ] && ! grep -q RS_CI_PHASE "$DEPLOY" 2>/dev/null; then
+  /bin/bash -c "$CLAIM_STARTED" claim true
+fi
+restart_if_cancelled
 DEPLOY_LOG_AT=$(deploy_log_size)
 OUT=$("$DEPLOY" "$INPUT" 2>>"$LOG"); rc=$?
+restart_if_cancelled
 # The wrapper stages its own APFS clone for the trial.
 if [ "$ROLE" != bakery ]; then rm -rf "$STATE/pull-$TARGET"; fi
 if [ "$rc" = 4 ] && WHY=$(marker_reason SKIPPED "$OUT"); then

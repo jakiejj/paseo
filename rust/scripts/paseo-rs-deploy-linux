@@ -17,11 +17,15 @@ set -euo pipefail
 # Installed independently on each host. Let paseo-build validate nested permits.
 # Deploy priority queues ahead of agent builds; set it per call so the daemon
 # this script starts never inherits it.
+# Under CI, RS_CI_PHASE names a symlink: the first build step that holds its permit, or the
+# upgrade, points it at "started"; CI points it at "cancel" to drop a queued run for a newer
+# main. Creating a symlink is atomic, so one side wins, and a cancelled run builds nothing.
+CLAIM_STARTED='[ -z "${RS_CI_PHASE:-}" ] || { ln -s started "$RS_CI_PHASE" 2>/dev/null; [ "$(readlink "$RS_CI_PHASE")" = started ] || exit 75; }; exec "$@"'
 build_phase() {
   if [ -x "$HOME/.local/bin/paseo-build" ]; then
-    PASEO_BUILD_PRIORITY=deploy "$HOME/.local/bin/paseo-build" exec -- "$@"
+    PASEO_BUILD_PRIORITY=deploy "$HOME/.local/bin/paseo-build" exec -- /bin/bash -c "$CLAIM_STARTED" claim "$@"
   else
-    "$@"
+    /bin/bash -c "$CLAIM_STARTED" claim "$@"
   fi
 }
 
@@ -159,6 +163,7 @@ fi
 LABEL=$("$TARGET/deploy/paseo" --version | awk '{print $2}')
 # The build is done. A daemon that refuses to start the upgrade (a conflict, a config it
 # rejects) is not a build failure: say so on the marker line, and exit 3.
+/bin/bash -c "$CLAIM_STARTED" claim true || { log "$C: CI cancelled this queued deploy"; exit 75; }
 REFUSAL=$(mktemp)
 if ! OUT=$("$LIVE_BIN" --json daemon upgrade "$TARGET/deploy/paseo" --install "$LIVE_BIN" --label "$LABEL" 2>"$REFUSAL"); then
   REASON=$(tr '\n' ' ' <"$REFUSAL" | cut -c1-300); rm -f "$REFUSAL"
