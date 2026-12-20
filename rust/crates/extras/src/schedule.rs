@@ -4,7 +4,7 @@ use std::time::Duration;
 
 mod cron;
 
-use paseo_core::agent_api::{AgentApi, NewAgent};
+use paseo_core::agent_api::{AgentApi, AgentView, NewAgent};
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::protocol::types::Workspace;
@@ -1017,7 +1017,10 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
                 record_place(ctx, &run.run_id, &workspace, Some(agent)).await;
             }
             let waited = match created {
-                Ok(a) => ctx.agent_wait(&Caller::Internal, &a.id).await.map(drop),
+                Ok(a) => match ctx.agent_wait(&Caller::Internal, &a.id).await {
+                    Ok(view) => outcome(ctx, &view).await,
+                    Err(e) => Err(e),
+                },
                 Err(e) => Err(e),
             };
             let place = Place {
@@ -1036,6 +1039,40 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
             }
         }
     }
+}
+
+/// A run whose agent ended its turn in error, or stopped on a permission or
+/// a question, failed, as on TS. The error is TS's: the agent's last reply,
+/// else a generic line. Neither ends the schedule.
+async fn outcome(ctx: &Ctx, view: &AgentView) -> ApiResult<()> {
+    let id = &view.id;
+    match view.status.as_str() {
+        "blocked" => Err(ApiError::new(
+            "agent_blocked",
+            format!("Scheduled agent {id} is waiting for permission"),
+        )),
+        "error" => Err(ApiError::new(
+            "agent_error",
+            last_reply(ctx, id)
+                .await
+                .unwrap_or_else(|| format!("Scheduled agent {id} failed")),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The text of the agent's latest assistant message, if it has one.
+async fn last_reply(ctx: &Ctx, agent: &str) -> Option<String> {
+    let rows: Vec<serde_json::Value> = ctx
+        .call_internal("agent.timeline.get", json!({ "id": agent, "limit": 200 }))
+        .await
+        .ok()?;
+    rows.iter()
+        .rev()
+        .find(|row| row["kind"] == "assistant_message")
+        .and_then(|row| row["data"]["text"].as_str())
+        .filter(|text| !text.trim().is_empty())
+        .map(str::to_owned)
 }
 
 /// Where a workspace-target run worked.

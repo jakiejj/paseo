@@ -2496,6 +2496,8 @@ struct RunWorld {
     status: &'static str,
     fail_create: bool,
     refuse_archive: bool,
+    /// `agent.timeline.get` answers with this assistant message, or fails.
+    reply: Option<&'static str>,
     workspaces_made: usize,
     agents_made: usize,
 }
@@ -2554,6 +2556,21 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
                     "id": format!("agt_run{n}"), "workspace_id": p["workspace_id"], "provider": "fake",
                     "title": p["title"], "status": "running", "created_at": 0, "updated_at": 0, "archived": false
                 }))
+            }
+        });
+        let w = world.clone();
+        reg.method("agent.timeline.get", MethodOpts::internal("Fake timeline"), move |_, p: Value| {
+            let w = w.clone();
+            async move {
+                let mut w = w.lock().unwrap();
+                w.calls.push(("agent.timeline.get".into(), p.clone()));
+                let Some(text) = w.reply else {
+                    return Err(paseo_core::ApiError::not_found("no timeline"));
+                };
+                Ok(json!([
+                    {"kind": "assistant_message", "data": {"text": text}},
+                    {"kind": "error", "data": {"message": "boom"}},
+                ]))
             }
         });
         for method in ["agent.get", "agent.wait", "agent.archive"] {
@@ -2657,15 +2674,52 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     );
     world.lock().unwrap().refuse_archive = false;
 
-    // An agent still waiting on a question keeps its agent and workspace.
+    // An agent still waiting on a question keeps its agent and workspace, and
+    // the run failed, as on TS.
     world.lock().unwrap().status = "blocked";
     call("schedule.run_once", json!({ "id": id })).await?;
     assert!(!methods(&take()).contains(&"workspace.archive".to_string()));
     let run = latest(id.clone()).await?;
+    assert_eq!(run["status"], "failed");
     assert_eq!(
         run["detail"],
-        "Kept agent agt_run3 and workspace wks_run3: the agent is still blocked"
+        "Scheduled agent agt_run3 is waiting for permission. \
+         Kept agent agt_run3 and workspace wks_run3: the agent is still blocked"
     );
+    world.lock().unwrap().status = "idle";
+
+    // An agent that ended in error failed the run with its last reply; its
+    // workspace is archived as after any finished run.
+    world.lock().unwrap().status = "error";
+    world.lock().unwrap().reply = Some("The build broke");
+    call("schedule.run_once", json!({ "id": id })).await?;
+    let calls = take();
+    assert_eq!(
+        methods(&calls),
+        [
+            "workspace.create",
+            "agent.create",
+            "agent.wait",
+            "agent.timeline.get",
+            "agent.get",
+            "workspace.archive"
+        ]
+    );
+    assert_eq!(calls[3].1["id"], "agt_run4");
+    let run = latest(id.clone()).await?;
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["detail"], "The build broke");
+    assert_eq!(run["agent_id"], "agt_run4");
+    // Without a reply the error is TS's generic one.
+    world.lock().unwrap().reply = None;
+    let after = call("schedule.run_once", json!({ "id": id })).await?;
+    take();
+    let run = latest(id.clone()).await?;
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["detail"], "Scheduled agent agt_run5 failed");
+    // Failed runs count toward max_runs and leave the schedule active.
+    assert_eq!(after["runs"], 5);
+    assert!(after["next_at"].is_i64(), "a failed run does not end it");
     world.lock().unwrap().status = "idle";
 
     // Turned off, each run keeps its own workspace and agent.
@@ -2680,7 +2734,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         methods(&take()),
         ["workspace.create", "agent.create", "agent.wait"]
     );
-    assert_eq!(latest(id.clone()).await?["workspace_id"], "wks_run4");
+    assert_eq!(latest(id.clone()).await?["workspace_id"], "wks_run6");
 
     // A repeated create that leaves archive_on_finish out keeps the stored choice, as on TS.
     let again = call(
@@ -2706,7 +2760,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     let run = latest(id.clone()).await?;
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "provider misconfigured");
-    assert_eq!(run["workspace_id"], "wks_run5");
+    assert_eq!(run["workspace_id"], "wks_run7");
     assert_eq!(run.get("agent_id"), None);
     world.lock().unwrap().fail_create = false;
 
