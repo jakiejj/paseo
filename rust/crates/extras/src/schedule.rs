@@ -237,8 +237,11 @@ struct Run {
     /// `running`, `succeeded` (the timeline shows the run's turn ended; a
     /// workspace-target run whose turn was cancelled is `failed`),
     /// `sent` (handed off, outcome unknown: the prompt is still queued, or
-    /// `agent.wait` gave up while the turn ran), `failed` or `interrupted`.
-    /// Older builds recorded every agent-target delivery as `sent`.
+    /// `agent.wait` gave up while the turn ran), `failed` or `interrupted`
+    /// (a daemon restart cut the run short: it was still running at startup,
+    /// or its turn ended `interrupted`; the detail starts "Daemon restarted
+    /// before the scheduled run completed"). Older builds recorded every
+    /// agent-target delivery as `sent`.
     status: String,
     /// A failed run's error. A workspace-target run also notes an agent or
     /// workspace it kept although `archive_on_finish` asked to archive it; a
@@ -619,26 +622,43 @@ async fn record_place(ctx: &Ctx, run_id: &str, workspace_id: &str, agent_id: Opt
 }
 
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
-    let interrupted = ctx.db.call(|c| {
-        let tx = c.transaction()?;
-        let interrupted: Vec<(String, String, Option<String>, Option<String>)> = tx.prepare(
-            "SELECT r.id, s.definition, p.workspace_id, p.agent_id FROM schedule_runs r
+    let interrupted = ctx
+        .db
+        .call(|c| {
+            let tx = c.transaction()?;
+            let interrupted: Vec<(String, String, Option<String>, Option<String>)> = tx
+                .prepare(
+                    "SELECT r.id, s.definition, p.workspace_id, p.agent_id FROM schedule_runs r
              JOIN schedules s ON s.id=r.schedule_id
              LEFT JOIN schedule_run_places p ON p.run_id=r.id WHERE r.status='running'",
-        )?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
-        tx.execute("UPDATE schedule_runs SET status='interrupted', detail='Daemon restarted before the run completed' WHERE status='running'", [])?;
-        let now = now_ms();
-        let missed: Vec<(String, String)> = tx.prepare(
-            "SELECT id, definition FROM schedules WHERE next_at<=?1 AND paused=0",
-        )?.query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-        for (id, json) in missed {
-            let d: Definition = serde_json::from_str(&json)?;
-            let next = d.cadence.next(now).ok().filter(|at| d.expires_at.is_none_or(|end| *at < end));
-            tx.execute("UPDATE schedules SET next_at=?2 WHERE id=?1", params![id, next])?;
-        }
-        tx.commit()?;
-        Ok(interrupted)
-    }).await?;
+                )?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?;
+            tx.execute(
+                "UPDATE schedule_runs SET status='interrupted', detail=?1 WHERE status='running'",
+                [INTERRUPTED],
+            )?;
+            let now = now_ms();
+            let missed: Vec<(String, String)> = tx
+                .prepare("SELECT id, definition FROM schedules WHERE next_at<=?1 AND paused=0")?
+                .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            for (id, json) in missed {
+                let d: Definition = serde_json::from_str(&json)?;
+                let next = d
+                    .cadence
+                    .next(now)
+                    .ok()
+                    .filter(|at| d.expires_at.is_none_or(|end| *at < end));
+                tx.execute(
+                    "UPDATE schedules SET next_at=?2 WHERE id=?1",
+                    params![id, next],
+                )?;
+            }
+            tx.commit()?;
+            Ok(interrupted)
+        })
+        .await?;
     // As TS recovers a run the restart cut short: its jj workspace goes by the
     // rules of a finished run. The agent may outlive the daemon (it runs in the
     // holder); a busy one keeps both.
@@ -670,7 +690,7 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             let Some(note) = finish(&ctx, &place, archive_on_finish.unwrap_or(true)).await else {
                 return;
             };
-            let detail = format!("Daemon restarted before the run completed. {note}");
+            let detail = format!("{INTERRUPTED}. {note}");
             if let Err(e) = ctx
                 .db
                 .call(move |c| {
@@ -934,15 +954,22 @@ async fn deliver(ctx: Ctx, run: Claim) {
         Ok((status, detail)) => (status.label(), detail, false),
         Err(error) => {
             let ended = matches!(error.code.as_str(), "not_found" | "conflict");
-            ("failed", Some(error.message), ended)
+            let status = if error.code == "agent_interrupted" {
+                "interrupted"
+            } else {
+                "failed"
+            };
+            (status, Some(error.message), ended)
         }
     };
     if let Err(error) = ctx
         .db
         .call(move |c| {
             let tx = c.transaction()?;
+            // Only a running row: one the startup sweep already marked
+            // `interrupted` keeps that single final status.
             tx.execute(
-                "UPDATE schedule_runs SET status=?2, detail=?3 WHERE id=?1",
+                "UPDATE schedule_runs SET status=?2, detail=?3 WHERE id=?1 AND status='running'",
                 params![run.run_id, status, detail],
             )?;
             if ended {
@@ -1060,6 +1087,9 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
     }
 }
 
+/// The detail of a run a daemon restart cut short, in TS's words.
+const INTERRUPTED: &str = "Daemon restarted before the scheduled run completed";
+
 /// How a run that did not fail ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Done {
@@ -1086,10 +1116,12 @@ impl Done {
 /// the timeline shows its turn ended. `prompt` names the run's prompt (its
 /// `user_message` carries the id); without it (a workspace run's new agent)
 /// the run's turn is the agent's first. A workspace run whose turn ended
-/// `cancelled` (or `interrupted`, when the agent runtime restarted during
-/// it) failed, as TS fails a new-agent run whose `runAgent` was canceled;
-/// TS records an agent-target run with a canceled turn as succeeded, and so
-/// does this.
+/// `cancelled` failed, as TS fails a new-agent run whose `runAgent` was
+/// canceled; TS records an agent-target run with a canceled turn as
+/// succeeded, and so does this. A turn that ended `interrupted` (the agent
+/// runtime restarted during it) makes either kind of run `interrupted`, with
+/// the error TS gives a run its restart cut short (TS calls such runs
+/// `failed`; RS keeps them apart).
 async fn outcome(ctx: &Ctx, view: &AgentView, prompt: Option<&str>) -> ApiResult<Done> {
     let id = &view.id;
     match view.status.as_str() {
@@ -1110,7 +1142,10 @@ async fn outcome(ctx: &Ctx, view: &AgentView, prompt: Option<&str>) -> ApiResult
         _ => {}
     }
     Ok(match turn_end(ctx, id, prompt).await.as_deref() {
-        Some("cancelled" | "interrupted") if prompt.is_none() => {
+        Some("interrupted") => {
+            return Err(ApiError::new("agent_interrupted", INTERRUPTED));
+        }
+        Some("cancelled") if prompt.is_none() => {
             return Err(ApiError::new(
                 "agent_cancelled",
                 format!("Scheduled agent {id} was canceled"),

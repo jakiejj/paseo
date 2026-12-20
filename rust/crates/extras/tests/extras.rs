@@ -2348,6 +2348,58 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
     Ok(())
 }
 
+/// A run still `running` when the daemon starts was cut short by the
+/// restart: it is `interrupted`, in TS's words, and stays one row with that
+/// status across later restarts.
+#[tokio::test(flavor = "current_thread")]
+async fn startup_marks_a_running_run_interrupted_once() -> anyhow::Result<()> {
+    let db = Db::open_in_memory()?;
+    let (_dir, _ctx) = daemon_on(NO_KEYS, db.clone()).await?;
+    db.call(|c| {
+        c.execute(
+            "INSERT INTO schedules(id, name, target, heartbeat, definition, next_at)
+             VALUES ('sch_1', 'Cut', 'agt_1', 0, ?1, ?2)",
+            rusqlite::params![
+                json!({
+                    "name": "Cut", "prompt": "Check in",
+                    "cadence": {"type": "every", "every_ms": 3_600_000},
+                    "target": {"kind": "agent", "agent_id": "agt_1"},
+                })
+                .to_string(),
+                i64::MAX,
+            ],
+        )?;
+        c.execute(
+            "INSERT INTO schedule_runs(id, schedule_id, started_at, status) VALUES ('run_1', 'sch_1', 1, 'running')",
+            [],
+        )?;
+        Ok(())
+    })
+    .await?;
+    for _ in 0..2 {
+        let (_dir, ctx) = daemon_on(NO_KEYS, db.clone()).await?;
+        paseo_extras::start(&ctx).await?;
+        let logs = ctx
+            .call_local(
+                client(),
+                "schedule.logs",
+                json!({"id": "sch_1"}),
+                None,
+                None,
+            )
+            .await?;
+        let runs = logs["runs"].as_array().cloned().unwrap_or_default();
+        assert_eq!(runs.len(), 1, "{logs}");
+        assert_eq!(runs[0]["id"], "run_1");
+        assert_eq!(runs[0]["status"], "interrupted");
+        assert_eq!(
+            runs[0]["detail"],
+            "Daemon restarted before the scheduled run completed"
+        );
+    }
+    Ok(())
+}
+
 /// As TS, an agent-target run (a heartbeat too) lasts the agent's turn: it
 /// succeeds when the turn ends cleanly and fails when the agent stops on a
 /// permission or ends in error. A run waiting on its turn holds up no other
@@ -2379,6 +2431,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
                     // `agent.wait` gave up while the run's turn still runs.
                     "agt_long" => turn_page(Some("prm_1"), false),
                     "agt_cancelled" => turn_page_ending(Some("prm_1"), "cancelled"),
+                    "agt_interrupted" => turn_page_ending(Some("prm_1"), "interrupted"),
                     _ => turn_page(Some("prm_1"), true),
                 })
             });
@@ -2465,6 +2518,17 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     let stopped = make("Stopped", "agt_cancelled", 3_600_000).await?;
     call("schedule.run_once", json!({"id": stopped["id"]})).await?;
     assert_eq!(latest(stopped["id"].clone()).await?["status"], "succeeded");
+    // A turn the agent runtime's restart interrupted makes the run
+    // `interrupted` for this target too; the schedule goes on.
+    let cut = make("Cut", "agt_interrupted", 3_600_000).await?;
+    let ran = call("schedule.run_once", json!({"id": cut["id"]})).await?;
+    let run = latest(cut["id"].clone()).await?;
+    assert_eq!(run["status"], "interrupted");
+    assert_eq!(
+        run["detail"],
+        "Daemon restarted before the scheduled run completed"
+    );
+    assert!(ran["next_at"].is_i64());
 
     // A heartbeat whose turn is still running holds up neither the tick nor other schedules.
     let owner = Caller::Agent {
@@ -3051,13 +3115,20 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     let run = latest(local["id"].clone()).await?;
     assert_eq!(run["status"], "failed");
     assert_eq!(run["detail"], "Scheduled agent agt_run9 was canceled");
-    // A turn the agent runtime's restart interrupted did not finish either.
+    // A turn the agent runtime's restart interrupted is `interrupted`, in
+    // TS's words for a run a restart cut short, and its agent is archived.
     world.lock().unwrap().end_reason = Some("interrupted");
     call("schedule.run_once", json!({ "id": local["id"] })).await?;
-    take();
+    assert_eq!(
+        methods(&take()),
+        ["agent.create", "agent.wait", "agent.get", "agent.archive"]
+    );
     let run = latest(local["id"].clone()).await?;
-    assert_eq!(run["status"], "failed");
-    assert_eq!(run["detail"], "Scheduled agent agt_run10 was canceled");
+    assert_eq!(run["status"], "interrupted");
+    assert_eq!(
+        run["detail"],
+        "Daemon restarted before the scheduled run completed"
+    );
     world.lock().unwrap().end_reason = None;
 
     let updated = call(

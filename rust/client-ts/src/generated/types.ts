@@ -3059,8 +3059,11 @@ export interface Run {
    * `running`, `succeeded` (the timeline shows the run's turn ended; a
    * workspace-target run whose turn was cancelled is `failed`),
    * `sent` (handed off, outcome unknown: the prompt is still queued, or
-   * `agent.wait` gave up while the turn ran), `failed` or `interrupted`.
-   * Older builds recorded every agent-target delivery as `sent`.
+   * `agent.wait` gave up while the turn ran), `failed` or `interrupted`
+   * (a daemon restart cut the run short: it was still running at startup,
+   * or its turn ended `interrupted`; the detail starts "Daemon restarted
+   * before the scheduled run completed"). Older builds recorded every
+   * agent-target delivery as `sent`.
    */
   status: string;
   /**
