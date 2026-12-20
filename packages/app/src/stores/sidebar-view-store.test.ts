@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { StateStorage } from "zustand/middleware";
 import {
   createSidebarViewStorage,
@@ -7,6 +7,20 @@ import {
   SIDEBAR_UNLABELLED_LABEL_KEY,
   useSidebarViewStore,
 } from "./sidebar-view-store";
+
+const asyncStorageEntries = vi.hoisted(() => new Map<string, string>());
+
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: {
+    getItem: async (name: string) => asyncStorageEntries.get(name) ?? null,
+    setItem: async (name: string, value: string) => {
+      asyncStorageEntries.set(name, value);
+    },
+    removeItem: async (name: string) => {
+      asyncStorageEntries.delete(name);
+    },
+  },
+}));
 
 interface MemoryStorage extends StateStorage<Promise<void>> {
   reads: string[];
@@ -260,6 +274,28 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("keeps starred projects through the version migration", () => {
+    expect(
+      migrateSidebarViewState({
+        groupMode: "project",
+        workspaceSort: "lastTurn",
+        projectFavorites: ["remote:github.com/acme/app", '["host-a","prj_1"]'],
+      }),
+    ).toMatchObject({
+      workspaceSort: "lastTurn",
+      projectFavorites: ["remote:github.com/acme/app", '["host-a","prj_1"]'],
+    });
+  });
+
+  it("keeps starred projects when migrating the legacy per-host group modes", () => {
+    expect(
+      migrateSidebarViewState({
+        groupModeByServerId: { "host-a": "status" },
+        projectFavorites: ["root:abc123"],
+      }),
+    ).toMatchObject({ groupMode: "status", projectFavorites: ["root:abc123"] });
+  });
+
   it("keeps the arrangement a newer build saved alongside a field this build does not know", () => {
     expect(
       migrateSidebarViewState({
@@ -338,4 +374,41 @@ it("defaults to Created and persists activity-based sort choices across migratio
 
 it("retains the manual sorting preference on reload", () => {
   expect(migrateSidebarViewState({ workspaceSort: "manual" }).workspaceSort).toBe("manual");
+});
+
+describe("sidebar view store hydration", () => {
+  beforeEach(() => {
+    asyncStorageEntries.clear();
+  });
+
+  it("keeps starred projects and the sort saved by the current build across a relaunch", async () => {
+    const favorites = ["remote:github.com/acme/app", '["host-a","prj_1"]', "root:abc123"];
+    asyncStorageEntries.set(
+      "sidebar-view",
+      JSON.stringify({
+        state: {
+          workspaceSort: "lastTurn",
+          showBackground: false,
+          groupMode: "project",
+          hostFilters: [],
+          projectFilters: [],
+          labelFilter: { labels: [] },
+          projectFavorites: favorites,
+          recentWindow: "24h",
+        },
+        version: 9,
+      }),
+    );
+
+    await useSidebarViewStore.persist.rehydrate();
+
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      workspaceSort: "lastTurn",
+      projectFavorites: favorites,
+    });
+    expect(JSON.parse(asyncStorageEntries.get("sidebar-view") ?? "null")).toMatchObject({
+      state: { workspaceSort: "lastTurn", projectFavorites: favorites },
+      version: 9,
+    });
+  });
 });

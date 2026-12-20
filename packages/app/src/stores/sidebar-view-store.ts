@@ -180,6 +180,7 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
+      ...readProjectFavorites(state),
     };
   }
 
@@ -193,7 +194,14 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
       ? normalizeSidebarLabelFilter(state.labelFilter)
       : emptyLabelFilter(),
     recentWindow: readRecentWindow(state.recentWindow),
+    ...readProjectFavorites(state),
   };
+}
+
+// Spread, not assigned: an `undefined` key would overwrite the store's current favorites when the
+// migrated state is merged in, and state saved before version 9 has none to carry.
+function readProjectFavorites(state: SidebarViewStorageState): { projectFavorites?: string[] } {
+  return state.projectFavorites ? { projectFavorites: state.projectFavorites } : {};
 }
 
 /**
