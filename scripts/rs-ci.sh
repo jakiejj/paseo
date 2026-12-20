@@ -289,8 +289,38 @@ mac_update_impact() {
   fi
 }
 
+# Nobody can see or answer the prompt: the display is asleep, the screen is locked, or this user's
+# session is not on the console (login window, another user). The panel's own check runs in a
+# launchd process, where it missed a locked screen; these read the shell-visible state instead.
+# Any read that fails counts as attended, so the prompt still decides.
+mac_unattended() {
+  local state
+  state=$(pmset -g systemstate 2>/dev/null)
+  if [[ "$state" = *"Capabilities are:"* && "$state" != *"Capabilities are:"*Graphics* ]]; then
+    echo "display asleep"; return 0
+  fi
+  ioreg -n Root -d1 -a 2>/dev/null | python3 -I -c '
+import os, plistlib, sys
+try:
+    users = plistlib.loads(sys.stdin.buffer.read()).get("IOConsoleUsers") or []
+except Exception:
+    sys.exit(1)
+mine = [u for u in users if u.get("kCGSSessionUserIDKey") == os.getuid()]
+if not any(u.get("kCGSSessionOnConsoleKey") for u in mine):
+    print("session not on the console")
+elif any(u.get("CGSSessionScreenIsLocked") for u in mine):
+    print("screen locked")
+else:
+    sys.exit(1)
+'
+}
+
 confirm_mac_update() {
-  local current stamp next range notes choice
+  local current stamp next range notes choice why
+  if why=$(mac_unattended); then
+    log "$TARGET unattended: updating without prompt ($why)"
+    return 0
+  fi
   current=$("$PASEO" --version 2>/dev/null | awk 'NR==1 {print $2}') || current=
   stamp=$(TZ=America/Los_Angeles git -C "$REPO" log -1 --format=%cd --date=format-local:%y%m%d%H%M "$TARGET" 2>/dev/null)
   next=$TARGET
