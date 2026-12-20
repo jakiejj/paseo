@@ -15,7 +15,14 @@ await build({
   platform: "node",
   format: "cjs",
   target: "node22",
-  define: { "process.env.PASEO_DESKTOP_DAEMON": JSON.stringify("rust") },
+  // The bundle is CommonJS, where import.meta is empty. Inlined ESM modules that read
+  // import.meta.url at load (@getpaseo/server/source-loader calls createRequire with it) get the
+  // bundle's own file URL instead of undefined, which crashed the app at launch.
+  define: {
+    "process.env.PASEO_DESKTOP_DAEMON": JSON.stringify("rust"),
+    "import.meta.url": "__paseoImportMetaUrl",
+  },
+  banner: { js: 'var __paseoImportMetaUrl = require("node:url").pathToFileURL(__filename).href;' },
   // Node keeps the whole source in memory, and as UTF-16 when any character is outside Latin-1
   // (a handful of dashes and arrows in comments were). Without comments and indentation the file
   // is a third smaller and one byte per character. Identifiers are kept, so stack traces still
