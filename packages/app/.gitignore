@@ -45,3 +45,6 @@ app-example
 # generated native folders
 /ios
 /android
+
+# written from the build environment by build-env.cjs
+/src/utils/build-env.generated.ts

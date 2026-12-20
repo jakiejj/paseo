@@ -1,8 +1,13 @@
 const { getDefaultConfig } = require("expo/metro-config");
 const { resolve } = require("metro-resolver");
 const path = require("path");
+const { writeBuildEnvModule } = require("./build-env.cjs");
 
 const projectRoot = __dirname;
+
+// Rewritten on every Metro start so a build's label values reach a module whose content changes
+// with them. See build-env.cjs.
+writeBuildEnvModule(process.env);
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
 const appSrcRoot = path.resolve(projectRoot, "src");
 const isWatchdogBuild = process.env.PASEO_WATCHDOG_BUILD === "1";

@@ -3,6 +3,7 @@ import Constants from "expo-constants";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import { isNightlyVersion } from "@getpaseo/protocol/release-track";
 import appPackage from "../../package.json";
+import { buildEnv } from "./build-env.generated";
 
 export interface AppVersionSource {
   packageVersion?: unknown;
@@ -31,14 +32,15 @@ function toVersionOrNull(value: unknown): string | null {
 
 /**
  * The version shown to people: snapshot builds (not releases) show `<stamp>-<revision>` from the
- * EXPO_PUBLIC_SNAPSHOT_STAMP and EXPO_PUBLIC_SNAPSHOT_REVISION the build scripts pass. Compare
- * versions with resolveAppVersion.
+ * EXPO_PUBLIC_SNAPSHOT_STAMP and EXPO_PUBLIC_SNAPSHOT_REVISION the build scripts pass. The values
+ * come from build-env.generated.ts, not process.env: babel would inline process.env reads into a
+ * transform Metro caches by file content. Compare versions with resolveAppVersion.
  */
 export function resolveAppVersionLabel(): string | null {
   const version = resolveAppVersion();
-  const revision = toVersionOrNull(process.env.EXPO_PUBLIC_SNAPSHOT_REVISION);
-  const stamp = toVersionOrNull(process.env.EXPO_PUBLIC_SNAPSHOT_STAMP);
-  const iosSlot = toVersionOrNull(process.env.EXPO_PUBLIC_IOS_SLOT);
+  const revision = toVersionOrNull(buildEnv.snapshotRevision);
+  const stamp = toVersionOrNull(buildEnv.snapshotStamp);
+  const iosSlot = toVersionOrNull(buildEnv.iosSlot);
   return version
     ? `${buildVersionLabel(version, revision, stamp)}${iosSlot ? ` (${iosSlot})` : ""}`
     : null;
