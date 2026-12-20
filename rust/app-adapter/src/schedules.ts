@@ -1,8 +1,8 @@
 // Schedules on the Rust daemon, answered in the TS daemon's payload shapes.
 //
 // The Rust daemon keeps less than the TS one. It has no status or timestamps
-// on a schedule, no run outcomes or agent ids, no workspace cwd (only an id),
-// and no new-agent config beyond the provider. So:
+// on a schedule, no run outcomes, no workspace cwd (only an id), and no
+// new-agent config beyond the provider, isolation and archive on finish. So:
 // - created/updated times are the epoch: the Rust daemon does not store them;
 // - a `sent` run reads as `succeeded`: the prompt was dispatched, not judged;
 // - a write that would need config the Rust daemon cannot store is refused, so the
@@ -38,9 +38,17 @@ type Payload<R> = R extends { payload: infer P } ? P : never;
 type RsCadence =
   | { type: "every"; every_ms: number }
   | { type: "cron"; expression: string; timezone: string | null };
+// The Rust daemon calls TS's `worktree` isolation `jj`: each run gets a new jj workspace.
+type RsIsolation = "local" | "jj";
 type RsTarget =
   | { kind: "agent"; agent_id: string }
-  | { kind: "workspace"; workspace_id: string; provider: string };
+  | {
+      kind: "workspace";
+      workspace_id: string;
+      provider: string;
+      isolation?: RsIsolation;
+      archive_on_finish?: boolean;
+    };
 interface RsSchedule {
   id: string;
   definition: {
@@ -61,6 +69,8 @@ interface RsRun {
   started_at: number;
   status: string;
   detail: string | null;
+  workspace_id?: string;
+  agent_id?: string;
 }
 
 /** The new-agent config fields a TS client may send; only some the Rust daemon can store. */
@@ -127,8 +137,8 @@ function toRun(run: RsRun): ScheduleRun {
     startedAt: started,
     endedAt: null,
     status,
-    agentId: null,
-    workspaceId: null,
+    agentId: run.agent_id ?? null,
+    workspaceId: run.workspace_id ?? null,
     output: null,
     error: status === "failed" ? run.detail : null,
   };
@@ -144,6 +154,10 @@ function toSummary(rs: RsSchedule, workspaces: Map<string, Workspace>): Schedule
           config: {
             provider: d.target.provider,
             cwd: workspaces.get(d.target.workspace_id)?.path ?? "",
+            ...(d.target.isolation === "jj" ? { isolation: "worktree" as const } : {}),
+            ...(d.target.archive_on_finish === undefined
+              ? {}
+              : { archiveOnFinish: d.target.archive_on_finish }),
           },
         };
   return {
@@ -184,14 +198,23 @@ function refuseUnstorable(config: NewAgentConfigInput): void {
   if (config.model) refused.push("model");
   if (config.modeId) refused.push("modeId");
   if (config.thinkingOptionId) refused.push("thinkingOptionId");
-  if (config.archiveOnFinish === false) refused.push("archiveOnFinish");
-  if (config.isolation === "worktree") refused.push("isolation");
   if (config.providerOptions != null) refused.push("providerOptions");
   if (config.systemPrompt) refused.push("systemPrompt");
   if (config.mcpServers != null) refused.push("mcpServers");
   if (refused.length > 0) {
     throw new Error(`not supported by this host: schedule ${refused.join(", ")}`);
   }
+}
+
+/** The isolation and archive on finish a new-agent config sets, in the Rust daemon's names. */
+function runSettings(config: NewAgentConfigInput): {
+  isolation?: RsIsolation;
+  archive_on_finish?: boolean;
+} {
+  return {
+    ...(config.isolation ? { isolation: config.isolation === "worktree" ? "jj" : "local" } : {}),
+    ...(config.archiveOnFinish === undefined ? {} : { archive_on_finish: config.archiveOnFinish }),
+  };
 }
 
 export function createScheduleApi(call: Call, normalizePath: (path: string) => string) {
@@ -262,14 +285,17 @@ export function createScheduleApi(call: Call, normalizePath: (path: string) => s
     async create(options: CreateScheduleOptions): Promise<Payload<ScheduleCreateResponse>> {
       const id = rid(options.requestId);
       try {
-        let target:
-          | { kind: "agent"; agent_id: string }
-          | { kind: "workspace"; workspace_id: string; provider: string };
+        let target: RsTarget;
         if (options.target.type === "new-agent") {
           const config = options.target.config;
           refuseUnstorable(config);
           const ws = workspaceAt(await workspaces(), config.cwd);
-          target = { kind: "workspace", workspace_id: ws.id, provider: config.provider };
+          target = {
+            kind: "workspace",
+            workspace_id: ws.id,
+            provider: config.provider,
+            ...runSettings(config),
+          };
         } else {
           target = { kind: "agent", agent_id: options.target.agentId };
         }
@@ -320,6 +346,7 @@ export function createScheduleApi(call: Call, normalizePath: (path: string) => s
           ...(options.prompt !== undefined ? { prompt: options.prompt } : {}),
           ...(options.cadence !== undefined ? { cadence: fromCadence(options.cadence) } : {}),
           ...(options.maxRuns !== undefined ? { max_runs: options.maxRuns } : {}),
+          ...(config ? runSettings(config) : {}),
           ...(options.expiresAt !== undefined
             ? { expires_at: options.expiresAt ? Date.parse(options.expiresAt) : null }
             : {}),

@@ -625,11 +625,15 @@ async fn run(root: &Path, home: &Path) -> anyhow::Result<()> {
         None,
     )
     .await?;
-    let made = run["detail"]
+    let made = run["agent_id"]
         .as_str()
         .context("the run's agent")?
         .to_owned();
     ensure!(made != id && made != outsider, "{run}");
+    ensure!(
+        run["workspace_id"] == workspace.as_str() && run["detail"].is_null(),
+        "{run}"
+    );
     let ran = ws.call("agent.get", json!({"id": made}), None).await?;
     ensure!(
         ran["archived"] == true && ran["workspace_id"] == workspace.as_str(),

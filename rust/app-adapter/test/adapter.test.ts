@@ -4523,6 +4523,61 @@ describe("schedules on the Rust daemon", () => {
     expect(bad.error).toBe("No workspace at /elsewhere");
   });
 
+  it("passes isolation and archive on finish through, and reads each run's workspace", async () => {
+    daemon.methods.set("schedule.create", (p) =>
+      rsSchedule({ definition: { ...(p as Json), target: p.target } }),
+    );
+    daemon.methods.set("schedule.update", () => rsSchedule());
+    daemon.methods.set("schedule.logs", () => ({
+      runs: [rsRun({ detail: null, workspace_id: "wks_run", agent_id: "agt_run" })],
+    }));
+    const c = client();
+    await c.connect();
+    const created = await c.scheduleCreate({
+      prompt: "p",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: {
+        type: "new-agent",
+        config: { provider: "codex", cwd: "/repo", isolation: "worktree", archiveOnFinish: false },
+      },
+    });
+    expect(created.error).toBeNull();
+    expect(calls("schedule.create")[0].params).toMatchObject({
+      target: {
+        kind: "workspace",
+        workspace_id: "w1",
+        provider: "codex",
+        isolation: "jj",
+        archive_on_finish: false,
+      },
+    });
+    expect(created.schedule?.target).toEqual({
+      type: "new-agent",
+      config: { provider: "codex", cwd: "/repo", isolation: "worktree", archiveOnFinish: false },
+    });
+
+    schedules = [
+      rsSchedule({
+        definition: {
+          ...(rsSchedule().definition as Json),
+          target: { kind: "workspace", workspace_id: "w1", provider: "codex", isolation: "local" },
+        },
+      }),
+    ];
+    const updated = await c.scheduleUpdate({
+      id: "sch_1",
+      newAgentConfig: { isolation: "worktree", archiveOnFinish: true },
+    });
+    expect(updated.error).toBeNull();
+    expect(calls("schedule.update")[0].params).toEqual({
+      id: "sch_1",
+      isolation: "jj",
+      archive_on_finish: true,
+    });
+    const [run] = updated.schedule?.runs ?? [];
+    expect(run).toMatchObject({ workspaceId: "wks_run", agentId: "agt_run", error: null });
+  });
+
   it("pauses, resumes and deletes by id", async () => {
     daemon.methods.set("schedule.pause", () => ({}));
     daemon.methods.set("schedule.delete", () => ({}));

@@ -2487,3 +2487,268 @@ async fn update_changes_the_definition_and_keeps_runs_and_pause() -> anyhow::Res
     ctx.cancel.cancel();
     Ok(())
 }
+
+/// What the fake agent and workspace methods saw, and how they answer.
+#[derive(Default)]
+struct RunWorld {
+    calls: Vec<(String, Value)>,
+    /// `agent.get` status for every agent.
+    status: &'static str,
+    fail_create: bool,
+    refuse_archive: bool,
+    workspaces_made: usize,
+    agents_made: usize,
+}
+
+/// TS's per-run isolation: a `jj` target gets a new workspace per run from
+/// the target's project, `archive_on_finish` (default true) archives it with
+/// its agent, a refused archive goes in the run log, and a local run archives
+/// only its agent.
+#[tokio::test]
+async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() -> anyhow::Result<()>
+{
+    let world = Arc::new(Mutex::new(RunWorld {
+        status: "idle",
+        ..Default::default()
+    }));
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        let w = world.clone();
+        reg.method("workspace.create", MethodOpts::internal("Fake create"), move |_, p: Value| {
+            let w = w.clone();
+            async move {
+                let mut w = w.lock().unwrap();
+                w.calls.push(("workspace.create".into(), p.clone()));
+                w.workspaces_made += 1;
+                let n = w.workspaces_made;
+                Ok(json!({
+                    "id": format!("wks_run{n}"), "project_id": p["project_id"], "kind": "added",
+                    "path": format!("/tmp/run{n}"), "title": p["title"], "archived": false,
+                    "created_by_daemon": true, "created_at": 0,
+                }))
+            }
+        });
+        let w = world.clone();
+        reg.method("workspace.archive", MethodOpts::internal("Fake archive"), move |_, p: Value| {
+            let w = w.clone();
+            async move {
+                let mut w = w.lock().unwrap();
+                w.calls.push(("workspace.archive".into(), p.clone()));
+                if w.refuse_archive {
+                    return Err(paseo_core::ApiError::conflict("nested checkout would be lost"));
+                }
+                Ok(json!({}))
+            }
+        });
+        let w = world.clone();
+        reg.method("agent.create", MethodOpts::internal("Fake agent"), move |_, p: Value| {
+            let w = w.clone();
+            async move {
+                let mut w = w.lock().unwrap();
+                w.calls.push(("agent.create".into(), p.clone()));
+                if w.fail_create {
+                    return Err(paseo_core::ApiError::bad_request("provider misconfigured"));
+                }
+                w.agents_made += 1;
+                let n = w.agents_made;
+                Ok(json!({
+                    "id": format!("agt_run{n}"), "workspace_id": p["workspace_id"], "provider": "fake",
+                    "title": p["title"], "status": "running", "created_at": 0, "updated_at": 0, "archived": false
+                }))
+            }
+        });
+        for method in ["agent.get", "agent.wait", "agent.archive"] {
+            let w = world.clone();
+            reg.method(method, MethodOpts::internal("Fake agent"), move |_, p: Value| {
+                let w = w.clone();
+                async move {
+                    let mut w = w.lock().unwrap();
+                    w.calls.push((method.into(), p.clone()));
+                    Ok(json!({
+                        "id": p["id"], "workspace_id": "wks_1", "provider": "fake", "title": "Run",
+                        "status": w.status, "created_at": 0, "updated_at": 0, "archived": false
+                    }))
+                }
+            });
+        }
+    })
+    .await?;
+    let ws: Arc<dyn paseo_core::services::WorkspaceService> = Arc::new(FakeWorkspaces);
+    ctx.services.put(ws);
+    let call = |method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(client(), method, params, None, None).await }
+    };
+    let take = || std::mem::take(&mut world.lock().unwrap().calls);
+    let methods =
+        |calls: &[(String, Value)]| calls.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>();
+    let def = |name: &str, target: Value| {
+        json!({
+            "name": name, "prompt": "Tidy up",
+            "cadence": {"type": "every", "every_ms": 3_600_000}, "target": target,
+        })
+    };
+    let latest = |id: Value| {
+        let call = call.clone();
+        async move {
+            let logs = call("schedule.logs", json!({ "id": id })).await?;
+            anyhow::Ok(logs["runs"][0].clone())
+        }
+    };
+
+    // TS's `worktree` is accepted and stored as `jj`; archive_on_finish is left unset.
+    let nightly = call(
+        "schedule.create",
+        def(
+            "Nightly",
+            json!({"kind": "workspace", "workspace_id": "wks_1", "provider": "fake", "isolation": "worktree"}),
+        ),
+    )
+    .await?;
+    assert_eq!(nightly["definition"]["target"]["isolation"], "jj");
+    assert_eq!(
+        nightly["definition"]["target"].get("archive_on_finish"),
+        None
+    );
+    let id = nightly["id"].clone();
+
+    call("schedule.run_once", json!({ "id": id })).await?;
+    let calls = take();
+    assert_eq!(
+        methods(&calls),
+        [
+            "workspace.create",
+            "agent.create",
+            "agent.wait",
+            "agent.get",
+            "workspace.archive"
+        ]
+    );
+    let run = latest(id.clone()).await?;
+    assert_eq!(
+        calls[0].1["project_id"], "prj_1",
+        "from the target's project"
+    );
+    assert_eq!(calls[0].1["title"], "Nightly");
+    assert_eq!(
+        calls[0].1["op"], run["id"],
+        "a retried create returns the same workspace"
+    );
+    assert_eq!(
+        calls[0].1.get("on"),
+        None,
+        "workspace.create starts on trunk()"
+    );
+    assert_eq!(calls[1].1["workspace_id"], "wks_run1");
+    assert_eq!(calls[4].1["id"], "wks_run1");
+    assert_eq!(run["status"], "sent");
+    assert_eq!(run["workspace_id"], "wks_run1");
+    assert_eq!(run["agent_id"], "agt_run1");
+    assert_eq!(run["detail"], Value::Null);
+
+    // A refused workspace archive is recorded, not forced.
+    world.lock().unwrap().refuse_archive = true;
+    call("schedule.run_once", json!({ "id": id })).await?;
+    take();
+    let run = latest(id.clone()).await?;
+    assert_eq!(run["status"], "sent");
+    assert_eq!(
+        run["detail"],
+        "Workspace wks_run2 stayed active: nested checkout would be lost"
+    );
+    world.lock().unwrap().refuse_archive = false;
+
+    // An agent still waiting on a question keeps its agent and workspace.
+    world.lock().unwrap().status = "blocked";
+    call("schedule.run_once", json!({ "id": id })).await?;
+    assert!(!methods(&take()).contains(&"workspace.archive".to_string()));
+    let run = latest(id.clone()).await?;
+    assert_eq!(
+        run["detail"],
+        "Kept agent agt_run3 and workspace wks_run3: the agent is still blocked"
+    );
+    world.lock().unwrap().status = "idle";
+
+    // Turned off, each run keeps its own workspace and agent.
+    let updated = call(
+        "schedule.update",
+        json!({"id": id, "archive_on_finish": false}),
+    )
+    .await?;
+    assert_eq!(updated["definition"]["target"]["archive_on_finish"], false);
+    call("schedule.run_once", json!({ "id": id })).await?;
+    assert_eq!(
+        methods(&take()),
+        ["workspace.create", "agent.create", "agent.wait"]
+    );
+    assert_eq!(latest(id.clone()).await?["workspace_id"], "wks_run4");
+
+    // A repeated create that leaves archive_on_finish out keeps the stored choice, as on TS.
+    let again = call(
+        "schedule.create",
+        def(
+            "Nightly",
+            json!({"kind": "workspace", "workspace_id": "wks_1", "provider": "fake", "isolation": "jj"}),
+        ),
+    )
+    .await?;
+    assert_eq!(again["id"], id);
+    assert_eq!(again["definition"]["target"]["archive_on_finish"], false);
+
+    // A run whose agent never started archives its workspace anyway.
+    world.lock().unwrap().fail_create = true;
+    let err = call("schedule.run_once", json!({ "id": id })).await;
+    assert!(err.is_ok(), "run_once reports the run in the log");
+    let calls = take();
+    assert_eq!(
+        methods(&calls),
+        ["workspace.create", "agent.create", "workspace.archive"]
+    );
+    let run = latest(id.clone()).await?;
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["detail"], "provider misconfigured");
+    assert_eq!(run["workspace_id"], "wks_run5");
+    assert_eq!(run.get("agent_id"), None);
+    world.lock().unwrap().fail_create = false;
+
+    // Local runs share the target workspace, which is never archived; the agent is.
+    let local = call(
+        "schedule.create",
+        def(
+            "Shared",
+            json!({"kind": "workspace", "workspace_id": "wks_1", "provider": "fake"}),
+        ),
+    )
+    .await?;
+    assert_eq!(local["definition"]["target"]["isolation"], "local");
+    call("schedule.run_once", json!({ "id": local["id"] })).await?;
+    let calls = take();
+    assert_eq!(
+        methods(&calls),
+        ["agent.create", "agent.wait", "agent.get", "agent.archive"]
+    );
+    assert_eq!(calls[0].1["workspace_id"], "wks_1");
+    let run = latest(local["id"].clone()).await?;
+    assert_eq!(run["workspace_id"], "wks_1");
+    let updated = call(
+        "schedule.update",
+        json!({"id": local["id"], "isolation": "jj"}),
+    )
+    .await?;
+    assert_eq!(updated["definition"]["target"]["isolation"], "jj");
+
+    // Isolation belongs to workspace targets.
+    let on_agent = call(
+        "schedule.create",
+        def("Ping", json!({"kind": "agent", "agent_id": "agt_1"})),
+    )
+    .await?;
+    let err = call(
+        "schedule.update",
+        json!({"id": on_agent["id"], "isolation": "jj"}),
+    )
+    .await
+    .expect_err("agent targets have no workspace");
+    assert_eq!(err.code, "bad_request");
+    ctx.cancel.cancel();
+    Ok(())
+}

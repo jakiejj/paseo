@@ -7,15 +7,18 @@ mod cron;
 use paseo_core::agent_api::{AgentApi, NewAgent};
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
+use paseo_core::protocol::types::Workspace;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::json;
 
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "extras",
-    steps: &[|c| {
-        c.execute_batch(
+    steps: &[
+        |c| {
+            c.execute_batch(
             "CREATE TABLE schedules (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL, target TEXT NOT NULL,
                 heartbeat INTEGER NOT NULL,
@@ -27,9 +30,32 @@ pub static MIGRATIONS: Migrations = Migrations {
                 started_at INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT);
              CREATE INDEX schedule_runs_history ON schedule_runs(schedule_id, started_at);",
         )?;
-        Ok(())
-    }],
+            Ok(())
+        },
+        |c| {
+            // Its own table, so a rolled-back daemon still writes `schedule_runs` rows.
+            c.execute_batch(
+                "CREATE TABLE schedule_run_places (
+                run_id TEXT PRIMARY KEY REFERENCES schedule_runs(id) ON DELETE CASCADE,
+                workspace_id TEXT, agent_id TEXT);",
+            )?;
+            Ok(())
+        },
+    ],
 };
+
+/// Where a workspace-target run's agent works, TS's `isolation`.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Isolation {
+    /// In the target workspace, shared by every run (TS `local`).
+    #[default]
+    Local,
+    /// In a new jj workspace per run, made by `workspace.create` from the
+    /// target workspace's project on `trunk()` (TS `worktree`, accepted as an alias).
+    #[serde(alias = "worktree")]
+    Jj,
+}
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -43,7 +69,47 @@ enum Target {
         /// provider, like TS's agent-scoped `create_schedule`.
         #[serde(default)]
         provider: String,
+        #[serde(default)]
+        isolation: Isolation,
+        /// Archive each run's agent, and a `jj` run's workspace, when the run
+        /// ends. Absent means true; a repeated `schedule.create` that leaves it
+        /// out keeps the stored value, as on TS.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive_on_finish: Option<bool>,
     },
+}
+
+/// The `target` column, which with the name keys `schedule.create`'s replace.
+/// `archive_on_finish` is left out, as TS leaves it out of its key, and a
+/// `local` target keys as it did before isolation existed.
+fn target_key(t: &Target) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Key<'a> {
+        Agent {
+            agent_id: &'a str,
+        },
+        Workspace {
+            workspace_id: &'a str,
+            provider: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            isolation: Option<Isolation>,
+        },
+    }
+    let key = match t {
+        Target::Agent { agent_id } => Key::Agent { agent_id },
+        Target::Workspace {
+            workspace_id,
+            provider,
+            isolation,
+            ..
+        } => Key::Workspace {
+            workspace_id,
+            provider,
+            isolation: (*isolation != Isolation::Local).then_some(*isolation),
+        },
+    };
+    serde_json::to_string(&key)
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -117,6 +183,12 @@ struct Update {
     max_runs: Option<Option<u32>>,
     #[serde(default, deserialize_with = "nullable")]
     expires_at: Option<Option<i64>>,
+    /// Workspace targets only.
+    #[serde(default)]
+    isolation: Option<Isolation>,
+    /// Workspace targets only; applies to later runs.
+    #[serde(default)]
+    archive_on_finish: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -159,7 +231,16 @@ struct Run {
     id: String,
     started_at: i64,
     status: String,
+    /// A failed run's error. A workspace-target run also notes an agent or
+    /// workspace it kept although `archive_on_finish` asked to archive it; an
+    /// agent-target run gives the queued prompt.
     detail: Option<String>,
+    /// The workspace a workspace-target run's agent works in: the target
+    /// workspace, or the run's own jj workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<String>,
 }
 
 pub fn register(reg: &mut Registry) {
@@ -172,6 +253,7 @@ pub fn register(reg: &mut Registry) {
                     Target::Workspace {
                         workspace_id,
                         provider,
+                        ..
                     } => {
                         req.ctx.check_workspace(&req.caller, workspace_id).await?;
                         if provider.trim().is_empty() {
@@ -352,6 +434,7 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
         Target::Workspace {
             workspace_id,
             provider,
+            ..
         } => {
             if provider.trim().is_empty() {
                 return Err(ApiError::bad_request("provider is required"));
@@ -361,23 +444,48 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
             }
         }
     }
-    let target = serde_json::to_string(&d.target).map_err(internal)?;
-    let json = serde_json::to_string(&d).map_err(internal)?;
-    let name = d.name.clone();
-    let (id, runs) =
-        ctx.db
-            .call(move |c| {
-                Ok(c.query_row(
-            "INSERT INTO schedules(id, name, target, heartbeat, definition, next_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(name, target, heartbeat) DO UPDATE SET definition=excluded.definition, next_at=excluded.next_at, paused=0
-             RETURNING id, runs",
-            params![new_id("sch"), name, target, heartbeat, json, next_at],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?)
-            })
-            .await
-            .map_err(internal)?;
+    let target = target_key(&d.target).map_err(internal)?;
+    let (id, runs, d) = ctx
+        .db
+        .call(move |c| {
+            let mut d = d;
+            let tx = c.transaction()?;
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT definition FROM schedules WHERE name=?1 AND target=?2 AND heartbeat=?3",
+                    params![d.name, target, heartbeat],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            // A replace that leaves out archive_on_finish keeps the stored choice.
+            if let (
+                Some(stored),
+                Target::Workspace {
+                    archive_on_finish: archive @ None,
+                    ..
+                },
+            ) = (stored, &mut d.target)
+                && let Target::Workspace {
+                    archive_on_finish: kept,
+                    ..
+                } = serde_json::from_str::<Definition>(&stored)?.target
+            {
+                *archive = kept;
+            }
+            let json = serde_json::to_string(&d)?;
+            let (id, runs) = tx.query_row(
+                "INSERT INTO schedules(id, name, target, heartbeat, definition, next_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(name, target, heartbeat) DO UPDATE SET definition=excluded.definition, next_at=excluded.next_at, paused=0
+                 RETURNING id, runs",
+                params![new_id("sch"), d.name, target, heartbeat, json, next_at],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            tx.commit()?;
+            Ok((id, runs, d))
+        })
+        .await
+        .map_err(internal)?;
     Ok(Schedule {
         id,
         definition: d,
@@ -453,16 +561,62 @@ async fn list(ctx: &Ctx) -> ApiResult<Vec<Schedule>> {
 }
 
 async fn logs(ctx: &Ctx, id: String) -> ApiResult<Vec<Run>> {
-    ctx.db.call(move |c| {
-        let mut stmt = c.prepare("SELECT id, started_at, status, detail FROM schedule_runs WHERE schedule_id=?1 ORDER BY started_at DESC, id DESC LIMIT 50")?;
-        Ok(stmt.query_map([id], |r| Ok(Run { id: r.get(0)?, started_at: r.get(1)?, status: r.get(2)?, detail: r.get(3)? }))?
-            .collect::<Result<_, _>>()?)
-    }).await.map_err(internal)
+    ctx.db
+        .call(move |c| {
+            let mut stmt = c.prepare(
+                "SELECT r.id, r.started_at, r.status, r.detail, p.workspace_id, p.agent_id
+             FROM schedule_runs r LEFT JOIN schedule_run_places p ON p.run_id=r.id
+             WHERE r.schedule_id=?1 ORDER BY r.started_at DESC, r.id DESC LIMIT 50",
+            )?;
+            Ok(stmt
+                .query_map([id], |r| {
+                    Ok(Run {
+                        id: r.get(0)?,
+                        started_at: r.get(1)?,
+                        status: r.get(2)?,
+                        detail: r.get(3)?,
+                        workspace_id: r.get(4)?,
+                        agent_id: r.get(5)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+        .map_err(internal)
+}
+
+/// Records where a run works as soon as each part exists, so an interrupted
+/// run still shows its workspace and agent.
+async fn record_place(ctx: &Ctx, run_id: &str, workspace_id: &str, agent_id: Option<&str>) {
+    let (run_id, workspace_id, agent_id) = (
+        run_id.to_owned(),
+        workspace_id.to_owned(),
+        agent_id.map(str::to_owned),
+    );
+    if let Err(e) = ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "INSERT INTO schedule_run_places(run_id, workspace_id, agent_id) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(run_id) DO UPDATE SET workspace_id=excluded.workspace_id, agent_id=excluded.agent_id",
+                params![run_id, workspace_id, agent_id],
+            )?;
+            Ok(())
+        })
+        .await
+    {
+        tracing::warn!("could not record a scheduled run's workspace: {e}");
+    }
 }
 
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
-    ctx.db.call(|c| {
+    let interrupted = ctx.db.call(|c| {
         let tx = c.transaction()?;
+        let interrupted: Vec<(String, String, Option<String>, Option<String>)> = tx.prepare(
+            "SELECT r.id, s.definition, p.workspace_id, p.agent_id FROM schedule_runs r
+             JOIN schedules s ON s.id=r.schedule_id
+             LEFT JOIN schedule_run_places p ON p.run_id=r.id WHERE r.status='running'",
+        )?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<Result<_, _>>()?;
         tx.execute("UPDATE schedule_runs SET status='interrupted', detail='Daemon restarted before the run completed' WHERE status='running'", [])?;
         let now = now_ms();
         let missed: Vec<(String, String)> = tx.prepare(
@@ -474,8 +628,55 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             tx.execute("UPDATE schedules SET next_at=?2 WHERE id=?1", params![id, next])?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(interrupted)
     }).await?;
+    // As TS recovers a run the restart cut short: its jj workspace goes by the
+    // rules of a finished run. The agent may outlive the daemon (it runs in the
+    // holder); a busy one keeps both.
+    for (run_id, definition, workspace, agent) in interrupted {
+        let Ok(Definition { target, .. }) = serde_json::from_str(&definition) else {
+            continue;
+        };
+        let (
+            Some(workspace),
+            Target::Workspace {
+                workspace_id,
+                archive_on_finish,
+                ..
+            },
+        ) = (workspace, target)
+        else {
+            continue;
+        };
+        if workspace == workspace_id {
+            continue;
+        }
+        let ctx = ctx.clone();
+        tokio::spawn(async move {
+            let place = Place {
+                workspace: &workspace,
+                isolated: true,
+                agent: agent.as_deref(),
+            };
+            let Some(note) = finish(&ctx, &place, archive_on_finish.unwrap_or(true)).await else {
+                return;
+            };
+            let detail = format!("Daemon restarted before the run completed. {note}");
+            if let Err(e) = ctx
+                .db
+                .call(move |c| {
+                    c.execute(
+                        "UPDATE schedule_runs SET detail=?2 WHERE id=?1",
+                        params![run_id, detail],
+                    )?;
+                    Ok(())
+                })
+                .await
+            {
+                tracing::warn!("could not record an interrupted run's cleanup: {e}");
+            }
+        });
+    }
     let ctx = ctx.clone();
     tokio::spawn(async move {
         let mut ticks = tokio::time::interval(Duration::from_secs(1));
@@ -526,7 +727,7 @@ async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
         };
         let definition: Definition = serde_json::from_str(&definition)?;
         let run_id = new_id("run");
-        tx.execute("INSERT INTO schedule_runs VALUES (?1,?2,?3,'running',NULL)", params![run_id, schedule_id, now])?;
+        tx.execute("INSERT INTO schedule_runs(id, schedule_id, started_at, status) VALUES (?1,?2,?3,'running')", params![run_id, schedule_id, now])?;
         tx.execute(
             "UPDATE schedules SET next_at=CASE WHEN runs + 1 >= ?3 OR ?2 >= ?4 THEN NULL ELSE ?2 END,
              runs=runs+1 WHERE id=?1",
@@ -582,7 +783,7 @@ async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
                 let definition: Definition = serde_json::from_str(&definition)?;
                 let run_id = new_id("run");
                 tx.execute(
-                    "INSERT INTO schedule_runs VALUES (?1,?2,?3,'running',NULL)",
+                    "INSERT INTO schedule_runs(id, schedule_id, started_at, status) VALUES (?1,?2,?3,'running')",
                     params![run_id, id, now_ms()],
                 )?;
                 tx.execute("UPDATE schedules SET runs=runs+1 WHERE id=?1", [&id])?;
@@ -641,6 +842,24 @@ async fn update(ctx: &Ctx, p: Update) -> ApiResult<Schedule> {
             if let Some(expires_at) = p.expires_at {
                 d.expires_at = expires_at;
             }
+            if p.isolation.is_some() || p.archive_on_finish.is_some() {
+                let Target::Workspace {
+                    isolation,
+                    archive_on_finish,
+                    ..
+                } = &mut d.target
+                else {
+                    return Ok(Err(ApiError::bad_request(
+                        "isolation and archive_on_finish apply to workspace targets",
+                    )));
+                };
+                if let Some(value) = p.isolation {
+                    *isolation = value;
+                }
+                if p.archive_on_finish.is_some() {
+                    *archive_on_finish = p.archive_on_finish;
+                }
+            }
             if d.max_runs == Some(0) || d.expires_at.is_some_and(|t| t <= now) {
                 return Ok(Err(ApiError::bad_request(
                     "the schedule must have at least one future run",
@@ -654,9 +873,10 @@ async fn update(ctx: &Ctx, p: Update) -> ApiResult<Schedule> {
                 (_, next_at) => next_at,
             };
             let json = serde_json::to_string(&d)?;
+            let target = target_key(&d.target)?;
             match tx.execute(
-                "UPDATE schedules SET name=?2, definition=?3, next_at=?4 WHERE id=?1",
-                params![id, d.name, json, next_at],
+                "UPDATE schedules SET name=?2, definition=?3, next_at=?4, target=?5 WHERE id=?1",
+                params![id, d.name, json, next_at, target],
             ) {
                 Ok(_) => {}
                 Err(e)
@@ -705,7 +925,7 @@ async fn deliver(ctx: Ctx, run: Claim) {
         Ok(detail) => ("sent", detail, false),
         Err(error) => {
             let ended = matches!(error.code.as_str(), "not_found" | "conflict");
-            ("failed", error.message, ended)
+            ("failed", Some(error.message), ended)
         }
     };
     if let Err(error) = ctx
@@ -732,12 +952,12 @@ async fn deliver(ctx: Ctx, run: Claim) {
 }
 
 /// Run one claimed firing. Its prompt records the schedule as its origin (heartbeats too).
-async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
+async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
     let origin = paseo_core::origin::MessageOrigin::source("schedule", &run.schedule_id);
     paseo_core::origin::scope(Some(origin), dispatch_run(ctx, run)).await
 }
 
-async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
+async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<Option<String>> {
     match &run.definition.target {
         Target::Agent { agent_id } => {
             // A firing while the agent has a turn in flight is skipped, not queued: it is recorded
@@ -757,23 +977,114 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<String> {
             let sender = format!("{kind}:{}", run.definition.name);
             ctx.agent_queue_prompt(&Caller::Internal, agent_id, &run.definition.prompt, &sender)
                 .await
+                .map(Some)
         }
         Target::Workspace {
             workspace_id,
             provider,
+            isolation,
+            archive_on_finish,
         } => {
+            let archive = archive_on_finish.unwrap_or(true);
+            let isolated = *isolation == Isolation::Jj;
+            let workspace = if isolated {
+                let project_id = ctx.workspace(workspace_id).await?.project_id;
+                let made: Workspace = ctx
+                    .call_internal(
+                        "workspace.create",
+                        json!({
+                            "project_id": project_id,
+                            "title": run.definition.name,
+                            "op": run.run_id,
+                        }),
+                    )
+                    .await?;
+                made.id
+            } else {
+                workspace_id.clone()
+            };
+            record_place(ctx, &run.run_id, &workspace, None).await;
             let new = NewAgent {
-                workspace_id: workspace_id.clone(),
+                workspace_id: workspace.clone(),
                 provider: provider.clone(),
                 prompt: Some(run.definition.prompt.clone()),
                 title: Some(run.definition.name.clone()),
                 op: Some(run.run_id.clone()),
             };
-            let id = ctx.agent_create(&Caller::Internal, &new).await?.id;
-            if ctx.agent_wait(&Caller::Internal, &id).await?.status == "idle" {
-                ctx.agent_archive(&Caller::Internal, &id).await?;
+            let created = ctx.agent_create(&Caller::Internal, &new).await;
+            let agent = created.as_ref().ok().map(|a| a.id.clone());
+            if let Some(agent) = &agent {
+                record_place(ctx, &run.run_id, &workspace, Some(agent)).await;
             }
-            Ok(id)
+            let waited = match created {
+                Ok(a) => ctx.agent_wait(&Caller::Internal, &a.id).await.map(drop),
+                Err(e) => Err(e),
+            };
+            let place = Place {
+                workspace: &workspace,
+                isolated,
+                agent: agent.as_deref(),
+            };
+            let note = finish(ctx, &place, archive).await;
+            match (waited, note) {
+                (Ok(()), note) => Ok(note),
+                (Err(mut e), Some(note)) => {
+                    e.message = format!("{}. {note}", e.message);
+                    Err(e)
+                }
+                (Err(e), None) => Err(e),
+            }
         }
     }
+}
+
+/// Where a workspace-target run worked.
+struct Place<'a> {
+    workspace: &'a str,
+    /// The run's own jj workspace, not the shared target.
+    isolated: bool,
+    agent: Option<&'a str>,
+}
+
+/// Archives what a finished run leaves, by TS's rules: with
+/// `archive_on_finish` the agent and an isolated run's workspace go, whatever
+/// the outcome; an isolated workspace whose agent never started goes anyway.
+/// The shared target workspace is never archived. An agent still busy
+/// (waiting on a permission or a question) keeps both, as TS's running-agent
+/// archive check does. `workspace.archive` keeps its own safety checks; what
+/// it or the agent archive refuses is returned for the run log.
+async fn finish(ctx: &Ctx, place: &Place<'_>, archive_on_finish: bool) -> Option<String> {
+    if !archive_on_finish && place.agent.is_some() {
+        return None;
+    }
+    if let Some(agent) = place.agent {
+        match ctx.agent_get(&Caller::Internal, agent).await {
+            Ok(view) if view.busy() => {
+                let kept = if place.isolated {
+                    format!("Kept agent {agent} and workspace {}", place.workspace)
+                } else {
+                    format!("Kept agent {agent}")
+                };
+                return Some(format!("{kept}: the agent is still {}", view.status));
+            }
+            Ok(_) => {}
+            Err(e) => return Some(format!("Kept agent {agent}: {}", e.message)),
+        }
+    }
+    if place.isolated {
+        // Archiving the workspace archives its agents too.
+        return ctx
+            .call_internal::<serde_json::Value>(
+                "workspace.archive",
+                json!({ "id": place.workspace }),
+            )
+            .await
+            .err()
+            .map(|e| format!("Workspace {} stayed active: {}", place.workspace, e.message));
+    }
+    let agent = place.agent?;
+    ctx.agent_archive(&Caller::Internal, agent)
+        .await
+        .err()
+        .map(|e| format!("Kept agent {agent}: {}", e.message))
 }

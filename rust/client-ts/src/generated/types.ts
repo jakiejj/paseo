@@ -1590,6 +1590,16 @@ export interface InviteResult {
   code: string;
 }
 
+/** Where a workspace-target run's agent works, TS's `isolation`. */
+export type Isolation =
+  /** In the target workspace, shared by every run (TS `local`). */
+  | "local"
+  /**
+   * In a new jj workspace per run, made by `workspace.create` from the
+   * target workspace's project on `trunk()` (TS `worktree`, accepted as an alias).
+   */
+  | "jj";
+
 export interface IssueParams {
   /** Device name, e.g. `phone`, `laptop-browser`. */
   name: string;
@@ -2992,10 +3002,21 @@ export interface RulesParams {
 }
 
 export interface Run {
+  agent_id?: string;
+  /**
+   * A failed run's error. A workspace-target run also notes an agent or
+   * workspace it kept although `archive_on_finish` asked to archive it; an
+   * agent-target run gives the queued prompt.
+   */
   detail: string | null;
   id: string;
   started_at: number;
   status: string;
+  /**
+   * The workspace a workspace-target run's agent works in: the target
+   * workspace, or the run's own jj workspace.
+   */
+  workspace_id?: string;
 }
 
 /** `schedule.logs`, wrapped like TS's `schedule_logs`. */
@@ -3426,6 +3447,13 @@ export type Target =
     kind: "agent";
   }
   | {
+    /**
+     * Archive each run's agent, and a `jj` run's workspace, when the run
+     * ends. Absent means true; a repeated `schedule.create` that leaves it
+     * out keeps the stored value, as on TS.
+     */
+    archive_on_finish?: boolean;
+    isolation: Isolation;
     kind: "workspace";
     /**
      * Required from clients. An agent may leave it out to use its own
@@ -3441,6 +3469,13 @@ export type TargetInput =
     kind: "agent";
   }
   | {
+    /**
+     * Archive each run's agent, and a `jj` run's workspace, when the run
+     * ends. Absent means true; a repeated `schedule.create` that leaves it
+     * out keeps the stored value, as on TS.
+     */
+    archive_on_finish?: boolean | null;
+    isolation?: Isolation;
     kind: "workspace";
     /**
      * Required from clients. An agent may leave it out to use its own
@@ -3870,9 +3905,13 @@ export interface UnlinkParams {
 }
 
 export interface Update {
+  /** Workspace targets only; applies to later runs. */
+  archive_on_finish?: boolean | null;
   cadence?: CadenceInput | null;
   expires_at?: number | null;
   id: string;
+  /** Workspace targets only. */
+  isolation?: Isolation | null;
   max_runs?: number | null;
   name?: string | null;
   prompt?: string | null;
