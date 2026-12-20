@@ -5,7 +5,7 @@ import MessageCircle from "lucide-react-native/icons/message-circle";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneTarget } from "@/panels/pane-context";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
 import { RustDaemonSideChat } from "@/rust-v2/side-chat";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -24,7 +24,7 @@ function useSideChatDescriptor(): PanelDescriptor {
 }
 
 export function SideChatPanel() {
-  const { target } = usePaneContext();
+  const target = usePaneTarget();
   if (target.kind !== "side_chat") return null;
   return (
     <View style={styles.panel} testID="side-chat-panel">

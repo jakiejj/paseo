@@ -77,6 +77,8 @@ import {
   AccessAccountAvatarSetResponseSchema,
   AccessAccountRevokeRequestSchema,
   AccessAccountRevokeResponseSchema,
+  AccessAccountUpsertExternalRequestSchema,
+  AccessAccountUpsertExternalResponseSchema,
   AccessAccountsChangedSchema,
   AccessAccountsListRequestSchema,
   AccessAccountsListResponseSchema,
@@ -92,6 +94,8 @@ import {
   AccessInvitationRevokeResponseSchema,
   AccessPolicySetRequestSchema,
   AccessPolicySetResponseSchema,
+  AccessSessionEvictRequestSchema,
+  AccessSessionEvictResponseSchema,
   AccessStatusGetRequestSchema,
   AccessStatusGetResponseSchema,
 } from "./access.js";
@@ -160,6 +164,7 @@ import {
   ProviderProfileModelSchema,
 } from "./provider-config.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
+import { EntityMetadataSchema } from "./entity-metadata.js";
 import {
   ChatCreateRequestSchema,
   ChatListRequestSchema,
@@ -535,9 +540,6 @@ import {
   WorkspaceGitHubRuntimePayloadSchema,
   WorktreeSetupDetailPayloadSchema,
 } from "./payload-schemas.js";
-
-/** Plugin-owned data on an agent or workspace. Paseo stores it and never reads a key. */
-const EntityMetadataSchema = z.record(z.string(), JsonWireValueSchema);
 
 const AgentProviderNoticeSchema: z.ZodType<AgentProviderNotice> = z.discriminatedUnion("type", [
   z.object({ type: z.literal("info"), message: z.string() }),
@@ -3830,10 +3832,12 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AccessAccountAvatarSetRequestSchema,
   AccessAccountAvatarGetRequestSchema,
   AccessAccountRevokeRequestSchema,
+  AccessAccountUpsertExternalRequestSchema,
   AccessCredentialRevokeRequestSchema,
   AccessInvitationCreateRequestSchema,
   AccessInvitationListRequestSchema,
   AccessInvitationRevokeRequestSchema,
+  AccessSessionEvictRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
   AuthenticationListSourcesRequestSchema,
   AuthenticationStartRequestSchema,
@@ -7831,10 +7835,12 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AccessAccountAvatarSetResponseSchema,
   AccessAccountAvatarGetResponseSchema,
   AccessAccountRevokeResponseSchema,
+  AccessAccountUpsertExternalResponseSchema,
   AccessCredentialRevokeResponseSchema,
   AccessInvitationCreateResponseSchema,
   AccessInvitationListResponseSchema,
   AccessInvitationRevokeResponseSchema,
+  AccessSessionEvictResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
   AuthenticationListSourcesResponseSchema,
   AuthenticationStartResponseSchema,

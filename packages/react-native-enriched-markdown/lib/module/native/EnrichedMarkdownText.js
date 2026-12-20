@@ -11,6 +11,7 @@ import { isLinkPillContentEqual, normalizeLinkPillContent } from "../linkVariant
 import { dispatchLinkContextMenuItem, isLinkContextMenuItemsEqual, normalizeLinkContextMenuItems } from "../linkContextMenuUtils.js";
 import { resolveAccessibilityLabels } from "../accessibilityLabelDefaults.js";
 import { normalizeMenuItem, normalizeLegacyBooleanMenuItem } from "../normalizeMenuItem.js";
+import { hostViewProps } from './hostViewProps';
 import { jsx as _jsx } from "react/jsx-runtime";
 // Default English labels for the built-in selection menu actions. Defaults are
 // resolved here (JS-side) so the native code always receives a concrete string.
@@ -423,6 +424,7 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
     writingDirection,
     numberOfLines,
     ellipsizeMode,
+    ...hostViewProps,
     ...rest
   };
   if (flavor === 'github') {

@@ -68,6 +68,7 @@ vi.mock("@/composer/diff-stat-pill", () => ({
 
 // The track reads the pane's workspace and tab id only; the toast API is never called here.
 const PANE = { workspace: workspaceRef(SERVER_ID, "wsp_1"), tabId: "tab-1" } as PaneContextValue;
+const PANE_TARGET = { kind: "agent", agentId: AGENT_ID } as const;
 const TOAST_API = {} as ToastApi;
 const queryClient = new QueryClient();
 
@@ -148,7 +149,7 @@ describe("AgentTracks on the Rust daemon", () => {
           {/* The track row's menu registers keys while open, which needs the app's registries. */}
           <CoreRegistriesProvider>
             <ToastApiProvider api={TOAST_API}>
-              <PaneProvider value={PANE}>
+              <PaneProvider value={PANE} target={PANE_TARGET}>
                 <AgentTracks agentId={AGENT_ID} parentAddress={null} />
               </PaneProvider>
             </ToastApiProvider>

@@ -12,7 +12,7 @@ import {
   CHAT_OUTLINE_MIN_PANEL_WIDTH,
 } from "@/agent-stream/chat-outline/geometry";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
-import { usePaneContext } from "@/panels/pane-context";
+import { usePaneTabState } from "@/panels/pane-context";
 import { chatWidth } from "./width";
 import { useSessionStore } from "@/stores/session-store";
 import { CHAT_COLUMN_BASE_GUTTER, resolveChatColumnGutters } from "./gutters";
@@ -72,7 +72,7 @@ export function ChatColumnRailSurface({ serverId, children }: ChatColumnRailSurf
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const [isBelow, setIsBelow] = useState(true);
   const chatOutlineEnabled = useSettings((settings) => settings.chatOutlineEnabled);
-  const contentMaxWidth = chatWidth(usePaneContext().state, useSettings(resolveContentMaxWidth));
+  const contentMaxWidth = chatWidth(usePaneTabState(), useSettings(resolveContentMaxWidth));
   const supportsChatOutline = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentTimelinePromptIndex === true,
   );

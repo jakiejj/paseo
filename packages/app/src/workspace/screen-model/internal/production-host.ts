@@ -24,6 +24,7 @@ import {
 import { openExplorerSidebarView, toggleExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import {
+  openPreferredWorkspacePreview,
   openPreferredWorkspaceTarget,
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
@@ -203,6 +204,10 @@ export function createWorkspaceHostPort(input: {
     renames: PRODUCTION_RENAMES,
     browsers: { isSupported: getIsElectron, create: createBrowser },
     explorer: { toggle: toggleExplorerSidebar, openView: openExplorerSidebarView },
-    openTarget: { preferred: openPreferredWorkspaceTarget, beside: openWorkspaceTargetBeside },
+    openTarget: {
+      preferred: openPreferredWorkspaceTarget,
+      beside: openWorkspaceTargetBeside,
+      preview: openPreferredWorkspacePreview,
+    },
   };
 }

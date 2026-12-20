@@ -9,7 +9,7 @@ import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
 import { getFilePanelChoice } from "@/file-panels/choice/registry";
 import { filePanelRegistration } from "@/panels/file-panel";
-import { PaneFocusProvider, PaneProvider, type PaneContextValue } from "@/panels/pane-context";
+import { PaneFocusProvider, PaneProvider } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { registerPanel } from "@/panels/panel-registry";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
@@ -30,6 +30,7 @@ import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
 import { workspaceRef } from "@/workspace/ref";
+import { testPane, type TestPaneInput } from "@/test/pane";
 
 // FORK(host-display-names): host names read the local daemon id and the cluster's host list
 // through React Query; most of these renders have no QueryClient, so neither is known.
@@ -381,20 +382,13 @@ function PresentationProbe({ tab }: { tab: WorkspaceTabDescriptor }) {
   );
 }
 
-function makePaneContext(tab: WorkspaceTabDescriptor): PaneContextValue {
-  return {
+function makePane(tab: WorkspaceTabDescriptor, overrides: Partial<TestPaneInput> = {}) {
+  return testPane({
     workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
-    host: "main",
     tabId: tab.tabId,
     target: tab.target,
-    openTab: noop,
-    openPreferredTarget: noop,
-    closeCurrentTab: noop,
-    retargetCurrentTab: noop,
-    setCurrentTabState: noop,
-    openFileInWorkspace: noop,
-    openImportSheet: noop,
-  };
+    ...overrides,
+  });
 }
 
 describe("PluginTab.setTitle browser integration", () => {
@@ -432,7 +426,7 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("updates, trims, clears, and resets workspace panel title on unmount, reload, and removal", async () => {
     const PluginPanel = pluginPanelRegistration.component;
-    const paneContext = makePaneContext(WORKSPACE_TAB);
+    const pane = makePane(WORKSPACE_TAB);
 
     const renderHarness = (mountPanel: boolean) => {
       root.render(
@@ -440,7 +434,7 @@ describe("PluginTab.setTitle browser integration", () => {
           <PresentationProbe tab={WORKSPACE_TAB} />
           {mountPanel ? (
             <CoreRegistriesProvider>
-              <PaneProvider value={paneContext}>
+              <PaneProvider {...pane}>
                 <PaneFocusProvider value={FOCUS_VALUE}>
                   <PluginPanel />
                 </PaneFocusProvider>
@@ -496,12 +490,12 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("labels a declined plugin panel as blocked in its tab", async () => {
     const PluginPanel = pluginPanelRegistration.component;
-    const paneContext = makePaneContext(WORKSPACE_TAB);
+    const pane = makePane(WORKSPACE_TAB);
     root.render(
       <PortalProvider>
         <PresentationProbe tab={WORKSPACE_TAB} />
         <CoreRegistriesProvider>
-          <PaneProvider value={paneContext}>
+          <PaneProvider {...pane}>
             <PaneFocusProvider value={FOCUS_VALUE}>
               <PluginPanel />
             </PaneFocusProvider>
@@ -524,13 +518,13 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("updates, resets, and clears agent panel title when agent disappears or panel unmounts", async () => {
     const PluginPanel = pluginPanelRegistration.component;
-    const paneContext = makePaneContext(AGENT_TAB);
+    const pane = makePane(AGENT_TAB);
 
     root.render(
       <PortalProvider>
         <PresentationProbe tab={AGENT_TAB} />
         <CoreRegistriesProvider>
-          <PaneProvider value={paneContext}>
+          <PaneProvider {...pane}>
             <PaneFocusProvider value={FOCUS_VALUE}>
               <PluginPanel />
             </PaneFocusProvider>
@@ -556,7 +550,7 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("updates, resets, and clears file panel title on panel switch and unmount", async () => {
     const FilePanel = filePanelRegistration.component;
-    const paneContext = makePaneContext(FILE_TAB);
+    const pane = makePane(FILE_TAB);
 
     const testQueryClient = new QueryClient();
     const renderFile = (mountPanel: boolean) => {
@@ -566,7 +560,7 @@ describe("PluginTab.setTitle browser integration", () => {
             <PresentationProbe tab={FILE_TAB} />
             {mountPanel ? (
               <CoreRegistriesProvider>
-                <PaneProvider value={paneContext}>
+                <PaneProvider {...pane}>
                   <PaneFocusProvider value={FOCUS_VALUE}>
                     <RetainedPanelActivity active>
                       <FilePanel />
@@ -630,13 +624,13 @@ describe("PluginTab.setTitle browser integration", () => {
 
   it("preserves title and modified set in a mount effect and resets on reload", async () => {
     const PluginPanel = pluginPanelRegistration.component;
-    const paneContext = makePaneContext(MOUNT_TAB);
+    const pane = makePane(MOUNT_TAB);
 
     root.render(
       <PortalProvider>
         <PresentationProbe tab={MOUNT_TAB} />
         <CoreRegistriesProvider>
-          <PaneProvider value={paneContext}>
+          <PaneProvider {...pane}>
             <PaneFocusProvider value={FOCUS_VALUE}>
               <PluginPanel />
             </PaneFocusProvider>
@@ -669,19 +663,19 @@ describe("PluginTab.setTitle browser integration", () => {
     // stabilize its writer would.
     function StatefulHost() {
       const [state, setState] = React.useState<number | undefined>(undefined);
-      const paneContext = React.useMemo<PaneContextValue>(
-        () => ({
-          ...makePaneContext(STABLE_SETTERS_TAB),
-          state,
-          setCurrentTabState: (next) => setState(next as number),
-        }),
+      const pane = React.useMemo(
+        () =>
+          makePane(STABLE_SETTERS_TAB, {
+            state,
+            commands: { setCurrentTabState: (next) => setState(next as number) },
+          }),
         [state],
       );
       return (
         <PortalProvider>
           <PresentationProbe tab={STABLE_SETTERS_TAB} />
           <CoreRegistriesProvider>
-            <PaneProvider value={paneContext}>
+            <PaneProvider {...pane}>
               <PaneFocusProvider value={FOCUS_VALUE}>
                 <PluginPanel />
               </PaneFocusProvider>

@@ -220,6 +220,6 @@ paseo host ls
 
 ```bash
 paseo schedule create --every 30m --provider codex --cwd ~/dev/my-app "Check CI status and summarize failures"
-paseo access protect
+paseo access enable
 paseo access invite --account Alex --role collaborator --expires 2h
 ```
