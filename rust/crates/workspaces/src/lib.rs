@@ -239,6 +239,86 @@ pub(crate) async fn ws_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Wo
     store::workspace(ctx, id).await
 }
 
+/// Folders under a Paseo home that hold user content the app reads back,
+/// as in the TypeScript daemon's `daemon-state-guard.ts`: uploads, provider
+/// image outputs, desktop attachments, plans, and managed checkouts.
+const HOME_USER_CONTENT: &[&str] = &[
+    "uploads",
+    "paseo-attachments",
+    "desktop-attachments",
+    "plans",
+    "workspaces",
+    "worktrees",
+];
+
+/// Whether `path` (canonical) is Paseo daemon state: inside this daemon's
+/// home or the TypeScript home `~/.paseo`, and not in a user-content folder.
+/// The Claude worker writes image outputs under `~/.paseo/paseo-attachments`.
+fn is_daemon_state(ctx: &Ctx, path: &Path) -> bool {
+    let homes = [
+        ctx.config.home.clone(),
+        paseo_core::config::Config::home_dir().join(".paseo"),
+    ];
+    homes.iter().any(|home| {
+        let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.clone());
+        match path.strip_prefix(&home) {
+            Ok(rel) => !rel
+                .components()
+                .next()
+                .and_then(|c| c.as_os_str().to_str())
+                .is_some_and(|first| HOME_USER_CONTENT.contains(&first)),
+            Err(_) => false,
+        }
+    })
+}
+
+/// `file.read` for a client naming a file by `cwd` and `path`: inside a
+/// workspace it is that workspace's file; outside every workspace any file but
+/// daemon state is readable, as the TypeScript daemon allows, so chat links to
+/// `/tmp` previews and provider image outputs render. Agents keep workspace
+/// scope. Returns the root to read under and the path relative to it.
+async fn resolve_read_target(
+    ctx: &Ctx,
+    caller: &Caller,
+    p: &FileReadParams,
+) -> ApiResult<(PathBuf, String)> {
+    if caller.is_agent() || p.workspace_id.is_some() {
+        let (w, path) = resolve_file_target(
+            ctx,
+            caller,
+            p.workspace_id.as_deref(),
+            p.cwd.as_deref(),
+            &p.path,
+        )
+        .await?;
+        return Ok((PathBuf::from(w.path), path));
+    }
+    let cwd = p
+        .cwd
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request("specify exactly one of workspace_id or cwd"))?;
+    let joined = expand_home(Path::new(cwd.trim())).join(expand_home(Path::new(p.path.trim())));
+    if !joined.is_absolute() {
+        return Err(ApiError::bad_request("expected an absolute path or cwd"));
+    }
+    let absolute = files::normalize(&joined);
+    if let Some(w) = store::active_workspace_containing(ctx, &absolute).await? {
+        ctx.check_workspace(caller, &w.id).await?;
+        let rel = files::rel_of(Path::new(&w.path), &absolute);
+        return Ok((PathBuf::from(w.path), rel));
+    }
+    let real = std::fs::canonicalize(&absolute).map_err(|e| ApiError::from_io(&e))?;
+    if is_daemon_state(ctx, &real) {
+        return Err(ApiError::forbidden(
+            "access to Paseo daemon state is not allowed",
+        ));
+    }
+    let (Some(dir), Some(name)) = (real.parent(), real.file_name()) else {
+        return Err(ApiError::bad_request("not a file"));
+    };
+    Ok((dir.to_path_buf(), name.to_string_lossy().into_owned()))
+}
+
 /// Resolve before checking scope so an inaccessible nested workspace never falls
 /// back to its parent. Keep the final entry lexical: deleting a link acts on the
 /// link, while reads and writes enforce containment when following it.
@@ -2235,15 +2315,8 @@ fn register_files(reg: &mut Registry) {
         "file.read",
         MethodOpts::agent("Read a file (max 5 MiB; binary files come back as base64)"),
         |req, p: FileReadParams| async move {
-            let (w, path) = resolve_file_target(
-                &req.ctx,
-                &req.caller,
-                p.workspace_id.as_deref(),
-                p.cwd.as_deref(),
-                &p.path,
-            )
-            .await?;
-            tokio::task::spawn_blocking(move || files::read(Path::new(&w.path), &path))
+            let (root, path) = resolve_read_target(&req.ctx, &req.caller, &p).await?;
+            tokio::task::spawn_blocking(move || files::read(&root, &path))
                 .await
                 .map_err(internal)?
         },

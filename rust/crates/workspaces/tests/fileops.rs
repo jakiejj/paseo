@@ -111,7 +111,7 @@ async fn cwd_file_targets_use_deepest_active_workspace_and_enforce_scope() -> an
     assert_eq!(
         e.code("file.read", json!({"cwd":e.root,"path":"../outside"}))
             .await,
-        "forbidden"
+        "not_found"
     );
     std::os::unix::fs::symlink(&e.outside, sub.join("link"))?;
     assert_eq!(
@@ -986,5 +986,61 @@ async fn list_reports_a_symlinked_files_target_size_and_mtime() -> anyhow::Resul
     assert_eq!(link["kind"], json!("symlink"), "{link}");
     assert_eq!(link["size"], file["size"], "{link}");
     assert_eq!(link["mtime"], file["mtime"], "{link}");
+    Ok(())
+}
+
+/// Outside every workspace a client reads any file but daemon state, as the
+/// TypeScript daemon allows (chat links to `/tmp` previews and provider image
+/// outputs); agents keep workspace scope.
+#[tokio::test]
+async fn clients_read_files_outside_workspaces_but_not_daemon_state() -> anyhow::Result<()> {
+    let e = env().await?;
+    let preview = e.outside.join("preview.png");
+    std::fs::write(&preview, b"\x89PNG\0preview")?;
+    let read = e
+        .call("file.read", json!({"cwd":"/","path":preview}))
+        .await?;
+    assert_eq!(read["binary"], true);
+    let err = e
+        .call_as(
+            agent(&e, "agt_a", &e.wid),
+            "file.read",
+            json!({"cwd":"/","path":preview}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "forbidden");
+
+    std::fs::create_dir_all(&e.ctx.config.home)?;
+    let home = std::fs::canonicalize(&e.ctx.config.home)?;
+    std::fs::write(home.join("secret.json"), "{}")?;
+    assert_eq!(
+        e.code(
+            "file.read",
+            json!({"cwd":"/","path":home.join("secret.json")})
+        )
+        .await,
+        "forbidden"
+    );
+    // A link outside the home does not reach into it.
+    std::os::unix::fs::symlink(home.join("secret.json"), e.outside.join("link.json"))?;
+    assert_eq!(
+        e.code(
+            "file.read",
+            json!({"cwd":"/","path":e.outside.join("link.json")})
+        )
+        .await,
+        "forbidden"
+    );
+    let attachments = home.join("paseo-attachments");
+    std::fs::create_dir_all(&attachments)?;
+    std::fs::write(attachments.join("img.png"), "ok")?;
+    let read = e
+        .call(
+            "file.read",
+            json!({"cwd":"/","path":attachments.join("img.png")}),
+        )
+        .await?;
+    assert_eq!(read["text"], "ok");
     Ok(())
 }
