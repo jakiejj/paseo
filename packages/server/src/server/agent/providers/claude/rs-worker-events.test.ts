@@ -290,3 +290,35 @@ it("ignores a denied result after cancellation of the same tool for RS parity", 
   timeline({ ...tool, status: "failed" });
   expect(updates.at(-1)).toMatchObject({ toolCallId: "a", status: "failed" });
 });
+
+// claude/agent.test.ts "maps a WebSearch result from the structured Output on the SDK user message".
+it("keeps a WebSearch's results, annotations and tool name for the RS search detail", () => {
+  const { timeline, updates } = capture();
+  timeline({
+    type: "tool_call",
+    callId: "srvtoolu_web",
+    name: "WebSearch",
+    status: "completed",
+    error: null,
+    detail: {
+      type: "search",
+      query: "react native onLayout nativeEvent",
+      toolName: "web_search",
+      webResults: [{ title: "Improved width measurement", url: "https://example.com/onlayout" }],
+      annotations: ["Here's what the search found."],
+      durationSeconds: 3.1,
+    },
+  });
+  expect(updates).toMatchObject([
+    {
+      sessionUpdate: "tool_call",
+      kind: "search",
+      rawInput: { query: "react native onLayout nativeEvent" },
+      rawOutput: {
+        toolName: "web_search",
+        results: [{ title: "Improved width measurement", url: "https://example.com/onlayout" }],
+        annotations: ["Here's what the search found."],
+      },
+    },
+  ]);
+});

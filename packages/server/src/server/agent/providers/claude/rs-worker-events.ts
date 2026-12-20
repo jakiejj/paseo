@@ -67,7 +67,12 @@ function toolFields(detail: ToolCallDetail) {
       return {
         kind: "search",
         rawInput: { query: detail.query },
-        rawOutput: { content: detail.content },
+        rawOutput: {
+          content: detail.content,
+          toolName: detail.toolName,
+          results: detail.webResults,
+          annotations: detail.annotations,
+        },
       };
     case "fetch":
       return {

@@ -903,13 +903,25 @@ pub fn tool_detail(data: &Value) -> Value {
                 .or_else(|| action.and_then(|a| read_str(a, &["url"])))
                 .unwrap_or(title);
             let web = action.is_some() || !results.is_empty();
+            // The Claude SDK worker names the search tool (`rawOutput.toolName`) and
+            // sends the model's notes on its results (`rawOutput.annotations`).
+            let named = output["toolName"]
+                .as_str()
+                .filter(|n| matches!(*n, "search" | "grep" | "glob" | "web_search"));
+            let annotations: Vec<&str> = output["annotations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
             compact(json!({
                 "type": "search",
                 "query": query,
-                "tool_name": if web { "web_search" } else { "search" },
+                "tool_name": named.unwrap_or(if web { "web_search" } else { "search" }),
                 "content": text_or(&["content", "text"]),
                 "file_paths": files,
                 "web_results": (!results.is_empty()).then_some(results),
+                "annotations": (!annotations.is_empty()).then_some(annotations),
             }))
         }
         "execute" => compact(json!({
@@ -1675,6 +1687,35 @@ mod tests {
                 "web_results": [
                     {"title": "ACP", "url": "https://agentclientprotocol.com/"},
                     {"title": "ACP on GitHub", "url": "https://github.com/agentclientprotocol"}]})
+        );
+    }
+
+    /// TS claude/agent.test.ts: "maps a WebSearch result from the structured Output on
+    /// the SDK user message", as the Claude SDK worker forwards it.
+    #[test]
+    fn claude_web_search_keeps_results_annotations_and_tool_name() {
+        let d = completed_search(
+            json!({"title": "WebSearch",
+                "rawInput": {"query": "react native onLayout nativeEvent"}}),
+            json!({"rawOutput": {"toolName": "web_search",
+                "results": [{"title": "Improved width measurement",
+                    "url": "https://example.com/onlayout"}],
+                "annotations": ["Here's what the search found."]}}),
+        );
+        assert_eq!(
+            d,
+            json!({"type": "search", "query": "react native onLayout nativeEvent",
+                "tool_name": "web_search", "web_results": [
+                    {"title": "Improved width measurement", "url": "https://example.com/onlayout"}],
+                "annotations": ["Here's what the search found."]})
+        );
+        let empty = completed_search(
+            json!({"title": "WebSearch", "rawInput": {"query": "nothing"}}),
+            json!({"rawOutput": {"toolName": "web_search"}}),
+        );
+        assert_eq!(
+            empty,
+            json!({"type": "search", "query": "nothing", "tool_name": "web_search"})
         );
     }
 
