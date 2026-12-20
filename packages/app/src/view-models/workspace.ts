@@ -233,7 +233,7 @@ export function toWorkspaceDescriptor(
     setupStatus: ctx.setup ? setupStatus(ctx.setup.status) : null,
     projectKind: isGit ? "git" : "directory",
     workspaceKind: workspaceKind(worktree, isGit),
-    background: false,
+    background: workspace.background === true,
     hidden: workspace.hidden === true,
     name: workspace.title || workspaceBookmark(workspace) || baseName(workspace.path),
     title: workspace.title || null,
@@ -298,8 +298,10 @@ const NONE: readonly never[] = [];
 export function toWorkspaceDirectory(topics: WorkspaceTopics): WorkspaceDirectoryView {
   const projects = new Map<string, WireProject>();
   for (const project of topics.projects) projects.set(project.id, project);
+  // Background agents report to their creator: as TS, they never move a workspace's status,
+  // prompt time or landing tab.
   const agents = groupBy(
-    Array.from(topics.agents).filter((a) => !a.archived),
+    Array.from(topics.agents).filter((a) => !a.archived && !a.background),
     (a) => a.workspace_id,
   );
   const attention = groupBy(topics.attention, (a) => a.workspace_id);

@@ -359,7 +359,7 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
     ...(agent.background_tasks && !agent.archived
       ? { backgroundWork: { count: agent.background_tasks } }
       : {}),
-    background: false,
+    background: agent.background === true,
     hidden: agent.hidden === true,
     parentAgentId: parent?.agentId ?? null,
     parentServerId: parent && parent.serverId !== ctx.serverId ? parent.serverId : null,

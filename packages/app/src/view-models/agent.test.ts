@@ -93,6 +93,14 @@ describe("toAgent", () => {
     expect(agent.lastUserMessageAt).toEqual(new Date(1_500));
   });
 
+  it("carries the background flag, as TS's agent snapshot", () => {
+    const extras = { pendingPermissions: [] };
+    expect(toAgent(wireAgent({ background: true }), { serverId: "h1", extras }).background).toBe(
+      true,
+    );
+    expect(toAgent(wireAgent({}), { serverId: "h1", extras }).background).toBe(false);
+  });
+
   it("carries the hidden flag that keeps an agent's tab from opening on its own", () => {
     const extras = { pendingPermissions: [] };
     expect(toAgent(wireAgent({ hidden: true }), { serverId: "h1", extras }).hidden).toBe(true);

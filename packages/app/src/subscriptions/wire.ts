@@ -95,6 +95,8 @@ export const wireWorkspace = parses<Workspace>()(
     origin: z.object({ kind: z.string(), source_id: z.string().optional() }).optional(),
     /** When a client last opened it, on any device (`workspace.open`); unix ms. */
     last_opened_at: z.number().optional(),
+    /** Background: out of the sidebar unless Show background is on, as on TS. */
+    background: z.boolean().optional(),
     /** Kept out of the sidebar until opened from a link or a subagent list. */
     hidden: z.boolean().optional(),
   }),
@@ -318,6 +320,8 @@ export const wireAgent = parses<AgentDirectoryRow>()(
     // Set only when the user sends a prompt; the "last prompt" sort reads it.
     last_user_message_at: z.number().optional(),
     pending_permissions: z.array(wirePendingPermission).optional(),
+    /** Background: out of tabs, subagent tracks and attention, as on TS. */
+    background: z.boolean().optional(),
     /** No tab opens for it on its own until it is opened from a link or a subagent list. */
     hidden: z.boolean().optional(),
     controls: wireOptionsList.shape.options.optional(),

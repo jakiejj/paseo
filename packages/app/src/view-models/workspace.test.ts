@@ -201,6 +201,19 @@ describe("toWorkspaceDirectory", () => {
     });
   });
 
+  it("carries the background flag, as TS's workspace descriptor", () => {
+    const directory = toWorkspaceDirectory({
+      workspaces: [workspace("w1", { background: true }), workspace("w2")],
+      projects: [project],
+      agents: [],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("w1")?.background).toBe(true);
+    expect(directory.workspaces.get("w2")?.background).toBe(false);
+  });
+
   it("carries the hidden flag the sidebar leaves hidden workspaces out by", () => {
     const directory = toWorkspaceDirectory({
       workspaces: [workspace("w1", { hidden: true }), workspace("w2")],
@@ -233,6 +246,28 @@ describe("toWorkspaceDirectory", () => {
     });
     expect(directory.workspaces.get("w2")?.origin).toEqual({ kind: "device", sourceId: null });
     expect(directory.workspaces.get("w3")?.origin).toBeUndefined();
+  });
+
+  it("leaves background agents out of the workspace's status and prompt time, as TS does", () => {
+    const visible = { ...agent("a1", "idle"), last_user_message_at: 1_000 };
+    const classifier = {
+      ...agent("a2", "running"),
+      background: true,
+      last_user_message_at: 9_000,
+      last_turn_at: 9_000,
+    };
+    const directory = toWorkspaceDirectory({
+      workspaces: [workspace("w1")],
+      projects: [project],
+      agents: [visible, classifier],
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+    });
+    const w1 = directory.workspaces.get("w1");
+    expect(w1?.status).toBe("done");
+    expect(w1?.lastUserMessageAt).toEqual(new Date(1_000));
+    expect(w1?.latestTab).toMatchObject({ kind: "agent", id: "a1" });
   });
 
   it("dates a workspace's activity by its newest turn across live agents, else null", () => {
