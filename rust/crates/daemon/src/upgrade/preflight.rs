@@ -175,7 +175,14 @@ async fn check(
         if !has(m) {
             continue;
         }
-        let v = call(m, json!({})).await?;
+        // The database count includes background workspaces, which
+        // workspace.list leaves out unless asked. Older builds ignore the field.
+        let params = if *m == "workspace.list" {
+            json!({ "include_background": true })
+        } else {
+            json!({})
+        };
+        let v = call(m, params).await?;
         if *m == "workspace.list" {
             workspaces = Some(active(&v));
         }
