@@ -83,7 +83,7 @@ import {
   iso,
   toWorkspaceDescriptor,
 } from "./map";
-import { createOwned, type OwnedController, type OwnedSubscription } from "./owned";
+import { createOwned, failedOwned, type OwnedController, type OwnedSubscription } from "./owned";
 import type { DaemonTransport, DaemonTransportFactory, WebSocketFactory } from "./transport-types";
 import type {
   CreateAgentRequestOptions,
@@ -958,6 +958,14 @@ class AdapterDaemonClient {
 
   get supportsDrain(): boolean {
     return false;
+  }
+
+  /**
+   * Plugin sign-in. The app gates it on `features.pluginAuthentication`, which RS never sets:
+   * Rust plugins have no JS sign-in flow (PLUGINS-SPEC.md), so every call fails as unsupported.
+   */
+  get authentication(): OldDaemonClient["authentication"] {
+    return UNSUPPORTED_AUTHENTICATION;
   }
 
   getLastServerInfoMessage(): ServerInfoStatusPayload | null {
@@ -3945,6 +3953,17 @@ function createAgentSettings(options: CreateAgentRequestOptions) {
     title: options.title ?? options.config?.title,
   };
 }
+
+const UNSUPPORTED_AUTHENTICATION: OldDaemonClient["authentication"] = {
+  listSources: () => Promise.reject(notSupported("authentication.listSources")),
+  start: () => Promise.reject(notSupported("authentication.start")),
+  input: () => Promise.reject(notSupported("authentication.input")),
+  cancel: () => Promise.reject(notSupported("authentication.cancel")),
+  disconnect: () => Promise.reject(notSupported("authentication.disconnect")),
+  revoke: () => Promise.reject(notSupported("authentication.revoke")),
+  observeSources: () => failedOwned(notSupported("authentication.observeSources")),
+  observeAttempt: () => failedOwned(notSupported("authentication.observeAttempt")),
+};
 
 installAbsent(AdapterDaemonClient.prototype);
 installUnsupported(AdapterDaemonClient.prototype);

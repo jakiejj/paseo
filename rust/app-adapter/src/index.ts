@@ -87,6 +87,7 @@ export function createPaseoApi(
       remove: rejected("hosts.remove"),
       client: rejected("hosts.client"),
     },
+    authentication: client.authentication,
     agents: {
       list: rejected("agents.list"),
       ref: unavailable("agents.ref"),
