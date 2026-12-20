@@ -738,10 +738,18 @@ async fn create_workspace(
             ));
         }
         caller_workspace_bg = own.background;
-        let agent: Value = ctx
-            .call_internal("agent.get", json!({ "id": agent_id }))
-            .await?;
-        caller_agent_bg = agent["background"].as_bool().unwrap_or(false);
+        // A caller agent that cannot be read (gone, or no agents service) is not background;
+        // that must not stop the workspace from being created.
+        caller_agent_bg = match ctx
+            .call_internal::<Value>("agent.get", json!({ "id": agent_id }))
+            .await
+        {
+            Ok(agent) => agent["background"].as_bool().unwrap_or(false),
+            Err(e) => {
+                tracing::debug!(agent_id = %agent_id, "workspace.create: caller agent unreadable, not background: {}", e.message);
+                false
+            }
+        };
     }
     let background = inherit_background(p.background, caller_agent_bg, caller_workspace_bg);
     jj_project(&project)?;
