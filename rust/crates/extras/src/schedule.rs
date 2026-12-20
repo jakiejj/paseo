@@ -234,7 +234,8 @@ struct Runs {
 struct Run {
     id: String,
     started_at: i64,
-    /// `running`, `succeeded` (the timeline shows the run's turn ended),
+    /// `running`, `succeeded` (the timeline shows the run's turn ended; a
+    /// workspace-target run whose turn was cancelled is `failed`),
     /// `sent` (handed off, outcome unknown: the prompt is still queued, or
     /// `agent.wait` gave up while the turn ran), `failed` or `interrupted`.
     /// Older builds recorded every agent-target delivery as `sent`.
@@ -1084,7 +1085,11 @@ impl Done {
 /// line); neither ends the schedule. Otherwise the run succeeded only when
 /// the timeline shows its turn ended. `prompt` names the run's prompt (its
 /// `user_message` carries the id); without it (a workspace run's new agent)
-/// the run's turn is the agent's first.
+/// the run's turn is the agent's first. A workspace run whose turn ended
+/// `cancelled` (or `interrupted`, when the agent runtime restarted during
+/// it) failed, as TS fails a new-agent run whose `runAgent` was canceled;
+/// TS records an agent-target run with a canceled turn as succeeded, and so
+/// does this.
 async fn outcome(ctx: &Ctx, view: &AgentView, prompt: Option<&str>) -> ApiResult<Done> {
     let id = &view.id;
     match view.status.as_str() {
@@ -1104,7 +1109,13 @@ async fn outcome(ctx: &Ctx, view: &AgentView, prompt: Option<&str>) -> ApiResult
         }
         _ => {}
     }
-    Ok(match turn_end(ctx, id, prompt).await {
+    Ok(match turn_end(ctx, id, prompt).await.as_deref() {
+        Some("cancelled" | "interrupted") if prompt.is_none() => {
+            return Err(ApiError::new(
+                "agent_cancelled",
+                format!("Scheduled agent {id} was canceled"),
+            ));
+        }
         Some(_) => Done::Succeeded,
         None => Done::Sent,
     })

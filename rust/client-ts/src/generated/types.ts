@@ -3029,7 +3029,8 @@ export interface Run {
   id: string;
   started_at: number;
   /**
-   * `running`, `succeeded` (the timeline shows the run's turn ended),
+   * `running`, `succeeded` (the timeline shows the run's turn ended; a
+   * workspace-target run whose turn was cancelled is `failed`),
    * `sent` (handed off, outcome unknown: the prompt is still queued, or
    * `agent.wait` gave up while the turn ran), `failed` or `interrupted`.
    * Older builds recorded every agent-target delivery as `sent`.

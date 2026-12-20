@@ -2378,6 +2378,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
                     "agt_queued" => turn_page(Some("prm_earlier"), true),
                     // `agent.wait` gave up while the run's turn still runs.
                     "agt_long" => turn_page(Some("prm_1"), false),
+                    "agt_cancelled" => turn_page_ending(Some("prm_1"), "cancelled"),
                     _ => turn_page(Some("prm_1"), true),
                 })
             });
@@ -2459,6 +2460,11 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     let long = make("Long", "agt_long", 3_600_000).await?;
     call("schedule.run_once", json!({"id": long["id"]})).await?;
     assert_eq!(latest(long["id"].clone()).await?["status"], "sent");
+    // TS checks cancellation only for new-agent runs: an agent-target run
+    // whose turn was cancelled still succeeded.
+    let stopped = make("Stopped", "agt_cancelled", 3_600_000).await?;
+    call("schedule.run_once", json!({"id": stopped["id"]})).await?;
+    assert_eq!(latest(stopped["id"].clone()).await?["status"], "succeeded");
 
     // A heartbeat whose turn is still running holds up neither the tick nor other schedules.
     let owner = Caller::Agent {
@@ -2505,14 +2511,27 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
 /// An `agent.timeline.page` answer: the run's user message (carrying
 /// `prompt`, when given), then its `turn_end` when `ended`.
 fn turn_page(prompt: Option<&str>, ended: bool) -> Value {
-    let mut items = vec![json!({
-        "index": 0, "kind": "user_message",
-        "data": {"text": "Check in", "prompt": prompt},
-    })];
     if ended {
-        items.push(json!({"index": 1, "kind": "turn_end", "data": {"reason": "end_turn"}}));
+        return turn_page_ending(prompt, "end_turn");
     }
-    json!({ "items": items, "has_more": false })
+    json!({
+        "items": [{
+            "index": 0, "kind": "user_message",
+            "data": {"text": "Check in", "prompt": prompt},
+        }],
+        "has_more": false,
+    })
+}
+
+/// [`turn_page`] for a turn that ended with `reason`.
+fn turn_page_ending(prompt: Option<&str>, reason: &str) -> Value {
+    json!({
+        "items": [
+            {"index": 0, "kind": "user_message", "data": {"text": "Check in", "prompt": prompt}},
+            {"index": 1, "kind": "turn_end", "data": {"reason": reason}},
+        ],
+        "has_more": false,
+    })
 }
 
 /// Polls `schedule.logs` until it holds `n` runs; returns them.
@@ -2702,6 +2721,8 @@ struct RunWorld {
     reply: Option<&'static str>,
     /// The run's turn has no `turn_end` yet (`agent.wait` gave up).
     open_turn: bool,
+    /// The run's `turn_end` reason, when not `end_turn`.
+    end_reason: Option<&'static str>,
     workspaces_made: usize,
     agents_made: usize,
 }
@@ -2781,8 +2802,12 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), move |_, _: Value| {
             let w = w.clone();
             async move {
-                let open = w.lock().unwrap().open_turn;
-                Ok(turn_page(None, !open))
+                let w = w.lock().unwrap();
+                Ok(if w.open_turn {
+                    turn_page(None, false)
+                } else {
+                    turn_page_ending(None, w.end_reason.unwrap_or("end_turn"))
+                })
             }
         });
         for method in ["agent.get", "agent.wait", "agent.archive"] {
@@ -3014,6 +3039,27 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(calls[0].1["workspace_id"], "wks_1");
     let run = latest(local["id"].clone()).await?;
     assert_eq!(run["workspace_id"], "wks_1");
+
+    // A run whose agent's turn was cancelled failed, as TS fails a canceled
+    // new-agent run, and its agent is archived as after any finished run.
+    world.lock().unwrap().end_reason = Some("cancelled");
+    call("schedule.run_once", json!({ "id": local["id"] })).await?;
+    assert_eq!(
+        methods(&take()),
+        ["agent.create", "agent.wait", "agent.get", "agent.archive"]
+    );
+    let run = latest(local["id"].clone()).await?;
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["detail"], "Scheduled agent agt_run9 was canceled");
+    // A turn the agent runtime's restart interrupted did not finish either.
+    world.lock().unwrap().end_reason = Some("interrupted");
+    call("schedule.run_once", json!({ "id": local["id"] })).await?;
+    take();
+    let run = latest(local["id"].clone()).await?;
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["detail"], "Scheduled agent agt_run10 was canceled");
+    world.lock().unwrap().end_reason = None;
+
     let updated = call(
         "schedule.update",
         json!({"id": local["id"], "isolation": "jj"}),
