@@ -161,6 +161,7 @@ resume_prompt = "Resume working."      # the prompt sent then
 # idle_release_hook = "notify-idle"    # run in PASEO_RS_HOME when a sweep releases the final agent runtime
 probe = true                           # start each installed provider once to learn its models and modes
 # claude_runtime_safety = "rust"       # who decides Claude worker background work and runtime release; "typescript" puts the worker back in charge (docs/providers.md)
+# claude_transport = "sdk-worker"     # "native" drives the claude CLI from Rust instead of the TypeScript SDK worker (docs/providers.md)
 
 [agents.providers.gemini]              # add an ACP agent (claude and codex are built in)
 command = "gemini"

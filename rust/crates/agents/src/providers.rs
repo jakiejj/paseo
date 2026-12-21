@@ -55,6 +55,20 @@ pub struct AgentsConfig {
     /// still compared on every frame. Read when a session opens.
     #[serde(default)]
     pub claude_runtime_safety: RuntimeSafetyAuthority,
+    /// How the daemon drives Claude Code: `sdk-worker` (default) or `native`, the
+    /// daemon's own client for the `claude` CLI (`crate::claude_native`). A plugin or a
+    /// configured `[agents.providers.claude]` command or adapter wins over it.
+    #[serde(default)]
+    pub claude_transport: ClaudeTransport,
+}
+
+/// `[agents] claude_transport`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ClaudeTransport {
+    #[default]
+    SdkWorker,
+    Native,
 }
 
 /// Owner of the Claude runtime safety decisions (`[agents] claude_runtime_safety`).
@@ -337,6 +351,27 @@ fn build(
 
 const CLAUDE_WORKER: &str = "PASEO_CLAUDE_SDK_WORKER";
 
+/// `claude_transport = "native"` is `[agents.providers.claude] adapter = "native"`
+/// unless that section already names its own command or adapter.
+fn native_claude(cfg: &mut AgentsConfig) {
+    if cfg.claude_transport != ClaudeTransport::Native {
+        return;
+    }
+    let claude = cfg
+        .providers
+        .entry("claude".into())
+        .or_insert_with(|| ProviderConfig {
+            command: None,
+            adapter: None,
+            args: vec![],
+            env: BTreeMap::new(),
+            name: None,
+        });
+    if claude.command.is_none() && claude.adapter.is_none() {
+        claude.adapter = Some("native".into());
+    }
+}
+
 fn invalid_worker(p: &Provider) -> Option<String> {
     let launch = p.candidates.first()?;
     if launch.adapter != Adapter::ClaudeSdkWorker {
@@ -409,9 +444,12 @@ pub struct Providers {
 
 impl Providers {
     pub fn load(ctx: &Ctx) -> anyhow::Result<Self> {
-        let cfg: AgentsConfig = ctx.config.section("agents")?;
+        let mut cfg: AgentsConfig = ctx.config.section("agents")?;
         let plugins = ctx.services.get::<ProviderPlugins>();
         let plugins = plugins.as_ref().map_or(&[][..], |p| &p.0[..]);
+        if !plugins.iter().any(|p| p.id() == "claude") {
+            native_claude(&mut cfg);
+        }
         let bundled = if cfg
             .providers
             .get("claude")
@@ -616,6 +654,10 @@ impl Providers {
                     cli: "2.1.346".into(),
                 });
         }
+        // The plugin's pair describes claude-agent-acp, not the native transport.
+        if id == "claude" && matches!(provider.candidates.first()?.adapter, Adapter::Native(_)) {
+            return None;
+        }
         provider.plugin.as_ref()?.verified()
     }
 
@@ -815,6 +857,38 @@ mod tests {
     use super::*;
     use paseo_core::config::Config;
     use paseo_core::db::Db;
+
+    #[test]
+    fn claude_transport_defaults_to_the_worker_and_switches_to_native() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let read = |body: &str| -> anyhow::Result<AgentsConfig> {
+            std::fs::write(dir.path().join("config.toml"), body)?;
+            Config::load(dir.path())?.section("agents")
+        };
+        let mut cfg = read("[agents]\n")?;
+        assert_eq!(cfg.claude_transport, ClaudeTransport::SdkWorker);
+        native_claude(&mut cfg);
+        assert!(!cfg.providers.contains_key("claude"));
+        let mut cfg = read("[agents]\nclaude_transport = \"native\"\n")?;
+        native_claude(&mut cfg);
+        let list = build(&cfg.providers, None, &[])?;
+        assert!(matches!(
+            list["claude"].candidates[0].adapter,
+            Adapter::Native(_)
+        ));
+        assert_eq!(list["claude"].candidates[0].command, "claude");
+        // A configured command keeps its own protocol.
+        let mut cfg = read(
+            "[agents]\nclaude_transport = \"native\"\n[agents.providers.claude]\ncommand = \"x\"\n",
+        )?;
+        native_claude(&mut cfg);
+        assert!(matches!(
+            build(&cfg.providers, None, &[])?["claude"].candidates[0].adapter,
+            Adapter::Acp
+        ));
+        assert!(read("[agents]\nclaude_transport = \"sdk\"\n").is_err());
+        Ok(())
+    }
 
     #[test]
     fn claude_runtime_safety_defaults_to_rust_and_switches_back() -> anyhow::Result<()> {

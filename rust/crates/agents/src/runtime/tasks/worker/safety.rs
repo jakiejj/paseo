@@ -16,7 +16,9 @@ use crate::providers::RuntimeSafetyAuthority;
 #[derive(Deserialize)]
 struct Frame {
     input: Input,
-    expected: Decision,
+    /// TypeScript's decision. The native Claude transport has no TypeScript
+    /// side and omits it: Rust decides and nothing is compared.
+    expected: Option<Decision>,
 }
 
 #[derive(Deserialize)]
@@ -153,8 +155,10 @@ impl Decisions {
             self.lost = false;
         }
         let actual = self.state.apply(frame.input);
-        let expected = frame.expected;
         let changed = actual.inventory.is_some();
+        let Some(expected) = frame.expected else {
+            return changed;
+        };
         counts.compared += 1;
         if actual == expected {
             counts.matched += 1;
@@ -359,7 +363,12 @@ fn claude_provider_parity_runtime_safety() {
     for (n, line) in cases.lines().enumerate() {
         let frame: Frame =
             serde_json::from_str(line).unwrap_or_else(|e| panic!("frame {}: {e}", n + 1));
-        assert_eq!(shadow.apply(frame.input), frame.expected, "frame {}", n + 1);
+        assert_eq!(
+            Some(shadow.apply(frame.input)),
+            frame.expected,
+            "frame {}",
+            n + 1
+        );
     }
 }
 

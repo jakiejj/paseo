@@ -7429,8 +7429,10 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
 
 // Compare the same protocol boundaries as the direct SDK session in rs-worker.test.ts.
 // A resolved permission updates its original row, so compare cumulative events.
+// The native transport (`claude_transport = "native"`) sends no TypeScript
+// decisions, so it is held to the same events with nothing compared.
 #[cfg(unix)]
-async fn claude_worker_resume(e: &Env) -> anyhow::Result<()> {
+async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
     let a: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -7490,8 +7492,13 @@ async fn claude_worker_resume(e: &Env) -> anyhow::Result<()> {
         // A disconnected observer would also report zero mismatches. Require
         // positive evidence through the real SDK, worker and daemon dispatch.
         let safety = &tasks["runtime_safety"];
+        assert_eq!(safety["authority"], "rust", "step {step}: {tasks}");
         assert!(
-            safety["compared"].as_u64() > Some(0),
+            if native {
+                safety["compared"] == 0
+            } else {
+                safety["compared"].as_u64() > Some(0)
+            },
             "step {step}: {tasks}"
         );
         assert_eq!(
@@ -7537,6 +7544,63 @@ async fn claude_worker_resume(e: &Env) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+// The native transport against the same scripted CLI and recording as the
+// worker: a prompt blocked on a permission, an interrupt that denies it, a
+// resume in a new process, an approval and a follow-up prompt.
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_native_transport() -> anyhow::Result<()> {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let bin = home.join("bin");
+    if std::env::var_os("PASEO_TEST_NATIVE_CLAUDE").is_none() {
+        std::fs::create_dir(&bin)?;
+        let Some(node) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|path| path.join("node"))
+            .find(|path| path.is_file())
+        else {
+            eprintln!("skipping: the scripted claude CLI needs node");
+            return Ok(());
+        };
+        symlink(node.canonicalize()?, bin.join("node"))?;
+        std::fs::write(
+            bin.join("claude"),
+            include_bytes!("fixtures/claude-sdk-cli.cjs"),
+        )?;
+        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "claude_native_transport", "--nocapture"])
+            .env_clear()
+            .env("PATH", &bin)
+            .env("HOME", home)
+            .env("PASEO_TEST_NATIVE_CLAUDE", "1")
+            .env("RUST_BACKTRACE", "1")
+            .output()?;
+        let logs = String::from_utf8_lossy(&output.stderr);
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{out}\n{logs}");
+        for phase in ["new", "resume"] {
+            let launches = std::fs::read_to_string(bin.join(format!("claude.{phase}.snapshot")))?;
+            assert!(
+                !launches.is_empty() && launches.lines().all(|l| l == "kept"),
+                "{phase} launches: {launches:?}"
+            );
+        }
+        return Ok(());
+    }
+    std::fs::create_dir(home.join("repo"))?;
+    std::fs::write(
+        home.join("config.toml"),
+        "[agents]\nprobe = false\nclaude_transport = \"native\"\n",
+    )?;
+    let e = Env {
+        ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
+        dir,
+    };
+    claude_worker_resume(&e, true).await
 }
 
 // Exercise the real process launcher without changing PATH in the parent test suite.
@@ -7651,7 +7715,7 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
         dir,
     };
     if mode == "smoke" {
-        return claude_worker_resume(&e).await;
+        return claude_worker_resume(&e, false).await;
     }
     let prompt = "active inventory";
     let created = e

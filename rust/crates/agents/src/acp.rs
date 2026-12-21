@@ -145,6 +145,10 @@ pub trait Handler: Send + Sync + 'static {
     ) -> Result<Value, RpcError>;
     /// The process exited or its stdout closed.
     async fn closed(&self, conn: &Arc<Conn>);
+    /// A JSON object that is neither a request, a response nor a notification: a
+    /// provider's own line protocol on the same stdio (Claude Code's stream-json).
+    /// Called inline by the reader, in order. Ignored unless the handler wants it.
+    async fn message(&self, _conn: &Arc<Conn>, _msg: Value) {}
 }
 
 /// What to run.
@@ -325,37 +329,53 @@ impl Conn {
         agent: Arc<dyn Handler>,
         linked: Option<Arc<Conn>>,
     ) -> (Arc<Conn>, Arc<Conn>) {
+        Self::in_process_as(client, agent, linked, false)
+    }
+
+    /// [`Conn::in_process`] whose client end the runtime drives as the Claude SDK
+    /// worker: the native Claude transport sends the worker's events.
+    pub(crate) fn in_process_as(
+        client: Arc<dyn Handler>,
+        agent: Arc<dyn Handler>,
+        linked: Option<Arc<Conn>>,
+        sdk_worker: bool,
+    ) -> (Arc<Conn>, Arc<Conn>) {
         const BUF: usize = 1 << 20;
         let (a, b) = tokio::io::duplex(BUF);
-        let end =
-            |io: tokio::io::DuplexStream, handler: Arc<dyn Handler>, linked: Option<Arc<Conn>>| {
-                let (r, w) = tokio::io::split(io);
-                let conn = Arc::new(Conn {
-                    stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
-                    pending: Mutex::new(HashMap::new()),
-                    incoming: Mutex::new(HashMap::new()),
-                    next_id: AtomicU64::new(1),
-                    pid: linked.as_ref().and_then(|l| l.pid),
-                    child: Mutex::new(None),
-                    process_exited: linked.as_ref().map_or_else(
-                        || {
-                            let exited = CancellationToken::new();
-                            exited.cancel();
-                            exited
-                        },
-                        |conn| conn.process_exited.clone(),
-                    ),
-                    stderr: linked
-                        .as_ref()
-                        .map_or_else(Default::default, |l| l.stderr.clone()),
-                    closed: Mutex::new(false),
-                    sdk_worker: false,
-                    linked,
-                });
-                conn.clone().read(r, handler);
-                conn
-            };
-        (end(a, client, linked), end(b, agent, None))
+        let end = |io: tokio::io::DuplexStream,
+                   handler: Arc<dyn Handler>,
+                   linked: Option<Arc<Conn>>,
+                   sdk_worker: bool| {
+            let (r, w) = tokio::io::split(io);
+            let conn = Arc::new(Conn {
+                stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
+                pending: Mutex::new(HashMap::new()),
+                incoming: Mutex::new(HashMap::new()),
+                next_id: AtomicU64::new(1),
+                pid: linked.as_ref().and_then(|l| l.pid),
+                child: Mutex::new(None),
+                process_exited: linked.as_ref().map_or_else(
+                    || {
+                        let exited = CancellationToken::new();
+                        exited.cancel();
+                        exited
+                    },
+                    |conn| conn.process_exited.clone(),
+                ),
+                stderr: linked
+                    .as_ref()
+                    .map_or_else(Default::default, |l| l.stderr.clone()),
+                closed: Mutex::new(false),
+                sdk_worker,
+                linked,
+            });
+            conn.clone().read(r, handler);
+            conn
+        };
+        (
+            end(a, client, linked, sdk_worker),
+            end(b, agent, None, false),
+        )
     }
 
     /// Read messages until the other end closes, or until a line is too large to keep: that ends
@@ -491,8 +511,13 @@ impl Conn {
                 };
                 let _ = tx.send(res);
             }
-            (None, None) => {}
+            (None, None) => handler.message(self, msg).await,
         }
+    }
+
+    /// Write one JSON line as is, outside JSON-RPC framing.
+    pub(crate) async fn send_raw(&self, msg: &Value) -> Result<(), RpcError> {
+        self.write(msg).await
     }
 
     async fn write(&self, msg: &Value) -> Result<(), RpcError> {

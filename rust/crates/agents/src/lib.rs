@@ -7,6 +7,7 @@ mod api;
 mod background;
 mod btw;
 mod builtin;
+mod claude_native;
 mod codex;
 mod commands;
 mod elicitation;

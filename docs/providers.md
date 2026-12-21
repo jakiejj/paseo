@@ -42,8 +42,29 @@ A task Rust lists that TypeScript does not still holds the runtime and cannot be
 A frame Rust cannot parse holds the runtime until the worker's next reset.
 
 Apply the same process to child activity and completion delivery, permissions, then turn and
-session recovery. Keep SDK transport in the worker until a supported replacement supplies
-the same events and controls. Test recovery with work still pending across a turn boundary.
+session recovery. Test recovery with work still pending across a turn boundary.
+
+The worker stays the default transport. `[agents] claude_transport = "native"` replaces it with
+a Rust client for the `claude` CLI ([`claude_native.rs`](../rust/crates/agents/src/claude_native.rs)),
+which speaks the CLI's stream-json protocol as the SDK does and sends the worker's events, so
+the runtime drives both the same way. Its runtime safety frames carry no TypeScript decision:
+Rust decides and `compared` stays 0, and `claude_runtime_safety = "typescript"` has no effect.
+A configured `[agents.providers.claude]` command or adapter wins over the switch. The native
+client does not yet do what the worker does for these, so keep the worker until it does:
+
+- the in-process Paseo MCP server (the native client passes the Paseo server as HTTP MCP);
+- child subagents: their panels, inventory entries and forwarded text;
+- the model manifest (it lists only the aliases), per-model thinking levels, `ultracode`,
+  fast mode and model discovery;
+- history replay on `session/load` (an import reads the transcript instead);
+- plan approval actions, MCP elicitation and user dialogs, rewind and file checkpoints,
+  session metrics, steer withdrawal, and the daemon's or a plugin's appended system prompt;
+- the worker's exact tool details (exit codes, edit diffs, web results) and turn-failure codes
+  other than the CLI's assistant `error`.
+
+`claude_provider_parity_native_projection` replays the runtime safety recording through the
+native projection, and the `claude_native_transport` lifecycle test runs the `claude-resume.jsonl`
+steps against the worker's scripted CLI.
 
 For Codex, use the native Rust client for `codex app-server`. The
 [TypeScript provider](../packages/server/src/server/agent/providers/codex-app-server-agent.ts)

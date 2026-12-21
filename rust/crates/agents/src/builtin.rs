@@ -41,7 +41,12 @@ pub(crate) fn providers(codex_native: bool) -> Vec<Builtin> {
     vec![
         Builtin {
             plugin: Arc::new(Claude),
-            native: None,
+            // The `claude` CLI's stream-json protocol, driven by
+            // [`crate::claude_native`] as the SDK worker would.
+            native: Some(Native {
+                spawn: crate::claude_native::spawn,
+                launch: ProviderLaunch::new("claude", &[]),
+            }),
         },
         Builtin {
             plugin: Arc::new(Codex {
