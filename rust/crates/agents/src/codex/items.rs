@@ -418,6 +418,106 @@ pub fn approval_reply(method: &str, params: &Value, picked: Option<&str>) -> Val
     json!({"decision": decision})
 }
 
+/// The persistence choices Paseo labels for a Codex MCP approval: Codex's `_meta.persist`
+/// value, its option id and label (TS `CODEX_MCP_PERSIST_ACTIONS`).
+const MCP_PERSIST: [(&str, &str, &str); 2] = [
+    ("session", "mcp_persist_session", "Allow for this session"),
+    ("always", "mcp_persist_always", "Always allow"),
+];
+
+/// The persistence choices a `mcpServer/elicitation/request` offers in `_meta.persist` (one
+/// value or a list), keeping only the ones Paseo can label.
+fn mcp_persist_options(params: &Value) -> Vec<(&'static str, &'static str, &'static str)> {
+    let persist = &params["_meta"]["persist"];
+    let offered: Vec<&Value> = match persist.as_array() {
+        Some(list) => list.iter().collect(),
+        None => vec![persist],
+    };
+    MCP_PERSIST
+        .into_iter()
+        .filter(|(value, ..)| offered.iter().any(|o| *o == value))
+        .collect()
+}
+
+/// The ACP permission request for a Codex MCP elicitation (such as a Computer Use app
+/// approval), as TS's `handleMcpElicitationRequest`: Deny, the persistence choices Codex
+/// offers and Allow once. `Err` is the reply for one Paseo declines unasked: a URL
+/// elicitation or a form with required fields.
+pub fn mcp_elicitation_request(
+    session_id: &str,
+    tool_call_id: &str,
+    params: &Value,
+) -> Result<Value, Value> {
+    let declined = json!({"action": "decline", "content": null, "_meta": null});
+    if !matches!(params["mode"].as_str(), Some("form" | "openai/form")) {
+        return Err(declined);
+    }
+    if params["requestedSchema"]["required"]
+        .as_array()
+        .is_some_and(|r| !r.is_empty())
+    {
+        return Err(declined);
+    }
+    let server = params["serverName"].as_str().unwrap_or_default();
+    let message = params["message"].as_str().unwrap_or_default();
+    let mut tool = json!({
+        "toolCallId": tool_call_id,
+        "title": format!("MCP approval: {server}"),
+        "kind": "other",
+        "status": "pending",
+        "rawInput": {
+            "mode": params["mode"],
+            "requestedSchema": params["requestedSchema"],
+            "url": params["url"],
+        },
+    });
+    if !message.is_empty() {
+        tool["content"] = text_content(message);
+    }
+    let meta = &params["_meta"];
+    if meta["codex_approval_kind"] == "mcp_tool_call"
+        && let Some(name) = meta["tool_name"].as_str().filter(|n| !n.is_empty())
+    {
+        tool["tool_name"] = json!(format!("{server}.{name}"));
+    }
+    let persist = mcp_persist_options(params);
+    let options =
+        if persist.is_empty() {
+            json!([
+                {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+            ])
+        } else {
+            let mut o = vec![json!({"optionId": "deny", "name": "Deny", "kind": "reject_once"})];
+            o.extend(persist.iter().map(
+                |(_, id, label)| json!({"optionId": id, "name": label, "kind": "allow_always"}),
+            ));
+            o.push(json!({"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"}));
+            Value::Array(o)
+        };
+    Ok(json!({"sessionId": session_id, "toolCall": tool, "options": options}))
+}
+
+/// Codex's reply to an MCP elicitation for the option the person `picked` (`None` when
+/// cancelled), with the persistence choice when they picked one Codex offered.
+pub fn mcp_elicitation_reply(params: &Value, picked: Option<&str>) -> Value {
+    let action = match picked {
+        Some("deny") => "decline",
+        Some(_) => "accept",
+        None => "cancel",
+    };
+    let persist = picked.and_then(|id| {
+        mcp_persist_options(params)
+            .into_iter()
+            .find(|(_, option, _)| *option == id)
+    });
+    json!({
+        "action": action,
+        "content": if action == "accept" { json!({}) } else { Value::Null },
+        "_meta": persist.map(|(value, ..)| json!({"persist": value})),
+    })
+}
+
 /// A `item/tool/requestUserInput` as an ACP form elicitation. Fields are
 /// `qNN` (and `qNN_note` for a free-text answer beside the options), so
 /// their sorted order is the questions' order.
@@ -1228,5 +1328,121 @@ mod tests {
             json!({"type": "search", "query": "", "tool_name": "web_search",
                 "web_results": [{"title": "Example page", "url": "https://example.com/page"}]})
         );
+    }
+
+    fn computer_use(persist: Value) -> Value {
+        json!({"threadId": "thread-1", "turnId": "turn-1", "serverName": "computer-use",
+            "mode": "form", "message": "Allow Computer Use to use Safari?",
+            "requestedSchema": {"type": "object", "properties": {}},
+            "_meta": {"connector_id": "computer-use", "persist": persist}})
+    }
+
+    fn selected(id: &str) -> Value {
+        json!({"outcome": {"outcome": "selected", "optionId": id}})
+    }
+
+    /// TS codex-app-server-agent.test.ts: "offers the persistence choices from a Codex MCP
+    /// elicitation and returns the selected one".
+    #[test]
+    fn mcp_elicitation_offers_persistence_choices() {
+        let params = computer_use(json!(["session", "always", "forever"]));
+        let req = mcp_elicitation_request("s1", "e1", &params).expect("a permission request");
+        assert_eq!(
+            req["options"],
+            json!([
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                {"optionId": "mcp_persist_session", "name": "Allow for this session",
+                    "kind": "allow_always"},
+                {"optionId": "mcp_persist_always", "name": "Always allow", "kind": "allow_always"},
+                {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+            ])
+        );
+        assert_eq!(req["sessionId"], "s1");
+        assert_eq!(req["toolCall"]["title"], "MCP approval: computer-use");
+        assert_eq!(
+            mcp_elicitation_reply(&params, picked(&selected("mcp_persist_always"))),
+            json!({"action": "accept", "content": {}, "_meta": {"persist": "always"}})
+        );
+    }
+
+    /// TS: "offers a single persistence choice from a Codex MCP elicitation".
+    #[test]
+    fn mcp_elicitation_offers_a_single_persistence_choice() {
+        let params = computer_use(json!("session"));
+        let req = mcp_elicitation_request("s1", "e1", &params).expect("a permission request");
+        assert_eq!(
+            req["options"],
+            json!([
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                {"optionId": "mcp_persist_session", "name": "Allow for this session",
+                    "kind": "allow_always"},
+                {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+            ])
+        );
+        assert_eq!(
+            mcp_elicitation_reply(&params, picked(&selected("mcp_persist_session"))),
+            json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
+        );
+        // A choice Codex did not offer persists nothing.
+        assert_eq!(
+            mcp_elicitation_reply(&params, picked(&selected("mcp_persist_always"))),
+            json!({"action": "accept", "content": {}, "_meta": null})
+        );
+    }
+
+    /// TS: "replies without persistence when the user allows a Codex MCP elicitation once".
+    #[test]
+    fn mcp_elicitation_allowed_once_persists_nothing() {
+        let params = computer_use(json!(["session", "always"]));
+        assert_eq!(
+            mcp_elicitation_reply(&params, picked(&selected("allow_once"))),
+            json!({"action": "accept", "content": {}, "_meta": null})
+        );
+        assert_eq!(
+            mcp_elicitation_reply(&params, picked(&selected("deny"))),
+            json!({"action": "decline", "content": null, "_meta": null})
+        );
+        assert_eq!(
+            mcp_elicitation_reply(&params, None),
+            json!({"action": "cancel", "content": null, "_meta": null})
+        );
+    }
+
+    /// TS `handleMcpElicitationRequest`: an approval without persistence choices is a plain
+    /// allow or deny; URL elicitations and forms with required fields are declined.
+    #[test]
+    fn mcp_elicitation_without_choices_and_declined_shapes() {
+        let mut params = computer_use(Value::Null);
+        params["_meta"] = json!({"codex_approval_kind": "mcp_tool_call", "tool_name": "open_app"});
+        let req = mcp_elicitation_request("s1", "e1", &params).expect("a permission request");
+        assert_eq!(
+            req["options"],
+            json!([
+                {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+            ])
+        );
+        assert_eq!(req["toolCall"]["tool_name"], "computer-use.open_app");
+        assert_eq!(
+            mcp_elicitation_reply(&params, picked(&selected("allow_once"))),
+            json!({"action": "accept", "content": {}, "_meta": null})
+        );
+        let declined = json!({"action": "decline", "content": null, "_meta": null});
+        let mut url = computer_use(Value::Null);
+        url["mode"] = json!("url");
+        assert_eq!(
+            mcp_elicitation_request("s1", "e1", &url),
+            Err(declined.clone())
+        );
+        let mut required = computer_use(Value::Null);
+        required["requestedSchema"] = json!({"type": "object",
+            "properties": {"name": {"type": "string"}}, "required": ["name"]});
+        assert_eq!(
+            mcp_elicitation_request("s1", "e1", &required),
+            Err(declined)
+        );
+        let mut openai = computer_use(Value::Null);
+        openai["mode"] = json!("openai/form");
+        assert!(mcp_elicitation_request("s1", "e1", &openai).is_ok());
     }
 }

@@ -1121,27 +1121,7 @@ impl Handler for AppSide {
             | "item/fileChange/requestApproval"
             | "item/permissions/requestApproval" => {
                 let req = items::approval_request(&sid, method, &params);
-                let cancel = tokio_util::sync::CancellationToken::new();
-                let request_id = crate::acp::request_id().map(|id| id.to_string());
-                if let Some(id) = &request_id {
-                    paseo_core::lock(&i.pending_approvals).insert(id.clone(), cancel.clone());
-                }
-                let outcome = match acp
-                    .send_request_with_id("session/request_permission", req)
-                    .await
-                {
-                    Ok((acp_id, reply)) => tokio::select! {
-                        result = reply => result.unwrap_or(Value::Null),
-                        _ = cancel.cancelled() => {
-                            let _ = acp.notify("$/cancel_request", json!({"requestId": acp_id})).await;
-                            Value::Null
-                        }
-                    },
-                    Err(_) => Value::Null,
-                };
-                if let Some(id) = request_id {
-                    paseo_core::lock(&i.pending_approvals).remove(&id);
-                }
+                let outcome = i.ask_permission(acp, req).await;
                 if method != "item/permissions/requestApproval"
                     && items::picked(&outcome) == Some("decline")
                     && let Some(item) = params["itemId"].as_str()
@@ -1162,21 +1142,22 @@ impl Handler for AppSide {
                     .unwrap_or(Value::Null);
                 Ok(items::user_input_answers(&params, &reply))
             }
+            // An MCP approval, such as Computer Use asking to use an app: an allow or deny
+            // with the persistence choices Codex offers, as TS's.
             "mcpServer/elicitation/request" => {
-                if params["mode"] != "form" {
-                    return Ok(json!({"action": "decline"}));
-                }
-                let mut req = params.clone();
-                req["sessionId"] = json!(sid);
-                let reply = acp
-                    .request("elicitation/create", req)
-                    .await
-                    .unwrap_or(Value::Null);
-                let action = reply["action"]
+                let call_id = params["elicitationId"]
                     .as_str()
-                    .filter(|a| matches!(*a, "accept" | "decline"))
-                    .unwrap_or("cancel");
-                Ok(json!({"action": action, "content": reply["content"]}))
+                    .map(String::from)
+                    .unwrap_or_else(|| paseo_core::ids::new_id("mcp-elicitation"));
+                let req = match items::mcp_elicitation_request(&sid, &call_id, &params) {
+                    Ok(req) => req,
+                    Err(reply) => return Ok(reply),
+                };
+                let outcome = i.ask_permission(acp, req).await;
+                Ok(items::mcp_elicitation_reply(
+                    &params,
+                    items::picked(&outcome),
+                ))
             }
             other => Err(RpcError::method_not_found(other)),
         }
@@ -1221,6 +1202,34 @@ fn may_change_tasks(method: &str, params: &Value) -> bool {
 }
 
 impl Inner {
+    /// Ask the person about `req` (a `session/request_permission`) and return the runtime's
+    /// outcome, `Null` when it failed or Codex resolved the request first
+    /// (`serverRequest/resolved`).
+    async fn ask_permission(&self, acp: &Arc<Conn>, req: Value) -> Value {
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let request_id = crate::acp::request_id().map(|id| id.to_string());
+        if let Some(id) = &request_id {
+            paseo_core::lock(&self.pending_approvals).insert(id.clone(), cancel.clone());
+        }
+        let outcome = match acp
+            .send_request_with_id("session/request_permission", req)
+            .await
+        {
+            Ok((acp_id, reply)) => tokio::select! {
+                result = reply => result.unwrap_or(Value::Null),
+                _ = cancel.cancelled() => {
+                    let _ = acp.notify("$/cancel_request", json!({"requestId": acp_id})).await;
+                    Value::Null
+                }
+            },
+            Err(_) => Value::Null,
+        };
+        if let Some(id) = request_id {
+            paseo_core::lock(&self.pending_approvals).remove(&id);
+        }
+        outcome
+    }
+
     /// Tell the runtime its session's background tasks may have changed.
     async fn tasks_changed(&self) {
         let Some(acp) = self.acp.get() else { return };
