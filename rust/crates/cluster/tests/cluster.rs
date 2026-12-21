@@ -271,6 +271,8 @@ async fn chain_routes_replicates_and_tombstones() -> anyhow::Result<()> {
         agent_id: "agt_1".into(),
         workspace_id: "wks_1".into(),
         host: a.id(),
+        account_id: None,
+        grants: None,
     };
     assert!(
         a.ctx
@@ -825,6 +827,8 @@ async fn agent_scope_applies_across_hosts() -> anyhow::Result<()> {
         agent_id: "agt_1".into(),
         workspace_id: "wks_a".into(),
         host: a.id(),
+        account_id: None,
+        grants: None,
     };
     if let (Ok(mut g), Some(r)) = (granted.lock(), agent.agent_ref()) {
         *g = r;
@@ -1037,6 +1041,7 @@ fn stale_report(host: &str) -> LinkReport {
         revision: None,
         version_label: None,
         upgrade_marker: None,
+        capabilities: Vec::new(),
         rtt_ms: Default::default(),
     }
 }
@@ -1083,6 +1088,7 @@ async fn anti_entropy_swaps_reports() -> anyhow::Result<()> {
             revision: None,
             version_label: None,
             upgrade_marker: None,
+            capabilities: Vec::new(),
             rtt_ms: Default::default(),
         }],
         &c.id(),
@@ -1309,6 +1315,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             revision: None,
             version_label: None,
             upgrade_marker: None,
+            capabilities: Vec::new(),
             rtt_ms: Default::default(),
         }],
         "hst_0000000000000000",
@@ -1324,6 +1331,7 @@ async fn far_future_reports_are_dropped() -> anyhow::Result<()> {
             revision: None,
             version_label: None,
             upgrade_marker: None,
+            capabilities: Vec::new(),
             rtt_ms: Default::default(),
         }],
         "hst_0000000000000000",
@@ -1419,6 +1427,7 @@ async fn link_state_rpc_merges_and_answers() -> anyhow::Result<()> {
         revision: None,
         version_label: None,
         upgrade_marker: None,
+        capabilities: Vec::new(),
         rtt_ms: Default::default(),
     };
     let params = json!({"reports": [report], "full": false});
@@ -1776,6 +1785,8 @@ async fn forward_topic_guards() -> anyhow::Result<()> {
         agent_id: "agt_1".into(),
         workspace_id: "wks_1".into(),
         host: a.id(),
+        account_id: None,
+        grants: None,
     };
     let code = sub_as(agent, client_json.clone(), 1).await.err();
     assert_eq!(code.map(|e| e.code), forbidden);
@@ -1836,6 +1847,8 @@ async fn archive_workspace_is_internal_only() -> anyhow::Result<()> {
         agent_id: "agt_1".into(),
         workspace_id: "wks_1".into(),
         host: a.id(),
+        account_id: None,
+        grants: None,
     };
     let code = local(agent).await.err();
     assert_eq!(code.map(|e| e.code), forbidden);
@@ -2287,4 +2300,421 @@ async fn lan_only_peer_does_not_route_through_a_third_host() -> anyhow::Result<(
         },
     )
     .await
+}
+
+// ---------------------------------------------------------------- routed authority
+// docs/rs-accounts.md, "Routed authority": the host that runs a call checks
+// the grants the caller arrived with against its own copy of the account.
+
+/// A host with `access.*` and two stand-ins classified as the real methods
+/// are: `workspace.list` (workspace.read) and `agent.prompt`
+/// (workspace.write), plus a `test.feed` topic (workspace.read) that stays
+/// open until something closes it.
+async fn accounts_host(name: &str) -> anyhow::Result<Host> {
+    host_with(name, |_, reg| {
+        paseo_core::access::register(reg);
+        reg.method(
+            "workspace.list",
+            MethodOpts::agent("stand-in").permission(Permission::WorkspaceRead),
+            |_, _: paseo_core::Empty| async move { Ok(json!([])) },
+        );
+        reg.method(
+            "agent.prompt",
+            MethodOpts::agent("stand-in").permission(Permission::WorkspaceWrite),
+            |_, _: paseo_core::Empty| async move { Ok(json!({"accepted": true})) },
+        );
+        reg.topic::<paseo_core::Empty, _, _>(
+            "test.feed",
+            MethodOpts::agent("stand-in").permission(Permission::WorkspaceRead),
+            |_| async move {
+                Ok(paseo_core::Subscription {
+                    snapshot: Some(json!([])),
+                    seq: 0,
+                    binary: false,
+                    watch: None,
+                    events: futures::stream::pending().boxed(),
+                })
+            },
+        );
+    })
+    .await
+}
+
+/// A and B in one cluster, each reaching the other.
+async fn accounts_pair() -> anyhow::Result<(Host, Host)> {
+    let (a, b) = (accounts_host("alpha").await?, accounts_host("beta").await?);
+    create(&a).await?;
+    join(&b, &a).await?;
+    for h in [&a, &b] {
+        eventually("both hosts reach each other", || all_reachable(h, 2)).await?;
+        accounts_ready(h).await?;
+    }
+    Ok((a, b))
+}
+
+/// Wait until `h` has heard every member report that it replicates accounts.
+async fn accounts_ready(h: &Host) -> anyhow::Result<()> {
+    let c = h.cluster()?;
+    eventually("every member reports cluster_accounts", || async {
+        c.members_without_accounts().is_empty()
+    })
+    .await
+}
+
+fn viewer_set() -> paseo_core::PermissionSet {
+    paseo_core::PermissionSet::of(&[Permission::DaemonRead, Permission::WorkspaceRead])
+}
+
+fn operator_set() -> paseo_core::PermissionSet {
+    viewer_set().union(paseo_core::PermissionSet::of(&[Permission::WorkspaceWrite]))
+}
+
+/// `account` holds `grants` on `h`.
+async fn holds(h: &Host, account: &str, grants: Option<paseo_core::PermissionSet>) -> bool {
+    h.ctx.auth.account_permissions(account).await.ok() == Some(grants)
+}
+
+fn code(r: &ApiResult<Value>) -> String {
+    match r {
+        Ok(_) => "ok".into(),
+        Err(e) => e.code.clone(),
+    }
+}
+
+/// A client caller of `account` that arrived carrying `grants`.
+fn device(account: &str, grants: Option<paseo_core::PermissionSet>) -> Caller {
+    Caller::Client {
+        name: "device".into(),
+        account_id: account.into(),
+        grants,
+    }
+}
+
+#[tokio::test]
+async fn a_viewer_reads_on_another_host_but_cannot_prompt_there() -> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    let viewer = a.ctx.auth.create_account("Viewer", viewer_set()).await?;
+    eventually("the account replicates to B", || {
+        holds(&b, &viewer, Some(viewer_set()))
+    })
+    .await?;
+    let (_, token) = a.ctx.auth.issue_client_for("viewer-phone", &viewer).await?;
+    let phone = Client::connect(&a.url, &token).await?;
+    let on_b = Some(b.id());
+    phone
+        .call("workspace.list", json!({}), on_b.clone())
+        .await?;
+    let denied = phone.call("agent.prompt", json!({}), on_b.clone()).await;
+    assert_eq!(code(&denied), "forbidden", "{denied:?}");
+    assert!(
+        denied
+            .err()
+            .and_then(|e| e.data)
+            .is_some_and(|d| d["permission"] == "workspace.write"),
+        "the denial names the missing permission"
+    );
+    // B's own copy decides: a viewer is a viewer there too.
+    eventually("the token replicates to B", || async {
+        Client::connect(&b.url, &token).await.is_ok()
+    })
+    .await?;
+    let direct = Client::connect(&b.url, &token).await?;
+    direct.call("workspace.list", json!({}), None).await?;
+    assert_eq!(
+        code(&direct.call("agent.prompt", json!({}), None).await),
+        "forbidden"
+    );
+    phone.close();
+    direct.close();
+    Ok(())
+}
+
+#[tokio::test]
+async fn forged_grants_are_narrowed_to_the_targets_account() -> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    let viewer = a.ctx.auth.create_account("Viewer", viewer_set()).await?;
+    eventually("the account replicates to B", || {
+        holds(&b, &viewer, Some(viewer_set()))
+    })
+    .await?;
+    let forged = device(&viewer, Some(paseo_core::PermissionSet::ALL));
+    let b_id = b.id();
+    assert_eq!(
+        code(
+            &a.ctx
+                .call(&forged, Some(&b_id), "agent.prompt", json!({}))
+                .await
+        ),
+        "forbidden",
+        "grants wider than the account on B are narrowed there"
+    );
+    a.ctx
+        .call(&forged, Some(&b_id), "workspace.list", json!({}))
+        .await?;
+    // An account B does not know grants nothing, whatever arrives with it.
+    let stranger = device("acc_unknown", Some(paseo_core::PermissionSet::ALL));
+    assert_eq!(
+        code(
+            &a.ctx
+                .call(&stranger, Some(&b_id), "workspace.list", json!({}))
+                .await
+        ),
+        "forbidden"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_downgrade_elsewhere_applies_on_the_target_and_closes_subscriptions() -> anyhow::Result<()>
+{
+    let (a, b, c) = (
+        accounts_host("alpha").await?,
+        accounts_host("beta").await?,
+        accounts_host("gamma").await?,
+    );
+    // A - B - C: A has no link to C, so C's change reaches A only through B.
+    create(&a).await?;
+    join(&b, &a).await?;
+    join(&c, &b).await?;
+    for h in [&a, &b, &c] {
+        eventually("every host reaches the others", || all_reachable(h, 3)).await?;
+        accounts_ready(h).await?;
+    }
+    let operator = a
+        .ctx
+        .auth
+        .create_account("Operator", operator_set())
+        .await?;
+    for h in [&b, &c] {
+        eventually("the account replicates", || {
+            holds(h, &operator, Some(operator_set()))
+        })
+        .await?;
+    }
+    // A session that verified while the account was an operator.
+    let stale = device(&operator, Some(operator_set()));
+    let b_id = b.id();
+    a.ctx
+        .call(&stale, Some(&b_id), "agent.prompt", json!({}))
+        .await?;
+    let mut feed = a
+        .ctx
+        .subscribe(&stale, Some(&b_id), "test.feed", json!({}), None)
+        .await?;
+    let downgrade = call(
+        &c,
+        "access.account.update",
+        json!({"accountId": operator, "permissions": ["daemon.read", "workspace.read"]}),
+    )
+    .await?;
+    assert_eq!(
+        downgrade["account"]["permissions"],
+        json!(["daemon.read", "workspace.read"])
+    );
+    eventually("B holds the downgrade", || {
+        holds(&b, &operator, Some(viewer_set()))
+    })
+    .await?;
+    assert_eq!(
+        code(
+            &a.ctx
+                .call(&stale, Some(&b_id), "agent.prompt", json!({}))
+                .await
+        ),
+        "forbidden",
+        "B checks its own copy, whatever the session still carries"
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(10), feed.events.next()).await?;
+    assert!(
+        matches!(closed, Some(SubEvent::Closed(_)) | None),
+        "the forwarded subscription closes: {:?}",
+        closed.map(|e| matches!(e, SubEvent::Closed(_)))
+    );
+    // Reopened, it runs under the new grants, which still read.
+    a.ctx
+        .subscribe(&stale, Some(&b_id), "test.feed", json!({}), None)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_acts_within_the_account_that_started_it() -> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    let operator = a
+        .ctx
+        .auth
+        .create_account("Operator", operator_set())
+        .await?;
+    eventually("the account replicates to B", || {
+        holds(&b, &operator, Some(operator_set()))
+    })
+    .await?;
+    let (_, token) = a
+        .ctx
+        .auth
+        .issue_agent_for("agent:x", "agt_x", "wks_a", Some(&operator))
+        .await?;
+    let agent = a
+        .ctx
+        .auth
+        .verify(&token)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the agent token verifies"))?;
+    let b_id = b.id();
+    a.ctx
+        .call(&agent, Some(&b_id), "agent.prompt", json!({}))
+        .await?;
+    call(
+        &a,
+        "access.account.update",
+        json!({"accountId": operator, "permissions": ["daemon.read", "workspace.read"]}),
+    )
+    .await?;
+    eventually("B denies the agent once it has the downgrade", || async {
+        code(
+            &a.ctx
+                .call(&agent, Some(&b_id), "agent.prompt", json!({}))
+                .await,
+        ) == "forbidden"
+    })
+    .await?;
+    a.ctx
+        .call(&agent, Some(&b_id), "workspace.list", json!({}))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoking_an_account_cuts_its_sessions_on_other_hosts() -> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    let viewer = a.ctx.auth.create_account("Viewer", viewer_set()).await?;
+    let (_, token) = a.ctx.auth.issue_client_for("viewer-phone", &viewer).await?;
+    eventually("the account and token replicate to B", || async {
+        holds(&b, &viewer, Some(viewer_set())).await
+            && Client::connect(&b.url, &token).await.is_ok()
+    })
+    .await?;
+    let on_b = Client::connect(&b.url, &token).await?;
+    on_b.call("workspace.list", json!({}), None).await?;
+    let b_id = b.id();
+    let mut forwarded = a
+        .ctx
+        .subscribe(
+            &device(&viewer, Some(viewer_set())),
+            Some(&b_id),
+            "test.feed",
+            json!({}),
+            None,
+        )
+        .await?;
+    call(&a, "access.account.revoke", json!({"accountId": viewer})).await?;
+    tokio::time::timeout(Duration::from_secs(10), on_b.closed()).await?;
+    let closed = tokio::time::timeout(Duration::from_secs(10), forwarded.events.next()).await?;
+    assert!(matches!(closed, Some(SubEvent::Closed(_)) | None));
+    assert!(Client::connect(&b.url, &token).await.is_err());
+    assert_eq!(
+        code(
+            &a.ctx
+                .call(
+                    &device(&viewer, Some(viewer_set())),
+                    Some(&b_id),
+                    "workspace.list",
+                    json!({})
+                )
+                .await
+        ),
+        "forbidden"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn callers_without_grants_are_the_owner_only_while_no_other_account_exists()
+-> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    let b_id = b.id();
+    // What an older build forwards: no grants, the Phase 1 owner default.
+    let older: Caller = serde_json::from_value(json!({"kind": "client", "name": "old-phone"}))?;
+    assert_eq!(older.grants(), None);
+    let older_agent: Caller = serde_json::from_value(json!({
+        "kind": "agent", "name": "agent:o", "agent_id": "agt_o",
+        "workspace_id": "wks_o", "host": a.id(),
+    }))?;
+    a.ctx
+        .call(&older, Some(&b_id), "agent.prompt", json!({}))
+        .await?;
+    a.ctx
+        .call(&older_agent, Some(&b_id), "agent.prompt", json!({}))
+        .await?;
+    let viewer = a.ctx.auth.create_account("Viewer", viewer_set()).await?;
+    eventually("the account replicates to B", || {
+        holds(&b, &viewer, Some(viewer_set()))
+    })
+    .await?;
+    for caller in [&older, &older_agent] {
+        let refused = a
+            .ctx
+            .call(caller, Some(&b_id), "workspace.list", json!({}))
+            .await;
+        assert_eq!(code(&refused), "forbidden", "{refused:?}");
+        assert!(
+            refused.err().is_some_and(|e| e.message.contains("update")),
+            "the refusal says to update"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn accounts_wait_for_every_member_to_understand_them() -> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    // A member that never reported the capability: an older build.
+    a.cluster()?
+        .log
+        .propose(ClusterCmd::AddMember {
+            host_id: "hst_00000000000000aa".into(),
+            name: "old".into(),
+            address: None,
+        })
+        .await?;
+    eventually("B sees the older member", || async {
+        b.cluster()
+            .is_ok_and(|c| c.members_without_accounts() == vec!["old".to_string()])
+    })
+    .await?;
+    for h in [&a, &b] {
+        let refused = h.ctx.auth.create_account("Viewer", viewer_set()).await;
+        let why = refused.err().map(|e| e.to_string()).unwrap_or_default();
+        assert!(why.contains("old"), "names the member to update: {why}");
+    }
+    a.cluster()?
+        .log
+        .propose(ClusterCmd::RemoveMember {
+            host_id: "hst_00000000000000aa".into(),
+        })
+        .await?;
+    eventually("the older member is gone", || async {
+        a.cluster()
+            .is_ok_and(|c| c.members_without_accounts().is_empty())
+    })
+    .await?;
+    a.ctx.auth.create_account("Viewer", viewer_set()).await?;
+    // With accounts in the record, an older joiner is refused before its
+    // invite is spent.
+    let secret = secret_of(&invite(&a).await?);
+    let mut joiner = json!({
+        "secret": secret, "host_id": "hst_00000000000000bb", "name": "older",
+        "version": BUILD_VERSION,
+    });
+    eventually("the account is in the record", || async {
+        a.cluster()
+            .is_ok_and(|c| !c.log.state().accounts().is_empty())
+    })
+    .await?;
+    let (status, body) = post_accept(&a, joiner.clone()).await?;
+    assert_eq!(status, 409, "{body}");
+    joiner["capabilities"] = json!(["cluster_accounts"]);
+    let (status, body) = post_accept(&a, joiner).await?;
+    assert_eq!(status, 200, "{body}");
+    Ok(())
 }

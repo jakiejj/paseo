@@ -1090,6 +1090,8 @@ mod tests {
             agent_id: "agt_a".into(),
             workspace_id: "wks_1".into(),
             host: ctx.host_id.clone(),
+            account_id: None,
+            grants: None,
         };
         assert!(
             ctx.call_local(agent, "project.trust", p.clone(), None, None)

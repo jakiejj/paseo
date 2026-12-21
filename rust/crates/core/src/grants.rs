@@ -293,6 +293,8 @@ mod tests {
             agent_id: id.into(),
             workspace_id: "wks_1".into(),
             host: ctx.host_id.clone(),
+            account_id: None,
+            grants: None,
         }
     }
 

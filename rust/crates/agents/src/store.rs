@@ -30,6 +30,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         rewind_undo,
         resume_metadata,
         crate::profiles::init_preferences,
+        agent_accounts,
     ],
 };
 
@@ -139,6 +140,32 @@ fn timeline_retirements(c: &Connection) -> anyhow::Result<()> {
 fn resume_metadata(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN resume_metadata TEXT;")?;
     Ok(())
+}
+
+/// `agents.account_id`: the account of whoever started the agent, which
+/// bounds its token's grants (docs/rs-accounts.md, "Agents"). Null on agents
+/// from before it, which act for the owner (`COMPAT(agent-token-account)`).
+fn agent_accounts(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE agents ADD COLUMN account_id TEXT;")?;
+    Ok(())
+}
+
+/// The account an agent acts for ([`agent_accounts`]).
+pub async fn agent_account(ctx: &Ctx, id: &str) -> ApiResult<Option<String>> {
+    let id = id.to_string();
+    let account: Option<Option<String>> = ctx
+        .db
+        .call(move |c| {
+            Ok(
+                c.query_row("SELECT account_id FROM agents WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?,
+            )
+        })
+        .await
+        .map_err(internal)?;
+    Ok(account.flatten())
 }
 
 /// Backfill `last_turn_at` from each agent's newest turn row that a rewind did not retire, so

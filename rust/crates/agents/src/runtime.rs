@@ -4994,6 +4994,9 @@ pub struct NewAgent {
     pub system_prompt: Option<String>,
     /// A background agent (see [`is_background`]). Fixed at creation.
     pub background: bool,
+    /// The account it acts for: the creator's ([`Caller::grant_account`]).
+    /// Its token's grants stay within that account's on every host.
+    pub account: Option<String>,
     /// Kept out of auto-opened tabs until someone opens it (`agent.hidden.set`).
     pub hidden: bool,
 }
@@ -5315,7 +5318,7 @@ impl Agents {
         };
         // Token and map entry first: once the row is visible (and the upsert
         // sent), `get` must find this runtime, not load a second one.
-        let token = issue_token(&self.ctx, &agent).await?;
+        let token = issue_token_for(&self.ctx, &agent, n.account.as_deref()).await?;
         let rt = AgentRt::new(
             self.ctx.clone(),
             self.providers.clone(),
@@ -5332,8 +5335,15 @@ impl Agents {
             st.system_prompt = n.system_prompt.clone();
         }
         paseo_core::lock(&self.map).insert(agent.id.clone(), rt.clone());
-        if let Err(e) =
-            insert_agent(&self.ctx, &agent, auto_title, n.create_op, n.system_prompt).await
+        if let Err(e) = insert_agent(
+            &self.ctx,
+            &agent,
+            auto_title,
+            n.create_op,
+            n.system_prompt,
+            n.account,
+        )
+        .await
         {
             paseo_core::lock(&self.map).remove(&agent.id);
             let _ = self.ctx.auth.revoke_agent(&agent.id).await;
@@ -6113,11 +6123,18 @@ async fn insert_agent(
     auto_title: bool,
     create_op: Option<String>,
     system_prompt: Option<String>,
+    account: Option<String>,
 ) -> anyhow::Result<()> {
     let a = a.clone();
     ctx.changes
         .write(move |tx| {
             store::save_agent(tx, &a, auto_title)?;
+            if let Some(account) = &account {
+                tx.execute(
+                    "UPDATE agents SET account_id=?2 WHERE id=?1",
+                    rusqlite::params![a.id, account],
+                )?;
+            }
             if let Some(prompt) = &system_prompt {
                 tx.execute(
                     "UPDATE agents SET system_prompt=?2 WHERE id=?1",
@@ -6133,12 +6150,18 @@ async fn insert_agent(
         .await
 }
 
-/// A fresh agent token; earlier ones are revoked (we never store the secret).
+/// A fresh agent token for the account the agent acts for, as stored with
+/// it; earlier ones are revoked (we never store the secret).
 async fn issue_token(ctx: &Ctx, a: &Agent) -> ApiResult<String> {
+    let account = store::agent_account(ctx, &a.id).await?;
+    issue_token_for(ctx, a, account.as_deref()).await
+}
+
+async fn issue_token_for(ctx: &Ctx, a: &Agent, account: Option<&str>) -> ApiResult<String> {
     ctx.auth.revoke_agent(&a.id).await.map_err(internal)?;
     let (_, token) = ctx
         .auth
-        .issue_agent(&format!("agent:{}", a.id), &a.id, &a.workspace_id)
+        .issue_agent_for(&format!("agent:{}", a.id), &a.id, &a.workspace_id, account)
         .await
         .map_err(internal)?;
     Ok(token)

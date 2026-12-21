@@ -377,9 +377,9 @@ impl Ctx {
     }
 
     /// The permissions `caller` holds on this host ([`crate::permissions::authority`]):
-    /// a client's are its account's grants, read with its token's account.
+    /// the grants it carries, narrowed to this host's copy of its account.
     pub async fn authority(&self, caller: &Caller) -> ApiResult<PermissionSet> {
-        let account = match caller.account_id() {
+        let account = match caller.grant_account() {
             Some(id) => self.auth.account_permissions(id).await.map_err(internal)?,
             None => None,
         };

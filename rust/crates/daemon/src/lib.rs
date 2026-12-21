@@ -820,6 +820,7 @@ mod tests {
         let as_account = |account_id: &str| Caller::Client {
             name: "phone".into(),
             account_id: account_id.into(),
+            grants: None,
         };
         let call = |caller: Caller, method: &'static str| {
             let ctx = ctx.clone();

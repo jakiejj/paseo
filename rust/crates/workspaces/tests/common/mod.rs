@@ -116,6 +116,8 @@ pub fn agent(env: &Env, agent_id: &str, workspace_id: &str) -> Caller {
         agent_id: agent_id.into(),
         workspace_id: workspace_id.into(),
         host: env.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     }
 }
 

@@ -10,7 +10,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
-use paseo_core::auth::ClientTokenRecord;
+use paseo_core::auth::{AccountRecord, ClientTokenRecord};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +47,11 @@ pub enum EntryValue {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account_id: Option<String>,
     },
+    /// An account other than the owner (docs/rs-accounts.md, "Routed
+    /// authority"). Older builds cannot parse it, so it is only written
+    /// while every live member has [`crate::runtime::ACCOUNTS_CAPABILITY`].
+    /// A revoked account is a permanent tombstone.
+    Account(AccountRecord),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
@@ -101,10 +106,16 @@ pub enum ClusterCmd {
     },
     /// Insert or revoke (when `revoked_at` is set) a client token.
     PutToken(ClientTokenRecord),
+    /// Insert, change or revoke (when `revoked_at` is set) an account.
+    PutAccount(AccountRecord),
 }
 
 pub fn member_key(host: &str) -> String {
     format!("member/{host}")
+}
+
+pub fn account_key(id: &str) -> String {
+    format!("account/{id}")
 }
 
 pub fn link_key(a: &str, b: &str) -> String {
@@ -210,6 +221,15 @@ impl ClusterCmd {
                     },
                     removed,
                 )
+            }
+            ClusterCmd::PutAccount(r) => {
+                if r.id == paseo_core::auth::OWNER_ACCOUNT {
+                    return Err(
+                        "the owner account is seeded on every host; it never travels".into(),
+                    );
+                }
+                let removed = r.revoked_at.is_some();
+                entry(account_key(&r.id), EntryValue::Account(r), removed)
             }
         })
     }
@@ -398,6 +418,17 @@ impl ClusterState {
                         account_id: account_id.clone(),
                     },
                 )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Replicated accounts by id.
+    pub fn accounts(&self) -> BTreeMap<String, AccountRecord> {
+        self.entries
+            .values()
+            .filter_map(|e| match &e.value {
+                EntryValue::Account(a) => Some((a.id.clone(), a.clone())),
                 _ => None,
             })
             .collect()

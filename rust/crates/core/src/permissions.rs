@@ -183,6 +183,15 @@ impl Serialize for PermissionSet {
     }
 }
 
+impl schemars::JsonSchema for PermissionSet {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PermissionSet".into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        <Vec<Permission>>::json_schema(generator)
+    }
+}
+
 impl<'de> Deserialize<'de> for PermissionSet {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let names = Vec::<String>::deserialize(d)?;
@@ -201,35 +210,47 @@ pub const AGENT_PERMISSIONS: PermissionSet = PermissionSet::of(&[
     Permission::AutomationManage,
 ]);
 
-/// Authority of a call that reached this host over a link: what the caller
-/// holds, narrowed by what the link may do (docs/connected-hosts.md). Every
-/// call is checked as if it arrived on a fully trusted link until links carry
-/// their own authority; that task passes the link's set here.
-pub fn routed_authority(caller: PermissionSet, link: PermissionSet) -> PermissionSet {
-    caller.intersection(link)
+/// What a call may do on the host that runs it (docs/rs-accounts.md, "Routed
+/// authority"): the grants the caller arrived with (`None`: none were sent,
+/// so no narrowing), intersected with this host's copy of the caller's
+/// account (`None`: revoked or unknown here, which grants nothing) and the
+/// ceiling of the link it arrived on. The origin's copy of the account never
+/// widens what this host's copy allows.
+pub fn effective_grants(
+    sent: Option<PermissionSet>,
+    account: Option<PermissionSet>,
+    ceiling: PermissionSet,
+) -> PermissionSet {
+    match account {
+        Some(account) => sent
+            .unwrap_or(PermissionSet::ALL)
+            .intersection(account)
+            .intersection(ceiling),
+        None => PermissionSet::EMPTY,
+    }
 }
 
 /// The permissions `caller` holds on this host, given its account's grants
-/// (`None` for an unknown or revoked account). Peers and the daemon itself hold
-/// everything; routed intersection replaces that for peers later.
+/// here (`None` for an unknown or revoked account). Peers and the daemon
+/// itself hold everything: a cluster is one trust domain. A client holds
+/// [`effective_grants`] of what it arrived with; an agent holds that within
+/// [`AGENT_PERMISSIONS`].
 pub fn authority(
     caller: &Caller,
     account: Option<PermissionSet>,
 ) -> Result<PermissionSet, ApiError> {
-    match caller {
-        Caller::Internal | Caller::Peer { .. } => Ok(PermissionSet::ALL),
-        // COMPAT(agent-token-account): added in the Phase 2 permissions
-        // change, remove after 2027-06-01. Agent tokens record no account
-        // yet, and every one issued before Phase 2 has none: an agent acts
-        // for `owner`, so its preset is not narrowed by any account.
-        Caller::Agent { .. } => Ok(AGENT_PERMISSIONS),
-        Caller::Client { account_id, .. } => match account {
-            Some(grants) => Ok(routed_authority(grants, PermissionSet::ALL)),
-            None => Err(ApiError::forbidden(format!(
-                "account {account_id} is revoked or unknown on this host"
-            ))),
-        },
+    let (sent, preset) = match caller {
+        Caller::Internal | Caller::Peer { .. } => return Ok(PermissionSet::ALL),
+        Caller::Agent { grants, .. } => (*grants, AGENT_PERMISSIONS),
+        Caller::Client { grants, .. } => (*grants, PermissionSet::ALL),
+    };
+    if account.is_none() {
+        return Err(ApiError::forbidden(format!(
+            "account {} is revoked or unknown on this host",
+            caller.grant_account().unwrap_or_default()
+        )));
     }
+    Ok(effective_grants(sent, account, preset))
 }
 
 /// `Ok` when `held` covers `required`. An unclassified method (`None`) needs
@@ -290,10 +311,48 @@ mod tests {
     }
 
     #[test]
+    fn effective_grants_narrow_to_the_local_account() {
+        let read = PermissionSet::of(&[Permission::WorkspaceRead]);
+        let write = PermissionSet::of(&[Permission::WorkspaceRead, Permission::WorkspaceWrite]);
+        let all = PermissionSet::ALL;
+        // A missing or revoked account grants nothing, whatever was sent.
+        assert_eq!(effective_grants(Some(all), None, all), PermissionSet::EMPTY);
+        assert_eq!(effective_grants(None, None, all), PermissionSet::EMPTY);
+        // A sent set wider than the account here is narrowed to it.
+        assert_eq!(effective_grants(Some(all), Some(read), all), read);
+        // A narrower sent set stays narrow; nothing sent means the account.
+        assert_eq!(effective_grants(Some(read), Some(write), all), read);
+        assert_eq!(effective_grants(None, Some(write), all), write);
+        // The link ceiling caps both.
+        assert_eq!(effective_grants(Some(all), Some(all), read), read);
+    }
+
+    #[test]
+    fn agents_stay_within_their_preset_and_their_account() -> anyhow::Result<()> {
+        let agent = |account: Option<&str>| Caller::Agent {
+            name: "agent:a".into(),
+            agent_id: "a".into(),
+            workspace_id: "w".into(),
+            host: "h".into(),
+            account_id: account.map(Into::into),
+            grants: Some(PermissionSet::ALL),
+        };
+        assert_eq!(
+            authority(&agent(None), Some(PermissionSet::ALL))?,
+            AGENT_PERMISSIONS
+        );
+        let viewer = PermissionSet::of(&[Permission::WorkspaceRead, Permission::DaemonRead]);
+        assert_eq!(authority(&agent(Some("acc_v")), Some(viewer))?, viewer);
+        assert!(authority(&agent(Some("acc_gone")), None).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn unclassified_needs_everything_and_denial_names_the_permission() {
         let viewer = Caller::Client {
             name: "phone".into(),
             account_id: "acc_viewer".into(),
+            grants: None,
         };
         let read = PermissionSet::of(&[Permission::WorkspaceRead]);
         assert!(check(&viewer, read, Some(Permission::WorkspaceRead), "file.read").is_ok());

@@ -191,6 +191,8 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
         agent_id: "agt_x".into(),
         workspace_id: "wks_x".into(),
         host: d.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let err = d
         .ctx

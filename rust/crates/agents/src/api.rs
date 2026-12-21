@@ -627,6 +627,7 @@ pub(crate) async fn create_as(
                 create_op: p.op,
                 background,
                 hidden,
+                account: caller.grant_account().map(str::to_owned),
             },
             seed,
             first_prompt,
@@ -1915,6 +1916,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     create_op: None,
                     background: false,
                     hidden: false,
+                    account: req.caller.grant_account().map(str::to_owned),
                 })
                 .await
             }

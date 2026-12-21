@@ -502,6 +502,8 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
         agent_id: agent_id.into(),
         workspace_id: "wks_1".into(),
         name: agent_id.into(),
+        account_id: None,
+        grants: None,
     };
     let heartbeat = call(
         owner("agt_1"),
@@ -600,6 +602,8 @@ async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::R
         agent_id: "agt_1".into(),
         workspace_id: "wks_1".into(),
         name: "agt_1".into(),
+        account_id: None,
+        grants: None,
     };
     let call = |caller: Caller, method: &'static str, params: Value| {
         let ctx = ctx.clone();
@@ -1757,6 +1761,8 @@ fn agent_caller() -> Caller {
         agent_id: "agt_1".into(),
         workspace_id: "wks_1".into(),
         host: "hst_x".into(),
+        account_id: None,
+        grants: None,
     }
 }
 
@@ -2533,6 +2539,8 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
         agent_id: "agt_slow".into(),
         workspace_id: "wks_1".into(),
         name: "agt_slow".into(),
+        account_id: None,
+        grants: None,
     };
     let slow = ctx
         .call_local(

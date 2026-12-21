@@ -291,6 +291,8 @@ fn agent_caller() -> Caller {
         agent_id: AGENT.into(),
         workspace_id: "wks_1".into(),
         host: "local".into(),
+        account_id: None,
+        grants: None,
     }
 }
 
@@ -682,6 +684,8 @@ async fn voice_mode_with_an_agent_on_another_host() -> anyhow::Result<()> {
             agent_id: AGENT.into(),
             workspace_id: "wks_1".into(),
             host: b2.host_id.clone(),
+            account_id: None,
+            grants: None,
         };
         b2.call(
             &caller,

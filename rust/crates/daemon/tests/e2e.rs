@@ -888,31 +888,27 @@ async fn agent_on_another_host() -> anyhow::Result<()> {
     ca.unsubscribe(timeline.id).await?;
 
     // Each prompt's stored user message records the account of the
-    // connection that sent it, on B directly and forwarded through A.
-    // Accounts do not replicate yet, so the operator is seeded on both.
-    let operator = a
-        .ctx
-        .auth
-        .create_account(
-            "Operator",
-            PermissionSet::of(&[Permission::WorkspaceRead, Permission::WorkspaceWrite]),
-        )
-        .await?;
-    let row = operator.clone();
-    b.ctx
-        .db
-        .call(move |c| {
-            c.execute(
-                "INSERT INTO accounts (id, label, created_at, permissions_json) VALUES (?1, 'Operator', 0, ?2)",
-                rusqlite::params![
-                    row,
-                    PermissionSet::of(&[Permission::WorkspaceRead, Permission::WorkspaceWrite])
-                        .to_json()
-                ],
-            )?;
-            Ok(())
-        })
-        .await?;
+    // connection that sent it, on B directly and forwarded through A. The
+    // account is made on A and replicates to B.
+    let grants = PermissionSet::of(&[
+        Permission::DaemonRead,
+        Permission::WorkspaceRead,
+        Permission::WorkspaceWrite,
+    ]);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while a.ctx.auth.check_new_account().is_err() {
+        if tokio::time::Instant::now() > deadline {
+            bail!("A never heard that B replicates accounts");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let operator = a.ctx.auth.create_account("Operator", grants).await?;
+    while b.ctx.auth.account_permissions(&operator).await? != Some(grants) {
+        if tokio::time::Instant::now() > deadline {
+            bail!("the operator account never reached B");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let op_a = Client::connect(
         &a.url,
         &a.ctx

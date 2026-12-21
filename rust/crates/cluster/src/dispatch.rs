@@ -208,6 +208,8 @@ mod tests {
                 name: "original".into(),
                 agent_id: "parent".into(),
                 workspace_id: "own".into(),
+                account_id: None,
+                grants: None,
             },
             origin: None,
             operation,

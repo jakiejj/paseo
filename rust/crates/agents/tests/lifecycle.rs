@@ -639,6 +639,8 @@ async fn antigravity_child_starts_in_full_access() -> anyhow::Result<()> {
         agent_id: parent_id.clone(),
         workspace_id: WS.into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let child = call_as(
         &ctx,
@@ -1289,6 +1291,8 @@ async fn permission_round_trip() -> anyhow::Result<()> {
         agent_id: "agt_x".into(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let denied = e
         .ctx
@@ -1319,6 +1323,8 @@ async fn permission_round_trip() -> anyhow::Result<()> {
         agent_id: "agt_y".into(),
         workspace_id: "wsp_other".into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     assert!(one[0].get("review").is_none());
     assert!(
@@ -1792,6 +1798,8 @@ async fn queued_prompts_can_be_listed_removed_and_promoted() -> anyhow::Result<(
         agent_id: "agt_x".into(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     for method in [
         "agent.queue.promote",
@@ -4376,6 +4384,8 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
         agent_id: a.id.clone(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let child: Agent = serde_json::from_value(
         e.ctx
@@ -4397,6 +4407,8 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
         agent_id: a.id.clone(),
         workspace_id: WS.into(),
         host: "another-host".into(),
+        account_id: None,
+        grants: None,
     };
     for result in [
         e.call("agent.create", json!({"provider": "fake"})).await,
@@ -4437,6 +4449,8 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
         agent_id: "agt_o".into(),
         workspace_id: "wks_2".into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let r = e
         .ctx
@@ -4512,6 +4526,8 @@ async fn children_take_user_prompts_and_open_tabs_survive_parent_archive() -> an
         agent_id: a.id.clone(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let mut kids = vec![];
     for _ in 0..2 {
@@ -4937,6 +4953,8 @@ async fn archive_cascades_to_grandchildren() -> anyhow::Result<()> {
         agent_id: id.into(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let mut parent = a.id.clone();
     let mut kids = vec![];
@@ -5021,6 +5039,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         agent_id: "agt_gone".into(),
         workspace_id: "wks_elsewhere".into(),
         host: "hst_other".into(),
+        account_id: None,
+        grants: None,
     };
     // Its mode cannot be checked without the host: refused.
     let r = e
@@ -5040,6 +5060,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         agent_id: "agt_far".into(),
         workspace_id: "wks_elsewhere".into(),
         host: "hst_other".into(),
+        account_id: None,
+        grants: None,
     };
     // Only into a workspace already in its scope, such as one it created.
     let r = e
@@ -5088,6 +5110,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         agent_id: "agt_far".into(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let r = e
         .ctx
@@ -5178,6 +5202,8 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
         agent_id: "agt_mid".into(),
         workspace_id: "wks_elsewhere".into(),
         host: "hst_mid".into(),
+        account_id: None,
+        grants: None,
     };
     let c: Agent = serde_json::from_value(
         call_as(
@@ -5234,6 +5260,8 @@ async fn child_mode_must_match_the_parent() -> anyhow::Result<()> {
         agent_id: a.id.clone(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let create = |mode: &str| {
         e.ctx.call_local(
@@ -5266,6 +5294,8 @@ async fn agent_prompts_arrive_in_an_envelope() -> anyhow::Result<()> {
         agent_id: a.id.clone(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let kid: Agent = serde_json::from_value(
         e.ctx
@@ -5763,6 +5793,8 @@ fn as_agent(ctx: &Ctx, a: &Agent) -> Caller {
         agent_id: a.id.clone(),
         workspace_id: a.workspace_id.clone(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     }
 }
 
@@ -6467,6 +6499,8 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
         agent_id: "agt_x".into(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let denied = call_as(
         &e.ctx,
@@ -6632,6 +6666,8 @@ fn agent_caller(e: &Env, id: &str) -> Caller {
         agent_id: id.into(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     }
 }
 
@@ -9057,6 +9093,8 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
         agent_id: a.id.clone(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let child = call_as(
         &e.ctx,
@@ -9079,6 +9117,8 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
         agent_id: child_id.clone(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let got = call_as(&e.ctx, &me, "agent.origin", json!({})).await?;
     assert_eq!(got["kind"], "agent", "{got}");
@@ -9092,6 +9132,8 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
         agent_id: "agt_y".into(),
         workspace_id: "wsp_other".into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let denied = call_as(&e.ctx, &stranger, "agent.origin", json!({"agent_id": a.id})).await;
     assert_eq!(denied.err().map(|e| e.code), Some("forbidden".into()));
@@ -9202,6 +9244,8 @@ async fn an_agent_an_agent_creates_is_hidden_until_shown() -> anyhow::Result<()>
         agent_id: user.id.clone(),
         workspace_id: WS.into(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let as_agent = |params: Value| {
         e.ctx

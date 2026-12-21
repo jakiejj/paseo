@@ -70,6 +70,10 @@ pub use state::{ClusterCmd, ClusterState};
 /// Create tables, register methods and topics, store services.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let cluster = Cluster::new(ctx)?;
+    ctx.auth
+        .gate_accounts(std::sync::Arc::new(runtime::AccountsGate(
+            std::sync::Arc::downgrade(&cluster),
+        )));
     api::register(&cluster, reg);
     ctx.set_router(cluster.clone());
     ctx.services.put(cluster);

@@ -33,6 +33,8 @@ use crate::state::{ClusterCmd, ClusterState, Entry, name_announcement};
 
 /// Calls stop after this many links (loops between hosts with stale views).
 pub const MAX_HOPS: u32 = 8;
+/// How often accounts that could not be recorded yet are tried again.
+const ACCOUNT_RETRY: Duration = Duration::from_secs(10);
 /// Full anti-entropy on every live link this often, besides on (re)connect.
 const ANTI_ENTROPY: Duration = Duration::from_secs(300);
 const BACKOFF_MIN: Duration = Duration::from_millis(250);
@@ -82,6 +84,11 @@ const LINK_SECRET: &str = "cluster.link_secret";
 /// on (`cluster.reverse.open` and the `cluster.reverse` topic). A dialer
 /// offers one only to a peer that advertises it.
 pub const REVERSE_CAPABILITY: &str = "cluster_reverse";
+/// Understands `account/<id>` record entries and routed grants
+/// (docs/rs-accounts.md, "Routed authority"). Members gossip it in their
+/// link reports, and a joiner names it at `/cluster/accept`; accounts are
+/// only written to the record while every live member has it.
+pub const ACCOUNTS_CAPABILITY: &str = "cluster_accounts";
 /// The URL a reverse half's handshake names; only its `Host` header is read.
 const REVERSE_URL: &str = "ws://reverse.link/ws";
 /// How long an offered reverse tunnel waits for its `cluster.reverse` subscription.
@@ -143,6 +150,10 @@ pub struct LinkReport {
     /// Invalidate cached daemon.status even when a trial ends on the same build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade_marker: Option<String>,
+    /// Cluster capabilities `host` has ([`ACCOUNTS_CAPABILITY`]); empty
+    /// from builds older than them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
 
 /// One half of a link to a neighbour. The outbound half is this host's own
@@ -253,6 +264,9 @@ pub struct Cluster {
     flood_rx: Mutex<Option<mpsc::UnboundedReceiver<Flood>>>,
     /// Latest [`LinkReport`] per host, this one's included.
     reports: Mutex<HashMap<String, LinkReport>>,
+    /// Accounts changed here that wait for every member to report
+    /// [`ACCOUNTS_CAPABILITY`] before they go into the record.
+    unsent_accounts: Mutex<HashSet<String>>,
     sync_timeout: Duration,
     anti_entropy: Duration,
 }
@@ -309,6 +323,7 @@ impl Cluster {
             hosts_dirty: Notify::new(),
             flood_rx: Mutex::new(Some(flood_rx)),
             reports: Mutex::new(HashMap::new()),
+            unsent_accounts: Mutex::default(),
             sync_timeout,
             anti_entropy,
         }))
@@ -575,6 +590,116 @@ impl Cluster {
         Ok(())
     }
 
+    /// Names of live members, other than this host, that have not reported
+    /// [`ACCOUNTS_CAPABILITY`]: older builds, or members not heard from
+    /// since this host started.
+    pub fn members_without_accounts(&self) -> Vec<String> {
+        let state = self.log.state();
+        if state.cluster().is_none() {
+            return Vec::new();
+        }
+        let reports = lock(&self.reports);
+        state
+            .members()
+            .into_iter()
+            .filter(|m| !m.removed && m.host_id != self.me())
+            .filter(|m| {
+                reports
+                    .get(&m.host_id)
+                    .is_none_or(|r| !r.capabilities.iter().any(|c| c == ACCOUNTS_CAPABILITY))
+            })
+            .map(|m| m.name)
+            .collect()
+    }
+
+    /// `Err` naming the members to update while any lacks [`ACCOUNTS_CAPABILITY`].
+    pub fn check_accounts_capable(&self) -> Result<(), String> {
+        let older = self.members_without_accounts();
+        if older.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "cluster members {} run a build that cannot replicate accounts; update them first",
+            older.join(", ")
+        ))
+    }
+
+    /// Propose this host's copy of each account in `only` (every account when
+    /// `None`) that the record lacks or holds differently. Records nothing
+    /// while an older member is live: it could not parse the entry.
+    pub async fn sync_accounts(&self, only: Option<&str>) -> ApiResult<()> {
+        let state = self.log.state();
+        if state.cluster().is_none() {
+            return Ok(());
+        }
+        let known = state.accounts();
+        let mut cmds = Vec::new();
+        for rec in self.ctx.auth.export_accounts().await.map_err(internal)? {
+            if only.is_some_and(|id| id != rec.id) {
+                continue;
+            }
+            match known.get(&rec.id) {
+                // A revocation in the record is final.
+                Some(k) if k.revoked_at.is_some() || *k == rec => {}
+                // Only a local change replaces what the record holds: at
+                // start the record wins, and the watcher imports it.
+                Some(_) if only.is_none() => {}
+                _ => cmds.push(ClusterCmd::PutAccount(rec)),
+            }
+        }
+        if cmds.is_empty() {
+            return Ok(());
+        }
+        if let Err(why) = self.check_accounts_capable() {
+            // Retried every ACCOUNT_RETRY: right after a start or a join this
+            // host has not heard every member's report yet.
+            tracing::info!("accounts wait to replicate: {why}");
+            if let Some(id) = only {
+                lock(&self.unsent_accounts).insert(id.to_string());
+            }
+            return Ok(());
+        }
+        self.log.propose_all(cmds).await?;
+        Ok(())
+    }
+
+    /// The most a call arriving over the link from `peer` may do. A cluster
+    /// is one trust domain: every member holds every token hash and can
+    /// propose tokens and accounts, so a live member's link limits nothing.
+    /// Kept as the seam for a TS-style connected-host link with a real ceiling.
+    fn link_ceiling(&self, _peer: Option<&str>) -> paseo_core::PermissionSet {
+        paseo_core::PermissionSet::ALL
+    }
+
+    /// The caller a forwarded call runs as here, at its target: its grants
+    /// narrowed by the link ceiling (the registry then narrows them to this
+    /// host's copy of the account). A client or agent without grants comes
+    /// from a build older than routed authority; it is the owner only while
+    /// this host knows no other account, since no other authority can exist
+    /// then. `hops == 0`: the call started here and crossed no link.
+    async fn admit(&self, caller: Caller, hops: u32, peer: Option<&str>) -> ApiResult<Caller> {
+        if hops == 0 || caller.grant_account().is_none() {
+            return Ok(caller);
+        }
+        let ceiling = self.link_ceiling(peer);
+        if let Some(sent) = caller.grants() {
+            return Ok(caller.with_grants(Some(sent.intersection(ceiling))));
+        }
+        if self.ctx.auth.has_other_accounts().await.map_err(internal)? {
+            let older = self.members_without_accounts();
+            let which = if older.is_empty() {
+                "a member on an older build".to_string()
+            } else {
+                older.join(", ")
+            };
+            return Err(ApiError::forbidden(format!(
+                "this call arrived without the caller's permissions from {which}; \
+                 this host has accounts besides the owner, so update {which}"
+            )));
+        }
+        Ok(caller.with_grants(Some(ceiling)))
+    }
+
     /// Both halves of every link, outbound first.
     fn halves(&self) -> Vec<Arc<LinkSlot>> {
         let mut all: Vec<_> = lock(&self.links).values().cloned().collect();
@@ -721,6 +846,7 @@ impl Cluster {
                 revision: paseo_protocol::build_revision().map(String::from),
                 version_label: Some(self.ctx.version_label.clone()),
                 upgrade_marker,
+                capabilities: vec![ACCOUNTS_CAPABILITY.into()],
             };
             known.insert(report.host.clone(), report.clone());
             report
@@ -849,6 +975,7 @@ impl Cluster {
         self.check_forwarded(&caller)?;
         let target = self.resolve(&self.log.state(), target);
         if self.ctx.is_local_host(Some(&target)) {
+            let caller = self.admit(caller, hops, None).await?;
             return self
                 .ctx
                 .call_local(caller, method, params, None, None)
@@ -881,7 +1008,21 @@ impl Cluster {
         self.check_forwarded(&caller)?;
         let target = self.resolve(&self.log.state(), target);
         if self.ctx.is_local_host(Some(&target)) {
-            return self.ctx.subscribe_local(caller, topic, params, from).await;
+            let caller = self.admit(caller, hops, None).await?;
+            // A forwarded subscription ends when its account's grants change
+            // here, so the subscriber reopens it under the new ones.
+            let watch = match (hops, caller.grant_account()) {
+                (1.., Some(account)) => Some(self.ctx.auth.account_watch(account)),
+                _ => None,
+            };
+            let mut sub = self
+                .ctx
+                .subscribe_local(caller, topic, params, from)
+                .await?;
+            if let Some(watch) = watch {
+                sub.events = cut_on(sub.events, watch);
+            }
+            return Ok(sub);
         }
         let next = self.next_hop(&target, hops)?;
         let conn = self.conn(&next)?;
@@ -1619,6 +1760,7 @@ impl Cluster {
             let mut rx = self.log.watch();
             tokio::spawn(async move {
                 let mut prev = BTreeMap::new();
+                let mut prev_accounts = BTreeMap::new();
                 loop {
                     let state = rx.borrow_and_update().clone();
                     let tokens = state.tokens();
@@ -1637,6 +1779,15 @@ impl Cluster {
                         }
                     }
                     prev = tokens;
+                    let accounts = state.accounts();
+                    for (id, rec) in &accounts {
+                        if prev_accounts.get(id) != Some(rec)
+                            && let Err(e) = this.ctx.auth.import_account(rec.clone()).await
+                        {
+                            tracing::warn!("import account {id}: {e}");
+                        }
+                    }
+                    prev_accounts = accounts;
                     this.reconcile(&state);
                     // Removed by another member: forget the cluster, as
                     // `cluster.leave` would. The removal is permanent.
@@ -1664,17 +1815,47 @@ impl Cluster {
                 if let Err(e) = this.sync_tokens().await {
                     tracing::warn!("token sync: {e}");
                 }
+                if let Err(e) = this.sync_accounts(None).await {
+                    tracing::warn!("account sync: {e}");
+                }
+                let mut retry = tokio::time::interval(ACCOUNT_RETRY);
+                retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
-                    let resync = tokio::select! {
+                    let (tokens, accounts) = tokio::select! {
                         _ = cancel.cancelled() => break,
+                        _ = retry.tick() => {
+                            let unsent: Vec<String> =
+                                lock(&this.unsent_accounts).drain().collect();
+                            for id in unsent {
+                                if let Err(e) = this.sync_accounts(Some(&id)).await {
+                                    tracing::warn!("account sync: {e}");
+                                }
+                            }
+                            (false, Some(None))
+                        }
                         r = ev.recv() => match r {
-                            Ok(e) => e.kind == paseo_core::auth::TOKEN_CHANGED,
-                            Err(broadcast::error::RecvError::Lagged(_)) => true,
+                            Ok(e) if e.kind == paseo_core::auth::TOKEN_CHANGED => (true, None),
+                            // Accounts written here, not ones imported from the record.
+                            Ok(e) if e.kind == paseo_core::auth::ACCOUNTS_CHANGED
+                                && e.data["replicated"] != true =>
+                            {
+                                match e.data["account_id"].as_str() {
+                                    Some(id) => (false, Some(Some(id.to_string()))),
+                                    None => (false, None),
+                                }
+                            }
+                            Ok(_) => (false, None),
+                            Err(broadcast::error::RecvError::Lagged(_)) => (true, Some(None)),
                             Err(broadcast::error::RecvError::Closed) => break,
                         },
                     };
-                    if resync && let Err(e) = this.sync_tokens().await {
+                    if tokens && let Err(e) = this.sync_tokens().await {
                         tracing::warn!("token sync: {e}");
+                    }
+                    if let Some(only) = accounts
+                        && let Err(e) = this.sync_accounts(only.as_deref()).await
+                    {
+                        tracing::warn!("account sync: {e}");
                     }
                 }
             });
@@ -1812,6 +1993,33 @@ async fn dial_link(home: &std::path::Path, address: &str, token: &str) -> ApiRes
             }
         })?;
     Ok(client)
+}
+
+/// Refuses a new account while a live member could not parse its record
+/// entry ([`Cluster::check_accounts_capable`]).
+pub(crate) struct AccountsGate(pub std::sync::Weak<Cluster>);
+
+impl paseo_core::auth::AccountGate for AccountsGate {
+    fn may_add_accounts(&self) -> Result<(), String> {
+        match self.0.upgrade() {
+            Some(c) => c.check_accounts_capable(),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `events`, then a `Closed` once `cut` fires.
+fn cut_on(
+    events: BoxStream<'static, SubEvent>,
+    cut: CancellationToken,
+) -> BoxStream<'static, SubEvent> {
+    let closed = futures::stream::once(async {
+        SubEvent::Closed(ApiError::unavailable(
+            "the account's permissions changed; subscribe again",
+        ))
+    });
+    let stop = Box::pin(async move { cut.cancelled_owned().await });
+    events.take_until(stop).chain(closed).boxed()
 }
 
 /// The caller a call leaving this host carries: the daemon itself travels as

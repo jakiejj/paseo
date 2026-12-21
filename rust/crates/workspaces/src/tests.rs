@@ -1483,6 +1483,8 @@ async fn agent_workspace_cleanup() -> anyhow::Result<()> {
         agent_id: id.into(),
         workspace_id: main.clone(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let device = e
         .call(
@@ -1588,6 +1590,8 @@ async fn auto_archive_takes_only_finished_agent_workspaces() -> anyhow::Result<(
         agent_id: id.into(),
         workspace_id: main.clone(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let create = |who: &str, bookmark: &str| {
         e.ctx.call_local(
@@ -1683,6 +1687,8 @@ async fn auto_archive_is_off_when_the_config_says_so() -> anyhow::Result<()> {
                 agent_id: "done".into(),
                 workspace_id: main.clone(),
                 host: e.ctx.host_id.clone(),
+                account_id: None,
+                grants: None,
             },
             "workspace.create",
             json!({"project_id":project,"bookmark":"finished"}),
@@ -1709,6 +1715,8 @@ async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
         agent_id: "agt_1".into(),
         workspace_id: main_id.clone(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let w = e
         .ctx
@@ -1748,6 +1756,8 @@ async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
         agent_id: "agt_2".into(),
         workspace_id: main_id.clone(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let err = e
         .ctx
@@ -3045,6 +3055,8 @@ async fn a_workspace_an_agent_creates_is_hidden_until_shown() -> anyhow::Result<
         agent_id: "agt_1".into(),
         workspace_id: main_id.clone(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let as_agent = |params: Value| {
         e.ctx

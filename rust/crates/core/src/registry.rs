@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::permissions::Permission;
+use crate::permissions::{Permission, PermissionSet};
 use crate::{ApiError, ApiResult, Ctx};
 
 /// Who is calling (D6).
@@ -55,6 +55,15 @@ pub enum Caller {
         /// accounts can be created). Absent from callers older builds sent.
         #[serde(default = "crate::auth::owner_account")]
         account_id: String,
+        /// What the caller may do, as the host that verified its token found
+        /// it: the account's grants within any ceiling on the token. Travels
+        /// with forwarded calls; the host that runs one narrows it to its own
+        /// copy of the account ([`crate::permissions::effective_grants`]).
+        /// `None` only from builds older than routed authority (and callers
+        /// the daemon builds for itself), which the cluster admits as the
+        /// owner only while no other account exists.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grants: Option<PermissionSet>,
     },
     /// An agent's own token: scoped to its workspace and its children (see above).
     Agent {
@@ -63,6 +72,15 @@ pub enum Caller {
         workspace_id: String,
         /// The host that issued the token, where the agent runs.
         host: String,
+        /// The account of whoever started the agent: the prompt's for
+        /// `agent.create`, the parent's for a child, the creator's for a
+        /// schedule or heartbeat. `None` on tokens issued before Phase 2,
+        /// which act for [`crate::auth::OWNER_ACCOUNT`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<String>,
+        /// As on [`Caller::Client`]; the agent preset bounds it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grants: Option<PermissionSet>,
     },
     /// Another cluster host speaking over a link (a `link:<host>` token). Trusted
     /// like the daemon itself: satisfies every [`Perm`], including `Internal`.
@@ -72,12 +90,46 @@ pub enum Caller {
 }
 
 impl Caller {
-    /// A device on the owner's account.
+    /// A device on the owner's account, holding everything.
     pub fn client(name: impl Into<String>) -> Self {
         Caller::Client {
             name: name.into(),
             account_id: crate::auth::OWNER_ACCOUNT.into(),
+            grants: Some(PermissionSet::ALL),
         }
+    }
+
+    /// The account whose grants bound this caller on any host: a client's
+    /// own, or the account that started an agent. `None` for peers and the
+    /// daemon.
+    pub fn grant_account(&self) -> Option<&str> {
+        match self {
+            Caller::Client { account_id, .. } => Some(account_id),
+            // COMPAT(agent-token-account): added in the routed authority
+            // change, remove after 2027-06-01. Agent tokens issued before
+            // Phase 2 record no account; every account was `owner` then.
+            Caller::Agent { account_id, .. } => {
+                Some(account_id.as_deref().unwrap_or(crate::auth::OWNER_ACCOUNT))
+            }
+            Caller::Peer { .. } | Caller::Internal => None,
+        }
+    }
+
+    /// The grants a client or agent caller carries ([`Caller::Client`]).
+    pub fn grants(&self) -> Option<PermissionSet> {
+        match self {
+            Caller::Client { grants, .. } | Caller::Agent { grants, .. } => *grants,
+            Caller::Peer { .. } | Caller::Internal => None,
+        }
+    }
+
+    /// This caller carrying `grants` instead of what it had; peers and the
+    /// daemon carry none.
+    pub fn with_grants(mut self, set: Option<PermissionSet>) -> Self {
+        if let Caller::Client { grants, .. } | Caller::Agent { grants, .. } = &mut self {
+            *grants = set;
+        }
+        self
     }
 
     /// The account a client caller acts for; `None` for agents, peers and the daemon.

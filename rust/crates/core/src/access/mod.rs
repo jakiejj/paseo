@@ -25,7 +25,7 @@ use crate::{ApiError, ApiResult, Ctx, Permission, PermissionSet, internal};
 use store::AccountRow;
 
 /// Event-bus kind emitted after any change to the accounts directory.
-pub const ACCOUNTS_CHANGED: &str = "access.accounts.changed";
+pub use crate::auth::ACCOUNTS_CHANGED;
 
 /// Largest base64 avatar upload (TS `AccessAvatarSourceSchema`).
 const MAX_AVATAR_BASE64: usize = 720_000;
@@ -434,6 +434,7 @@ async fn update(ctx: &Ctx, caller: &Caller, p: UpdateParams) -> ApiResult<Update
         actor.require_manage("Changing permissions or metadata")?;
     }
     let mut row = live_account(ctx, &target).await?;
+    let granted = row.permissions;
     if let Some(label) = p.label {
         let label = label.trim();
         if label.is_empty() || label.chars().count() > 128 {
@@ -464,8 +465,14 @@ async fn update(ctx: &Ctx, caller: &Caller, p: UpdateParams) -> ApiResult<Update
         .call(move |c| store::write_account(c, &write))
         .await
         .map_err(internal)?;
-    ctx.auth.forget_account(&row.id);
-    changed(ctx);
+    if row.permissions == granted {
+        ctx.auth.forget_account(&row.id);
+    } else {
+        // Open sessions reconnect under the new grants, here and, once the
+        // change replicates, on every cluster host.
+        ctx.auth.account_changed(&row.id).await.map_err(internal)?;
+    }
+    ctx.auth.announce_account(&row.id);
     let credentials = ctx
         .db
         .call(|c| store::credentials(c))
@@ -513,7 +520,7 @@ async fn revoke_account(ctx: &Ctx, account_id: &str) -> ApiResult<AccountRevokeR
         if let Err(e) = removed {
             tracing::warn!(account = %account_id, "cannot remove a revoked account's avatar: {e}");
         }
-        changed(ctx);
+        ctx.auth.announce_account(account_id);
     }
     Ok(AccountRevokeResult {
         account_id: account_id.to_string(),

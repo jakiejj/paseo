@@ -243,6 +243,8 @@ async fn agent_scope_covers_own_and_owned_workspaces() -> anyhow::Result<()> {
         agent_id: "agt_a".into(),
         workspace_id: "wks_own".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     for (t, w) in [
         ("agt_1", "wks_own"),
@@ -277,6 +279,8 @@ async fn agent_scope_covers_own_and_owned_workspaces() -> anyhow::Result<()> {
         agent_id: "agt_a".into(),
         workspace_id: "wks_own".into(),
         host: "hst_elsewhere".into(),
+        account_id: None,
+        grants: None,
     };
     assert!(!ctx.allows_workspace(&remote, "wks_own").await);
     assert_eq!(list(Caller::client("c")).await?.len(), 3);
@@ -381,6 +385,8 @@ async fn host_ping_returns_the_clock() -> anyhow::Result<()> {
         agent_id: "agt_a".into(),
         workspace_id: "wks_own".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     ctx.call_local(agent, "host.ping", Value::Null, None, None)
         .await?;
@@ -1126,6 +1132,8 @@ async fn attention_clear_by_id_target_and_kind() -> anyhow::Result<()> {
         agent_id: "agt_a".into(),
         workspace_id: "wks_1".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let p = json!({ "target": "agt_1" });
     assert!(

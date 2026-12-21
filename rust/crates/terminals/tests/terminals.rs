@@ -126,6 +126,8 @@ async fn create_by_cwd_preserves_subdirectory_and_checks_scope() -> anyhow::Resu
         agent_id: "other".into(),
         workspace_id: "wks_other".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let denied = ctx
         .call_local(other, "terminal.create", json!({"cwd": sub}), None, None)
@@ -188,6 +190,8 @@ async fn explicit_workspace_id_keeps_client_cwd_and_confines_agents() -> anyhow:
         agent_id: "agent".into(),
         workspace_id: "wks_1".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let denied = ctx
         .call_local(
@@ -619,6 +623,8 @@ async fn agent_scope_enforced() -> anyhow::Result<()> {
         agent_id: "agt_1".into(),
         workspace_id: "wks_2".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let err = ctx
         .call_local(
@@ -1540,6 +1546,8 @@ async fn rename_updates_title_and_tells_subscribers() -> anyhow::Result<()> {
         agent_id: "agt_1".into(),
         workspace_id: "wks_1".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     assert!(
         ctx.call_local(
@@ -1569,6 +1577,8 @@ async fn agents_get_a_plain_shell_inside_their_workspace() -> anyhow::Result<()>
         agent_id: "agt_1".into(),
         workspace_id: "wks_1".into(),
         host: ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let as_agent = |params: Value| {
         let ctx = ctx.clone();

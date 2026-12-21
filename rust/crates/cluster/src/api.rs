@@ -18,7 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::code::{JoinCode, accept_url, advertised, ws_url};
-use crate::runtime::{Cluster, HostStatus, LinkReport, REVERSE_CAPABILITY, dial};
+use crate::runtime::{
+    ACCOUNTS_CAPABILITY, Cluster, HostStatus, LinkReport, REVERSE_CAPABILITY, dial,
+};
 use crate::state::{ClusterCmd, ClusterState, Entry, LinkInfo, MemberInfo, link_key};
 
 /// HTTP path of the join handshake. It is not a WebSocket method because the
@@ -135,6 +137,10 @@ struct AcceptParams {
     #[serde(default)]
     address: Option<String>,
     version: String,
+    /// Cluster capabilities the joiner has ([`ACCOUNTS_CAPABILITY`]);
+    /// absent from older builds.
+    #[serde(default)]
+    capabilities: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -320,6 +326,14 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
     {
         return Err(ApiError::bad_request(format!(
             "address {address} is this host's own listener; it cannot be a member's address"
+        )));
+    }
+    // An older build cannot parse the account entries it would receive.
+    if !state.accounts().is_empty() && !p.capabilities.iter().any(|c| c == ACCOUNTS_CAPABILITY) {
+        return Err(ApiError::conflict(format!(
+            "host {} runs a build that cannot replicate accounts, and this cluster has accounts \
+             besides the owner; update it before it joins",
+            p.name
         )));
     }
     let member = state.member(&p.host_id);
@@ -560,6 +574,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     name: c.my_name(),
                     address: advertised(p.self_address.as_deref(), c.default_address.clone()),
                     version: c.ctx.version.clone(),
+                    capabilities: vec![ACCOUNTS_CAPABILITY.into()],
                 };
                 let res = post_accept(&c.ctx.config.home, &address, &accept).await?;
                 let mut incoming = ClusterState::default();
@@ -940,6 +955,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     );
 
     reg.capability(REVERSE_CAPABILITY);
+    reg.capability(ACCOUNTS_CAPABILITY);
     let cl = c.clone();
     reg.method(
         "cluster.reverse.open",
