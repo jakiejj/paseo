@@ -107,9 +107,7 @@ impl Setup<'_> {
 }
 
 pub fn client() -> Caller {
-    Caller::Client {
-        name: "test".into(),
-    }
+    Caller::client("test")
 }
 
 pub fn agent(env: &Env, agent_id: &str, workspace_id: &str) -> Caller {

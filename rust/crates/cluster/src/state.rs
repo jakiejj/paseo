@@ -43,6 +43,9 @@ pub enum EntryValue {
         /// Host that issued the token.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issuer: Option<String>,
+        /// The account it belongs to; unset in entries from older builds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<String>,
     },
 }
 
@@ -203,6 +206,7 @@ impl ClusterCmd {
                         created_at: r.created_at,
                         revoked_at: r.revoked_at,
                         issuer: r.issuer,
+                        account_id: r.account_id,
                     },
                     removed,
                 )
@@ -381,6 +385,7 @@ impl ClusterState {
                     created_at,
                     revoked_at,
                     issuer,
+                    account_id,
                 } => Some((
                     id.clone(),
                     ClientTokenRecord {
@@ -390,6 +395,7 @@ impl ClusterState {
                         created_at: *created_at,
                         revoked_at: *revoked_at,
                         issuer: issuer.clone(),
+                        account_id: account_id.clone(),
                     },
                 )),
                 _ => None,
@@ -692,6 +698,7 @@ mod tests {
             created_at: 1,
             revoked_at: Some(revoked_at),
             issuer: None,
+            account_id: None,
         };
         let base = ClusterState::default();
         let e1 = ClusterCmd::PutToken(rec(100)).into_entry(&base, 100, "a");
@@ -731,6 +738,7 @@ mod tests {
             created_at: 1,
             revoked_at: None,
             issuer: None,
+            account_id: None,
         };
         apply(
             &mut s,

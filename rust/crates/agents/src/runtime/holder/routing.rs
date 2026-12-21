@@ -188,9 +188,7 @@ mod tests {
                     ..Default::default()
                 }),
                 Route::Handoff {
-                    caller: Caller::Client {
-                        name: "phone".into(),
-                    },
+                    caller: Caller::client("phone"),
                     host: daemon.host_id.clone(),
                     params: json!({}),
                 }

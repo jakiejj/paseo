@@ -108,9 +108,7 @@ async fn env_plugins(
 
 impl Env {
     async fn call(&self, method: &str, params: Value) -> ApiResult<Value> {
-        let phone = Caller::Client {
-            name: "phone".into(),
-        };
+        let phone = Caller::client("phone");
         self.ctx.call_local(phone, method, params, None, None).await
     }
 

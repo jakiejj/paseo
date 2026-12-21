@@ -47,7 +47,13 @@ use crate::{ApiError, ApiResult, Ctx};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Caller {
     /// A device with a client token: full access on every host.
-    Client { name: String },
+    Client {
+        name: String,
+        /// The account the token belongs to ([`crate::auth::OWNER_ACCOUNT`] until
+        /// accounts can be created). Absent from callers older builds sent.
+        #[serde(default = "crate::auth::owner_account")]
+        account_id: String,
+    },
     /// An agent's own token: scoped to its workspace and its children (see above).
     Agent {
         name: String,
@@ -64,9 +70,25 @@ pub enum Caller {
 }
 
 impl Caller {
+    /// A device on the owner's account.
+    pub fn client(name: impl Into<String>) -> Self {
+        Caller::Client {
+            name: name.into(),
+            account_id: crate::auth::OWNER_ACCOUNT.into(),
+        }
+    }
+
+    /// The account a client caller acts for; `None` for agents, peers and the daemon.
+    pub fn account_id(&self) -> Option<&str> {
+        match self {
+            Caller::Client { account_id, .. } => Some(account_id),
+            _ => None,
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
-            Caller::Client { name } | Caller::Agent { name, .. } => name,
+            Caller::Client { name, .. } | Caller::Agent { name, .. } => name,
             Caller::Peer { host } => host,
             Caller::Internal => "daemon",
         }

@@ -279,7 +279,7 @@ async fn agent_scope_covers_own_and_owned_workspaces() -> anyhow::Result<()> {
         host: "hst_elsewhere".into(),
     };
     assert!(!ctx.allows_workspace(&remote, "wks_own").await);
-    assert_eq!(list(Caller::Client { name: "c".into() }).await?.len(), 3);
+    assert_eq!(list(Caller::client("c")).await?.len(), 3);
     Ok(())
 }
 
@@ -1062,7 +1062,7 @@ async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Resu
 #[tokio::test]
 async fn attention_clear_by_id_target_and_kind() -> anyhow::Result<()> {
     let (ctx, _url) = start().await?;
-    let client = || Caller::Client { name: "c".into() };
+    let client = || Caller::client("c");
     let a1 = attention::raise(&ctx, AttentionKind::AgentFinished, "agt_1", "wks_1", "done").await?;
     attention::raise(&ctx, AttentionKind::AgentFinished, "agt_2", "wks_1", "done").await?;
     attention::raise(
@@ -1763,8 +1763,8 @@ async fn agent_input_cancels_the_local_update_countdown_before_dispatch() -> any
 }
 
 /// A connection's hello names the device its calls carry as their origin
-/// (`paseo_core::origin`); a hello without a device kind, from an older client, carries an
-/// unknown device.
+/// (`paseo_core::origin`), with the account of the token it signed in with; a hello without a
+/// device kind, from an older client, carries an unknown device.
 #[tokio::test]
 async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Result<()> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
@@ -1817,7 +1817,7 @@ async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Re
     .await?;
     assert_eq!(
         phone,
-        json!({"kind": "device", "client_id": "cid_phone", "device": {
+        json!({"kind": "device", "client_id": "cid_phone", "account_id": "owner", "device": {
             "name": "Mo's iPhone", "kind": "ios", "platform": "ios", "app_version": "0.20.0",
         }})
     );
@@ -1827,7 +1827,7 @@ async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Re
         ..Default::default()
     })
     .await?;
-    assert_eq!(old, json!({"kind": "device"}));
+    assert_eq!(old, json!({"kind": "device", "account_id": "owner"}));
     // Internal calls carry none.
     let internal = ctx
         .call_local(Caller::Internal, "test.origin", Value::Null, None, None)

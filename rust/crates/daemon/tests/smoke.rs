@@ -285,7 +285,7 @@ async fn a_restart_keeps_data() -> anyhow::Result<()> {
     let ctx = paseo_daemon::build(Config::load(&d.home)?).await?;
     let projects = ctx
         .call_local(
-            paseo_core::Caller::Client { name: "t".into() },
+            paseo_core::Caller::client("t"),
             "project.list",
             Value::Null,
             None,

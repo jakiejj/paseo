@@ -1094,7 +1094,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        let client = crate::Caller::Client { name: "c".into() };
+        let client = crate::Caller::client("c");
         let v = ctx
             .call_local(client, "project.trust.status", p, None, None)
             .await?;
@@ -1111,7 +1111,7 @@ mod tests {
         std::fs::write(&file, "[worktree]\nsetup=['npm i']\n")?;
         let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
         ctx.install_registry(ctx.new_registry());
-        let client = || crate::Caller::Client { name: "c".into() };
+        let client = || crate::Caller::client("c");
         let p = serde_json::json!({ "path": path });
         let st = ctx
             .call_local(client(), "project.trust.status", p.clone(), None, None)

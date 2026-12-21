@@ -448,7 +448,7 @@ struct WatchParams {
 }
 
 fn client() -> Caller {
-    Caller::Client { name: "t".into() }
+    Caller::client("t")
 }
 
 #[tokio::test]

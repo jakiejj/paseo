@@ -57,6 +57,9 @@ pub struct OriginResult {
     /// The schedule, agent (`<host>/<agent id>`) or thread that sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    /// The account of the person who sent it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 /// The answer for a `user_message` item's `data`.
@@ -89,6 +92,7 @@ fn result(message_id: String, sent_at: i64, data: &Value) -> OriginResult {
         via_host: origin.via_host,
         client_id: origin.client_id,
         source_id: origin.source_id,
+        account_id: origin.account_id,
     }
 }
 

@@ -92,9 +92,7 @@ async fn setup_full(
 }
 
 fn client() -> Caller {
-    Caller::Client {
-        name: "test".into(),
-    }
+    Caller::client("test")
 }
 
 async fn call(ctx: &Ctx, method: &str, params: Value) -> ApiResult<Value> {

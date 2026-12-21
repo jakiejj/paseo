@@ -265,7 +265,7 @@ async fn admit(
             );
             None
         }
-        Some(Caller::Client { name }) if name.starts_with("lan-iphone-") => {
+        Some(Caller::Client { name, .. }) if name.starts_with("lan-iphone-") => {
             let device = Device {
                 name,
                 digest: paseo_core::auth::hash(token),

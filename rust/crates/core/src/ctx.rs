@@ -61,6 +61,8 @@ pub static MIGRATIONS: Migrations = Migrations {
             crate::attention::create_schema(c)?;
             crate::project_config::create_schema(c)
         },
+        // 2: accounts, and the owner on every client token.
+        crate::auth::add_accounts,
     ],
 };
 

@@ -281,9 +281,7 @@ mod tests {
     }
 
     fn client() -> Caller {
-        Caller::Client {
-            name: "phone".into(),
-        }
+        Caller::client("phone")
     }
 
     fn agent(ctx: &Ctx, id: &str) -> Caller {

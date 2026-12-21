@@ -604,7 +604,7 @@ async fn voice_mode_with_an_agent_on_another_host() -> anyhow::Result<()> {
     let (_da, a) = host(None, Some("alpha")).await?;
     let (_db, b) = host(Some(agent.clone()), Some("beta")).await?;
     let (a_url, b_url) = (serve(&a).await?, serve(&b).await?);
-    let local = Caller::Client { name: "t".into() };
+    let local = Caller::client("t");
     a.call(
         &local,
         None,

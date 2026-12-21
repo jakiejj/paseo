@@ -939,9 +939,7 @@ mod tests {
                 tokio::time::timeout(Duration::from_secs(60), Lane::Network.permit()).await??,
             );
         }
-        let client = paseo_core::Caller::Client {
-            name: "test".into(),
-        };
+        let client = paseo_core::Caller::client("test");
         let params = serde_json::json!({"url": bare, "dir": target});
         let mut call = Box::pin(ctx.call_local(client, "project.clone", params, None, None));
         assert!(
@@ -1169,9 +1167,7 @@ mod tests {
         let target = parent.join("repo");
         std::fs::create_dir_all(&target)?;
 
-        let caller = paseo_core::Caller::Client {
-            name: "test".into(),
-        };
+        let caller = paseo_core::Caller::client("test");
         let params = serde_json::json!({
             "repo": format!("http://{address}/owner/repo.git"),
             "targetDirectory": format!("{}///", parent.display()),

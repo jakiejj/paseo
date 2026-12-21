@@ -1361,9 +1361,7 @@ mod tests {
     }
 
     fn caller() -> Caller {
-        Caller::Client {
-            name: "test".into(),
-        }
+        Caller::client("test")
     }
 
     #[test]

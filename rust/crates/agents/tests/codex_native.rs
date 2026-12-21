@@ -93,9 +93,7 @@ async fn boot(dir: tempfile::TempDir, db: Db) -> anyhow::Result<Env> {
 
 impl Env {
     async fn call(&self, method: &str, params: Value) -> ApiResult<Value> {
-        let phone = Caller::Client {
-            name: "phone".into(),
-        };
+        let phone = Caller::client("phone");
         self.ctx.call_local(phone, method, params, None, None).await
     }
 
@@ -872,9 +870,7 @@ async fn background_tasks_are_listed_and_stopped() -> anyhow::Result<()> {
     let mut sub = e
         .ctx
         .subscribe_local(
-            Caller::Client {
-                name: "phone".into(),
-            },
+            Caller::client("phone"),
             "agent.tasks",
             json!({"id": a.id}),
             None,
@@ -1449,12 +1445,7 @@ async fn context_usage_tracks_last_turn_across_compaction() -> anyhow::Result<()
     let restarted = boot(e.dir, db).await?;
     let directory = restarted
         .ctx
-        .subscribe_local(
-            Caller::Client { name: "web".into() },
-            "agents",
-            Value::Null,
-            None,
-        )
+        .subscribe_local(Caller::client("web"), "agents", Value::Null, None)
         .await?;
     let snapshot = directory.snapshot.unwrap_or_default();
     assert_eq!(snapshot[0]["last_usage"]["contextWindowUsedTokens"], 2500);

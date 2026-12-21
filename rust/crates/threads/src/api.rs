@@ -250,7 +250,7 @@ fn check_member(caller: &Caller, members: &[Member]) -> ApiResult<()> {
 /// Who the caller is, as a thread author: kind, id and display name.
 async fn author(ctx: &Ctx, caller: &Caller, members: &[Member]) -> (AuthorKind, String, String) {
     match caller {
-        Caller::Client { name } => (AuthorKind::User, USER.into(), name.clone()),
+        Caller::Client { name, .. } => (AuthorKind::User, USER.into(), name.clone()),
         Caller::Agent { agent_id, .. } => {
             let me = caller.agent_ref().unwrap_or_default();
             let name = match members.iter().find(|m| m.agent == me) {

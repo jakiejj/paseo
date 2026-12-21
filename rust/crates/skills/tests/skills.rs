@@ -35,13 +35,7 @@ async fn setup(dir: &std::path::Path) -> anyhow::Result<Ctx> {
 
 async fn call(ctx: &Ctx, method: &str, params: Value) -> anyhow::Result<Value> {
     Ok(ctx
-        .call_local(
-            Caller::Client { name: "t".into() },
-            method,
-            params,
-            None,
-            None,
-        )
+        .call_local(Caller::client("t"), method, params, None, None)
         .await?)
 }
 

@@ -53,6 +53,19 @@ pub struct ClientTokenRecord {
     /// removed host issued. Unset on tokens from older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<String>,
+    /// The account the token belongs to. Unset on tokens from older builds,
+    /// which import as [`OWNER_ACCOUNT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+}
+
+/// The account every host seeds and every client token belongs to until
+/// accounts can be created. Matches the TS daemon's root account id.
+pub const OWNER_ACCOUNT: &str = "owner";
+
+/// [`OWNER_ACCOUNT`] as an owned string, for serde defaults.
+pub fn owner_account() -> String {
+    OWNER_ACCOUNT.into()
 }
 
 #[derive(Clone)]
@@ -223,6 +236,36 @@ pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Core migration step 2 ([`crate::ctx::MIGRATIONS`]): the `accounts` table with
+/// [`OWNER_ACCOUNT`] seeded, and `tokens.account_id`, set to it on every client
+/// token. Agent tokens keep it null: an agent is attributed by `origin.kind`.
+/// Each part checks first, so a database that already has one is left alone.
+pub(crate) fn add_accounts(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            service INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            revoked_at INTEGER);",
+    )?;
+    c.execute(
+        "INSERT OR IGNORE INTO accounts (id, label, created_at) VALUES (?1, 'Owner', ?2)",
+        params![OWNER_ACCOUNT, now_ms()],
+    )?;
+    let has: bool = c
+        .prepare("SELECT 1 FROM pragma_table_info('tokens') WHERE name = 'account_id'")?
+        .exists([])?;
+    if !has {
+        c.execute_batch("ALTER TABLE tokens ADD COLUMN account_id TEXT;")?;
+    }
+    c.execute(
+        "UPDATE tokens SET account_id = ?1 WHERE kind = 'client' AND account_id IS NULL",
+        [OWNER_ACCOUNT],
+    )?;
+    Ok(())
+}
+
 impl Auth {
     pub fn open(db: &Db, host: &str, events: Events) -> anyhow::Result<Self> {
         db.migrate(&[&crate::ctx::MIGRATIONS])?;
@@ -380,11 +423,13 @@ impl Auth {
             revoked_at: None,
         };
         let (i, h, issuer) = (info.clone(), hash(&token), self.host.clone());
+        // Every client token is the owner's until accounts can be created.
+        let account = (kind == "client").then_some(OWNER_ACCOUNT);
         self.db
             .call(move |c| {
                 c.execute(
-                    "INSERT INTO tokens (id, hash, name, kind, agent_id, workspace_id, created_at, issuer, expires_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![i.id, h, i.name, i.kind, i.agent_id, i.workspace_id, i.created_at, issuer, expires_at],
+                    "INSERT INTO tokens (id, hash, name, kind, agent_id, workspace_id, created_at, issuer, expires_at, account_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    params![i.id, h, i.name, i.kind, i.agent_id, i.workspace_id, i.created_at, issuer, expires_at, account],
                 )?;
                 Ok(())
             })
@@ -449,7 +494,7 @@ impl Auth {
             .call(move |c| {
                 let row = c
                     .query_row(
-                        "SELECT id, name, kind, agent_id, workspace_id FROM tokens
+                        "SELECT id, name, kind, agent_id, workspace_id, account_id FROM tokens
                          WHERE hash=?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)",
                         params![h, now],
                         |r| {
@@ -459,11 +504,12 @@ impl Auth {
                                 r.get::<_, String>(2)?,
                                 r.get::<_, Option<String>>(3)?,
                                 r.get::<_, Option<String>>(4)?,
+                                r.get::<_, Option<String>>(5)?,
                             ))
                         },
                     )
                     .optional()?;
-                Ok(row.map(|(id, name, kind, agent_id, workspace_id)| {
+                Ok(row.map(|(id, name, kind, agent_id, workspace_id, account_id)| {
                     let caller = match kind.as_str() {
                         "agent" => Caller::Agent {
                             name,
@@ -473,7 +519,10 @@ impl Auth {
                         },
                         _ => match name.strip_prefix(LINK_TOKEN_PREFIX) {
                             Some(peer) => Caller::Peer { host: peer.into() },
-                            None => Caller::Client { name },
+                            None => Caller::Client {
+                                name,
+                                account_id: account_id.unwrap_or_else(owner_account),
+                            },
                         },
                     };
                     (id, caller)
@@ -593,7 +642,7 @@ impl Auth {
         self.db
             .call(|c| {
                 let mut s = c.prepare(
-                    "SELECT id, name, hash, created_at, revoked_at, issuer FROM tokens
+                    "SELECT id, name, hash, created_at, revoked_at, issuer, account_id FROM tokens
                      WHERE kind='client' AND expires_at IS NULL",
                 )?;
                 let rows = s.query_map([], |r| {
@@ -604,6 +653,7 @@ impl Auth {
                         created_at: r.get(3)?,
                         revoked_at: r.get(4)?,
                         issuer: r.get(5)?,
+                        account_id: r.get(6)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -624,13 +674,16 @@ impl Auth {
     }
 
     async fn import_row(&self, rec: ClientTokenRecord) -> anyhow::Result<()> {
+        // A record from an older peer names no account: it is the owner's.
+        let account = rec.account_id.unwrap_or_else(owner_account);
         self.db
             .call(move |c| {
                 c.execute(
-                    "INSERT INTO tokens (id, hash, name, kind, created_at, revoked_at, issuer) VALUES (?1,?2,?3,'client',?4,?5,?6)
+                    "INSERT INTO tokens (id, hash, name, kind, created_at, revoked_at, issuer, account_id) VALUES (?1,?2,?3,'client',?4,?5,?6,?7)
                      ON CONFLICT(id) DO UPDATE SET revoked_at=COALESCE(tokens.revoked_at, excluded.revoked_at),
-                       issuer=COALESCE(tokens.issuer, excluded.issuer)",
-                    params![rec.id, rec.hash, rec.name, rec.created_at, rec.revoked_at, rec.issuer],
+                       issuer=COALESCE(tokens.issuer, excluded.issuer),
+                       account_id=COALESCE(tokens.account_id, excluded.account_id)",
+                    params![rec.id, rec.hash, rec.name, rec.created_at, rec.revoked_at, rec.issuer, account],
                 )?;
                 Ok(())
             })
@@ -866,12 +919,7 @@ mod tests {
         assert!(auth.verify(&stale).await?.is_some());
 
         auth.delegate_agent_tokens(Arc::new(Elsewhere(holder.clone())));
-        assert_eq!(
-            auth.verify(&client).await?,
-            Some(Caller::Client {
-                name: "phone".into()
-            })
-        );
+        assert_eq!(auth.verify(&client).await?, Some(Caller::client("phone")));
         assert!(
             auth.verify(&stale).await?.is_none(),
             "this store's agent tokens are stale"
@@ -923,12 +971,7 @@ mod tests {
         let mut rx = events.subscribe();
         let auth = Auth::open(&db, "h1", events)?;
         let (_, t) = auth.issue_client("phone").await?;
-        assert_eq!(
-            auth.verify(&t).await?,
-            Some(Caller::Client {
-                name: "phone".into()
-            })
-        );
+        assert_eq!(auth.verify(&t).await?, Some(Caller::client("phone")));
         let (_, a) = auth.issue_agent("agent:x", "agt_1", "wks_1").await?;
         assert!(matches!(auth.verify(&a).await?, Some(Caller::Agent { .. })));
         assert_eq!(auth.revoke("phone").await?, 1);
@@ -939,6 +982,92 @@ mod tests {
         assert_eq!(changed, 2, "one client issue and one revoke");
         assert_eq!(auth.verify(&t).await?, None);
         assert_eq!(auth.verify("nope").await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_baseline_database_gives_its_client_tokens_to_the_owner() -> anyhow::Result<()> {
+        use crate::db::Migrations;
+        let db = Db::open_in_memory()?;
+        let baseline = Migrations {
+            owner: crate::ctx::MIGRATIONS.owner,
+            steps: &crate::ctx::MIGRATIONS.steps[..1],
+        };
+        db.migrate(&[&crate::db::MIGRATIONS, &baseline])?;
+        db.with(|c| {
+            c.execute_batch(
+                "INSERT INTO tokens (id, hash, name, kind, created_at) VALUES ('tok_phone', 'h1', 'phone', 'client', 1);
+                 INSERT INTO tokens (id, hash, name, kind, agent_id, workspace_id, created_at)
+                   VALUES ('tok_agent', 'h2', 'agent:x', 'agent', 'agt_1', 'wks_1', 1);",
+            )?;
+            Ok(())
+        })?;
+        // Step 2 runs on open; running it again changes nothing.
+        let auth = Auth::open(&db, "h1", Events::default())?;
+        db.with(|c| crate::auth::add_accounts(c))?;
+        let accounts: Vec<(String, String)> = db.with(|c| {
+            Ok(c.prepare("SELECT id, label FROM accounts")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?)
+        })?;
+        let account_of = |kind: &str| -> anyhow::Result<Vec<Option<String>>> {
+            db.with(|c| {
+                Ok(c.prepare("SELECT account_id FROM tokens WHERE kind=?1")?
+                    .query_map([kind], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?)
+            })
+        };
+        let (owners, agents) = (account_of("client")?, account_of("agent")?);
+        assert_eq!(accounts, vec![("owner".to_string(), "Owner".to_string())]);
+        assert_eq!(owners, vec![Some("owner".to_string())]);
+        assert_eq!(agents, vec![None]);
+        let exported = auth.export_clients().await?;
+        assert_eq!(exported[0].account_id.as_deref(), Some(OWNER_ACCOUNT));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn client_tokens_belong_to_the_owner() -> anyhow::Result<()> {
+        let auth = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        let (_, t) = auth.issue_client("phone").await?;
+        assert_eq!(
+            auth.verify(&t).await?,
+            Some(Caller::Client {
+                name: "phone".into(),
+                account_id: "owner".into(),
+            })
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_record_from_an_older_peer_imports_as_the_owner() -> anyhow::Result<()> {
+        // An older peer's record has no `account_id`, and still parses.
+        let rec: ClientTokenRecord = serde_json::from_value(serde_json::json!({
+            "id": "tok_old", "name": "laptop", "hash": hash("psk_old"),
+            "created_at": 1, "revoked_at": null, "issuer": "h2",
+        }))?;
+        assert_eq!(rec.account_id, None);
+        assert!(
+            !serde_json::to_string(&rec)?.contains("account_id"),
+            "an unset account is left out, as older peers wrote it"
+        );
+        let auth = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        auth.import_client(rec).await?;
+        assert_eq!(
+            auth.verify("psk_old")
+                .await?
+                .and_then(|c| c.account_id().map(str::to_owned)),
+            Some("owner".into())
+        );
+        assert_eq!(
+            auth.export_clients().await?[0].account_id.as_deref(),
+            Some(OWNER_ACCOUNT)
+        );
+        // A caller an older holder sent, without the account, reads as the owner's.
+        let caller: Caller =
+            serde_json::from_value(serde_json::json!({"kind": "client", "name": "web"}))?;
+        assert_eq!(caller, Caller::client("web"));
         Ok(())
     }
 

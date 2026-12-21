@@ -762,9 +762,7 @@ async fn ws_handler(
         |Extension(ConnectInfo(p))| (p.addr, p.local, p.progress),
     );
     if local {
-        let caller = Caller::Client {
-            name: LOCAL_CALLER.into(),
-        };
+        let caller = Caller::client(LOCAL_CALLER);
         return ws
             .max_message_size(64 << 20)
             .on_upgrade(move |s| connection(ctx, caller, None, peer, progress, s));
@@ -1072,7 +1070,12 @@ async fn run_connection(
     let writer = tokio::spawn(write_loop(sink, out_rx, codec));
 
     let state = Arc::new(Mutex::new(ConnState {
-        origin: matches!(caller, Caller::Client { .. }).then(|| crate::origin::from_hello(&hello)),
+        origin: caller
+            .account_id()
+            .map(|account| crate::origin::MessageOrigin {
+                account_id: Some(account.into()),
+                ..crate::origin::from_hello(&hello)
+            }),
         ..Default::default()
     }));
     let calls = TaskTracker::new();
@@ -1941,7 +1944,7 @@ mod tests {
     async fn direct_replies_survive_a_full_queue() -> anyhow::Result<()> {
         let ctx = ctx(Config::default())?;
         ctx.install_registry(ctx.new_registry());
-        let caller = Caller::Client { name: "c".into() };
+        let caller = Caller::client("c");
         let conn = ConnHandle::default();
         let calls = TaskTracker::new();
         let state = Arc::new(Mutex::new(ConnState::default()));
@@ -2174,7 +2177,7 @@ mod tests {
         reg.method("test.parallel", MethodOpts::agent("gated call"), gated);
         ctx.install_registry(reg);
 
-        let caller = Caller::Client { name: "c".into() };
+        let caller = Caller::client("c");
         let conn = ConnHandle::default();
         let other_conn = ConnHandle::default();
         let state = Arc::new(Mutex::new(ConnState::default()));
@@ -2277,7 +2280,7 @@ mod tests {
             },
         );
         ctx.install_registry(reg);
-        let caller = Caller::Client { name: "c".into() };
+        let caller = Caller::client("c");
         let conn = ConnHandle::default();
         let calls = TaskTracker::new();
         let state = Arc::new(Mutex::new(ConnState::default()));

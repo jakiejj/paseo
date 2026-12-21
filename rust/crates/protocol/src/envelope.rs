@@ -84,6 +84,10 @@ pub struct MessageOrigin {
     /// The schedule, agent (`<host>/<agent id>`) or thread that sent it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    /// The account of the person who sent it (`owner` until accounts can be created);
+    /// `None` from older builds and for messages no person sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
 }
 
 impl MessageOrigin {

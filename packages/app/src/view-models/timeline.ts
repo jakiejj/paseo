@@ -441,6 +441,21 @@ export interface TimelineRowOptions {
   callerName?: string | null;
 }
 
+/** The id Paseo RS gives the owner's account, as the TS daemon names its root account. */
+const OWNER_ACCOUNT_ID = "owner";
+
+/**
+ * The account the prompt's origin names, as the TS-shaped author. Paseo RS hosts list no accounts
+ * yet, so the label is the owner's or the account id.
+ */
+function promptAuthor(data: Record<string, unknown>): UserMessageItem["author"] {
+  const origin = data.origin;
+  if (!origin || typeof origin !== "object") return undefined;
+  const accountId = str((origin as Record<string, unknown>).account_id);
+  if (!accountId) return undefined;
+  return { accountId, label: accountId === OWNER_ACCOUNT_ID ? "Owner" : accountId };
+}
+
 function userMessageRow(
   item: WireTimelineItem,
   options: TimelineRowOptions,
@@ -450,6 +465,7 @@ function userMessageRow(
   const sender = promptSender(item.data);
   const fromThread = str(item.data.sender)?.startsWith("thread:") ?? false;
   const caller = sender ? undefined : otherClientCaller(item.data.sender, options.callerName);
+  const author = sender ? undefined : promptAuthor(item.data);
   return {
     kind: "user_message",
     id: item.id,
@@ -459,6 +475,7 @@ function userMessageRow(
     timestamp,
     ...(sender ? { sender } : {}),
     ...(caller ? { callerName: caller } : {}),
+    ...(author ? { author } : {}),
     ...(item.data.external === true ? { imported: true } : {}),
     ...(item.data.steered === true ? { steered: true } : {}),
     ...(str(item.data.steer_id) ? { steerId: str(item.data.steer_id) } : {}),

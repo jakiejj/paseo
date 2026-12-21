@@ -72,9 +72,7 @@ struct Env {
 }
 
 fn phone() -> Caller {
-    Caller::Client {
-        name: "phone".into(),
-    }
+    Caller::client("phone")
 }
 
 fn write_config(home: &Path) -> anyhow::Result<()> {
@@ -8924,6 +8922,7 @@ fn phone_origin(via_host: Option<&str>) -> paseo_core::origin::MessageOrigin {
         }),
         client_id: Some("cid_phone".into()),
         via_host: via_host.map(str::to_owned),
+        account_id: Some("owner".into()),
         ..Default::default()
     }
 }
@@ -8954,6 +8953,7 @@ async fn user_messages_record_their_origin() -> anyhow::Result<()> {
     );
     assert_eq!(got["via_host"], "hst_m2");
     assert_eq!(got["client_id"], "cid_phone");
+    assert_eq!(got["account_id"], "owner");
     assert!(got["sent_at"].as_i64().is_some_and(|t| t > 0), "{got}");
     let phone_msg = got["message_id"].as_str().unwrap_or_default().to_string();
     let items = e.items(&a.id).await?;
@@ -9071,6 +9071,7 @@ async fn a_prompt_through_the_holder_keeps_its_origin() -> anyhow::Result<()> {
         .await?;
     assert_eq!(got["device"]["kind"], "ios", "{got}");
     assert_eq!(got["client_id"], "cid_phone");
+    assert_eq!(got["account_id"], "owner");
     assert!(got.get("via_host").is_none(), "{got}");
     serving.abort();
     Ok(())

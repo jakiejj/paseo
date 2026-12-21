@@ -341,7 +341,7 @@ async fn http_route_registered_through_call_local_registry() -> anyhow::Result<(
     let methods = s
         .ctx
         .call_local(
-            paseo_core::Caller::Client { name: "t".into() },
+            paseo_core::Caller::client("t"),
             "rpc.list",
             Value::Null,
             None,

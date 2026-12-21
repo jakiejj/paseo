@@ -10,6 +10,8 @@ import {
 import { agentTimelineTopic, EMPTY_TIMELINE } from "@/subscriptions/timeline";
 import { createStreamPresentation } from "@/agent-stream/presentation";
 import { answeredQuestionText } from "@/tool-calls/presentation";
+import { createThreadAttribution } from "@/agent-stream/user-attribution";
+import type { UserMessageItem } from "@/types/stream";
 import askUserQuestionFrames from "./fixtures/ask-user-question-live.json";
 
 function item(
@@ -213,6 +215,47 @@ describe("timeline view model", () => {
     expect(fromAgent).toMatchObject({ sender: { id: "ag_9", serverId: "h2" } });
     expect(fromThread).not.toHaveProperty("sender");
     expect(fromUser).not.toHaveProperty("sender");
+  });
+
+  it("stamps a prompt with the account its origin names", () => {
+    const [owner] = toStreamItems(
+      item(0, "user_message", { text: "hi", origin: { kind: "device", account_id: "owner" } }),
+      "claude",
+    );
+    const [other] = toStreamItems(
+      item(1, "user_message", { text: "yo", origin: { kind: "device", account_id: "acc_2" } }),
+      "claude",
+    );
+    const [older] = toStreamItems(
+      item(2, "user_message", { text: "old", origin: { kind: "device" } }),
+      "claude",
+    );
+
+    expect(owner).toMatchObject({ author: { accountId: "owner", label: "Owner" } });
+    expect(other).toMatchObject({ author: { accountId: "acc_2", label: "acc_2" } });
+    expect(older).not.toHaveProperty("author");
+  });
+
+  it("draws no author line in a thread only the owner wrote in", () => {
+    const rows = toTimelineRows(
+      [
+        item(0, "user_message", { text: "one", origin: { kind: "device", account_id: "owner" } }),
+        item(1, "assistant_message", { text: "reply" }),
+        item(2, "user_message", { text: "two", origin: { kind: "device", account_id: "owner" } }),
+      ],
+      "claude",
+    );
+    const messages = rows.tail.filter((row): row is UserMessageItem => row.kind === "user_message");
+    expect(messages.map((message) => message.author?.accountId)).toEqual(["owner", "owner"]);
+    // A Paseo RS host lists no accounts yet.
+    const attribution = createThreadAttribution().read({ messages, accounts: null, self: null });
+    for (const message of messages) {
+      expect(attribution.describe(message, null, null)).toEqual({
+        author: null,
+        startsRun: false,
+        endsRun: false,
+      });
+    }
   });
 
   it("shows the token name for another client prompt without changing its text", () => {

@@ -24,9 +24,7 @@ impl Drop for Host {
 }
 
 fn client() -> Caller {
-    Caller::Client {
-        name: "test".into(),
-    }
+    Caller::client("test")
 }
 
 impl Host {

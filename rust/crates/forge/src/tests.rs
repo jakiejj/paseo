@@ -110,9 +110,7 @@ fn bookmark_commit(dir: &Path, name: &str) -> String {
 }
 
 fn client() -> Caller {
-    Caller::Client {
-        name: "test".into(),
-    }
+    Caller::client("test")
 }
 
 async fn env() -> anyhow::Result<Env> {

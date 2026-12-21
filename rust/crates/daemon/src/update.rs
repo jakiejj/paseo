@@ -726,9 +726,7 @@ mod tests {
     }
 
     async fn call(ctx: &Ctx, method: &str, params: Value) -> ApiResult<Value> {
-        let caller = Caller::Client {
-            name: "test".into(),
-        };
+        let caller = Caller::client("test");
         ctx.call_local(caller, method, params, None, None).await
     }
 

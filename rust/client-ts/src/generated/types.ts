@@ -1956,6 +1956,11 @@ export type Mergeable = "mergeable" | "conflicting" | "unknown";
 
 /** Who sent a user message, kept on its timeline item and never shown to the provider. */
 export interface MessageOrigin {
+  /**
+   * The account of the person who sent it (`owner` until accounts can be created);
+   * `None` from older builds and for messages no person sent.
+   */
+  account_id?: string;
   /** The client's install id from its hello. */
   client_id?: string;
   /** The sending device; `None` for a client that did not describe itself. */
@@ -2159,6 +2164,8 @@ export interface OriginParams {
 
 /** Who sent one user message. */
 export interface OriginResult {
+  /** The account of the person who sent it. */
+  account_id?: string;
   /** The sending client's install id. */
   client_id?: string;
   /** The sending device for `kind: device`; `null` when it is unknown (see `reason`). */

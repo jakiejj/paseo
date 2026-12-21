@@ -76,9 +76,7 @@ async fn host_cfg(
 }
 
 fn client() -> Caller {
-    Caller::Client {
-        name: "test".into(),
-    }
+    Caller::client("test")
 }
 
 async fn call(h: &Host, method: &str, params: Value) -> ApiResult<Value> {
@@ -963,6 +961,7 @@ async fn guards() -> anyhow::Result<()> {
         created_at: 1,
         revoked_at: None,
         issuer: Some(OTHER.into()),
+        account_id: None,
     };
     let base = a.cluster()?.log.state();
     let entry = ClusterCmd::PutToken(rec)
@@ -2083,7 +2082,7 @@ async fn undialable_host_unlink_and_removal() -> anyhow::Result<()> {
 }
 
 /// A call a client sends to another host through its entry host carries the client's device
-/// as its origin, with the entry host as `via_host` (the M2 -> Bakery path).
+/// and account as its origin, with the entry host as `via_host` (the M2 -> Bakery path).
 #[tokio::test]
 async fn a_routed_call_keeps_its_device_and_names_the_entry_host() -> anyhow::Result<()> {
     let record = |_: &Ctx, reg: &mut Registry| {
@@ -2118,12 +2117,15 @@ async fn a_routed_call_keeps_its_device_and_names_the_entry_host() -> anyhow::Re
     let device = json!({"name": "Mo's MacBook", "kind": "desktop", "platform": "macos", "app_version": "0.20.0"});
 
     let here = client.call("test.origin", Value::Null, None).await?;
-    assert_eq!(here, json!({"kind": "device", "device": device}));
+    assert_eq!(
+        here,
+        json!({"kind": "device", "device": device, "account_id": "owner"})
+    );
     let b_id = b.id();
     let routed = client.call("test.origin", Value::Null, Some(b_id)).await?;
     assert_eq!(
         routed,
-        json!({"kind": "device", "device": device, "via_host": a.id()})
+        json!({"kind": "device", "device": device, "via_host": a.id(), "account_id": "owner"})
     );
     client.close();
     Ok(())
