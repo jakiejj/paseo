@@ -5355,9 +5355,13 @@ class ClaudeAgentSession implements AgentSession {
     this.detachQuery();
     // The failure goes first: an idle agent whose background work just ended
     // otherwise reads as settled to anyone waiting for it to finish.
+    // Claude Code stops its background work when it exits on its own, including on a SIGTERM
+    // it handles (exit 143). A signal that kills it outright leaves that work orphaned.
     this.dispatchEvents([
       this.buildTurnFailedEvent(
-        `Claude stopped unexpectedly (${signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`}). Any background shells, monitors or other work it had running were terminated with it.`,
+        signal
+          ? `Claude stopped unexpectedly (signal ${signal}) before it could stop its background shells, monitors or other work, which may still be running.`
+          : `Claude stopped unexpectedly (exit code ${code ?? "unknown"}). Any background shells, monitors or other work it had running were terminated with it.`,
       ),
     ]);
     this.failRunningRuntimeTasks();

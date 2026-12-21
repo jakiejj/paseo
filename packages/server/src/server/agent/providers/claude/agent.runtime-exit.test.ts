@@ -210,6 +210,45 @@ describe("Claude runtime exit", () => {
     }
   });
 
+  // A live CLI (rs-recovery.real.e2e.test.ts, claude-recovery-live.jsonl) stops its background
+  // shell and exits 143 on SIGTERM; killed by a signal it reports nothing and the shell survives.
+  test.each([
+    [143, null, "were terminated with it"],
+    [null, "SIGKILL", "may still be running"],
+  ] as const)(
+    "says what became of the background work on an idle exit (code %s, signal %s)",
+    async (code, signal, says) => {
+      let capturedOptions: Options | undefined;
+      const queryFactory = vi.fn(({ options }: ClaudeQueryInput) => {
+        capturedOptions = options;
+        return createQueryMock(COMPLETED_TURN_EVENTS);
+      });
+      const child = createChildProcessStub();
+      vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
+      const client = new ClaudeAgentClient({
+        logger: createTestLogger(),
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+      });
+      const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
+
+      try {
+        await session.run("start a background shell");
+        capturedOptions?.spawnClaudeCodeProcess?.(SPAWN_OPTIONS);
+
+        const events: AgentStreamEvent[] = [];
+        session.subscribe((event) => events.push(event));
+
+        child.emit("exit", code, signal);
+
+        const failure = events.find((event) => event.type === "turn_failed");
+        expect(failure && "error" in failure ? failure.error : "").toContain(says);
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("stays quiet when the idle process exits cleanly with nothing running", async () => {
     let capturedOptions: Options | undefined;
     const queryFactory = vi.fn(({ options, prompt }: ClaudeQueryInput) => {

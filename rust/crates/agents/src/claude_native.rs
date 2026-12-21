@@ -770,8 +770,10 @@ impl Inner {
             let _ = tx.send(if cancelled {
                 Ok(json!({"stopReason": "cancelled"}))
             } else {
+                // The exit status is not known here: Claude Code stops its background
+                // work when it exits on its own, not when a signal kills it.
                 Err(RpcError::internal(
-                    "Claude stopped unexpectedly. Any background shells, monitors or other work it had running were terminated with it.",
+                    "Claude stopped unexpectedly. If it was killed, background shells, monitors or other work it had running may still be running.",
                 ))
             });
         }
