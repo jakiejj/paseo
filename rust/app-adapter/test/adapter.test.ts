@@ -488,6 +488,72 @@ describe("access accounts", () => {
     await sub.release();
   });
 
+  it("maps the invitation calls", async () => {
+    const invitation = {
+      id: "inv_1",
+      targetKind: "new_account",
+      targetAccountId: null,
+      targetLabel: "Guest",
+      targetPermissions: ["daemon.read"],
+      expiresAt: "2026-01-02T00:00:00.000Z",
+      createdByAccountId: "owner",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    daemon.methods.set("access.invitation.create", () => ({ invitation, token: "paseo_inv_x" }));
+    daemon.methods.set("access.invitation.list", () => ({ invitations: [invitation] }));
+    daemon.methods.set("access.invitation.revoke", (p) => ({
+      invitationId: p.invitationId,
+      revoked: true,
+    }));
+    const c = client();
+    await c.connect();
+    const created = await c.createAccessInvitation(
+      { targetKind: "new_account", targetLabel: "Guest", targetPermissions: ["daemon.read"] },
+      "r2",
+    );
+    expect(created).toEqual({ requestId: "r2", invitation, token: "paseo_inv_x" });
+    expect(calls("access.invitation.create")[0].params).toEqual({
+      targetKind: "new_account",
+      targetLabel: "Guest",
+      targetPermissions: ["daemon.read"],
+    });
+    expect((await c.listAccessInvitations()).invitations).toEqual([invitation]);
+    expect(await c.revokeAccessInvitation("inv_1")).toMatchObject({
+      invitationId: "inv_1",
+      revoked: true,
+    });
+  });
+
+  it("redeems an invite with a token it chose, once, and exposes the token", async () => {
+    daemon.invites.add("paseo_inv_ok");
+    let consumed = 0;
+    const c = client({
+      password: undefined,
+      invite: "paseo_inv_ok",
+      onInviteConsumed: () => {
+        consumed += 1;
+      },
+    });
+    await c.connect();
+    expect(c.inviteToken).toMatch(/^psk_[0-9a-f]{48}$/);
+    const hellos = (): Json[] => daemon.received.flatMap((m) => (m.hello ? [m.hello as Json] : []));
+    expect(hellos()[0]).toMatchObject({ invite: "paseo_inv_ok", token: c.inviteToken });
+    expect(consumed).toBe(1);
+    // A reconnect authenticates with the token alone.
+    daemon.dropClients();
+    await until(() => hellos().length === 2);
+    await until(() => c.getConnectionState().status === "connected");
+    const again = hellos()[1];
+    expect(again.invite).toBeUndefined();
+    expect(consumed).toBe(1);
+  });
+
+  it("reports a refused invite with the TS hello rejection reason", async () => {
+    const c = client({ password: undefined, invite: "paseo_inv_used" });
+    await expect(c.connect()).rejects.toThrow();
+    expect(c.helloRejection?.reason).toBe("invalid_invite");
+  });
+
   it("reconnects after an eviction (4401), which revokes nothing", async () => {
     const c = client();
     await c.connect();

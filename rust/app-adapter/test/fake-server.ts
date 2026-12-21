@@ -52,6 +52,10 @@ export class FakeDaemon {
   sessionId: string | undefined;
   /** The welcome's capability list. */
   capabilities: string[] = ["dictation"];
+  /** Invitation secrets a hello may redeem once, for the token it presents. */
+  readonly invites = new Set<string>();
+  /** Tokens redeemed with an invitation; they connect like `token`. */
+  readonly redeemed = new Set<string>();
   /** Refuse new sockets, as an unreachable host would. */
   down = false;
   /** Codecs this fake can pick from a hello's offer (`deflate`, or `zstd` as a passthrough). Empty: never compress. */
@@ -250,7 +254,24 @@ export class FakeDaemon {
       this.received.push(msg);
       if (!welcomed) {
         if (!msg.hello) return;
-        if (token !== this.token) {
+        const hello = msg.hello as Json;
+        const known = token === this.token || (token !== null && this.redeemed.has(token));
+        if (!known && typeof hello.invite === "string" && hello.token === token && token) {
+          if (!this.invites.delete(hello.invite)) {
+            ws.send(
+              JSON.stringify({
+                err: {
+                  code: "unauthorized",
+                  message: "Invitation is invalid or already used",
+                  data: { reason: "invalid_invite" },
+                },
+              }),
+            );
+            ws.close(4003, "invalid_invite");
+            return;
+          }
+          this.redeemed.add(token);
+        } else if (!known) {
           ws.send(JSON.stringify({ err: { code: "unauthorized", message: "bad token" } }));
           ws.close();
           return;

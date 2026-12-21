@@ -85,7 +85,7 @@ import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { getIsElectron, isDev, isWeb } from "@/constants/platform";
-import { isRustDaemonAdapterBuild } from "@/rust-host/client";
+import { getRedeemedInviteToken, isRustDaemonAdapterBuild } from "@/rust-host/client";
 import {
   pageDaemonConnectionHint,
   pageDaemonDialEndpoint,
@@ -3053,11 +3053,15 @@ export class HostRuntimeStore {
       await client.close().catch(() => undefined);
       throw new Error("This connection reaches a different host.");
     }
+    // FORK(rs-invitations): an RS host's invite is redeemed for a token the client chose; it
+    // becomes the saved password, since RS has no device keys.
+    const redeemed = input.invite ? getRedeemedInviteToken(client) : undefined;
+    const password = redeemed ?? input.password;
     const profile = await this.upsertHostConnection({
       serverId,
       label: input.label ?? hostname ?? undefined,
-      password: input.password,
-      clearPassword: Boolean(input.invite && !input.password),
+      password,
+      clearPassword: Boolean(input.invite && !password),
       enrolled: Boolean(input.invite),
       connection: input.connection,
       existingClient: client,

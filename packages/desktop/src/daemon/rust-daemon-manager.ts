@@ -106,12 +106,15 @@ interface CliOptions {
   timeoutMs?: number;
   /** Sent as PASEO_TOKEN: other local users can read a process's argv, not its environment. */
   token?: string;
+  /** Sent as PASEO_INVITE, for the same reason. */
+  invite?: string;
 }
 
 function runCli(home: string, args: string[], options: CliOptions = {}): Promise<CliResult> {
   const binary = resolveRustDaemonBinary();
   const env = daemonEnv(home);
   if (options.token) env.PASEO_TOKEN = options.token;
+  if (options.invite) env.PASEO_INVITE = options.invite;
   return new Promise((resolve, reject) => {
     execFile(
       binary,
@@ -782,6 +785,22 @@ export function createRustDaemonCommandHandlers(): Record<string, DesktopCommand
   };
 }
 
+/** Who a LAN-paired iPhone acts as: the owner, or a new account from a preset. */
+export type LanGrant = { preset: "owner" } | { preset: "operator" | "viewer"; label: string };
+
+/** The operator and viewer presets, expanded as `paseo_core::permissions::preset` does. */
+const LAN_PRESET_PERMISSIONS = {
+  operator: [
+    "daemon.read",
+    "workspace.read",
+    "workspace.write",
+    "workspace.manage",
+    "automation.manage",
+    "hub.execute",
+  ],
+  viewer: ["daemon.read", "workspace.read"],
+} as const;
+
 export const lanDaemon = {
   async port() {
     const listen = primaryListen((await cliStatus(resolveRustDaemonHome())).listen);
@@ -789,8 +808,36 @@ export const lanDaemon = {
     if (!match) throw new Error("LAN pairing requires a loopback daemon");
     return Number(match[1]);
   },
-  async issue(name: string) {
-    const result = await runCliJson(resolveRustDaemonHome(), ["token", "issue", "--name", name]);
+  /** A single-use invitation for `grant` that expires with the pairing window. */
+  async invite(grant: LanGrant, expiresInMs: number) {
+    const params =
+      grant.preset === "owner"
+        ? { targetKind: "existing_account", targetAccountId: "owner" }
+        : {
+            targetKind: "new_account",
+            targetLabel: grant.label,
+            targetPermissions: LAN_PRESET_PERMISSIONS[grant.preset],
+          };
+    const result = await runCliJson(resolveRustDaemonHome(), [
+      "call",
+      "access.invitation.create",
+      JSON.stringify({ ...params, expiresInMs }),
+    ]);
+    if (
+      !result ||
+      typeof result !== "object" ||
+      !("token" in result) ||
+      typeof result.token !== "string" ||
+      !result.token.startsWith("paseo_inv_")
+    )
+      throw new Error("Could not create invitation");
+    return result.token;
+  },
+  /** Redeem `invite` for a fresh device token named `name`; the token goes to the phone. */
+  async redeem(invite: string, name: string) {
+    const result = await runCliJson(resolveRustDaemonHome(), ["token", "redeem", "--name", name], {
+      invite,
+    });
     if (
       !result ||
       typeof result !== "object" ||
@@ -798,7 +845,7 @@ export const lanDaemon = {
       typeof result.token !== "string" ||
       !/^psk_[a-f0-9]{48}$/.test(result.token)
     )
-      throw new Error("Could not issue device token");
+      throw new Error("Could not redeem invitation");
     return result.token;
   },
   async revoke(name: string) {

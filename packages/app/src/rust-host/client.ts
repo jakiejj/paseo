@@ -191,6 +191,15 @@ function hasRustHostMethods(client: object): client is RustHostMethods {
   return RUST_HOST_METHODS.every((name) => typeof Reflect.get(client, name) === "function");
 }
 
+/**
+ * The token the Rust adapter's client chose to redeem an invite with. The app saves it as the
+ * host's password in place of the invite (docs/rs-accounts.md, "Invitations").
+ */
+export function getRedeemedInviteToken(client: object): string | undefined {
+  const token: unknown = Reflect.get(client, "inviteToken");
+  return typeof token === "string" && token.length > 0 ? token : undefined;
+}
+
 /** The Rust-only calls on `client`, or null when it is not the Rust adapter's client. */
 export function getRustHostClient(client: object | null): RustHostClient | null {
   if (!client || !hasRustHostMethods(client)) {

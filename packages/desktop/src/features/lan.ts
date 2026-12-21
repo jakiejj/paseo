@@ -35,9 +35,12 @@ interface Settings {
   enabled: boolean;
   devices: Device[];
 }
-export interface LanActions {
+export interface LanActions<Grant = unknown> {
   approve(code: string): Promise<boolean>;
-  issue(name: string): Promise<string>;
+  /** A single-use invitation for `grant`, expiring after `expiresInMs`. */
+  invite(grant: Grant, expiresInMs: number): Promise<string>;
+  /** Redeem `invite` for a fresh device token named `name`. */
+  redeem(invite: string, name: string): Promise<string>;
   revoke(name: string): Promise<void>;
   port(): Promise<number>;
   failure(): void;
@@ -57,18 +60,23 @@ const network = {
     };
   },
 };
-export class LanGateway {
+/** How long Pair iPhone stays open, and its invitation with it. */
+const PAIR_WINDOW_MS = 120000;
+
+export class LanGateway<Grant = unknown> {
   private readonly settings: Settings;
   private readonly file: string;
   private server?: ReturnType<typeof createServer>;
   private unpublish?: () => void;
   private sockets = new Map<TLSSocket, string>();
   private until = 0;
+  /** The invitation the open pairing window redeems for the approved phone. */
+  private invitation?: string;
   private approving = false;
   private starting?: Promise<void>;
   constructor(
     private readonly dir: string,
-    private readonly actions: LanActions,
+    private readonly actions: LanActions<Grant>,
     private readonly net = network,
   ) {
     this.file = join(dir, "devices.json");
@@ -97,6 +105,7 @@ export class LanGateway {
   }
   stop(disable = false) {
     this.until = 0;
+    this.invitation = undefined;
     this.unpublish?.();
     this.unpublish = undefined;
     this.server?.close();
@@ -107,14 +116,18 @@ export class LanGateway {
       this.save();
     }
   }
-  async start(pair = false) {
+  /** Listen; with `grant`, also open a pairing window whose phone gets that grant. */
+  async start(grant?: Grant) {
     if (!this.server) {
       this.starting ??= this.listen().finally(() => {
         this.starting = undefined;
       });
       await this.starting;
     }
-    if (pair) this.until = Date.now() + 120000;
+    if (grant !== undefined) {
+      this.invitation = await this.actions.invite(grant, PAIR_WINDOW_MS);
+      this.until = Date.now() + PAIR_WINDOW_MS;
+    }
     this.settings.enabled = true;
     this.save();
   }
@@ -226,8 +239,14 @@ export class LanGateway {
           return;
         }
         this.until = 0;
+        const invitation = this.invitation;
+        this.invitation = undefined;
+        if (!invitation) {
+          socket.destroy();
+          return;
+        }
         const name = "lan-iphone-" + randomBytes(8).toString("hex");
-        const token = await this.actions.issue(name);
+        const token = await this.actions.redeem(invitation, name);
         if (socket.destroyed || !this.settings.enabled) {
           await this.actions.revoke(name);
           return;

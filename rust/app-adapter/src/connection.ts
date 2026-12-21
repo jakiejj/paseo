@@ -15,7 +15,12 @@
 // without `host` still mean the entry host except for cluster discovery,
 // and a probe keeps dialing the entry host to move back once it answers.
 
-import { DaemonAuthenticationError, DaemonConnectionError, DaemonRpcError } from "./errors";
+import {
+  DaemonAuthenticationError,
+  DaemonConnectionError,
+  DaemonRpcError,
+  normalizeHelloRejection,
+} from "./errors";
 import { ChannelInflaters, decoderFactoryFor, isLocalDaemonUrl, offeredCodecs } from "./inflate";
 import type { DaemonTransport, DaemonTransportFactory } from "./transport-types";
 import {
@@ -117,6 +122,14 @@ export interface ConnectionOptions {
    * passes the token of the daemon it manages, which it may reissue between attempts.
    */
   credential?: () => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * An invitation secret (`paseo_inv_…`) the hello redeems for `token`, which the client chose
+   * (docs/rs-accounts.md, "Invitations"). Sent until a welcome arrives, then dropped: a retried
+   * hello with the same token connects as it, so a lost welcome costs nothing.
+   */
+  invite?: string;
+  /** Called once, after the welcome that redeemed `invite`. */
+  onInviteConsumed?: () => void;
 }
 
 export interface CallOptions {
@@ -217,6 +230,20 @@ function rpcError(e: ApiErrorBody): DaemonRpcError {
   return new DaemonRpcError(e.code, e.message, e.data);
 }
 
+const INVITE_REFUSALS = new Set([
+  "invalid_invite",
+  "invite_expired",
+  "account_revoked",
+  "invalid_credential",
+  "update_required",
+]);
+
+/** The reason a hello error names for a refused invitation, if it is one. */
+function inviteRefusalReason(err: ApiErrorBody): string | undefined {
+  const reason = (err.data as { reason?: unknown } | undefined)?.reason;
+  return typeof reason === "string" && INVITE_REFUSALS.has(reason) ? reason : undefined;
+}
+
 function closedError(): DaemonRpcError {
   return new DaemonRpcError("closed", "Daemon client closed");
 }
@@ -261,10 +288,13 @@ export class Connection {
   private credentialToken: string | undefined;
   /** Bumped by every attempt, so a credential that resolves late does not open a stale one. */
   private openSeq = 0;
+  /** The invitation the hello still redeems; cleared by the first welcome. */
+  private pendingInvite: string | undefined;
 
   constructor(private readonly opts: ConnectionOptions) {
     this.shouldReconnect = opts.reconnect?.enabled !== false;
     this.url = opts.url;
+    this.pendingInvite = opts.invite;
   }
 
   /** Socket URLs of the other cluster members this connection can fail over to. */
@@ -402,6 +432,8 @@ export class Connection {
     const identity = this.opts.identity ?? {};
     const kind = deviceKindOf(identity);
     const info = identity.clientInfo || kind ? { ...identity.clientInfo, kind } : undefined;
+    const token = this.token();
+    const redeem = this.pendingInvite && token ? { invite: this.pendingInvite, token } : {};
     return JSON.stringify({
       hello: {
         protocol: PROTOCOL_VERSION,
@@ -411,6 +443,7 @@ export class Connection {
         client_type: identity.clientType,
         app_version: identity.appVersion,
         client_info: info,
+        ...redeem,
       },
     });
   }
@@ -543,6 +576,10 @@ export class Connection {
   }
 
   private handleWelcome(welcome: Welcome): void {
+    if (this.pendingInvite !== undefined) {
+      this.pendingInvite = undefined;
+      this.opts.onInviteConsumed?.();
+    }
     const movedHost = this.welcome !== null && this.welcome.host !== welcome.host;
     this.welcome = welcome;
     if (this.url === this.opts.url) this.entryHost = welcome.host;
@@ -724,9 +761,14 @@ export class Connection {
   }
 
   private handleHelloError(err: ApiErrorBody): void {
+    const inviteRefusal = inviteRefusalReason(err);
     if (err.code === "unauthorized") {
+      // A refused invitation names the TS hello rejection reason (`invalid_invite`, ...).
       this.authFailure = new DaemonAuthenticationError(
         this.token() ? "incorrect_password" : "password_required",
+        inviteRefusal
+          ? normalizeHelloRejection({ reason: inviteRefusal, accepts: [], message: err.message })
+          : undefined,
       );
       // Retrying with the same token cannot succeed.
       this.shouldReconnect = false;

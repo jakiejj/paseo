@@ -8470,6 +8470,40 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     useSessionStore.getState().clearSession("srv_invited");
   });
 
+  it("saves the token an RS client redeemed a direct invite with as the host's password", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const token = `psk_${"ab".repeat(24)}`;
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ invite }) => {
+          const client = makeConnectedProbeClient(0);
+          Object.assign(client, { inviteToken: invite ? token : undefined });
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: "srv_rs_invited",
+            hostname: "rs-host",
+          };
+        },
+        getClientId: async () => "cid_rs_invite",
+      },
+    });
+
+    await store.probeAndUpsertDirectConnection({
+      endpoint: "192.168.1.21:6767",
+      invite: "paseo_inv_rs",
+    });
+
+    expect(store.getHosts().find((h) => h.serverId === "srv_rs_invited")?.password).toBe(token);
+    const storedRegistry = await storage.getItem("@paseo:daemon-registry");
+    expect(storedRegistry).not.toContain("paseo_inv_rs");
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("srv_rs_invited");
+  });
+
   interface InviteProbe {
     invite: string | undefined;
     password: string | undefined;

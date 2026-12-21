@@ -23,6 +23,10 @@ import type {
   AccessAccountUpdateResponse,
   AccessAvatarSource,
   AccessCredentialRevokeResponse,
+  AccessInvitationCreateResponse,
+  AccessInvitationListResponse,
+  AccessInvitationRequest,
+  AccessInvitationRevokeResponse,
   AccessInvitationSummary,
   AccessSessionEvictResponse,
   AccessStatusGetResponse,
@@ -595,6 +599,13 @@ function historyMatches(entry: FetchAgentsEntry, query: string | undefined, oneW
   return scoreTextFields(query, fields, { typoTolerant: true }) !== null;
 }
 
+/** A client token in the daemon's standard format: `psk_` and 24 random bytes as lowercase hex. */
+export function newClientToken(): string {
+  const bytes = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(bytes);
+  return `psk_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
 function tokenFrom(config: DaemonClientConfig): string | undefined {
   if (config.password) return config.password;
   const header = config.authHeader;
@@ -772,6 +783,11 @@ class AdapterDaemonClient {
   private providerLoad: Promise<ProviderInfo[]> | null = null;
   private providerList: ProviderInfo[] | null = null;
   private providersFetchedAt: string | null = null;
+  /**
+   * The token this client chose to redeem `config.invite` with. Once connected, the app saves it
+   * as the host's password in place of the invite (docs/rs-accounts.md, "Invitations").
+   */
+  readonly inviteToken: string | undefined;
 
   constructor(config: DaemonClientConfig) {
     this.subagentPollMs = { ...SUBAGENT_POLL_MS, ...config.subagentPollMs };
@@ -789,13 +805,19 @@ class AdapterDaemonClient {
       this.ownsConnection = false;
       this.watchRoute(route.host);
     } else {
+      // Redeeming an invitation: this client chooses its own token, unless the app gave one.
+      const invite = config.invite?.trim() || undefined;
+      const given = tokenFrom(config);
+      const token = given ?? (invite ? newClientToken() : undefined);
+      if (invite && !given) this.inviteToken = token;
       this.conn = new Connection({
         url: config.url,
         transportFactory:
           config.transportFactory ??
           createWebSocketTransportFactory(config.webSocketFactory ?? defaultWebSocketFactory),
-        token: tokenFrom(config),
+        token,
         credential: config.localCredential,
+        ...(invite ? { invite, onInviteConsumed: config.onInviteConsumed } : {}),
         clientName: config.clientId,
         identity: {
           clientId: config.clientId,
@@ -2394,6 +2416,36 @@ class AdapterDaemonClient {
       "sessionId" in target ? { sessionId: target.sessionId } : { accountId: target.accountId },
       requestId,
     );
+  }
+
+  createAccessInvitation(
+    input: AccessInvitationRequest,
+    requestId?: string,
+  ): Promise<AccessInvitationCreateResponse["payload"]> {
+    return this.access(
+      "access.invitation.create",
+      {
+        targetKind: input.targetKind,
+        ...(input.targetAccountId !== undefined ? { targetAccountId: input.targetAccountId } : {}),
+        ...(input.targetLabel !== undefined ? { targetLabel: input.targetLabel } : {}),
+        ...(input.targetPermissions !== undefined
+          ? { targetPermissions: input.targetPermissions }
+          : {}),
+        ...(input.expiresInMs !== undefined ? { expiresInMs: input.expiresInMs } : {}),
+      },
+      requestId,
+    );
+  }
+
+  listAccessInvitations(requestId?: string): Promise<AccessInvitationListResponse["payload"]> {
+    return this.access("access.invitation.list", {}, requestId);
+  }
+
+  revokeAccessInvitation(
+    invitationId: string,
+    requestId?: string,
+  ): Promise<AccessInvitationRevokeResponse["payload"]> {
+    return this.access("access.invitation.revoke", { invitationId }, requestId);
   }
 
   // ---------------------------------------------------------------- provider installation

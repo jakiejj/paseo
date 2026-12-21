@@ -1,7 +1,7 @@
 import { app, dialog } from "electron";
 import { join } from "node:path";
 import { resolveRustDaemonHome } from "../daemon/daemon-flavor.js";
-import { lanDaemon } from "../daemon/rust-daemon-manager.js";
+import { lanDaemon, type LanGrant } from "../daemon/rust-daemon-manager.js";
 import { LanGateway } from "./lan.js";
 
 export function installLanMenu(): () => void {
@@ -10,19 +10,19 @@ export function installLanMenu(): () => void {
       "LAN access unavailable",
       "Check local network permission and that the RS daemon is running on loopback.",
     );
-  let gateway: LanGateway;
+  let gateway: LanGateway<LanGrant>;
   try {
-    gateway = new LanGateway(join(resolveRustDaemonHome(), "lan"), {
+    gateway = new LanGateway<LanGrant>(join(resolveRustDaemonHome(), "lan"), {
       ...lanDaemon,
       failure,
       async approve(code) {
         const { response } = await dialog.showMessageBox({
           type: "warning",
-          message: "Allow this iPhone full access to Paseo?",
+          message: "Allow this iPhone access to Paseo?",
           detail:
-            "Approve only if your iPhone displays " +
+            "Approve only if the iPhone displays " +
             code +
-            ". This allows control of agents, files, terminals and connected hosts.",
+            ". It gets the access you chose when you opened pairing.",
           buttons: ["Deny", "Allow matching device"],
           defaultId: 0,
           cancelId: 0,
@@ -51,8 +51,10 @@ export function installLanMenu(): () => void {
       cancelId: 0,
     });
     if (response === 1) {
+      const grant = await chooseGrant();
+      if (!grant) return;
       await lanDaemon.port();
-      await gateway.start(true);
+      await gateway.start(grant);
       await dialog.showMessageBox({
         message: "Ready for an iPhone",
         detail:
@@ -69,4 +71,25 @@ export function installLanMenu(): () => void {
   return () => {
     void manage().catch(failure);
   };
+}
+
+/**
+ * Who the next paired iPhone acts as. Owner (the default) adds a device to your own account with
+ * full access. Operator and Viewer create an account for another person with those permissions.
+ */
+async function chooseGrant(): Promise<LanGrant | null> {
+  const { response } = await dialog.showMessageBox({
+    message: "Who is this iPhone for?",
+    detail:
+      "Owner: your own iPhone, with full access to agents, files, terminals and connected hosts.\n" +
+      "Operator: another person who can run agents and edit workspaces, but not manage this Mac's daemon, connections or access.\n" +
+      "Viewer: another person who can only read.",
+    buttons: ["Owner", "Operator", "Viewer", "Cancel"],
+    defaultId: 0,
+    cancelId: 3,
+  });
+  if (response === 0) return { preset: "owner" };
+  if (response === 1) return { preset: "operator", label: "iPhone (Operator)" };
+  if (response === 2) return { preset: "viewer", label: "iPhone (Viewer)" };
+  return null;
 }
