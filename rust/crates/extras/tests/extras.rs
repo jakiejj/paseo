@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Uri};
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::client::Client;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
@@ -455,19 +456,19 @@ fn client() -> Caller {
 async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<()> {
     let (sent, mut prompts) = tokio::sync::mpsc::unbounded_channel();
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
-        reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+        reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
             Ok(json!({
                 "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
             }))
         });
-        reg.method("agent.wait", MethodOpts::agent("Wait for agent"), |_, p: WatchParams| async move {
+        reg.method("agent.wait", MethodOpts::agent("Wait for agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
             Ok(json!({
                 "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
             }))
         });
-        reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, _: Value| async move {
+        reg.method("agent.timeline.page", MethodOpts::agent("Fake page").permission(Permission::WorkspaceRead), |_, _: Value| async move {
             Ok(turn_page(Some("prm_1"), true))
         });
         reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, mut p: Value| {
@@ -584,7 +585,7 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
 #[tokio::test]
 async fn agents_see_workspace_schedules_and_change_those_in_scope() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
-        reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+        reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
             Ok(json!({
                 "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
@@ -1198,7 +1199,7 @@ async fn notify_config_set_reaches_cluster_peers() -> anyhow::Result<()> {
     let (_d2, ctx) = daemon(NO_KEYS, |reg| {
         reg.method(
             "host.list",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(Permission::DaemonRead),
             |_req, _: serde_json::Map<String, Value>| async move {
                 Ok(json!([
                     {"id": "hst_peer", "name": "peer", "reachable": true},
@@ -1239,7 +1240,7 @@ async fn notify_peer_methods_act_locally() -> anyhow::Result<()> {
     let (dir, ctx) = daemon(&cfg, |reg| {
         reg.method(
             "host.list",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(Permission::DaemonRead),
             |_req, _: serde_json::Map<String, Value>| async move {
                 Ok(json!([{"id": "hst_peer", "name": "peer", "reachable": true}]))
             },
@@ -1568,7 +1569,7 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
         // As the agents crate records it without an LLM key: the title is the prompt's first line.
         reg.method(
             "agent.get",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(Permission::WorkspaceRead),
             |_req, p: serde_json::Map<String, Value>| async move {
                 Ok(
                     json!({"id": p.get("id"), "provider": "claude", "workspace_id": "wks_1",
@@ -1578,7 +1579,7 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
         );
         reg.method(
             "provider.list",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(Permission::DaemonRead),
             |_req, _: serde_json::Map<String, Value>| async move {
                 Ok(json!([{"id": "claude", "name": "Claude Code"}]))
             },
@@ -1586,7 +1587,7 @@ async fn notification_bodies_carry_no_agent_content() -> anyhow::Result<()> {
         // Terminal titles are set by programs: a prompt's `user@host: path`, an editor's file.
         reg.method(
             "terminal.list",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(Permission::WorkspaceRead),
             |_req, _: serde_json::Map<String, Value>| async move {
                 Ok(json!([
                     {"id": "trm_1", "workspace_id": "wks_1", "title": "LEAK me@box: ~/src/secret", "script": "dev"},
@@ -2007,7 +2008,7 @@ async fn stored_key_on_a_peer_serves_the_cluster() -> anyhow::Result<()> {
     let (_d2, ctx) = daemon(NO_KEYS, |reg| {
         reg.method(
             "host.list",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(Permission::DaemonRead),
             |_req, _: serde_json::Map<String, Value>| async move {
                 Ok(json!([{"id": "hst_peer", "name": "peer", "reachable": true}]))
             },
@@ -2096,7 +2097,7 @@ async fn host_info_peer_lookup_is_bounded() -> anyhow::Result<()> {
         let (dir, ctx) = daemon(NO_KEYS, move |reg| {
             reg.method(
                 "host.list",
-                MethodOpts::agent("test"),
+                MethodOpts::agent("test").permission(Permission::DaemonRead),
                 move |_req, _: serde_json::Map<String, Value>| {
                     let ids = paseo_core::lock(&shared).clone();
                     async move {
@@ -2286,7 +2287,7 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
     let (sent, mut prompts) = tokio::sync::mpsc::unbounded_channel();
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
         let status = status.clone();
-        reg.method("agent.get", MethodOpts::agent("Find agent"), move |_, p: WatchParams| {
+        reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), move |_, p: WatchParams| {
             let status = status.clone();
             async move {
                 let now = *paseo_core::lock(&status);
@@ -2296,13 +2297,13 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
                 }))
             }
         });
-        reg.method("agent.wait", MethodOpts::agent("Wait for agent"), |_, p: WatchParams| async move {
+        reg.method("agent.wait", MethodOpts::agent("Wait for agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
             Ok(json!({
                 "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Busy target",
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
             }))
         });
-        reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, _: Value| async move {
+        reg.method("agent.timeline.page", MethodOpts::agent("Fake page").permission(Permission::WorkspaceRead), |_, _: Value| async move {
             Ok(turn_page(Some("prm_1"), true))
         });
         reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
@@ -2412,7 +2413,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     let (_dir, ctx) = daemon(NO_KEYS, {
         let (ends, gate) = (ends.clone(), gate.clone());
         move |reg| {
-            reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+            reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
                 Ok(json!({
                     "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",
                     "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
@@ -2424,7 +2425,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
             reg.method("agent.timeline.get", MethodOpts::internal("Fake timeline"), |_, _: Value| async move {
                 Ok(json!([{"kind": "assistant_message", "data": {"text": "Out of credits"}}]))
             });
-            reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, p: WatchParams| async move {
+            reg.method("agent.timeline.page", MethodOpts::agent("Fake page").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
                 Ok(match p.id.as_str() {
                     // A paused queue: only an earlier prompt's turn is in the timeline.
                     "agt_queued" => turn_page(Some("prm_earlier"), true),
@@ -2435,7 +2436,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
                     _ => turn_page(Some("prm_1"), true),
                 })
             });
-            reg.method("agent.wait", MethodOpts::agent("Wait for agent"), move |_, p: WatchParams| {
+            reg.method("agent.wait", MethodOpts::agent("Wait for agent").permission(Permission::WorkspaceRead), move |_, p: WatchParams| {
                 let (ends, gate) = (ends.clone(), gate.clone());
                 async move {
                     if p.id == "agt_slow" {
@@ -2618,19 +2619,19 @@ async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, {
         let gate = gate.clone();
         move |reg| {
-            reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+            reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
                 Ok(json!({
                     "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                     "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
                 }))
             });
-            reg.method("agent.wait", MethodOpts::agent("Wait for agent"), |_, p: WatchParams| async move {
+            reg.method("agent.wait", MethodOpts::agent("Wait for agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
                 Ok(json!({
                     "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                     "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
                 }))
             });
-            reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), |_, _: Value| async move {
+            reg.method("agent.timeline.page", MethodOpts::agent("Fake page").permission(Permission::WorkspaceRead), |_, _: Value| async move {
                 Ok(turn_page(Some("prm_1"), true))
             });
             reg.method("agent.queue_prompt", MethodOpts::internal("Queue test prompt"), move |_, p: Value| {
@@ -2705,7 +2706,7 @@ async fn run_once_dispatches_now_and_keeps_the_cadence() -> anyhow::Result<()> {
 #[tokio::test]
 async fn update_changes_the_definition_and_keeps_runs_and_pause() -> anyhow::Result<()> {
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
-        reg.method("agent.get", MethodOpts::agent("Find agent"), |_, p: WatchParams| async move {
+        reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
             Ok(json!({
                 "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Scheduled target",
                 "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
@@ -2856,7 +2857,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
             }
         });
         let w = world.clone();
-        reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), move |_, _: Value| {
+        reg.method("agent.timeline.page", MethodOpts::agent("Fake page").permission(Permission::WorkspaceRead), move |_, _: Value| {
             let w = w.clone();
             async move {
                 let w = paseo_core::lock(&w);
@@ -3236,7 +3237,7 @@ async fn raising_max_runs_during_the_final_run_recovers_the_next_slot() -> anyho
             // After `schedule.create` checks the target, the run holds here,
             // then finds the agent busy: a failed run that still counts, the
             // schedule left alone.
-            reg.method("agent.get", MethodOpts::agent("Find agent"), move |_, p: WatchParams| {
+            reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), move |_, p: WatchParams| {
                 let (gate, started, lookups) = (gate.clone(), started.clone(), lookups.clone());
                 async move {
                     if lookups.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
@@ -3313,7 +3314,7 @@ async fn recovers_an_interrupted_final_slot() -> anyhow::Result<()> {
         paseo_extras::init(&ctx, &mut reg).await?;
         reg.method(
             "agent.get",
-            MethodOpts::agent("Find agent"),
+            MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead),
             |_, p: WatchParams| async move {
                 Ok(json!({
                     "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",

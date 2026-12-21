@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use paseo_core::Permission;
 use paseo_core::ids::now_ms;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, agent_ref, internal};
 use paseo_protocol::types::{Agent, TimelineItem, TimelineKind, Workspace};
@@ -892,7 +893,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.fork",
         MethodOpts::agent(
             "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: ForkParams| {
             let a = a.clone();
@@ -948,7 +949,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.handoff",
         MethodOpts::agent(
             "Continue this agent's work in a new agent (another provider, model or host): fork at the latest rev, then archive the source",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: HandoffParams| {
             let a = a.clone();
@@ -1001,7 +1002,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.rewind.undo",
         MethodOpts::agent(
             "Undo the latest rewind of this agent: its rows come back, the provider session it started from resumes. Refused once a turn has run after the rewind",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: RewindIdParams| {
             let a = a2.clone();
@@ -1016,7 +1017,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.rewind",
         MethodOpts::agent(
             "Rewind the conversation in place: the rows after `rev` leave the timeline (they stay stored), the child agents they spawned are archived, and the provider session restarts from the transcript that is left. Same agent, same id. With `files`, first restore the workspace's files to the agent's last turn checkpoint at or before `rev`",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: RewindParams| {
             let a = a.clone();

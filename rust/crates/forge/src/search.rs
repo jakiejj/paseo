@@ -1,6 +1,7 @@
 //! Issue and PR references for the composer. Resolve the repository through
 //! the workspace, including detached jj checkouts without a pushed bookmark.
 use super::*;
+use paseo_core::Permission;
 
 #[derive(Deserialize, JsonSchema)]
 struct ForgeSearchParams {
@@ -50,7 +51,8 @@ pub(super) fn register(reg: &mut Registry, forge: &Arc<Forge>) {
     let f = forge.clone();
     reg.method(
         "forge.search",
-        MethodOpts::client("Search GitHub issues and pull requests in this workspace's repository"),
+        MethodOpts::client("Search GitHub issues and pull requests in this workspace's repository")
+            .permission(Permission::WorkspaceRead),
         move |req, p: ForgeSearchParams| {
             let f = f.clone();
             async move { f.search(&req.caller, p).await }

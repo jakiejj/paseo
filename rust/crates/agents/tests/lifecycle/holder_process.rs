@@ -359,7 +359,8 @@ async fn serve_front(home: &Path, address: SocketAddr) -> anyhow::Result<()> {
     let get = controller.clone();
     registry.method(
         "agent.get",
-        MethodOpts::agent("Read an agent from the holder"),
+        MethodOpts::agent("Read an agent from the holder")
+            .permission(paseo_core::Permission::WorkspaceRead),
         move |req, params: GetAgent| {
             let get = get.clone();
             async move {
@@ -371,7 +372,8 @@ async fn serve_front(home: &Path, address: SocketAddr) -> anyhow::Result<()> {
     let permissions = controller.clone();
     registry.method(
         "agent.permissions",
-        MethodOpts::agent("Read an agent's pending permissions from the holder"),
+        MethodOpts::agent("Read an agent's pending permissions from the holder")
+            .permission(paseo_core::Permission::WorkspaceRead),
         move |req, params: GetAgent| {
             let permissions = permissions.clone();
             async move {
@@ -387,7 +389,8 @@ async fn serve_front(home: &Path, address: SocketAddr) -> anyhow::Result<()> {
     let queue = controller.clone();
     registry.method(
         "agent.queue",
-        MethodOpts::agent("Read an agent's prompt queue from the holder"),
+        MethodOpts::agent("Read an agent's prompt queue from the holder")
+            .permission(paseo_core::Permission::WorkspaceRead),
         move |req, params: GetAgent| {
             let queue = queue.clone();
             async move {

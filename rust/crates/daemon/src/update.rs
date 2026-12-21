@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, Ctx, Empty, MethodOpts, Registry, internal, lock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -603,14 +604,16 @@ pub fn init(ctx: &Ctx, reg: &mut Registry) {
     ctx.services.put(std::sync::Arc::new(Updater::default()));
     reg.method(
         "daemon.update.check",
-        MethodOpts::client("Ask the release feed for newer versions of this host's daemon"),
+        MethodOpts::client("Ask the release feed for newer versions of this host's daemon")
+            .permission(Permission::DaemonRead),
         |req, _: Empty| async move { check(&req.ctx).await },
     );
     reg.method(
         "daemon.update.apply",
         MethodOpts::client(
             "Download a release, verify its signature, swap the binary in and restart into it",
-        ),
+        )
+        .permission(Permission::DaemonManage),
         |req, p: ApplyParams| async move {
             let upd = req
                 .ctx
@@ -625,7 +628,7 @@ pub fn init(ctx: &Ctx, reg: &mut Registry) {
         "cluster.update",
         MethodOpts::client(
             "Update every host to a version, one at a time, waiting for each to rejoin; stops at the first failure",
-        ),
+        ).permission(Permission::DaemonManage),
         |req, p: ClusterUpdateParams| async move {
             cluster_update(&req.ctx, &req.caller, &p.version).await
         },

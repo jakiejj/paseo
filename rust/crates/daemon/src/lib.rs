@@ -760,6 +760,111 @@ fn ensure_local(config: &Config, url: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    /// The daemon's full registry, built as `paseo-codegen` builds it.
+    async fn full_registry() -> anyhow::Result<(tempfile::TempDir, Ctx, Registry)> {
+        let dir = tempfile::tempdir()?;
+        let ctx = Ctx::open(Config::load(dir.path())?)?;
+        let reg = registry(&ctx).await?;
+        Ok((dir, ctx, reg))
+    }
+
+    /// docs/rs-accounts.md Phase 2: every method and topic a client or agent can
+    /// reach is classified, so none falls back to "every permission".
+    #[tokio::test]
+    async fn every_reachable_method_declares_a_permission() -> anyhow::Result<()> {
+        let (_dir, ctx, reg) = full_registry().await?;
+        ctx.cancel.cancel();
+        let methods = reg.methods.values().map(|m| ("method", &m.name, &m.opts));
+        let topics = reg.topics.values().map(|t| ("topic", &t.name, &t.opts));
+        let unclassified: Vec<String> = methods
+            .chain(topics)
+            .filter(|(_, _, o)| o.perm != paseo_core::Perm::Internal && o.permission.is_none())
+            .map(|(kind, name, _)| format!("{kind} {name}"))
+            .collect();
+        assert!(
+            unclassified.is_empty(),
+            "declare MethodOpts::permission (docs/permissions.md) on: {unclassified:?}"
+        );
+        Ok(())
+    }
+
+    /// Agent tokens keep every method they could call before permissions: each
+    /// agent-callable method needs a permission agents hold.
+    #[tokio::test]
+    async fn agents_hold_every_permission_their_methods_need() -> anyhow::Result<()> {
+        let (_dir, ctx, reg) = full_registry().await?;
+        ctx.cancel.cancel();
+        let held = paseo_core::permissions::AGENT_PERMISSIONS;
+        let methods = reg.methods.values().map(|m| (&m.name, &m.opts));
+        let outside: Vec<String> = methods
+            .chain(reg.topics.values().map(|t| (&t.name, &t.opts)))
+            .filter(|(_, o)| o.perm == paseo_core::Perm::Agent)
+            .filter(|(_, o)| !o.permission.is_some_and(|p| held.contains(p)))
+            .map(|(name, o)| format!("{name}: {:?}", o.permission))
+            .collect();
+        assert!(outside.is_empty(), "agents would lose: {outside:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn accounts_are_refused_what_they_were_not_granted() -> anyhow::Result<()> {
+        use paseo_core::{Caller, Permission, PermissionSet};
+        let (_dir, ctx, reg) = full_registry().await?;
+        ctx.install_registry(reg);
+        let read = PermissionSet::of(&[Permission::WorkspaceRead]);
+        let viewer = ctx.auth.create_account("Viewer", read).await?;
+        let as_account = |account_id: &str| Caller::Client {
+            name: "phone".into(),
+            account_id: account_id.into(),
+        };
+        let call = |caller: Caller, method: &'static str| {
+            let ctx = ctx.clone();
+            async move {
+                ctx.call_local(caller, method, serde_json::json!({}), None, None)
+                    .await
+            }
+        };
+        let forbidden = |r: paseo_core::ApiResult<serde_json::Value>| {
+            r.err()
+                .filter(|e| e.code == paseo_protocol::code::FORBIDDEN)
+        };
+
+        // A viewer reads, and is refused a write with the permission named.
+        call(as_account(&viewer), "workspace.list").await?;
+        let err = forbidden(call(as_account(&viewer), "workspace.create").await)
+            .ok_or_else(|| anyhow::anyhow!("a viewer created a workspace"))?;
+        assert_eq!(
+            err.data,
+            Some(serde_json::json!({"permission": "workspace.manage"}))
+        );
+        assert!(forbidden(call(as_account(&viewer), "terminal.input").await).is_some());
+
+        // The owner is refused nothing: its write gets past the check to the
+        // handler, which rejects the empty params instead.
+        let owner = Caller::client("phone");
+        call(owner.clone(), "workspace.list").await?;
+        assert!(forbidden(call(owner, "terminal.input").await).is_none());
+
+        // Topics need their read method's permission.
+        let clients = ctx
+            .subscribe_local(
+                as_account(&viewer),
+                "daemon.clients",
+                serde_json::json!({}),
+                None,
+            )
+            .await;
+        assert!(matches!(clients, Err(e) if e.code == paseo_protocol::code::FORBIDDEN));
+
+        // A revoked account is refused even what it was granted.
+        assert!(ctx.auth.revoke_account(&viewer).await?);
+        assert!(forbidden(call(as_account(&viewer), "workspace.list").await).is_some());
+        // So is an account this host does not know.
+        assert!(forbidden(call(as_account("acc_elsewhere"), "workspace.list").await).is_some());
+        ctx.cancel.cancel();
+        Ok(())
+    }
+
     #[tokio::test]
     async fn local_issue_refuses_link_names() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

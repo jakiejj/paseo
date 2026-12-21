@@ -24,6 +24,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use futures::StreamExt;
 use futures::stream::FuturesOrdered;
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, Caller, ConnHandle, Done, Empty, MethodOpts, Registry, Req};
 use paseo_plugin::{
     ModelState, RateLimited, SpeechPart, SpeechToText, TextToSpeech, Transcript, TurnDetection,
@@ -1017,7 +1018,7 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         "voice.start",
         MethodOpts::client(
             "Voice mode with an agent: stream microphone PCM on the returned channel; events carry speech state, transcripts and audio until voice.stop",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: StartParams| {
             let v = v.clone();
             async move { v.start(req, p).await }
@@ -1027,7 +1028,8 @@ pub fn register(reg: &mut Registry, deps: Deps) {
     let v = voice.clone();
     reg.method(
         "voice.stop",
-        MethodOpts::client("End a voice session; its voice.start call returns"),
+        MethodOpts::client("End a voice session; its voice.start call returns")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: SessionParams| {
             let v = v.clone();
             async move {
@@ -1042,7 +1044,8 @@ pub fn register(reg: &mut Registry, deps: Deps) {
     let v = voice.clone();
     reg.method(
         "voice.played",
-        MethodOpts::client("The app finished playing an audio_output chunk"),
+        MethodOpts::client("The app finished playing an audio_output chunk")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: PlayedParams| {
             let v = v.clone();
             async move {
@@ -1058,7 +1061,8 @@ pub fn register(reg: &mut Registry, deps: Deps) {
     let v = voice.clone();
     reg.method(
         "voice.abort",
-        MethodOpts::client("Stop voice playback and the voice agent's running turn"),
+        MethodOpts::client("Stop voice playback and the voice agent's running turn")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: SessionParams| {
             let v = v.clone();
             async move {
@@ -1073,7 +1077,7 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         "voice.speak",
         MethodOpts::agent(
             "Speak text to the user via daemon-managed voice output. Blocks until playback completes.",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: SpeakParams| {
             let v = v.clone();
@@ -1127,7 +1131,7 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         "speech.settings.get",
         MethodOpts::client(
             "Speech settings as config.json `features` carries them, and which come from the environment",
-        ),
+        ).permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let v = v.clone();
             async move { Ok(v.settings.read()) }
@@ -1137,7 +1141,8 @@ pub fn register(reg: &mut Registry, deps: Deps) {
     let v = voice.clone();
     reg.method(
         "speech.settings.patch",
-        MethodOpts::client("Change speech settings; answers like speech.settings.get"),
+        MethodOpts::client("Change speech settings; answers like speech.settings.get")
+            .permission(Permission::DaemonManage),
         move |_req, p: PatchParams| {
             let v = v.clone();
             async move {
@@ -1152,7 +1157,8 @@ pub fn register(reg: &mut Registry, deps: Deps) {
     let v = voice.clone();
     reg.method(
         "speech.readiness",
-        MethodOpts::client("Whether voice mode and dictation can run now, and why not"),
+        MethodOpts::client("Whether voice mode and dictation can run now, and why not")
+            .permission(Permission::DaemonRead),
         move |req, _: Empty| {
             let v = v.clone();
             async move {
@@ -1174,7 +1180,8 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         "speech.local_models.list",
         MethodOpts::client(
             "Local speech models, their install state, and which ones voice mode uses",
-        ),
+        )
+        .permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let v = v.clone();
             async move {
@@ -1195,7 +1202,7 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         "speech.local_models.download",
         MethodOpts::client(
             "Start downloading a local speech model; answers once it starts, list shows progress",
-        ),
+        ).permission(Permission::DaemonManage),
         move |_req, p: ModelParams| {
             let v = v.clone();
             async move {
@@ -1227,7 +1234,8 @@ pub fn register(reg: &mut Registry, deps: Deps) {
     let v = voice.clone();
     reg.method(
         "speech.local_models.delete",
-        MethodOpts::client("Delete a local speech model voice mode does not use"),
+        MethodOpts::client("Delete a local speech model voice mode does not use")
+            .permission(Permission::DaemonManage),
         move |_req, p: ModelParams| {
             let v = v.clone();
             async move {

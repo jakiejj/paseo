@@ -24,6 +24,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use crate::db::Db;
 use crate::events::Events;
 use crate::ids::{new_id, now_ms, secret};
+use crate::permissions::PermissionSet;
 use crate::registry::Caller;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema, PartialEq)]
@@ -78,6 +79,9 @@ pub struct Auth {
     /// Tokens the authority said no to, so a bad token costs it one round trip.
     refused: Arc<Mutex<Refused>>,
     recheck: Duration,
+    /// Account grants read so far; `None` for a revoked or unknown account.
+    /// Every account write here clears it.
+    accounts: Arc<Mutex<HashMap<String, Option<PermissionSet>>>>,
 }
 
 /// Where this host's agent tokens live when another process runs its agents
@@ -266,6 +270,27 @@ pub(crate) fn add_accounts(c: &rusqlite::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Core migration step 3 ([`crate::ctx::MIGRATIONS`]): each account's grants
+/// as permission strings (`permissions_json`) and its plugin data
+/// (`metadata_json`, which Paseo never reads). The owner gets every permission.
+pub(crate) fn add_account_permissions(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    for (column, default) in [("permissions_json", "'[]'"), ("metadata_json", "'{}'")] {
+        let has: bool = c
+            .prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = ?1")?
+            .exists([column])?;
+        if !has {
+            c.execute_batch(&format!(
+                "ALTER TABLE accounts ADD COLUMN {column} TEXT NOT NULL DEFAULT {default};"
+            ))?;
+        }
+    }
+    c.execute(
+        "UPDATE accounts SET permissions_json = ?2 WHERE id = ?1",
+        params![OWNER_ACCOUNT, PermissionSet::ALL.to_json()],
+    )?;
+    Ok(())
+}
+
 impl Auth {
     pub fn open(db: &Db, host: &str, events: Events) -> anyhow::Result<Self> {
         db.migrate(&[&crate::ctx::MIGRATIONS])?;
@@ -277,6 +302,7 @@ impl Auth {
             authority: Arc::default(),
             refused: Arc::default(),
             recheck: DELEGATED_RECHECK,
+            accounts: Arc::default(),
         })
     }
 
@@ -412,6 +438,21 @@ impl Auth {
         workspace_id: Option<&str>,
         expires_at: Option<i64>,
     ) -> anyhow::Result<(TokenInfo, String)> {
+        // Client tokens are the owner's unless issued for another account.
+        let account = (kind == "client").then_some(OWNER_ACCOUNT);
+        self.issue_as(name, kind, agent_id, workspace_id, expires_at, account)
+            .await
+    }
+
+    async fn issue_as(
+        &self,
+        name: &str,
+        kind: &str,
+        agent_id: Option<&str>,
+        workspace_id: Option<&str>,
+        expires_at: Option<i64>,
+        account: Option<&str>,
+    ) -> anyhow::Result<(TokenInfo, String)> {
         let token = format!("{TOKEN_PREFIX}{}", secret(SECRET_BYTES));
         let info = TokenInfo {
             id: new_id("tok"),
@@ -423,8 +464,7 @@ impl Auth {
             revoked_at: None,
         };
         let (i, h, issuer) = (info.clone(), hash(&token), self.host.clone());
-        // Every client token is the owner's until accounts can be created.
-        let account = (kind == "client").then_some(OWNER_ACCOUNT);
+        let account = account.map(str::to_string);
         self.db
             .call(move |c| {
                 c.execute(
@@ -441,6 +481,91 @@ impl Auth {
             self.events.emit(TOKEN_CHANGED, serde_json::Value::Null);
         }
         Ok((info, token))
+    }
+
+    /// The permissions `account_id` grants, or `None` when the account is
+    /// revoked or this host does not know it. Cached until an account changes.
+    pub async fn account_permissions(
+        &self,
+        account_id: &str,
+    ) -> anyhow::Result<Option<PermissionSet>> {
+        if let Some(found) = crate::lock(&self.accounts).get(account_id) {
+            return Ok(*found);
+        }
+        let id = account_id.to_string();
+        let json: Option<String> = self
+            .db
+            .call(move |c| {
+                Ok(c.query_row(
+                    "SELECT permissions_json FROM accounts WHERE id=?1 AND revoked_at IS NULL",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?)
+            })
+            .await?;
+        let grants = json.map(|j| PermissionSet::from_json(&j)).transpose()?;
+        crate::lock(&self.accounts).insert(account_id.to_string(), grants);
+        Ok(grants)
+    }
+
+    /// A new account holding `permissions`. Returns its id.
+    pub async fn create_account(
+        &self,
+        label: &str,
+        permissions: PermissionSet,
+    ) -> anyhow::Result<String> {
+        let (id, label) = (new_id("acc"), label.to_string());
+        let row = id.clone();
+        self.db
+            .call(move |c| {
+                c.execute(
+                    "INSERT INTO accounts (id, label, created_at, permissions_json) VALUES (?1,?2,?3,?4)",
+                    params![row, label, now_ms(), permissions.to_json()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        crate::lock(&self.accounts).remove(&id);
+        Ok(id)
+    }
+
+    /// Revoke an account: its tokens stop verifying and its live connections
+    /// are cut. The owner cannot be revoked. Returns whether one was revoked.
+    pub async fn revoke_account(&self, account_id: &str) -> anyhow::Result<bool> {
+        anyhow::ensure!(
+            account_id != OWNER_ACCOUNT,
+            "the owner account cannot be revoked"
+        );
+        let id = account_id.to_string();
+        let (revoked, tokens) = self
+            .db
+            .call(move |c| {
+                let n = c.execute(
+                    "UPDATE accounts SET revoked_at=?2 WHERE id=?1 AND revoked_at IS NULL",
+                    params![id, now_ms()],
+                )?;
+                let tokens = c
+                    .prepare("SELECT id FROM tokens WHERE account_id=?1")?
+                    .query_map([&id], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((n > 0, tokens))
+            })
+            .await?;
+        crate::lock(&self.accounts).remove(account_id);
+        self.watches.cut(&tokens);
+        Ok(revoked)
+    }
+
+    /// New client token for `account_id` (an account [`Auth::create_account`] made).
+    pub async fn issue_client_for(
+        &self,
+        name: &str,
+        account_id: &str,
+    ) -> anyhow::Result<(TokenInfo, String)> {
+        check_client_name(name)?;
+        self.issue_as(name, "client", None, None, None, Some(account_id))
+            .await
     }
 
     /// Resolve a presented token to a caller.
@@ -495,7 +620,9 @@ impl Auth {
                 let row = c
                     .query_row(
                         "SELECT id, name, kind, agent_id, workspace_id, account_id FROM tokens
-                         WHERE hash=?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)",
+                         WHERE hash=?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?2)
+                           AND (account_id IS NULL OR account_id NOT IN
+                                (SELECT id FROM accounts WHERE revoked_at IS NOT NULL))",
                         params![h, now],
                         |r| {
                             Ok((
@@ -1023,6 +1150,57 @@ mod tests {
         assert_eq!(agents, vec![None]);
         let exported = auth.export_clients().await?;
         assert_eq!(exported[0].account_id.as_deref(), Some(OWNER_ACCOUNT));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_owner_is_granted_every_permission_once() -> anyhow::Result<()> {
+        let db = Db::open_in_memory()?;
+        let auth = Auth::open(&db, "h1", Events::default())?;
+        // Step 3 runs on open; running it again changes nothing.
+        db.with(|c| crate::auth::add_account_permissions(c))?;
+        let (grants, metadata): (String, String) = db.with(|c| {
+            Ok(c.query_row(
+                "SELECT permissions_json, metadata_json FROM accounts WHERE id='owner'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })?;
+        assert_eq!(PermissionSet::from_json(&grants)?, PermissionSet::ALL);
+        assert!(
+            grants.contains("\"workspace.read\""),
+            "stored as strings: {grants}"
+        );
+        assert_eq!(metadata, "{}");
+        assert_eq!(
+            auth.account_permissions(OWNER_ACCOUNT).await?,
+            Some(PermissionSet::ALL)
+        );
+        assert_eq!(auth.account_permissions("acc_missing").await?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_revoked_account_cannot_sign_in() -> anyhow::Result<()> {
+        use crate::permissions::Permission;
+        let db = Db::open_in_memory()?;
+        let auth = Auth::open(&db, "h1", Events::default())?;
+        let read = PermissionSet::of(&[Permission::WorkspaceRead]);
+        let viewer = auth.create_account("Viewer", read).await?;
+        let (info, secret) = auth.issue_client_for("tablet", &viewer).await?;
+        assert_eq!(
+            auth.verify(&secret)
+                .await?
+                .and_then(|c| c.account_id().map(str::to_owned)),
+            Some(viewer.clone())
+        );
+        assert_eq!(auth.account_permissions(&viewer).await?, Some(read));
+        let watch = auth.watch(&info.id);
+        assert!(auth.revoke_account(&viewer).await?);
+        tokio::time::timeout(Duration::from_secs(1), watch.cancelled()).await?;
+        assert_eq!(auth.verify(&secret).await?, None);
+        assert_eq!(auth.account_permissions(&viewer).await?, None);
+        assert!(auth.revoke_account(OWNER_ACCOUNT).await.is_err());
         Ok(())
     }
 

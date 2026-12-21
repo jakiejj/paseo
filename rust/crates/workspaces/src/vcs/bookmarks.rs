@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry};
 use paseo_jj::model::Bookmark;
 use paseo_jj::push_guard;
@@ -105,7 +106,9 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.bookmarks",
-        MethodOpts::agent("Local bookmarks with their remote counterparts").mcp(),
+        MethodOpts::agent("Local bookmarks with their remote counterparts")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         move |req, p: WsParams| {
             let v = v.clone();
             async move {
@@ -119,7 +122,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.bookmark.set",
-        MethodOpts::agent("Point a bookmark at a change (creating it), default the working copy"),
+        MethodOpts::agent("Point a bookmark at a change (creating it), default the working copy")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: BookmarkSetParams| {
             let v = v.clone();
             async move {
@@ -145,7 +149,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.bookmark.rename",
-        MethodOpts::client("Rename a local bookmark"),
+        MethodOpts::client("Rename a local bookmark").permission(Permission::WorkspaceWrite),
         move |req, p: BookmarkRenameParams| {
             let v = v.clone();
             async move {
@@ -164,7 +168,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         "jj.bookmark.delete",
         MethodOpts::client(
             "Delete a local bookmark (its remote bookmarks stay until the next push)",
-        ),
+        )
+        .permission(Permission::WorkspaceWrite),
         move |req, p: BookmarkNameParams| {
             let v = v.clone();
             async move {
@@ -180,7 +185,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.bookmark.track",
-        MethodOpts::client("Track a remote bookmark with a local bookmark of the same name"),
+        MethodOpts::client("Track a remote bookmark with a local bookmark of the same name")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: BookmarkTrackParams| {
             let v = v.clone();
             async move {
@@ -197,7 +203,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.git.fetch",
-        MethodOpts::client("Fetch from a remote through jj (the network lane)"),
+        MethodOpts::client("Fetch from a remote through jj (the network lane)")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: FetchParams| {
             let v = v.clone();
             async move {
@@ -220,7 +227,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         "jj.git.push",
         MethodOpts::agent(
             "Push a bookmark through jj: by default the workspace's bookmark, set on the top non-empty committed change of the stack",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: PushParams| {
             let v = v.clone();

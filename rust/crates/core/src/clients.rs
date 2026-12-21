@@ -10,6 +10,7 @@ use paseo_protocol::Hello;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use crate::Permission;
 use crate::registry::{Empty, MethodOpts, Registry};
 use crate::{ApiError, ApiResult};
 
@@ -227,7 +228,8 @@ pub struct ClientsList {
 pub fn register_topic(reg: &mut Registry) {
     reg.topic::<Empty, _, _>(
         "daemon.clients",
-        MethodOpts::client("Connected clients, live: the list, then the list after each change"),
+        MethodOpts::client("Connected clients, live: the list, then the list after each change")
+            .permission(Permission::AccessManage),
         |req| async move {
             let registry = req
                 .ctx
@@ -265,7 +267,8 @@ pub fn register_list(reg: &mut Registry) {
         "daemon.clients.list",
         MethodOpts::client(
             "Connected clients: identity, device, and the address each connected from",
-        ),
+        )
+        .permission(Permission::AccessManage),
         |req, _: Empty| async move {
             let sessions = req
                 .ctx

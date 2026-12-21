@@ -43,10 +43,39 @@ Phase 1 changes identity, not authority. Every existing token keeps full access.
 
 ## Phase 2: permissions (when a second person needs access)
 
-1. Classify every RPC with one permission from the [permissions table](permissions.md#permissions), enforced at the registry. A test fails when a registered method has no permission.
+1. Classify every RPC with one permission from the [permissions table](permissions.md#permissions), enforced at the registry. Done; see [classification](#classification).
 2. Routed calls run with the caller's grants, checked on the host that runs them. See [routed authority](#routed-authority). This replaces "a client token has full access on every host".
 3. `access.*` RPCs and [invitations](#invitations).
 4. Avatars last. Hub external accounts (`upsert_external`, `policy.set`) only if the Hub runs against RS.
+
+### Classification
+
+- Every client or agent method and topic declares `MethodOpts::permission(Permission::…)`. `Ctx::call_local` and `Ctx::subscribe_local` check it before dispatch and answer `forbidden` with `data.permission` naming what is missing. `every_reachable_method_declares_a_permission` in `paseo-daemon` fails on an unclassified one. A method without a permission needs every permission, so only the owner can call it. `internal` methods take none.
+- Classify a method by its TS equivalent in `packages/server/src/server/authorization/operation-permissions.ts`. Where TS accepts a list that includes `hub.execute`, RS takes the other permission. A topic takes its read method's permission.
+- Core migration step 3 adds `accounts.permissions_json` (permission strings, never roles) and `accounts.metadata_json`, and grants the owner every permission. `Auth::account_permissions` reads an account's grants and caches them until an account changes. A revoked account's tokens stop verifying and its live connections are cut.
+- Agent tokens hold `AGENT_PERMISSIONS`: `workspace.read`, `workspace.write`, `workspace.manage`, `automation.manage` and `daemon.read`, inside today's workspace scope. TS agents reach `daemon.read` through `list_hosts` and the provider tools. `agents_hold_every_permission_their_methods_need` keeps every agent method within that set.
+- Peers and the daemon itself hold every permission until [routed authority](#routed-authority) lands. Client checks already go through `permissions::routed_authority(caller, link)` with a full link; routed authority replaces it with `effective_grants`.
+- The agent holder checks again against its own store, where only `owner` exists. Point it at the daemon's accounts before step 3 issues tokens to other accounts. A holder older than this change sends no permissions; the front gives its agent methods `workspace.write` and its client methods `daemon.manage` (`COMPAT(holder-permissions)`).
+
+RS-only methods, classified from the permissions table:
+
+| Methods                                                                                        | Permission         | Why                                                                                                                                                     |
+| ---------------------------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cluster.create`, `invite`, `join`, `link`, `unlink`, `remove_host`, `leave`, `rename`         | `tunnel.manage`    | Connected-host management, as TS `hosts.add/update/remove`                                                                                              |
+| `cluster.get`, `host.list`, `hosts` topic, `host.info`, `host.ping`, `rpc.list`                | `daemon.read`      | As TS `hosts.list` and `ping`                                                                                                                           |
+| `cluster.update`, `daemon.upgrade.start`, `daemon.holder.restart`, `daemon.update.apply`       | `daemon.manage`    | Restart or update the daemon                                                                                                                            |
+| `daemon.update.check`, `daemon.holder.status`                                                  | `daemon.read`      | Status only                                                                                                                                             |
+| `token.issue`, `token.list`, `token.revoke`, `token.web_code`                                  | `access.manage`    | Credentials, as TS pairing offer and clients list; `token.issue` issues to the caller's own account                                                     |
+| `et.session.create`                                                                            | `workspace.write`  | A shell, like a terminal                                                                                                                                |
+| `project.trust`                                                                                | `workspace.manage` | Lets project setup and scripts run; `project.trust.status` is `workspace.read`                                                                          |
+| `permission.grant.create`, `permission.grant.revoke`                                           | `workspace.write`  | Agent control; `permission.grant.list` is `workspace.read`                                                                                              |
+| `jj.*`                                                                                         | `workspace.write`  | Version-control changes, as TS checkout operations; `jj.log`, `jj.diff`, `jj.status`, `jj.bookmarks`, `jj.op.log` and their topics are `workspace.read` |
+| `thread.*`                                                                                     | `workspace.write`  | As TS `chat/*`; `thread.list`, `thread.get`, `thread.wait` and the topics are `workspace.read`                                                          |
+| `agent.btw.*`                                                                                  | `workspace.write`  | Prompts a fork; `agent.btw.list` and its topic are `workspace.read`                                                                                     |
+| `agent.tab.set`, `agent.hidden.set`                                                            | `workspace.write`  | As TS `close_items`                                                                                                                                     |
+| `workspace.hidden.set`, `workspace.move`, `project.clone*` and the clone progress topic        | `workspace.manage` | Workspace and project lifecycle                                                                                                                         |
+| `workspace.open`                                                                               | `workspace.read`   | Records the last open, as TS `client_heartbeat`                                                                                                         |
+| `notify.*`, `groq.key.*`, `speech.settings.*`, `daemon.mcp_injection.*`, idle cleanup settings | `daemon.manage`    | Host configuration; their reads and `notify.subscribe_url` are `daemon.read`                                                                            |
 
 ### Routed authority
 

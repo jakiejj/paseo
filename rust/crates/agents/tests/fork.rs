@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use paseo_core::Permission;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::services::WorkspaceService;
@@ -763,7 +764,7 @@ async fn fork_into_a_new_workspace_starts_on_the_sources_working_copy() -> anyho
     let ws_json = serde_json::to_value(ctx.workspace(WS).await?)?;
     reg.method(
         "workspace.create",
-        paseo_core::MethodOpts::agent("test stand-in"),
+        paseo_core::MethodOpts::agent("test stand-in").permission(Permission::WorkspaceManage),
         move |_req, p: Value| {
             *seen.lock().expect("lock") = Some(p);
             let ws = ws_json.clone();

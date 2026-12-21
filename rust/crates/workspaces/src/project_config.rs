@@ -7,6 +7,7 @@ use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
 
+use paseo_core::Permission;
 use paseo_core::{
     ApiResult, MethodOpts, Registry, Req, fsutil::temp_path, internal,
     project_config::PROJECT_CONFIG,
@@ -123,14 +124,16 @@ type Edit = (EditableProjectConfig, Option<ProjectConfigRevision>);
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
         "project.config.read",
-        MethodOpts::client("Read editable project settings and their file revision"),
+        MethodOpts::client("Read editable project settings and their file revision")
+            .permission(Permission::WorkspaceRead),
         |req, p: ReadProjectConfigParams| async move {
             handle(req, p.request_id, p.repo_root, None).await
         },
     );
     reg.method(
         "project.config.write",
-        MethodOpts::client("Save editable project settings if the revision still matches"),
+        MethodOpts::client("Save editable project settings if the revision still matches")
+            .permission(Permission::WorkspaceWrite),
         |req, p: WriteProjectConfigParams| async move {
             handle(
                 req,

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::ids::now_ms;
 use paseo_core::{
     ApiError, ApiResult, Ctx, Empty, MethodOpts, Registry, SubEvent, Subscription, internal, lock,
@@ -416,7 +417,8 @@ pub(crate) fn register(ctx: &Ctx, reg: &mut Registry) {
 
     reg.method(
         "workspace.setup.status",
-        MethodOpts::agent("Status and output of a workspace's worktree.setup run"),
+        MethodOpts::agent("Status and output of a workspace's worktree.setup run")
+            .permission(Permission::WorkspaceRead),
         |req, p: WsParams| async move {
             ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
             setups(&req.ctx)?
@@ -426,7 +428,8 @@ pub(crate) fn register(ctx: &Ctx, reg: &mut Registry) {
     );
     reg.method(
         "workspace.setup.run",
-        MethodOpts::client("Run the project's worktree.setup again in a jj workspace"),
+        MethodOpts::client("Run the project's worktree.setup again in a jj workspace")
+            .permission(Permission::WorkspaceWrite),
         |req, p: WsParams| async move {
             let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
             rerun(&req.ctx, &w).await
@@ -435,7 +438,8 @@ pub(crate) fn register(ctx: &Ctx, reg: &mut Registry) {
     let a = all.clone();
     reg.topic::<Empty, _, _>(
         SETUPS,
-        MethodOpts::client("Setup status per workspace: snapshot then upsert/remove deltas"),
+        MethodOpts::client("Setup status per workspace: snapshot then upsert/remove deltas")
+            .permission(Permission::WorkspaceRead),
         move |req| {
             let all = a.clone();
             async move {
@@ -456,7 +460,8 @@ pub(crate) fn register(ctx: &Ctx, reg: &mut Registry) {
         TOPIC,
         MethodOpts::client(
             "A workspace's setup with output: snapshot (null before any run), delta = full status",
-        ),
+        )
+        .permission(Permission::WorkspaceRead),
         move |req| {
             let all = all.clone();
             async move {

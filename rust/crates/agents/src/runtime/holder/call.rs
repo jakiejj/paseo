@@ -7,6 +7,7 @@
 //! authenticates the caller.
 
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::services::ProviderLlm;
 use paseo_core::{Perm, SubEvent, Subscription, internal};
 use serde_json::Value;
@@ -66,6 +67,10 @@ pub struct RemoteMethod {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topic_capabilities: Vec<String>,
     pub perm: Perm,
+    /// What a client or agent needs to call it. A holder that predates
+    /// permissions sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<Permission>,
     pub doc: String,
     pub mcp: bool,
     pub ordered: bool,
@@ -82,6 +87,7 @@ pub(super) fn methods(ctx: &Ctx) -> Vec<RemoteMethod> {
         topic: false,
         topic_capabilities: Vec::new(),
         perm: m.opts.perm,
+        permission: m.opts.permission,
         doc: m.opts.doc.into(),
         mcp: m.opts.mcp,
         ordered: m.opts.ordered,
@@ -99,6 +105,7 @@ pub(super) fn methods(ctx: &Ctx) -> Vec<RemoteMethod> {
             .map(|(cap, _)| cap.to_string())
             .collect(),
         perm: t.opts.perm,
+        permission: t.opts.permission,
         doc: t.opts.doc.into(),
         mcp: t.opts.mcp,
         ordered: t.opts.ordered,

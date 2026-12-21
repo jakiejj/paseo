@@ -19,6 +19,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, internal, lock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -259,7 +260,7 @@ pub(crate) fn register(reg: &mut Registry) {
         "file.download_token",
         MethodOpts::client(
             "Single-use token (5 min) to GET a workspace file over HTTP at /api/files/download?token=…",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req, p: TokenParams| {
             let tokens = tokens.clone();
             async move {

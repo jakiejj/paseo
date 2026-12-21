@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::{
     ApiError, ApiResult, Ctx, MethodOpts, Registry, SubEvent, Subscription, internal, lock,
 };
@@ -745,7 +746,8 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: A
     let github_clones = clones.clone();
     reg.method(
         "project.clone.github",
-        MethodOpts::client("Clone a GitHub repository and open it as a project"),
+        MethodOpts::client("Clone a GitHub repository and open it as a project")
+            .permission(Permission::WorkspaceManage),
         move |req, p: GithubCloneParams| {
             let (cfg, clones) = (github_cfg.clone(), github_clones.clone());
             async move {
@@ -802,7 +804,7 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: A
         "project.clone",
         MethodOpts::client(
             "git clone a URL (into ~/code/<repo> by default), colocate jj and open it; progress on the `clone` topic",
-        ),
+        ).permission(Permission::WorkspaceManage),
         move |req, p: CloneParams| {
             let (cfg, clones) = (cfg.clone(), c.clone());
             async move { clone_project(&req.ctx, &cfg, &clones, p, false).await }
@@ -810,7 +812,8 @@ pub(crate) fn register(reg: &mut Registry, cfg: Arc<WorkspacesConfig>, clones: A
     );
     reg.topic::<CloneTopicParams, _, _>(
         TOPIC,
-        MethodOpts::client("Progress of a `project.clone` started with this `clone_id`"),
+        MethodOpts::client("Progress of a `project.clone` started with this `clone_id`")
+            .permission(Permission::WorkspaceManage),
         move |req| {
             let clones = clones.clone();
             async move {

@@ -10,6 +10,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use paseo_core::Permission;
 use paseo_core::secrets::SecretStore;
 use paseo_core::{ApiError, Empty, MethodOpts, Registry, internal, lock};
 use reqwest::header::HeaderValue;
@@ -177,7 +178,8 @@ pub fn register(reg: &mut Registry, keys: Arc<GroqKeys>) {
         "groq.key.status",
         MethodOpts::client(
             "Whether this host has a Groq key for dictation and the LLM, and where it comes from",
-        ),
+        )
+        .permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let k = k.clone();
             async move { Ok(k.status()) }
@@ -187,7 +189,7 @@ pub fn register(reg: &mut Registry, keys: Arc<GroqKeys>) {
     let k = keys.clone();
     reg.method(
         "groq.key.set",
-        MethodOpts::client("Store this host's Groq key (\"\" clears it); a config.toml key wins and makes this a conflict"),
+        MethodOpts::client("Store this host's Groq key (\"\" clears it); a config.toml key wins and makes this a conflict").permission(Permission::DaemonManage),
         move |_req, p: SetParams| {
             let k = k.clone();
             async move {

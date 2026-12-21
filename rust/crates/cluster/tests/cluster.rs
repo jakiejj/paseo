@@ -9,6 +9,7 @@ use futures::StreamExt;
 use paseo_cluster::runtime::LinkReport;
 use paseo_cluster::state::Entry;
 use paseo_cluster::{Cluster, ClusterCmd};
+use paseo_core::Permission;
 use paseo_core::client::Client;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
@@ -801,7 +802,7 @@ async fn agent_scope_applies_across_hosts() -> anyhow::Result<()> {
         ctx.scopes.add(Arc::new(Grant(g)));
         reg.method(
             "test.scope",
-            MethodOpts::agent("check a workspace"),
+            MethodOpts::agent("check a workspace").permission(Permission::WorkspaceRead),
             |req, p: ScopeParams| async move {
                 req.ctx.check_workspace(&req.caller, &p.workspace).await?;
                 Ok(true)

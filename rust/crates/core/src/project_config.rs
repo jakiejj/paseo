@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::Permission;
 use crate::config::Config;
 use crate::registry::{MethodOpts, Registry};
 use crate::{ApiError, ApiResult, Ctx, attention, internal};
@@ -844,7 +845,7 @@ pub(crate) fn register(reg: &mut Registry) {
         "project.trust",
         MethodOpts::client(
             "Trust the project's .paseo/config.toml setup, teardown, scripts and mcp as reviewed in project.trust.status (revoke: forget)",
-        ),
+        ).permission(Permission::WorkspaceManage),
         |req, p: TrustParams| async move {
             let path = Path::new(&p.path);
             if p.revoke {
@@ -856,7 +857,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.method(
         "project.trust.status",
-        MethodOpts::client("Whether the project's gated .paseo/config.toml sections are trusted"),
+        MethodOpts::client("Whether the project's gated .paseo/config.toml sections are trusted")
+            .permission(Permission::WorkspaceRead),
         |req, p: PathParams| async move { trust_status(&req.ctx, Path::new(&p.path)).await },
     );
 }

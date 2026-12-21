@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::Permission;
 use crate::agent_api::AgentApi as _;
 use crate::ids::{new_id, now_ms};
 use crate::registry::{Caller, MethodOpts, Registry, Req, agent_ref};
@@ -219,17 +220,19 @@ pub(crate) fn register(reg: &mut Registry) {
         "permission.grant.create",
         MethodOpts::client(
             "Let an agent answer permission requests for the named agents until it is archived",
-        ),
+        )
+        .permission(Permission::WorkspaceWrite),
         create,
     );
     reg.method(
         "permission.grant.list",
-        MethodOpts::client("Live permission grants of agents on this host"),
+        MethodOpts::client("Live permission grants of agents on this host")
+            .permission(Permission::WorkspaceRead),
         list,
     );
     reg.method(
         "permission.grant.revoke",
-        MethodOpts::client("Revoke a permission grant"),
+        MethodOpts::client("Revoke a permission grant").permission(Permission::WorkspaceWrite),
         revoke,
     );
     reg.method(
@@ -264,7 +267,7 @@ mod tests {
         let mut reg = ctx.new_registry();
         reg.method(
             "agent.get",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(Permission::WorkspaceRead),
             move |_req, p: IdParams| {
                 let known = ["agt_a", "agt_b", "agt_c"].contains(&p.id.as_str());
                 let gone = crate::lock(&seen).contains(&p.id);

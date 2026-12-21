@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use paseo_core::Permission;
 use paseo_core::fsutil::temp_path;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, internal, lock};
 use schemars::JsonSchema;
@@ -712,7 +713,7 @@ pub(crate) fn register(reg: &mut Registry) {
         "file.write",
         MethodOpts::agent(
             "Write a file in a workspace atomically (max 5 MiB; creates parent dirs; if_mtime makes it conditional)",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         |req, p: WriteParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,
@@ -738,7 +739,7 @@ pub(crate) fn register(reg: &mut Registry) {
         "file.upload",
         MethodOpts::client(
             "Start a file upload (into a workspace, or staged for attachments without workspace_id); stream bytes on the returned channel",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: UploadParams| {
             let up = up.clone();
             async move {
@@ -815,7 +816,8 @@ pub(crate) fn register(reg: &mut Registry) {
     let up = uploads;
     reg.method(
         "file.upload.finish",
-        MethodOpts::client("Wait for an upload to land; fails if it was short, long or stalled"),
+        MethodOpts::client("Wait for an upload to land; fails if it was short, long or stalled")
+            .permission(Permission::WorkspaceWrite),
         move |_req, p: FinishParams| {
             let up = up.clone();
             async move {
@@ -829,7 +831,8 @@ pub(crate) fn register(reg: &mut Registry) {
 
     reg.method(
         "file.download",
-        MethodOpts::client("Read a chunk of a file as base64 (max 4 MiB per call)"),
+        MethodOpts::client("Read a chunk of a file as base64 (max 4 MiB per call)")
+            .permission(Permission::WorkspaceRead),
         |req, p: DownloadParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,

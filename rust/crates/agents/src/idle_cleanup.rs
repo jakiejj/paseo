@@ -1,5 +1,6 @@
 //! Settings follow the runtime into the session holder. Persist only explicit
 //! overrides so a patch to one field leaves the others under TOML control.
+use paseo_core::Permission;
 use paseo_core::{ApiResult, Ctx, Empty, MethodOpts, Registry, internal};
 use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
@@ -112,14 +113,16 @@ pub fn register(reg: &mut Registry) {
     reg.capability(CAPABILITY);
     reg.method(
         GET,
-        MethodOpts::client("Read idle agent runtime cleanup settings"),
+        MethodOpts::client("Read idle agent runtime cleanup settings")
+            .permission(Permission::DaemonRead),
         |req, _: Empty| async move { load(&req.ctx).await },
     );
     reg.method(
         PATCH,
         MethodOpts::client(
             "Patch idle agent runtime cleanup settings. A blank hook clears the command.",
-        ),
+        )
+        .permission(Permission::DaemonManage),
         |req, p: IdleCleanupPatch| async move { patch(&req.ctx, p).await },
     );
 }

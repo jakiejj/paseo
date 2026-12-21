@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use paseo_core::Permission;
 use paseo_core::{
     ApiError, ApiResult, Caller, ConnHandle, Ctx, Done, MethodOpts, Registry, internal,
 };
@@ -438,7 +439,8 @@ pub fn register(
     let st = d.clone();
     reg.method(
         "dictation.start",
-        MethodOpts::client("Start a dictation clip; stream audio on the returned channel"),
+        MethodOpts::client("Start a dictation clip; stream audio on the returned channel")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: StartParams| {
             let st = st.clone();
             async move {
@@ -491,7 +493,8 @@ pub fn register(
     let st = d.clone();
     reg.method(
         "dictation.preview",
-        MethodOpts::client("Transcribe the recent audio of an active dictation clip"),
+        MethodOpts::client("Transcribe the recent audio of an active dictation clip")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: SessionParams| {
             let st = st.clone();
             async move {
@@ -514,7 +517,7 @@ pub fn register(
     let st = d.clone();
     reg.method(
         "dictation.finish",
-        MethodOpts::client("Wait for the uploaded clip and transcribe it"),
+        MethodOpts::client("Wait for the uploaded clip and transcribe it").permission(Permission::WorkspaceWrite),
         move |req, p: SessionParams| {
             let st = st.clone();
             async move {
@@ -531,7 +534,7 @@ pub fn register(
     let st = d.clone();
     reg.method(
         "dictation.cancel",
-        MethodOpts::client("Drop a dictation clip"),
+        MethodOpts::client("Drop a dictation clip").permission(Permission::WorkspaceWrite),
         move |_req, p: SessionParams| {
             let st = st.clone();
             async move {

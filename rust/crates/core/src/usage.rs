@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::Permission;
 use crate::ids::now_ms;
 use crate::registry::{MethodOpts, Registry};
 use schemars::JsonSchema;
@@ -265,7 +266,8 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.capability(CAPABILITY);
     reg.method(
         "usage.features.record",
-        MethodOpts::client("Count UI feature uses reported by a client"),
+        MethodOpts::client("Count UI feature uses reported by a client")
+            .permission(Permission::DaemonRead),
         |req, p: RecordParams| async move {
             if p.counts.len() > MAX_IDS {
                 return Err(ApiError::bad_request("too many feature ids in one call"));
@@ -291,7 +293,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.method(
         "usage.features.report",
-        MethodOpts::client("Feature and RPC use counts, all-time or for the last N days"),
+        MethodOpts::client("Feature and RPC use counts, all-time or for the last N days")
+            .permission(Permission::DaemonRead),
         |req, p: ReportParams| async move {
             let rows = req.ctx.usage.report(p.since_days, now_ms());
             Ok(ReportResult {

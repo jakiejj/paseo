@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, internal};
 use paseo_plugin::SideConversation;
 use schemars::JsonSchema;
@@ -306,7 +307,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.btw.open",
         MethodOpts::client(
             "Open a side chat (`/btw`) on an agent (`btw` capability): a fork of its session that answers questions without touching its history. Returns at once; the answer streams on the `agent.btw` topic",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: BtwOpenParams| {
             let (a, b) = (a.clone(), b.clone());
             async move {
@@ -322,7 +323,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.btw.list",
         MethodOpts::client(
             "The agent's open side chats, oldest first: how a client finds them again after a reload",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req, p: BtwListParams| {
             let (a, b) = (a.clone(), b.clone());
             async move {
@@ -337,7 +338,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.btw.send",
         MethodOpts::client(
             "Send a follow-up to a side chat; `conflict` while it is still answering. Returns at once",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: BtwSendParams| {
             let (a, b) = (a.clone(), b.clone());
             async move {
@@ -354,7 +355,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let (a, b) = (agents.clone(), btw.clone());
     reg.method(
         "agent.btw.close",
-        MethodOpts::client("Close a side chat and discard its fork"),
+        MethodOpts::client("Close a side chat and discard its fork")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: BtwParams| {
             let (a, b) = (a.clone(), b.clone());
             async move {
@@ -373,7 +375,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         TOPIC,
         MethodOpts::client(
             "A side chat: snapshot = the side chat, delta = its full new state; ends when it is closed",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req| {
             let (a, b) = (a.clone(), b.clone());
             async move {

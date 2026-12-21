@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::db::{Db, Migrations};
 use crate::events::Events;
 use crate::ids::new_id;
+use crate::permissions::{Permission, PermissionSet};
 use crate::registry::{Caller, ConnHandle, Registry, Req, SubReq, Subscription, permitted};
 use crate::scope::Scopes;
 use crate::services::Services;
@@ -63,6 +64,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         },
         // 2: accounts, and the owner on every client token.
         crate::auth::add_accounts,
+        // 3: account grants (`permissions_json`, the owner's: all) and plugin data.
+        crate::auth::add_account_permissions,
     ],
 };
 
@@ -275,6 +278,8 @@ impl Ctx {
                 caller.name()
             )));
         }
+        self.check_permission(&caller, m.opts.permission, method)
+            .await?;
         // Cancel the Mac CI alert before dispatch: the holder can be busy or
         // stalled, and waiting for the prompt receipt can outlast the dialog.
         #[cfg(any(target_os = "macos", debug_assertions))]
@@ -350,6 +355,8 @@ impl Ctx {
                 caller.name()
             )));
         }
+        self.check_permission(&caller, t.opts.permission, topic)
+            .await?;
         let mut sub = (t.handler)(SubReq {
             ctx: self.clone(),
             caller,
@@ -368,6 +375,31 @@ impl Ctx {
                 .boxed();
         }
         Ok(sub)
+    }
+
+    /// The permissions `caller` holds on this host ([`crate::permissions::authority`]):
+    /// a client's are its account's grants, read with its token's account.
+    pub async fn authority(&self, caller: &Caller) -> ApiResult<PermissionSet> {
+        let account = match caller.account_id() {
+            Some(id) => self.auth.account_permissions(id).await.map_err(internal)?,
+            None => None,
+        };
+        crate::permissions::authority(caller, account)
+    }
+
+    /// Refuse `caller` unless it holds `required` for method or topic `name`
+    /// (`None`: every permission). The registry runs this before dispatch.
+    pub async fn check_permission(
+        &self,
+        caller: &Caller,
+        required: Option<Permission>,
+        name: &str,
+    ) -> ApiResult<()> {
+        if matches!(caller, Caller::Internal | Caller::Peer { .. }) {
+            return Ok(());
+        }
+        let held = self.authority(caller).await?;
+        crate::permissions::check(caller, held, required, name)
     }
 
     /// The full agent-scope rule (see [`Caller`]) for a workspace on this host:

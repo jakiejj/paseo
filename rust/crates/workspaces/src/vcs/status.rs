@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, SubEvent, internal};
 use paseo_jj::model::{Bookmark, Change, FileStatus};
 use paseo_jj::stale::checkout_op;
@@ -351,7 +352,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         "jj.status",
         MethodOpts::agent(
             "A workspace's working copy, stack, changed files, conflicts and bookmark; reads only, so files not yet snapshotted are missing",
-        )
+        ).permission(Permission::WorkspaceRead)
         .mcp(),
         move |req, p: WsParams| {
             let v = v.clone();
@@ -369,7 +370,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         watch::TOPIC,
         MethodOpts::client(
             "A workspace's jj status: snapshot first, then the full status after every operation that touches the repo",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req| {
             let v = v.clone();
             async move {

@@ -27,6 +27,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::Permission;
 use crate::progress::{Progress, Tracked};
 use anyhow::Context as _;
 use axum::Extension;
@@ -1692,7 +1693,8 @@ struct WebCodeResult {
 pub(crate) fn register_core(reg: &mut Registry) {
     reg.method(
         "host.info",
-        MethodOpts::agent("This host's id, name, version and capabilities"),
+        MethodOpts::agent("This host's id, name, version and capabilities")
+            .permission(Permission::DaemonRead),
         |req, _: Empty| async move {
             let ctx = req.ctx;
             Ok(HostInfoResult {
@@ -1710,7 +1712,8 @@ pub(crate) fn register_core(reg: &mut Registry) {
     );
     reg.method(
         "host.ping",
-        MethodOpts::agent("Cheap liveness check: this host's clock in ms"),
+        MethodOpts::agent("Cheap liveness check: this host's clock in ms")
+            .permission(Permission::DaemonRead),
         |_req, _: Empty| async move {
             Ok(PingResult {
                 now: crate::ids::now_ms(),
@@ -1719,26 +1722,33 @@ pub(crate) fn register_core(reg: &mut Registry) {
     );
     reg.method(
         "rpc.list",
-        MethodOpts::agent("Every method and topic with JSON schemas"),
+        MethodOpts::agent("Every method and topic with JSON schemas")
+            .permission(Permission::DaemonRead),
         |req, _: Empty| async move { Ok::<Vec<MethodInfo>, _>(req.ctx.registry().describe()) },
     );
     reg.method(
         "token.issue",
-        MethodOpts::client("Issue a client token for a device"),
+        MethodOpts::client("Issue a client token for a device")
+            .permission(Permission::AccessManage),
         |req, p: IssueParams| async move {
             check_token_name(&p.name)?;
-            let (info, token) = req.ctx.auth.issue_client(&p.name).await.map_err(internal)?;
+            // A client mints tokens for its own account, never a wider one.
+            let issued = match req.caller.account_id() {
+                Some(account) => req.ctx.auth.issue_client_for(&p.name, account).await,
+                None => req.ctx.auth.issue_client(&p.name).await,
+            };
+            let (info, token) = issued.map_err(internal)?;
             Ok(IssueResult { token, info })
         },
     );
     reg.method(
         "token.list",
-        MethodOpts::client("List tokens"),
+        MethodOpts::client("List tokens").permission(Permission::AccessManage),
         |req, _: Empty| async move { req.ctx.auth.list().await.map_err(internal) },
     );
     reg.method(
         "token.revoke",
-        MethodOpts::client("Revoke a token by id or name"),
+        MethodOpts::client("Revoke a token by id or name").permission(Permission::AccessManage),
         |req, p: RevokeParams| async move {
             let n = req.ctx.auth.revoke(&p.token).await.map_err(internal)?;
             if n == 0 {
@@ -1749,7 +1759,8 @@ pub(crate) fn register_core(reg: &mut Registry) {
     );
     reg.method(
         "token.web_code",
-        MethodOpts::client("One-time browser login code for a new client token"),
+        MethodOpts::client("One-time browser login code for a new client token")
+            .permission(Permission::AccessManage),
         |req, p: IssueParams| async move { web_code(&req.ctx, &p.name).await },
     );
 }
@@ -2171,10 +2182,15 @@ mod tests {
             }
         };
         let mut reg = ctx.new_registry();
-        let mut ordered = MethodOpts::agent("gated ordered call");
+        let mut ordered =
+            MethodOpts::agent("gated ordered call").permission(Permission::WorkspaceRead);
         ordered.ordered = true;
         reg.method("test.ordered", ordered, gated.clone());
-        reg.method("test.parallel", MethodOpts::agent("gated call"), gated);
+        reg.method(
+            "test.parallel",
+            MethodOpts::agent("gated call").permission(Permission::WorkspaceRead),
+            gated,
+        );
         ctx.install_registry(reg);
 
         let caller = Caller::client("c");
@@ -2269,7 +2285,7 @@ mod tests {
         let g = gate.clone();
         reg.method(
             "test.gated",
-            MethodOpts::agent("waits for the test"),
+            MethodOpts::agent("waits for the test").permission(Permission::WorkspaceRead),
             move |_req, _: Empty| {
                 let (g, done) = (g.clone(), done_tx.clone());
                 async move {

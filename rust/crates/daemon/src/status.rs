@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use paseo_core::Permission;
 use paseo_core::{ApiResult, Caller, Ctx, Empty, MethodOpts, Registry};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -157,7 +158,8 @@ pub fn register(reg: &mut Registry) {
     let last = Last::default();
     reg.method(
         "daemon.status",
-        MethodOpts::client("Daemon process diagnostics: version, uptime, paths, counts, providers"),
+        MethodOpts::client("Daemon process diagnostics: version, uptime, paths, counts, providers")
+            .permission(Permission::DaemonRead),
         {
             let last = last.clone();
             move |req, _: Empty| {
@@ -170,7 +172,7 @@ pub fn register(reg: &mut Registry) {
         "daemon.diagnostics",
         MethodOpts::client(
             "Bug-report bundle (.tar.gz): log tail, config without secrets, version, features, status",
-        ),
+        ).permission(Permission::DaemonRead),
         move |req, p: crate::diagnostics::DiagnosticsParams| {
             let last = last.clone();
             async move {

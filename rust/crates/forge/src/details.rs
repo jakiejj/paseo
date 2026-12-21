@@ -1,6 +1,7 @@
 //! Client-only reads and actions for the PR sheet. Resolve the target again
 //! from the bookmark so the client cannot select an unrelated PR or job.
 use super::*;
+use paseo_core::Permission;
 
 #[derive(Deserialize, JsonSchema)]
 struct PrTarget {
@@ -60,7 +61,8 @@ pub(super) fn register(reg: &mut Registry, forge: &Arc<Forge>) {
     let f = forge.clone();
     reg.method(
         "forge.pr.timeline",
-        MethodOpts::client("Read PR reviews, comments and inline threads"),
+        MethodOpts::client("Read PR reviews, comments and inline threads")
+            .permission(Permission::WorkspaceRead),
         move |req, p: PrTarget| {
             let f = f.clone();
             async move {
@@ -73,7 +75,8 @@ pub(super) fn register(reg: &mut Registry, forge: &Arc<Forge>) {
     let f = forge.clone();
     reg.method(
         "forge.check.details",
-        MethodOpts::client("Read PR check output, annotations and failed job log tails"),
+        MethodOpts::client("Read PR check output, annotations and failed job log tails")
+            .permission(Permission::WorkspaceRead),
         move |req, p: CheckParams| {
             let f = f.clone();
             async move { f.check_details(&req.caller, p).await }
@@ -82,7 +85,8 @@ pub(super) fn register(reg: &mut Registry, forge: &Arc<Forge>) {
     let f = forge.clone();
     reg.method(
         "forge.pr.auto_merge",
-        MethodOpts::client("Read allowed auto-merge methods for this PR"),
+        MethodOpts::client("Read allowed auto-merge methods for this PR")
+            .permission(Permission::WorkspaceRead),
         move |req, p: PrTarget| {
             let f = f.clone();
             async move {
@@ -94,7 +98,8 @@ pub(super) fn register(reg: &mut Registry, forge: &Arc<Forge>) {
     let f = forge.clone();
     reg.method(
         "forge.pr.set_auto_merge",
-        MethodOpts::client("Enable or disable PR auto-merge"),
+        MethodOpts::client("Enable or disable PR auto-merge")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: AutoParams| {
             let f = f.clone();
             async move { f.set_auto_merge(&req.caller, p).await }

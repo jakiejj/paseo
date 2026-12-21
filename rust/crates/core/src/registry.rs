@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
+use crate::permissions::Permission;
 use crate::{ApiError, ApiResult, Ctx};
 
 /// Who is calling (D6).
@@ -46,7 +47,8 @@ use crate::{ApiError, ApiResult, Ctx};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Caller {
-    /// A device with a client token: full access on every host.
+    /// A device with a client token: what its account's permissions allow
+    /// ([`crate::permissions`]).
     Client {
         name: String,
         /// The account the token belongs to ([`crate::auth::OWNER_ACCOUNT`] until
@@ -147,6 +149,10 @@ pub enum Perm {
 #[derive(Debug, Clone)]
 pub struct MethodOpts {
     pub perm: Perm,
+    /// What a client or agent needs to call this ([`MethodOpts::permission`]).
+    /// Unset on `internal` methods; anywhere else it means every permission,
+    /// and `every_reachable_method_declares_a_permission` in paseo-daemon fails.
+    pub permission: Option<Permission>,
     /// One-line description. Set `mcp: true` to expose the method as an MCP tool to agents.
     pub doc: &'static str,
     pub mcp: bool,
@@ -158,6 +164,7 @@ impl MethodOpts {
     pub fn client(doc: &'static str) -> Self {
         Self {
             perm: Perm::Client,
+            permission: None,
             doc,
             mcp: false,
             ordered: false,
@@ -166,6 +173,7 @@ impl MethodOpts {
     pub fn agent(doc: &'static str) -> Self {
         Self {
             perm: Perm::Agent,
+            permission: None,
             doc,
             mcp: false,
             ordered: false,
@@ -174,10 +182,18 @@ impl MethodOpts {
     pub fn internal(doc: &'static str) -> Self {
         Self {
             perm: Perm::Internal,
+            permission: None,
             doc,
             mcp: false,
             ordered: false,
         }
+    }
+    /// The permission a caller needs (docs/permissions.md). Classify a method
+    /// by its TS equivalent's permission (`authorization/operation-permissions.ts`);
+    /// a topic takes its read method's.
+    pub fn permission(mut self, permission: Permission) -> Self {
+        self.permission = Some(permission);
+        self
     }
     pub fn mcp(mut self) -> Self {
         self.mcp = true;

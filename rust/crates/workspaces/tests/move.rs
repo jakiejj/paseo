@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, SubEvent};
@@ -558,7 +559,7 @@ fn register_fake_agents(reg: &mut Registry, fake: Arc<FakeAgents>) {
     let f = fake.clone();
     reg.method(
         "agent.list",
-        MethodOpts::agent("test"),
+        MethodOpts::agent("test").permission(Permission::WorkspaceRead),
         move |_req, p: Value| {
             let f = f.clone();
             async move {
@@ -574,7 +575,7 @@ fn register_fake_agents(reg: &mut Registry, fake: Arc<FakeAgents>) {
     );
     reg.method(
         "agent.handoff",
-        MethodOpts::agent("test"),
+        MethodOpts::agent("test").permission(Permission::WorkspaceWrite),
         move |_req, p: Value| {
             let f = fake.clone();
             async move {

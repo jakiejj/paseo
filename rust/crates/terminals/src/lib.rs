@@ -22,6 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use paseo_core::Permission;
 use paseo_core::protocol::types::AttentionKind;
 use paseo_core::protocol::types::Terminal;
 use paseo_core::{
@@ -384,7 +385,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "terminal.create",
         MethodOpts::agent(
             "Open a terminal in a workspace: login shell, or (clients only) `command` with `args` and `env`",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: CreateParams| {
             let m = mm.clone();
@@ -394,7 +395,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "terminal.list",
-        MethodOpts::agent("List terminals, optionally for one workspace").mcp(),
+        MethodOpts::agent("List terminals, optionally for one workspace")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         move |req, p: ListParams| {
             let m = mm.clone();
             async move {
@@ -414,6 +417,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.method(
         "terminal.input",
         MethodOpts::agent("Send keys to a terminal (text with escapes, `\\r` is Enter)")
+            .permission(Permission::WorkspaceWrite)
             .mcp()
             .ordered(),
         move |req, p: InputParams| {
@@ -428,7 +432,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "terminal.rename",
-        MethodOpts::client("Rename a terminal (its tab title)"),
+        MethodOpts::client("Rename a terminal (its tab title)")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: RenameParams| {
             let m = mm.clone();
             async move {
@@ -441,7 +446,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "terminal.resize",
-        MethodOpts::client("Resize a terminal").ordered(),
+        MethodOpts::client("Resize a terminal")
+            .permission(Permission::WorkspaceWrite)
+            .ordered(),
         move |req, p: ResizeParams| {
             let m = mm.clone();
             async move {
@@ -453,7 +460,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "terminal.kill",
-        MethodOpts::agent("Stop a terminal's process (kept in the list)").mcp(),
+        MethodOpts::agent("Stop a terminal's process (kept in the list)")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         move |req, p: IdParams| {
             let m = mm.clone();
             async move {
@@ -465,7 +474,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "terminal.remove",
-        MethodOpts::client("Kill a terminal if running and forget it"),
+        MethodOpts::client("Kill a terminal if running and forget it")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: IdParams| {
             let m = mm.clone();
             async move {
@@ -492,7 +502,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "terminal.capture",
         MethodOpts::agent(
             "Plain text of a terminal's screen plus `scrollback` history lines; with `start`/`end`/`strip_ansi`, also a range of `lines`",
-        )
+        ).permission(Permission::WorkspaceRead)
         .mcp(),
         move |req, p: CaptureParams| {
             let m = mm.clone();
@@ -519,7 +529,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.topic::<Empty, _, _>(
         manager::TOPIC,
-        MethodOpts::client("Terminals: snapshot then upsert/remove deltas"),
+        MethodOpts::client("Terminals: snapshot then upsert/remove deltas")
+            .permission(Permission::WorkspaceRead),
         move |req| {
             let m = mm.clone();
             async move {
@@ -542,7 +553,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "terminal.output",
         MethodOpts::client(
             "Terminal output (binary): snapshot {cols, rows, replay}, then raw bytes",
-        ),
+        )
+        .permission(Permission::WorkspaceRead),
         move |req| {
             let m = mm.clone();
             async move {
@@ -564,7 +576,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.capability("workspace_scripts");
     reg.topic::<WorkspaceParams, _, _>(
         "workspace.scripts",
-        MethodOpts::client("Trusted script names in a workspace"),
+        MethodOpts::client("Trusted script names in a workspace")
+            .permission(Permission::WorkspaceRead),
         |req| async move {
             let p: WorkspaceParams = serde_json::from_value(req.params)
                 .map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -623,7 +636,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "script.list",
-        MethodOpts::agent("Scripts from the project config with their running terminal").mcp(),
+        MethodOpts::agent("Scripts from the project config with their running terminal")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         move |req, p: WorkspaceParams| {
             let m = mm.clone();
             async move {
@@ -649,6 +664,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         MethodOpts::agent(
             "Run a project script in a terminal; returns the running one if already started",
         )
+        .permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: ScriptParams| {
             let m = mm.clone();
@@ -663,7 +679,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let mm = m.clone();
     reg.method(
         "script.stop",
-        MethodOpts::agent("Stop a running project script").mcp(),
+        MethodOpts::agent("Stop a running project script").permission(Permission::WorkspaceWrite).mcp(),
         move |req, p: ScriptParams| {
             let m = mm.clone();
             async move {

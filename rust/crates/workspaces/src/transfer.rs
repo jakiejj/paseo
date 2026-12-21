@@ -29,6 +29,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::agent_api::{AgentApi, AgentView};
 use paseo_core::ids::new_id;
 use paseo_core::{
@@ -1021,7 +1022,7 @@ pub(crate) fn register(
         "workspace.move",
         MethodOpts::client(
             "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace",
-        ),
+        ).permission(Permission::WorkspaceManage),
         move |req, p: MoveParams| {
             let m = m.clone();
             async move { move_workspace(&req.ctx, &m, &req.caller, p).await }

@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use serde_json::json;
 
+use crate::Permission;
 use crate::agent_api::{self, AgentEvent, Listener};
 use crate::ids::{new_id, now_ms};
 use crate::registry::{Empty, MethodOpts, Registry};
@@ -346,12 +347,14 @@ pub(crate) fn register(reg: &mut Registry) {
     reg.capability("workspace_mark_unread");
     reg.method(
         "workspace.mark_unread",
-        MethodOpts::client("Restore attention on the newest settled, read root agent"),
+        MethodOpts::client("Restore attention on the newest settled, read root agent")
+            .permission(Permission::WorkspaceWrite),
         |req, p: MarkUnreadParams| async move { mark_unread(&req.ctx, p.workspace_id).await },
     );
     reg.method(
         "attention.list",
-        MethodOpts::agent("List attention items on this host (agents: those in their scope)"),
+        MethodOpts::agent("List attention items on this host (agents: those in their scope)")
+            .permission(Permission::WorkspaceRead),
         |req, _: Empty| async move {
             let mut out = list(&req.ctx).await?;
             req.ctx
@@ -362,7 +365,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.method(
         "attention.clear",
-        MethodOpts::client("Clear attention items by id or target"),
+        MethodOpts::client("Clear attention items by id or target")
+            .permission(Permission::WorkspaceWrite),
         |req, p: ClearParams| async move {
             if p.id.is_none() && p.target.is_none() {
                 return Err(crate::ApiError::bad_request("id or target required"));
@@ -375,7 +379,8 @@ pub(crate) fn register(reg: &mut Registry) {
         "attention.mark_read",
         MethodOpts::client(
             "Mark agents or workspaces as read, preserving permissions and trust prompts",
-        ),
+        )
+        .permission(Permission::WorkspaceWrite),
         |req, p: MarkReadParams| async move {
             let cleared = mark_read(&req.ctx, p).await?;
             Ok(ClearResult { cleared })
@@ -383,7 +388,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.topic::<Empty, _, _>(
         TOPIC,
-        MethodOpts::client("Attention items: snapshot then upsert/remove deltas"),
+        MethodOpts::client("Attention items: snapshot then upsert/remove deltas")
+            .permission(Permission::WorkspaceRead),
         |req| async move {
             let ctx = req.ctx.clone();
             let snap =

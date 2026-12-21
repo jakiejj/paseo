@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use paseo_core::Permission;
 use paseo_core::agent_api::AgentApi;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
 use paseo_plugin::usage::{ProfileTarget, ProfileUsage, ProfileUsageReport};
@@ -970,7 +971,8 @@ fn register_v12(reg: &mut Registry, agents: &Arc<Agents>) {
         "agent.search",
         MethodOpts::agent(
             "Full-text search over this host's timelines (messages and tool titles), best first",
-        ),
+        )
+        .permission(Permission::WorkspaceRead),
         move |req, p: SearchParams| {
             let a = a.clone();
             async move {
@@ -1003,7 +1005,8 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         .with(|c| profiles::init_schema(c).and_then(|()| profiles::init_preferences(c)))?;
     reg.method(
         "daemon.mcp_injection.get",
-        MethodOpts::client("Read the host MCP injection preference"),
+        MethodOpts::client("Read the host MCP injection preference")
+            .permission(Permission::DaemonRead),
         move |req, _: Empty| async move {
             Ok(McpInjectionResponse {
                 enabled: profiles::mcp_injection_enabled(&req.ctx).await?,
@@ -1012,7 +1015,8 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.method(
         "daemon.mcp_injection.set",
-        MethodOpts::client("Set MCP injection for future agent sessions"),
+        MethodOpts::client("Set MCP injection for future agent sessions")
+            .permission(Permission::DaemonManage),
         move |req, p: McpInjectionParams| async move {
             profiles::set_mcp_injection_enabled(&req.ctx, p.enabled).await?;
             Ok(McpInjectionResponse { enabled: p.enabled })
@@ -1023,7 +1027,8 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "provider.profiles.list",
         MethodOpts::agent(
             "Provider profiles (named model, mode and options), by provider and name",
-        ),
+        )
+        .permission(Permission::DaemonRead),
         move |req, p: ProfilesListParams| async move { profiles::list(&req.ctx, p.provider).await },
     );
 
@@ -1031,7 +1036,8 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "provider.profiles.set",
         MethodOpts::client(
             "Create or replace a provider profile, chosen at agent.create {profile}",
-        ),
+        )
+        .permission(Permission::DaemonManage),
         move |req, p: profiles::Profile| async move {
             let providers = req.ctx.provider_ids(&Caller::Internal).await?;
             if !providers.contains(&p.provider) {
@@ -1046,12 +1052,14 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
     reg.method(
         "provider.profiles.replace",
-        MethodOpts::client("Save the host's complete agent profile list atomically"),
+        MethodOpts::client("Save the host's complete agent profile list atomically").permission(Permission::DaemonManage),
         |req, p: ProfilesReplaceParams| async move { profiles::replace(&req.ctx, p.profiles).await },
     );
     reg.method(
         "profiles.list",
-        MethodOpts::agent("List named launch profiles, including their delegation notes").mcp(),
+        MethodOpts::agent("List named launch profiles, including their delegation notes")
+            .permission(Permission::DaemonRead)
+            .mcp(),
         move |req, p: ProfilesListParams| async move {
             let profiles = profiles::list(&req.ctx, p.provider).await?;
             let targets: Vec<ProfileTarget> = profiles
@@ -1072,7 +1080,7 @@ pub fn register_profiles(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
     reg.method(
         "provider.profiles.delete",
-        MethodOpts::client("Delete a provider profile"),
+        MethodOpts::client("Delete a provider profile").permission(Permission::DaemonManage),
         move |req, p: ProfileKeyParams| async move {
             if !profiles::delete(&req.ctx, &p.provider, &p.name).await? {
                 return Err(ApiError::not_found(format!(
@@ -1121,7 +1129,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         DRAFT_CONTROLS,
-        MethodOpts::client("Read provider controls for a draft from an isolated session"),
+        MethodOpts::client("Read provider controls for a draft from an isolated session")
+            .permission(Permission::DaemonRead),
         move |_req, params: DraftControlsParams| {
             let a = a.clone();
             async move { a.draft_controls(params).await }
@@ -1132,6 +1141,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         SET_PROVIDER_ENABLED,
         MethodOpts::client("Set which providers can be selected for new agents on this host")
+            .permission(Permission::DaemonManage)
             .ordered(),
         move |req, p: ProviderEnabledParams| {
             let a = a.clone();
@@ -1144,7 +1154,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         REFRESH_PROVIDER_CATALOG,
-        MethodOpts::client("Probe providers for their current models and modes"),
+        MethodOpts::client("Probe providers for their current models and modes")
+            .permission(Permission::DaemonRead),
         move |_req, p: RefreshProviderCatalogParams| {
             let a = a.clone();
             async move {
@@ -1173,7 +1184,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "provider.installation.check_updates.request",
-        MethodOpts::client("Check the installed provider CLI's release channel"),
+        MethodOpts::client("Check the installed provider CLI's release channel")
+            .permission(Permission::DaemonRead),
         move |_req, p: InspectProviderCliParams| {
             let a = a.clone();
             async move { a.check_cli_updates(&p.provider, p.refresh).await }
@@ -1182,7 +1194,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "provider.installation.update.start",
-        MethodOpts::client("Start or join an update and return its current operation"),
+        MethodOpts::client("Start or join an update and return its current operation")
+            .permission(Permission::DaemonManage),
         move |_req, p: UpdateProviderCliParams| {
             let a = a.clone();
             async move { a.start_cli_update(p.provider, false).await }
@@ -1191,7 +1204,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.topic::<UpdateProviderCliParams, _, _>(
         UPDATE_TOPIC,
-        MethodOpts::client("Current update with bounded output, replaced as it progresses"),
+        MethodOpts::client("Current update with bounded output, replaced as it progresses")
+            .permission(Permission::DaemonRead),
         move |req| {
             let a = a.clone();
             async move {
@@ -1208,7 +1222,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.capability(PROVIDER_CLI_UPDATE);
     reg.method(
         UPDATE_PROVIDER_CLI,
-        MethodOpts::client("Run the installed provider CLI's own updater"),
+        MethodOpts::client("Run the installed provider CLI's own updater")
+            .permission(Permission::DaemonManage),
         move |_req, p: UpdateProviderCliParams| {
             let a = a.clone();
             async move {
@@ -1224,7 +1239,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         INSPECT_PROVIDER_CLI,
         MethodOpts::client(
             "The provider CLI's installed version from `<cli> --version`, cached 30s; `inspection` is null for a provider that reports no installation",
-        ),
+        ).permission(Permission::DaemonRead),
         move |_req, p: InspectProviderCliParams| {
             let a = a.clone();
             async move { ApiResult::Ok(a.inspect_provider_cli(&p.provider, p.refresh).await) }
@@ -1247,7 +1262,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "provider.list",
-        MethodOpts::agent("Agent providers with availability and last-seen models and modes").mcp(),
+        MethodOpts::agent("Agent providers with availability and last-seen models and modes")
+            .permission(Permission::DaemonRead)
+            .mcp(),
         move |_req, p: ProviderListParams| {
             let a = a.clone();
             async move {
@@ -1261,6 +1278,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.create",
         MethodOpts::agent("Create an agent in a workspace, optionally sending a first prompt")
+            .permission(Permission::WorkspaceWrite)
             .mcp(),
         move |req, mut p: CreateParams| {
             let a = a.clone();
@@ -1275,7 +1293,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.list",
-        MethodOpts::agent("List agents, optionally by workspace and archived state").mcp(),
+        MethodOpts::agent("List agents, optionally by workspace and archived state")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         move |req, p: ListParams| {
             let a = a.clone();
             async move {
@@ -1297,7 +1317,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.get",
-        MethodOpts::agent("One agent: its status, provider, model, mode and title").mcp(),
+        MethodOpts::agent("One agent: its status, provider, model, mode and title")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         move |_req, p: IdParams| {
             let a = a.clone();
             async move { open(&a, &p.id).await }
@@ -1307,7 +1329,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.prompt",
-        MethodOpts::agent("Send a prompt; queued while a turn runs").mcp(),
+        MethodOpts::agent("Send a prompt; queued while a turn runs")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         move |req, p: PromptParams| {
             let a = a.clone();
             async move {
@@ -1325,7 +1349,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.reaction.add",
         MethodOpts::client(
             "Store an emoji on a reply. If text is supplied, also send it as a prompt.",
-        ),
+        )
+        .permission(Permission::WorkspaceWrite),
         move |req, p: ReactionParams| {
             let a = a.clone();
             async move {
@@ -1357,7 +1382,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.cancel",
-        MethodOpts::agent("Cancel the running turn and pause queued prompts").mcp(),
+        MethodOpts::agent("Cancel the running turn and pause queued prompts")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
@@ -1371,7 +1398,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.queue",
-        MethodOpts::agent("An agent's queued prompts, next first"),
+        MethodOpts::agent("An agent's queued prompts, next first")
+            .permission(Permission::WorkspaceRead),
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
@@ -1386,7 +1414,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.queue.promote",
         MethodOpts::client(
             "Run queued prompts through the selected row in order. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: PromoteParams| {
             let a = a.clone();
             async move {
@@ -1399,7 +1427,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.queue.draft",
-        MethodOpts::client("Read a queued user prompt in full before withdrawing it for editing"),
+        MethodOpts::client("Read a queued user prompt in full before withdrawing it for editing")
+            .permission(Permission::WorkspaceRead),
         move |_req, p: QueuedParams| {
             let a = a.clone();
             async move {
@@ -1416,7 +1445,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.queue.remove",
-        MethodOpts::client("Drop a queued prompt"),
+        MethodOpts::client("Drop a queued prompt").permission(Permission::WorkspaceWrite),
         move |_req, p: QueuedParams| {
             let a = a.clone();
             async move {
@@ -1459,7 +1488,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.permission.decide",
-        MethodOpts::client("Answer a pending permission by action or behavior"),
+        MethodOpts::client("Answer a pending permission by action or behavior")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: crate::runtime::PermissionDecisionParams| {
             let a = a.clone();
             async move { a.decide(&p, req.caller.name()).await }
@@ -1471,7 +1501,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.permission.respond",
         MethodOpts::agent(
             "Answer a permission request with one of its options (agents: only with the user's grant)",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: RespondParams| {
             let a = a.clone();
@@ -1492,7 +1522,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.set_model",
-        MethodOpts::client("Switch the agent's model"),
+        MethodOpts::client("Switch the agent's model").permission(Permission::WorkspaceWrite),
         move |_req, p: ModelParams| {
             let a = a.clone();
             async move { a.configure(&p.id, Configuration::Model(p.model)).await }
@@ -1502,7 +1532,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.set_mode",
-        MethodOpts::client("Switch the agent's mode"),
+        MethodOpts::client("Switch the agent's mode").permission(Permission::WorkspaceWrite),
         move |_req, p: ModeParams| {
             let a = a.clone();
             async move { a.configure(&p.id, Configuration::Mode(p.mode)).await }
@@ -1514,7 +1544,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.set_option",
         MethodOpts::client(
             "Set a session config option such as the thinking level: `key` is its id or category",
-        ),
+        )
+        .permission(Permission::WorkspaceWrite),
         move |_req, p: OptionParams| {
             let a = a.clone();
             async move {
@@ -1533,7 +1564,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.config.apply",
-        MethodOpts::client("Apply an agent's model, mode and session options together"),
+        MethodOpts::client("Apply an agent's model, mode and session options together")
+            .permission(Permission::WorkspaceWrite),
         move |_req, p: ApplyConfigParams| {
             let a = a.clone();
             async move {
@@ -1553,7 +1585,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.provider.switch",
         MethodOpts::client(
             "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: SwitchParams| {
             let a = a.clone();
             async move {
@@ -1581,7 +1613,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.options.list",
-        MethodOpts::client("The session config options the agent's adapter offers"),
+        MethodOpts::client("The session config options the agent's adapter offers")
+            .permission(Permission::WorkspaceRead),
         move |_req, p: IdParams| {
             let a = a.clone();
             async move {
@@ -1596,7 +1629,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.commands.list",
         MethodOpts::client(
             "The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd`",
-        ),
+        ).permission(Permission::DaemonRead),
         move |req, p: CommandsParams| {
             let a = a.clone();
             async move {
@@ -1622,7 +1655,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.archive",
         MethodOpts::agent(
             "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: IdParams| {
             let a = a.clone();
@@ -1652,7 +1685,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.tab.set",
         MethodOpts::client(
             "Mark an agent open or closed in one client's tab; parent archive detaches a child open in any client's tab instead of archiving it",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: TabParams| {
             let a = a.clone();
             async move {
@@ -1667,7 +1700,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.hidden.set",
         MethodOpts::client(
             "Keep an agent out of auto-opened tabs, or show it again (`Agent.hidden`). Lists and subagent lists still return it.",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: HiddenParams| {
             let a = a.clone();
             async move {
@@ -1680,7 +1713,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.session.reload",
-        MethodOpts::client("Restart an agent's provider session and keep its timeline and queue"),
+        MethodOpts::client("Restart an agent's provider session and keep its timeline and queue")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
@@ -1694,7 +1728,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.unarchive",
-        MethodOpts::agent("Restore an archived agent"),
+        MethodOpts::agent("Restore an archived agent").permission(Permission::WorkspaceWrite),
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
@@ -1711,7 +1745,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.rename",
-        MethodOpts::agent("Set an agent's title").mcp(),
+        MethodOpts::agent("Set an agent's title")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         move |req, p: RenameParams| {
             let a = a.clone();
             async move {
@@ -1725,7 +1761,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.delete",
-        MethodOpts::agent("Delete an archived agent and its timeline").mcp(),
+        MethodOpts::agent("Delete an archived agent and its timeline")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         move |req, p: IdParams| {
             let a = a.clone();
             async move {
@@ -1743,6 +1781,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::agent(
             "Wait until the agent is not running (or the timeout passes); returns it",
         )
+        .permission(Permission::WorkspaceRead)
         .mcp(),
         move |_req, p: WaitParams| {
             let a = a.clone();
@@ -1763,6 +1802,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::agent(
             "Timeline items of an agent, oldest first: the latest `limit`, or those after `after`",
         )
+        .permission(Permission::WorkspaceRead)
         .mcp(),
         move |_req, p: TimelineParams| {
             let a = a.clone();
@@ -1793,7 +1833,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.timeline.page",
         MethodOpts::agent(
             "Page back through a timeline: up to `limit` items before index `before`, oldest first",
-        ),
+        )
+        .permission(Permission::WorkspaceRead),
         move |_req, p: PageParams| {
             let a = a.clone();
             async move {
@@ -1818,6 +1859,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::agent(
             "Permission requests waiting for an answer, oldest first: of one agent, or of all",
         )
+        .permission(Permission::WorkspaceRead)
         .mcp(),
         move |req, p: OptIdParams| {
             let a = a.clone();
@@ -1848,7 +1890,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.import",
-        MethodOpts::client("Adopt a provider session started outside Paseo, with its history"),
+        MethodOpts::client("Adopt a provider session started outside Paseo, with its history")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: ImportParams| {
             let a = a.clone();
             async move {
@@ -1883,7 +1926,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.sessions.list",
         MethodOpts::client(
             "Recent provider sessions in a directory that no agent here has adopted, newest first (for agent.import)",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req, p: SessionsParams| {
             let a = a.clone();
             async move {
@@ -1905,7 +1948,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.steer",
         MethodOpts::agent(
             "Send text into the running turn (agents with the `steer` capability); with no turn running it is sent as the next prompt",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: SteerParams| {
             let a = a.clone();
@@ -1935,7 +1978,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.tasks",
         MethodOpts::client(
             "Background tasks the agent left running (agents with the `background_tasks` capability)",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req, p: TaskListParams| {
             let a = a.clone();
             async move {
@@ -1950,7 +1993,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.task.stop",
         MethodOpts::client(
             "Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability)",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: TaskStopParams| {
             let a = a.clone();
             async move {
@@ -1968,7 +2011,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.subagents",
         MethodOpts::client(
             "Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads)",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req, p: SubagentListParams| {
             let a = a.clone();
             async move {
@@ -1981,7 +2024,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.subagent.timeline",
-        MethodOpts::client("A page of one provider subagent's timeline, read from its transcript"),
+        MethodOpts::client("A page of one provider subagent's timeline, read from its transcript")
+            .permission(Permission::WorkspaceRead),
         move |req, p: SubagentTimelineParams| {
             let a = a.clone();
             async move {
@@ -2000,7 +2044,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.topic::<Empty, _, _>(
         AGENTS_TOPIC,
-        MethodOpts::client("Agents: snapshot then upsert deltas"),
+        MethodOpts::client("Agents: snapshot then upsert deltas")
+            .permission(Permission::WorkspaceRead),
         move |req| {
             let a = a.clone();
             async move { a.subscribe_agents(req.from).await }
@@ -2017,7 +2062,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         QUEUE_TOPIC,
         MethodOpts::client(
             "An agent's queued prompts: snapshot = `agent.queue`, delta = the full new queue",
-        ),
+        )
+        .permission(Permission::WorkspaceRead),
         move |req| {
             let a = a.clone();
             async move {
@@ -2035,7 +2081,8 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         TASKS_TOPIC,
         MethodOpts::client(
             "An agent's background tasks: snapshot = `agent.tasks`, delta = the full new list",
-        ),
+        )
+        .permission(Permission::WorkspaceRead),
         move |req| {
             let a = a.clone();
             async move {
@@ -2053,7 +2100,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         TIMELINE_TOPIC,
         MethodOpts::client(
             "An agent's timeline: snapshot then item upserts; watches the agent. With `since_rev`, the snapshot has only newer items",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req| {
             let a = a.clone();
             async move {

@@ -12,6 +12,7 @@ use paseo_agents::holder::{
     Controller, DIRECTORY, Image, Patience, Progress, RECORD, RemoteMethod, RespondParams, SOCKET,
     authorize_create,
 };
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, Req};
 use paseo_protocol::types::Agent;
 use schemars::JsonSchema;
@@ -403,7 +404,7 @@ impl Front {
         let holder = self.clone();
         reg.method(
             "agent.list",
-            MethodOpts::agent("List agents in the holder"),
+            MethodOpts::agent("List agents in the holder").permission(Permission::WorkspaceRead),
             move |req, p: ListParams| {
                 let holder = holder.clone();
                 async move {
@@ -426,7 +427,7 @@ impl Front {
         let holder = self.clone();
         reg.method(
             "agent.get",
-            MethodOpts::agent("Read an agent in the holder"),
+            MethodOpts::agent("Read an agent in the holder").permission(Permission::WorkspaceRead),
             move |_req, p: IdParams| {
                 let holder = holder.clone();
                 async move { holder.open_get(&p.id).await }
@@ -437,7 +438,8 @@ impl Front {
             "agent.permissions",
             MethodOpts::agent(
                 "Permission requests waiting for an answer, oldest first: of one agent, or of all",
-            ),
+            )
+            .permission(Permission::WorkspaceRead),
             move |req, p: OptIdParams| {
                 let holder = holder.clone();
                 async move {
@@ -466,7 +468,8 @@ impl Front {
         let holder = self.clone();
         reg.method(
             "agent.queue",
-            MethodOpts::agent("Read an agent's prompt queue from the holder"),
+            MethodOpts::agent("Read an agent's prompt queue from the holder")
+                .permission(Permission::WorkspaceRead),
             move |req, p: IdParams| {
                 let holder = holder.clone();
                 async move {
@@ -485,7 +488,7 @@ impl Front {
             "agent.permission.respond",
             MethodOpts::agent(
                 "Answer a permission request with one of its options (agents: only with the user's grant)",
-            )
+            ).permission(Permission::WorkspaceWrite)
             .mcp(),
             move |req, p: RespondParams| {
                 let holder = holder.clone();
@@ -504,7 +507,7 @@ impl Front {
         let holder = self.clone();
         reg.method(
             "agent.create",
-            MethodOpts::agent("Create an agent in a workspace, optionally sending a first prompt")
+            MethodOpts::agent("Create an agent in a workspace, optionally sending a first prompt").permission(Permission::WorkspaceWrite)
                 .mcp(),
             move |req, mut p: Value| {
                 let holder = holder.clone();
@@ -540,7 +543,9 @@ impl Front {
         let holder = self.clone();
         reg.method(
             "agent.prompt",
-            MethodOpts::agent("Send a prompt; queued while a turn runs").mcp(),
+            MethodOpts::agent("Send a prompt; queued while a turn runs")
+                .permission(Permission::WorkspaceWrite)
+                .mcp(),
             move |req, p: PromptParams| {
                 let holder = holder.clone();
                 async move {

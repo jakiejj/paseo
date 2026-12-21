@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
+use paseo_core::Permission;
 use paseo_core::services::LlmService;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, internal, lock};
 use paseo_jj::{Bookmark, Change, Jj, Tools};
@@ -794,6 +795,7 @@ pub fn init_with(
         MethodOpts::agent(
             "Pull request for the workspace's bookmark, its checks and review state (gh)",
         )
+        .permission(Permission::WorkspaceRead)
         .mcp(),
         move |req, p: WsParams| {
             let f = f.clone();
@@ -808,7 +810,7 @@ pub fn init_with(
         "forge.pr.create",
         MethodOpts::agent(
             "Push the workspace's bookmark and open a pull request for it; title and body generated when omitted",
-        )
+        ).permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: CreateParams| {
             let f = f.clone();
@@ -818,7 +820,8 @@ pub fn init_with(
     let f = forge.clone();
     reg.method(
         "forge.pr.merge",
-        MethodOpts::client("Merge the workspace's open pull request (merge, squash or rebase)"),
+        MethodOpts::client("Merge the workspace's open pull request (merge, squash or rebase)")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: MergeParams| {
             let f = f.clone();
             async move { f.merge(&req.caller, p).await }
@@ -829,7 +832,7 @@ pub fn init_with(
     let f = forge.clone();
     reg.topic::<WsParams, _, _>(
         TOPIC,
-        MethodOpts::client("forge.status of a workspace, polled every 60 s and after each push; delta = full new status"),
+        MethodOpts::client("forge.status of a workspace, polled every 60 s and after each push; delta = full new status").permission(Permission::WorkspaceRead),
         move |req| {
             let f = f.clone();
             async move {

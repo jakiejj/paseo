@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use paseo_core::Permission;
 use paseo_core::agent_api::AgentApi;
 use paseo_core::protocol::CollectionDelta;
 use paseo_core::{
@@ -83,7 +84,8 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
     let p = plugins.clone();
     reg.method(
         "plugin.list",
-        MethodOpts::client("Built-in and external plugins with their state and contributions"),
+        MethodOpts::client("Built-in and external plugins with their state and contributions")
+            .permission(Permission::DaemonManage),
         move |_req, _: Empty| {
             let p = p.clone();
             async move {
@@ -106,19 +108,24 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
         ),
     ] {
         let p = plugins.clone();
-        reg.method(name, MethodOpts::client(doc), move |req, a: IdParams| {
-            let p = p.clone();
-            async move {
-                p.set_enabled(&a.id, on).await?;
-                runtime_reads_settings(&req.ctx).await?;
-                ApiResult::Ok(Done::ok())
-            }
-        });
+        reg.method(
+            name,
+            MethodOpts::client(doc).permission(Permission::DaemonManage),
+            move |req, a: IdParams| {
+                let p = p.clone();
+                async move {
+                    p.set_enabled(&a.id, on).await?;
+                    runtime_reads_settings(&req.ctx).await?;
+                    ApiResult::Ok(Done::ok())
+                }
+            },
+        );
     }
     let p = plugins.clone();
     reg.method(
         "plugin.reload",
-        MethodOpts::client("Re-read [plugins] from config.toml and restart external plugins"),
+        MethodOpts::client("Re-read [plugins] from config.toml and restart external plugins")
+            .permission(Permission::DaemonManage),
         move |req, a: ReloadParams| {
             let p = p.clone();
             async move {
@@ -133,7 +140,8 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
     let p = plugins.clone();
     reg.method(
         "plugin.logs",
-        MethodOpts::client("The end of an external plugin's stderr log"),
+        MethodOpts::client("The end of an external plugin's stderr log")
+            .permission(Permission::DaemonManage),
         move |_req, a: LogsParams| {
             let p = p.clone();
             async move {
@@ -150,7 +158,7 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
         "usage.list",
         MethodOpts::client(
             "Usage reports. Each one is first sent as a call event {id, event:\"usage.report\", data} as soon as it is ready",
-        ),
+        ).permission(Permission::DaemonRead),
         move |req, a: UsageListParams| {
             let e = e.clone();
             async move {
@@ -186,7 +194,7 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
         USAGE_TOPIC,
         MethodOpts::client(
             "Usage reports: snapshot = cached reports, delta = {op:\"upsert\", item: report} for every report usage.list produces",
-        ),
+        ).permission(Permission::DaemonRead),
         move |_req| {
             let e = engine.clone();
             async move {

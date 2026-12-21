@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use paseo_core::Permission;
 use paseo_core::agent_api::AgentApi;
 use paseo_core::attention;
 use paseo_core::protocol::types::AttentionKind;
@@ -660,17 +661,22 @@ async fn subscribe_thread(req: SubReq) -> ApiResult<Subscription> {
 pub fn register(reg: &mut Registry) {
     reg.method(
         "thread.create",
-        MethodOpts::agent("Create a shared thread with any agents as members").mcp(),
+        MethodOpts::agent("Create a shared thread with any agents as members")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         create,
     );
     reg.method(
         "thread.list",
-        MethodOpts::agent("Threads on this host (agents: those they are members of)").mcp(),
+        MethodOpts::agent("Threads on this host (agents: those they are members of)")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         list,
     );
     reg.method(
         "thread.get",
         MethodOpts::agent("A thread and its posts: the latest `limit`, or those after `after_seq`")
+            .permission(Permission::WorkspaceRead)
             .mcp(),
         get,
     );
@@ -679,32 +685,40 @@ pub fn register(reg: &mut Registry) {
         MethodOpts::agent(
             "Post in a thread; mentioned agents get a queued prompt, nobody is interrupted",
         )
+        .permission(Permission::WorkspaceWrite)
         .mcp(),
         post,
     );
     reg.method(
         "thread.join",
-        MethodOpts::agent("Add an agent to a thread").mcp(),
+        MethodOpts::agent("Add an agent to a thread")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         join,
     );
     reg.method(
         "thread.leave",
-        MethodOpts::agent("Remove an agent from a thread; agents may remove only themselves and their descendants").mcp(),
+        MethodOpts::agent("Remove an agent from a thread; agents may remove only themselves and their descendants").permission(Permission::WorkspaceWrite).mcp(),
         leave,
     );
     reg.method(
         "thread.archive",
-        MethodOpts::agent("Archive a thread; it takes no more posts").mcp(),
+        MethodOpts::agent("Archive a thread; it takes no more posts")
+            .permission(Permission::WorkspaceWrite)
+            .mcp(),
         archive,
     );
     reg.method(
         "thread.wait",
-        MethodOpts::agent("Wait for posts after `after_seq` (or the timeout); returns them").mcp(),
+        MethodOpts::agent("Wait for posts after `after_seq` (or the timeout); returns them")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         wait,
     );
     reg.topic::<paseo_core::Empty, _, _>(
         THREADS_TOPIC,
-        MethodOpts::client("Threads on this host: snapshot then upsert deltas"),
+        MethodOpts::client("Threads on this host: snapshot then upsert deltas")
+            .permission(Permission::WorkspaceRead),
         |req| async move {
             let ctx = req.ctx.clone();
             let snap = Box::pin(async move {
@@ -721,7 +735,8 @@ pub fn register(reg: &mut Registry) {
     reg.topic_events::<Vec<Thread>, paseo_core::protocol::CollectionChange<Thread>>(THREADS_TOPIC);
     reg.topic::<TopicParams, _, _>(
         THREAD_TOPIC,
-        MethodOpts::client("One thread's posts: snapshot (after `after_seq`) then upsert deltas"),
+        MethodOpts::client("One thread's posts: snapshot (after `after_seq`) then upsert deltas")
+            .permission(Permission::WorkspaceRead),
         subscribe_thread,
     );
     reg.topic_events::<Vec<Post>, paseo_core::protocol::CollectionChange<Post>>(THREAD_TOPIC);

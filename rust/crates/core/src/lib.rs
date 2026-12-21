@@ -19,6 +19,7 @@ pub mod grants;
 pub mod hooks;
 pub mod ids;
 pub mod origin;
+pub mod permissions;
 mod progress;
 pub mod project_config;
 pub mod registry;
@@ -32,6 +33,7 @@ pub use changes::{broadcast_events, channel_events};
 pub use ctx::{Ctx, Router};
 pub use paseo_protocol as protocol;
 pub use paseo_protocol::ApiError;
+pub use permissions::{Permission, PermissionSet};
 pub use registry::{
     Caller, ConnHandle, Done, Empty, EventSink, Method, MethodOpts, Perm, Registry, Req, SubEvent,
     SubReq, Subscription, Topic, agent_ref,

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry};
 use paseo_jj::model::{Change, DiffFile};
 use paseo_jj::{DiffRange, Workspace};
@@ -246,6 +247,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     reg.method(
         "jj.log",
         MethodOpts::agent("Changes in a revset, newest first; default the stack and its trunk")
+            .permission(Permission::WorkspaceRead)
             .mcp(),
         move |req, p: LogParams| {
             let v = v.clone();
@@ -263,7 +265,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         "jj.diff",
         MethodOpts::agent(
             "Files changed by a change, or between two sides, with Git-format patches; conflicted files carry their sides",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req, p: DiffParams| {
             let v = v.clone();
             async move {
@@ -299,7 +301,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.describe",
-        MethodOpts::agent("Set a change's description"),
+        MethodOpts::agent("Set a change's description").permission(Permission::WorkspaceWrite),
         move |req, p: DescribeParams| {
             let v = v.clone();
             async move {
@@ -319,7 +321,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.new",
-        MethodOpts::agent("Start a new change on top of the given parents (default `@`) and make it the working copy"),
+        MethodOpts::agent("Start a new change on top of the given parents (default `@`) and make it the working copy").permission(Permission::WorkspaceWrite),
         move |req, p: NewParams| {
             let v = v.clone();
             async move {
@@ -350,7 +352,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.commit",
-        MethodOpts::agent("Commit the working copy: the files named in `paths` (default all) go into a change, the rest stays in `@`"),
+        MethodOpts::agent("Commit the working copy: the files named in `paths` (default all) go into a change, the rest stays in `@`").permission(Permission::WorkspaceWrite),
         move |req, p: CommitParams| {
             let v = v.clone();
             async move {
@@ -378,7 +380,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
         "jj.change.edit",
         MethodOpts::client(
             "Make a change the working copy; refused while another workspace has it as its `@`",
-        ),
+        )
+        .permission(Permission::WorkspaceWrite),
         move |req, p: EditParams| {
             let v = v.clone();
             async move {
@@ -411,7 +414,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.squash",
-        MethodOpts::client("Move files (default all) from one change into its parent"),
+        MethodOpts::client("Move files (default all) from one change into its parent")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: SquashParams| {
             let v = v.clone();
             async move {
@@ -441,7 +445,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.split",
-        MethodOpts::client("Split a change: `paths` stay in the change, the rest moves to a new change on top of it; returns both, newest first"),
+        MethodOpts::client("Split a change: `paths` stay in the change, the rest moves to a new change on top of it; returns both, newest first").permission(Permission::WorkspaceWrite),
         move |req, p: SplitParams| {
             let v = v.clone();
             async move {
@@ -474,7 +478,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.abandon",
-        MethodOpts::client("Abandon a change; its descendants move to its parent"),
+        MethodOpts::client("Abandon a change; its descendants move to its parent")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: AbandonParams| {
             let v = v.clone();
             async move {
@@ -490,7 +495,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.rebase",
-        MethodOpts::client("Rebase a source, a branch or a single change onto another revision (default: the working copy's branch onto trunk)"),
+        MethodOpts::client("Rebase a source, a branch or a single change onto another revision (default: the working copy's branch onto trunk)").permission(Permission::WorkspaceWrite),
         move |req, p: RebaseParams| {
             let v = v.clone();
             async move {
@@ -529,7 +534,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.change.restore",
-        MethodOpts::client("Restore files of a change from its parent (or from `from`): discards the working copy's edits by default"),
+        MethodOpts::client("Restore files of a change from its parent (or from `from`): discards the working copy's edits by default").permission(Permission::WorkspaceWrite),
         move |req, p: RestoreParams| {
             let v = v.clone();
             async move {
@@ -558,7 +563,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     let v = vcs.clone();
     reg.method(
         "jj.conflict.resolve",
-        MethodOpts::client("Resolve a two-sided conflict in one file by taking one side; more than two sides is `bad_request`: resolve it in the editor"),
+        MethodOpts::client("Resolve a two-sided conflict in one file by taking one side; more than two sides is `bad_request`: resolve it in the editor").permission(Permission::WorkspaceWrite),
         move |req, p: ResolveParams| {
             let v = v.clone();
             async move {

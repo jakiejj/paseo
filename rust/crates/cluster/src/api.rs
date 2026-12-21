@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use paseo_core::Permission;
 use paseo_core::auth::LINK_TOKEN_PREFIX;
 use paseo_core::ids::{new_id, now_ms, secret};
 use paseo_core::{ApiError, ApiResult, Caller, Done, Empty, MethodOpts, Registry, internal};
@@ -477,14 +478,16 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
         "et.session.create",
         MethodOpts::client(
             "Credential for one Eternal Terminal session on this host's embedded ET server",
-        ),
+        )
+        .permission(Permission::WorkspaceWrite),
         |req, _: Empty| async move { et_session_create(&req.ctx) },
     );
 
     let cl = c.clone();
     reg.method(
         "cluster.create",
-        MethodOpts::client("Create a cluster; this host becomes its first member"),
+        MethodOpts::client("Create a cluster; this host becomes its first member")
+            .permission(Permission::TunnelManage),
         move |_req, p: CreateParams| {
             let c = cl.clone();
             async move {
@@ -521,7 +524,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     );
 
     let cl = c.clone();
-    reg.method("cluster.invite", MethodOpts::client("One-time code another host uses with cluster.join"), move |_req, _: Empty| {
+    reg.method("cluster.invite", MethodOpts::client("One-time code another host uses with cluster.join").permission(Permission::TunnelManage), move |_req, _: Empty| {
         let c = cl.clone();
         async move {
             let state = c.log.state();
@@ -540,7 +543,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "cluster.join",
-        MethodOpts::client("Join a cluster through a member, creating one link"),
+        MethodOpts::client("Join a cluster through a member, creating one link")
+            .permission(Permission::TunnelManage),
         move |_req, p: JoinParams| {
             let c = cl.clone();
             async move {
@@ -585,7 +589,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "cluster.link",
-        MethodOpts::client("Add a link from this host to another member"),
+        MethodOpts::client("Add a link from this host to another member")
+            .permission(Permission::TunnelManage),
         move |_req, p: LinkParams| {
             let c = cl.clone();
             async move {
@@ -628,7 +633,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "cluster.unlink",
-        MethodOpts::client("Remove a link; cluster.link can add it again"),
+        MethodOpts::client("Remove a link; cluster.link can add it again")
+            .permission(Permission::TunnelManage),
         move |_req, p: UnlinkParams| {
             let c = cl.clone();
             async move {
@@ -656,7 +662,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "cluster.remove_host",
-        MethodOpts::client("Remove a member for good; it cannot rejoin with the same host id"),
+        MethodOpts::client("Remove a member for good; it cannot rejoin with the same host id")
+            .permission(Permission::TunnelManage),
         move |_req, mut p: RemoveHostParams| {
             let c = cl.clone();
             async move {
@@ -726,7 +733,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "cluster.leave",
-        MethodOpts::client("Leave the cluster and forget it on this host"),
+        MethodOpts::client("Leave the cluster and forget it on this host").permission(Permission::TunnelManage),
         move |_req, p: LeaveParams| {
             let c = cl.clone();
             async move {
@@ -777,7 +784,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "cluster.get",
-        MethodOpts::client("The cluster record: id, name, members, links, ntfy topic"),
+        MethodOpts::client("The cluster record: id, name, members, links, ntfy topic")
+            .permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let c = cl.clone();
             async move { info(&c.log.state()) }
@@ -787,7 +795,9 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "host.list",
-        MethodOpts::agent("Hosts in this cluster with reachability and hops").mcp(),
+        MethodOpts::agent("Hosts in this cluster with reachability and hops")
+            .permission(Permission::DaemonRead)
+            .mcp(),
         move |_req, _: Empty| {
             let c = cl.clone();
             async move { Ok::<Vec<HostStatus>, ApiError>(c.host_list()) }
@@ -797,7 +807,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.topic::<Empty, _, _>(
         "hosts",
-        MethodOpts::client("Collection of hosts with reachability"),
+        MethodOpts::client("Collection of hosts with reachability")
+            .permission(Permission::DaemonRead),
         move |req| {
             let c = cl.clone();
             async move {
@@ -818,7 +829,8 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
     let cl = c.clone();
     reg.method(
         "cluster.rename",
-        MethodOpts::client("Rename this host: its config, and its member record on every peer"),
+        MethodOpts::client("Rename this host: its config, and its member record on every peer")
+            .permission(Permission::TunnelManage),
         move |_req, p: RenameParams| {
             let c = cl.clone();
             async move {

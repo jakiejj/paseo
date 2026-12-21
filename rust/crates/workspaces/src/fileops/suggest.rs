@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
+use paseo_core::Permission;
 use paseo_core::{ApiError, MethodOpts, Registry, internal};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -187,7 +188,8 @@ fn search(home: &Path, term: &str, limit: usize) -> Vec<Suggestion> {
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
         "fs.suggest",
-        MethodOpts::client("Directory autocomplete for adding a project"),
+        MethodOpts::client("Directory autocomplete for adding a project")
+            .permission(Permission::WorkspaceRead),
         |_req, p: SuggestParams| async move {
             let home =
                 dirs::home_dir().ok_or_else(|| ApiError::unavailable("no home directory"))?;

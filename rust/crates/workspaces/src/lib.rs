@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
+use paseo_core::Permission;
 use paseo_core::ids::now_ms;
 use paseo_core::services::WorkspaceService;
 pub(crate) use paseo_core::services::expand_home;
@@ -2109,13 +2110,17 @@ impl WorkspaceService for Service {
 type Snapshot = fn(Ctx) -> BoxFuture<'static, ApiResult<Value>>;
 
 fn collection_topic(reg: &mut Registry, name: &'static str, doc: &'static str, snap: Snapshot) {
-    reg.topic::<Empty, _, _>(name, MethodOpts::client(doc), move |req| async move {
-        let snap = snap(req.ctx.clone());
-        req.ctx
-            .changes
-            .subscribe(name, Some(""), req.from, snap)
-            .await
-    });
+    reg.topic::<Empty, _, _>(
+        name,
+        MethodOpts::client(doc).permission(Permission::WorkspaceRead),
+        move |req| async move {
+            let snap = snap(req.ctx.clone());
+            req.ctx
+                .changes
+                .subscribe(name, Some(""), req.from, snap)
+                .await
+        },
+    );
 }
 
 fn to_json<T: Serialize>(v: T) -> ApiResult<Value> {
@@ -2143,7 +2148,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.capability("project_rename");
     reg.method(
         "project.rename",
-        MethodOpts::client("Set the project display name or clear it with null"),
+        MethodOpts::client("Set the project display name or clear it with null")
+            .permission(Permission::WorkspaceManage),
         |req, p: RenameProjectParams| async move {
             store::rename_project(&req.ctx, p.id, p.custom_name).await
         },
@@ -2152,14 +2158,14 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "project.open",
         MethodOpts::client(
             "Open a folder as a project (idempotent by path): a jj repo or a plain directory; a git repo without jj is refused",
-        ),
+        ).permission(Permission::WorkspaceManage),
         |req, p: OpenParams| async move { open_project(&req.ctx, &p.path).await },
     );
     reg.method(
         "project.create",
         MethodOpts::client(
             "Make a new directory under the home directory, make it a colocated jj repo and open it as a project",
-        ),
+        ).permission(Permission::WorkspaceManage),
         |req, p: CreateDirParams| async move {
             let home =
                 dirs::home_dir().ok_or_else(|| ApiError::unavailable("no home directory"))?;
@@ -2171,7 +2177,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     transfer::register(ctx, reg, cfg.clone(), clones);
     reg.method(
         "project.list",
-        MethodOpts::client("List projects, optionally only those cloned from one remote"),
+        MethodOpts::client("List projects, optionally only those cloned from one remote")
+            .permission(Permission::WorkspaceRead),
         |req, p: ProjectListParams| async move {
             match p.remote {
                 Some(r) => {
@@ -2187,7 +2194,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "project.remove",
         MethodOpts::client(
             "Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched",
-        ),
+        ).permission(Permission::WorkspaceManage),
         |req, p: IdParams| async move {
             let project = store::project(&req.ctx, &p.id).await?;
             tracing::info!(project_id = %p.id, path = %project.path, "project remove started");
@@ -2213,7 +2220,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.method(
         "project.config",
-        MethodOpts::agent("Merged project config (.paseo/config.toml plus host overrides)"),
+        MethodOpts::agent("Merged project config (.paseo/config.toml plus host overrides)")
+            .permission(Permission::WorkspaceRead),
         |req, p: WsParams| async move {
             let w = ws_for(&req.ctx, &req.caller, &p.workspace_id).await?;
             let project = store::project(&req.ctx, &w.project_id).await?;
@@ -2241,7 +2249,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     // workspaces
     reg.method(
         "workspace.list",
-        MethodOpts::agent("List workspaces (active by default)").mcp(),
+        MethodOpts::agent("List workspaces (active by default)")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         |req, p: ListParams| async move {
             let mut out =
                 store::workspaces(&req.ctx, p.project_id, Some(p.archived.unwrap_or(false)))
@@ -2257,13 +2267,13 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.method(
         "workspace.get",
-        MethodOpts::agent("Get a workspace"),
+        MethodOpts::agent("Get a workspace").permission(Permission::WorkspaceRead),
         |req, p: IdParams| async move { ws_for(&req.ctx, &req.caller, &p.id).await },
     );
     let c = cfg.clone();
     reg.method(
         "workspace.create",
-        MethodOpts::agent("Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished.").mcp(),
+        MethodOpts::agent("Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished.").permission(Permission::WorkspaceManage).mcp(),
         move |req, p: CreateParams| {
             let c = c.clone();
             async move { create_workspace(&req.ctx, &c, &req.caller, p).await }
@@ -2273,14 +2283,15 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "workspace.cache_rules",
         MethodOpts::client(
             "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from",
-        ),
+        ).permission(Permission::WorkspaceRead),
         |req, p: caches::RulesParams| async move { cache_rules(&req.ctx, p).await },
     );
     reg.method(
         "workspace.nested",
         MethodOpts::client(
             "List nested checkouts that would be lost if the workspace directory were removed",
-        ),
+        )
+        .permission(Permission::WorkspaceRead),
         |req, p: IdParams| async move {
             let w = ws_for(&req.ctx, &req.caller, &p.id).await?;
             nested::inspect(&req.ctx, &w).await
@@ -2290,7 +2301,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "workspace.archive",
         MethodOpts::agent(
             "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout.",
-        ).mcp(),
+        ).permission(Permission::WorkspaceManage).mcp(),
         |req, p: IdParams| async move { archive_as(&req.ctx, &req.caller, &p.id).await },
     );
     reg.capability("workspace_multiplicity");
@@ -2301,12 +2312,14 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.capability("project_config_edit");
     reg.method(
         "workspace.create_local",
-        MethodOpts::client("Create a separate workspace at a project checkout"),
+        MethodOpts::client("Create a separate workspace at a project checkout")
+            .permission(Permission::WorkspaceManage),
         |req, p: local::LocalParams| async move { local::create(&req.ctx, p).await },
     );
     reg.method(
         "project.checkouts",
-        MethodOpts::client("List the project's existing jj checkout directories"),
+        MethodOpts::client("List the project's existing jj checkout directories")
+            .permission(Permission::WorkspaceRead),
         |req, p: OpenParams| async move { local::checkouts(&req.ctx, &p.path).await },
     );
     reg.capability("workspace_archive_list");
@@ -2315,7 +2328,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "workspace.archive.list",
         MethodOpts::client(
             "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`",
-        ),
+        ).permission(Permission::WorkspaceRead),
         |req, p: ArchiveListParams| async move { archive_list(&req.ctx, &req.caller, p).await },
     );
     reg.capability("workspace_recovery");
@@ -2323,7 +2336,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "workspace.recovery.inspect",
         MethodOpts::client(
             "Check whether an archived workspace can be unarchived: in its directory, or recreated on the change its archive recorded",
-        ),
+        ).permission(Permission::WorkspaceRead),
         |req, p: IdParams| async move { inspect_workspace_recovery(&req.ctx, &p.id).await },
     );
     let c = cfg.clone();
@@ -2331,7 +2344,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "workspace.unarchive",
         MethodOpts::client(
             "Undo an archive: reopen the workspace in its directory, or recreate a daemon-made one on the change its archive recorded; then unarchive the agents the archive took down",
-        ),
+        ).permission(Permission::WorkspaceManage),
         move |req, p: IdParams| {
             let c = c.clone();
             async move { unarchive_workspace(&req.ctx, &c, &p.id).await }
@@ -2339,7 +2352,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.method(
         "workspace.rename",
-        MethodOpts::agent("Set a workspace's title").mcp(),
+        MethodOpts::agent("Set a workspace's title")
+            .permission(Permission::WorkspaceManage)
+            .mcp(),
         |req, p: RenameParams| async move {
             ws_for(&req.ctx, &req.caller, &p.id).await?;
             let title = p.title.trim();
@@ -2351,7 +2366,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     );
     reg.method(
         "workspace.update",
-        MethodOpts::agent("Change workspace settings (auto_archive_on_merge, favorite)").mcp(),
+        MethodOpts::agent("Change workspace settings (auto_archive_on_merge, favorite)")
+            .permission(Permission::WorkspaceManage)
+            .mcp(),
         |req, p: UpdateParams| async move {
             let mut w = ws_for(&req.ctx, &req.caller, &p.id).await?;
             if let Some(on) = p.auto_archive_on_merge {
@@ -2376,7 +2393,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "workspace.hidden.set",
         MethodOpts::client(
             "Hide a workspace from the app's sidebar, or show it again (`Workspace.hidden`). Lists still return it.",
-        ),
+        ).permission(Permission::WorkspaceManage),
         |req, p: HiddenParams| async move {
             ws_for(&req.ctx, &req.caller, &p.id).await?;
             store::set_field(&req.ctx, &p.id, store::WsField::Hidden(p.hidden)).await
@@ -2386,7 +2403,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "workspace.open",
         MethodOpts::agent(
             "Record that a client opened the workspace (`Workspace.last_opened_at`, every device sees it). At most once a minute per workspace.",
-        ),
+        ).permission(Permission::WorkspaceRead),
         |req, p: IdParams| async move {
             ws_for(&req.ctx, &req.caller, &p.id).await?;
             store::set_field(&req.ctx, &p.id, store::WsField::LastOpened(now_ms())).await
@@ -2426,7 +2443,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 fn register_files(reg: &mut Registry) {
     reg.method(
         "file.list",
-        MethodOpts::agent("List a directory in a workspace"),
+        MethodOpts::agent("List a directory in a workspace").permission(Permission::WorkspaceRead),
         |req, p: FileListParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,
@@ -2443,7 +2460,8 @@ fn register_files(reg: &mut Registry) {
     );
     reg.method(
         "file.read",
-        MethodOpts::agent("Read a file (max 5 MiB; binary files come back as base64)"),
+        MethodOpts::agent("Read a file (max 5 MiB; binary files come back as base64)")
+            .permission(Permission::WorkspaceRead),
         |req, p: FileReadParams| async move {
             let (root, path) = resolve_read_target(&req.ctx, &req.caller, &p).await?;
             tokio::task::spawn_blocking(move || files::read(&root, &path))
@@ -2453,7 +2471,8 @@ fn register_files(reg: &mut Registry) {
     );
     reg.method(
         "file.search",
-        MethodOpts::agent("Fuzzy-find file paths in a workspace (respects .gitignore)"),
+        MethodOpts::agent("Fuzzy-find file paths in a workspace (respects .gitignore)")
+            .permission(Permission::WorkspaceRead),
         |req, p: SearchParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,

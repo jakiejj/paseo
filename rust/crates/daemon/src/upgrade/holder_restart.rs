@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, Ctx, MethodOpts, Registry};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -60,7 +61,8 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
     reg.capability("daemon_holder_restart");
     reg.method(
         "daemon.holder.status",
-        MethodOpts::client("Read the agent holder process ID and optionally its busy agents"),
+        MethodOpts::client("Read the agent holder process ID and optionally its busy agents")
+            .permission(Permission::DaemonRead),
         |req, p: StatusParams| async move {
             let pid = attached_holder_pid(&req.ctx)?;
             let busy_agents = if p.include_busy {
@@ -88,7 +90,7 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
         "daemon.holder.restart",
         MethodOpts::client(
             "Restart the host's agent holder after its active turns finish, or interrupt them with force",
-        ),
+        ).permission(Permission::DaemonManage),
         move |req, p: RestartParams| {
             let up = up.clone();
             async move {

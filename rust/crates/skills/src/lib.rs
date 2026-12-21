@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, Ctx, Empty, MethodOpts, Registry, internal};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -149,7 +150,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let st = s.clone();
     reg.method(
         "skill.list",
-        MethodOpts::client("Installable skills, the selection and each skill's install state"),
+        MethodOpts::client("Installable skills, the selection and each skill's install state")
+            .permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let st = st.clone();
             async move { st.status(Vec::new()).await }
@@ -160,7 +162,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "skill.select",
         MethodOpts::client(
             "Save which skills to install ({mode:\"all\"} or {mode:\"custom\",skills}) and install them; deselected ones are removed",
-        ),
+        ).permission(Permission::DaemonManage),
         move |_req, sel: Selection| {
             let st = st.clone();
             async move { st.select(sel).await }
@@ -171,7 +173,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         "skill.add",
         MethodOpts::client(
             "Shallow-clone a skill from a git URL into the skills source directory; installed when the selection includes it",
-        ),
+        ).permission(Permission::DaemonManage),
         move |_req, p: AddParams| {
             let st = st.clone();
             async move { st.add(p).await }
@@ -180,7 +182,8 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let st = s.clone();
     reg.method(
         "skill.uninstall",
-        MethodOpts::client("Remove every skill Paseo installed and clear the selection"),
+        MethodOpts::client("Remove every skill Paseo installed and clear the selection")
+            .permission(Permission::DaemonManage),
         move |_req, _: Empty| {
             let st = st.clone();
             async move { st.uninstall().await }

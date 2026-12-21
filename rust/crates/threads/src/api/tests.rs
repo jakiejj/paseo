@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use paseo_core::Permission;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::protocol::types::AttentionKind;
@@ -32,7 +33,7 @@ fn fixture() -> anyhow::Result<Fixture> {
     let mut reg = ctx.new_registry();
     reg.method(
         "agent.get",
-        MethodOpts::agent("test"),
+        MethodOpts::agent("test").permission(Permission::WorkspaceRead),
         move |_req, p: IdParams| {
             let found = agents.get(p.id.as_str()).cloned();
             async move {

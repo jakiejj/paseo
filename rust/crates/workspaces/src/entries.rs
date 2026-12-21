@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use notify::{RecursiveMode, Watcher};
+use paseo_core::Permission;
 use paseo_core::{
     ApiError, ApiResult, Done, MethodOpts, Registry, SubEvent, Subscription, channel_events,
     internal,
@@ -366,7 +367,8 @@ fn child_path(parent: &Path, name: &str) -> ApiResult<String> {
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
         "fs.entry.create",
-        MethodOpts::agent("Create an empty file or a directory; existing paths are `conflict`"),
+        MethodOpts::agent("Create an empty file or a directory; existing paths are `conflict`")
+            .permission(Permission::WorkspaceWrite),
         |req, p: CreateParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,
@@ -388,7 +390,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.method(
         "fs.entry.rename",
-        MethodOpts::agent("Rename or move a file or directory; an existing `to` is `conflict`"),
+        MethodOpts::agent("Rename or move a file or directory; an existing `to` is `conflict`")
+            .permission(Permission::WorkspaceWrite),
         |req, p: RenameParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,
@@ -425,7 +428,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.method(
         "fs.entry.duplicate",
-        MethodOpts::agent("Copy a file or directory (symlinks stay links)"),
+        MethodOpts::agent("Copy a file or directory (symlinks stay links)")
+            .permission(Permission::WorkspaceWrite),
         |req, p: DuplicateParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,
@@ -458,7 +462,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.method(
         "fs.entry.delete",
-        MethodOpts::agent("Delete a file, symlink or directory (recursively)"),
+        MethodOpts::agent("Delete a file, symlink or directory (recursively)")
+            .permission(Permission::WorkspaceWrite),
         |req, p: PathParams| async move {
             let (w, path) = resolve_file_target(
                 &req.ctx,
@@ -476,7 +481,8 @@ pub(crate) fn register(reg: &mut Registry) {
     );
     reg.topic::<PathParams, _, _>(
         FILE_TOPIC,
-        MethodOpts::agent("A file's content: snapshot = file.read result, delta = new content"),
+        MethodOpts::agent("A file's content: snapshot = file.read result, delta = new content")
+            .permission(Permission::WorkspaceRead),
         |req| async move {
             let p: PathParams = serde_json::from_value(req.params)
                 .map_err(|e| ApiError::bad_request(e.to_string()))?;

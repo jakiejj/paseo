@@ -1,5 +1,6 @@
 //! Drive `/mcp` over real HTTP against a real Ctx with fake methods.
 
+use paseo_core::Permission;
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::{ApiError, Ctx, Done, Empty, MethodOpts};
@@ -40,7 +41,9 @@ async fn start_with(extra: impl FnOnce(&mut paseo_core::Registry)) -> anyhow::Re
     let mut reg = ctx.new_registry();
     reg.method(
         "test.echo",
-        MethodOpts::agent("Echo text").mcp(),
+        MethodOpts::agent("Echo text")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         |req, p: EchoParams| async move {
             Ok(EchoResult {
                 text: p.text,
@@ -60,18 +63,22 @@ async fn start_with(extra: impl FnOnce(&mut paseo_core::Registry)) -> anyhow::Re
     );
     reg.method(
         "test.hidden",
-        MethodOpts::agent("Not an MCP tool"),
+        MethodOpts::agent("Not an MCP tool").permission(Permission::WorkspaceRead),
         |_req, _: Empty| async move { Ok(Done::ok()) },
     );
     reg.method(
         "test.fail",
-        MethodOpts::agent("Always fails").mcp(),
+        MethodOpts::agent("Always fails")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         |_req, _: Empty| async move { Err::<Done, _>(ApiError::not_found("no such thing")) },
     );
     // Echoes its params, so tests see what the MCP layer forwards.
     reg.method(
         "agent.wait",
-        MethodOpts::agent("Fake wait").mcp(),
+        MethodOpts::agent("Fake wait")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         |_req, p: Value| async move { Ok(p) },
     );
     extra(&mut reg);
@@ -499,7 +506,9 @@ async fn own_host_field_runs_locally() -> anyhow::Result<()> {
     let s = start_with(|reg| {
         reg.method(
             "test.own_host",
-            MethodOpts::agent("Has its own host param").mcp(),
+            MethodOpts::agent("Has its own host param")
+                .permission(Permission::WorkspaceRead)
+                .mcp(),
             |_req, p: OwnHostParams| async move { Ok(p) },
         );
     })
@@ -691,7 +700,9 @@ async fn terminal_input_decodes_escapes() -> anyhow::Result<()> {
     let s = start_with(|reg| {
         reg.method(
             "terminal.input",
-            MethodOpts::agent("Fake input").mcp(),
+            MethodOpts::agent("Fake input")
+                .permission(Permission::WorkspaceWrite)
+                .mcp(),
             |_req, p: Value| async move { Ok(p) },
         );
     })

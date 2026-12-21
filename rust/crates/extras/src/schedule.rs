@@ -4,6 +4,7 @@ use std::time::Duration;
 
 mod cron;
 
+use paseo_core::Permission;
 use paseo_core::agent_api::{AgentApi, AgentView, NewAgent};
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
@@ -277,7 +278,7 @@ struct Run {
 pub fn register(reg: &mut Registry) {
     reg.method(
         "schedule.create",
-        MethodOpts::agent("Create or replace a recurring prompt").mcp(),
+        MethodOpts::agent("Create or replace a recurring prompt").permission(Permission::AutomationManage).mcp(),
         |req, mut d: Definition| async move {
             if let Caller::Agent { agent_id, host, .. } = &req.caller {
                 match &mut d.target {
@@ -308,7 +309,7 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "schedule.list",
-        MethodOpts::agent("List recurring prompts and heartbeats; an agent sees only schedules that start a new agent in a workspace").mcp(),
+        MethodOpts::agent("List recurring prompts and heartbeats; an agent sees only schedules that start a new agent in a workspace").permission(Permission::AutomationManage).mcp(),
         |req, _: Empty| async move {
             let mut schedules = list(&req.ctx).await?;
             if let Caller::Agent { .. } = req.caller {
@@ -319,7 +320,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "schedule.inspect",
-        MethodOpts::agent("Read one schedule and its recent runs").mcp(),
+        MethodOpts::agent("Read one schedule and its recent runs")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Id| async move {
             let schedule = get(&req.ctx, p.id.clone()).await?;
             if let Caller::Agent { .. } = req.caller {
@@ -331,7 +334,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "schedule.logs",
-        MethodOpts::agent("Read recent runs for a schedule").mcp(),
+        MethodOpts::agent("Read recent runs for a schedule")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Id| async move {
             if let Caller::Agent { .. } = req.caller {
                 let schedule = get(&req.ctx, p.id.clone()).await?;
@@ -344,7 +349,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "schedule.pause",
-        MethodOpts::agent("Pause or resume a recurring prompt").mcp(),
+        MethodOpts::agent("Pause or resume a recurring prompt")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Pause| async move {
             agent_may_change(&req.ctx, &req.caller, &p.id).await?;
             pause(&req.ctx, p.id, p.paused).await
@@ -352,7 +359,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "schedule.update",
-        MethodOpts::agent("Change a recurring prompt's name, prompt, cadence or limits").mcp(),
+        MethodOpts::agent("Change a recurring prompt's name, prompt, cadence or limits")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Update| async move {
             agent_may_change(&req.ctx, &req.caller, &p.id).await?;
             update(&req.ctx, p).await
@@ -360,7 +369,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "schedule.run_once",
-        MethodOpts::agent("Run a recurring prompt now, outside its cadence").mcp(),
+        MethodOpts::agent("Run a recurring prompt now, outside its cadence")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Id| async move {
             agent_may_change(&req.ctx, &req.caller, &p.id).await?;
             run_once(&req.ctx, p.id).await
@@ -368,7 +379,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "schedule.delete",
-        MethodOpts::agent("Remove a recurring prompt").mcp(),
+        MethodOpts::agent("Remove a recurring prompt")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Id| async move {
             agent_may_change(&req.ctx, &req.caller, &p.id).await?;
             delete(&req.ctx, p.id, None).await
@@ -376,7 +389,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "heartbeat.create",
-        MethodOpts::agent("Send a periodic check-in prompt to the calling agent").mcp(),
+        MethodOpts::agent("Send a periodic check-in prompt to the calling agent")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Heartbeat| async move {
             let agent_id = own_agent(&req.ctx, &req.caller)?;
             create(
@@ -398,7 +413,9 @@ pub fn register(reg: &mut Registry) {
     );
     reg.method(
         "heartbeat.delete",
-        MethodOpts::agent("Stop a heartbeat belonging to the calling agent").mcp(),
+        MethodOpts::agent("Stop a heartbeat belonging to the calling agent")
+            .permission(Permission::AutomationManage)
+            .mcp(),
         |req, p: Id| async move {
             let agent_id = own_agent(&req.ctx, &req.caller)?;
             delete(&req.ctx, p.id, Some(agent_id)).await

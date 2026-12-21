@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, internal, lock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1448,7 +1449,8 @@ pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
         MethodOpts::client(
             "Switch this host to a new daemon binary: preflight, drain, hand over, trial; \
              installs it on a pass, goes back on a fail (see daemon.status last_upgrade)",
-        ),
+        )
+        .permission(Permission::DaemonManage),
         move |req, p: UpgradeParams| {
             let up = up.clone();
             // The RPC observes the result. Disconnecting must not cancel staging

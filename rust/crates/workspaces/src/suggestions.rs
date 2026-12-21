@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use super::*;
+use paseo_core::Permission;
 use paseo_core::agent_api::{RecentSessions, SessionProviderError};
 
 #[derive(Deserialize, JsonSchema)]
@@ -104,7 +105,8 @@ async fn list(ctx: &Ctx, p: ProjectSuggestionsParams) -> ApiResult<ProjectSugges
 pub fn register(reg: &mut Registry) {
     reg.method(
         "project.suggestions",
-        MethodOpts::client("Recent provider session folders that can be added as projects"),
+        MethodOpts::client("Recent provider session folders that can be added as projects")
+            .permission(Permission::WorkspaceRead),
         |req, p: ProjectSuggestionsParams| async move { list(&req.ctx, p).await },
     );
 }

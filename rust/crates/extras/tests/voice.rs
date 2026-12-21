@@ -11,6 +11,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, Uri};
 use base64::Engine;
+use paseo_core::Permission;
 use paseo_core::client::{CallEvent, Client};
 use paseo_core::config::Config;
 use paseo_core::db::Db;
@@ -147,7 +148,7 @@ fn fake_agent(reg: &mut paseo_core::Registry, agent: Agent) {
     let a = agent.clone();
     reg.method(
         "agent.get",
-        MethodOpts::agent("fake"),
+        MethodOpts::agent("fake").permission(Permission::WorkspaceRead),
         move |_req, p: Value| {
             let a = a.clone();
             async move {
@@ -162,7 +163,7 @@ fn fake_agent(reg: &mut paseo_core::Registry, agent: Agent) {
     let a = agent.clone();
     reg.method(
         "agent.prompt",
-        MethodOpts::agent("fake"),
+        MethodOpts::agent("fake").permission(Permission::WorkspaceWrite),
         move |_req, p: Value| {
             let a = a.clone();
             async move {
@@ -205,7 +206,7 @@ fn fake_agent(reg: &mut paseo_core::Registry, agent: Agent) {
     let a = agent;
     reg.method(
         "agent.cancel",
-        MethodOpts::agent("fake"),
+        MethodOpts::agent("fake").permission(Permission::WorkspaceWrite),
         move |_req, _p: Value| {
             let a = a.clone();
             async move {

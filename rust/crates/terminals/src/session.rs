@@ -1,5 +1,6 @@
 //! Shared client terminal commands. Keep native CLI and agent responses unchanged.
 use super::*;
+use paseo_core::Permission;
 use screen::{Colors, Palette};
 
 #[derive(Deserialize, JsonSchema)]
@@ -130,7 +131,8 @@ pub(super) fn register(reg: &mut Registry, manager: &Arc<Manager>) {
     let mm = manager.clone();
     reg.method(
         "terminal.session.create",
-        MethodOpts::client("Create a terminal and return its launch directory and directory row"),
+        MethodOpts::client("Create a terminal and return its launch directory and directory row")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: CreateTerminal| {
             let m = mm.clone();
             async move {
@@ -166,7 +168,7 @@ pub(super) fn register(reg: &mut Registry, manager: &Arc<Manager>) {
     let mm = manager.clone();
     reg.method(
         "terminal.session.rename",
-        MethodOpts::client("Rename a terminal tab"),
+        MethodOpts::client("Rename a terminal tab").permission(Permission::WorkspaceWrite),
         move |req, p: RenameTerminal| {
             let m = mm.clone();
             async move {
@@ -193,7 +195,7 @@ pub(super) fn register(reg: &mut Registry, manager: &Arc<Manager>) {
     let mm = manager.clone();
     reg.method(
         "terminal.session.close",
-        MethodOpts::client("Stop and forget a terminal tab"),
+        MethodOpts::client("Stop and forget a terminal tab").permission(Permission::WorkspaceWrite),
         move |req, p: CloseTerminal| {
             let m = mm.clone();
             async move {
@@ -213,7 +215,9 @@ pub(super) fn register(reg: &mut Registry, manager: &Arc<Manager>) {
     let mm = manager.clone();
     reg.method(
         "terminal.palette",
-        MethodOpts::client("Claim or update a terminal palette").ordered(),
+        MethodOpts::client("Claim or update a terminal palette")
+            .permission(Permission::WorkspaceWrite)
+            .ordered(),
         move |req, p: TerminalPalette| {
             let m = mm.clone();
             async move {

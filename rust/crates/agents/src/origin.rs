@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use paseo_core::Permission;
 use paseo_core::origin::{MessageOrigin, OriginDevice};
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, internal};
 use rusqlite::OptionalExtension as _;
@@ -141,7 +142,7 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
         "agent.origin",
         MethodOpts::agent(
             "Who sent a user message: the device (name, kind, platform, app version), or the schedule or agent. Default: the calling agent's latest user message",
-        )
+        ).permission(Permission::WorkspaceRead)
         .mcp(),
         move |req, p: OriginParams| {
             let a = agents.clone();

@@ -161,7 +161,7 @@ mod tests {
         let source = runtime.clone();
         reg.method(
             "agent.create",
-            MethodOpts::agent("test"),
+            MethodOpts::agent("test").permission(paseo_core::Permission::WorkspaceWrite),
             move |req, _: Value| {
                 let source = source.clone();
                 async move {

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use notify::{RecursiveMode, Watcher};
+use paseo_core::Permission;
 use paseo_core::ids::now_ms;
 use paseo_core::protocol::CollectionChange;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Done, MethodOpts, Registry, internal, lock};
@@ -1001,7 +1002,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>, watchers: Arc<OpsWatchers>) {
         "jj.op.log",
         MethodOpts::agent(
             "The op log, newest first, with checkpoint labels: this workspace's operations (default) or the whole repo's",
-        )
+        ).permission(Permission::WorkspaceRead)
         .mcp(),
         move |req, p: JjOpLogParams| {
             let v = v.clone();
@@ -1018,6 +1019,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>, watchers: Arc<OpsWatchers>) {
         MethodOpts::agent(
             "Add a checkpoint: snapshot the workspace, then label the current operation",
         )
+        .permission(Permission::WorkspaceWrite)
         .mcp(),
         move |req, p: JjOpLabelParams| {
             let v = v.clone();
@@ -1042,7 +1044,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>, watchers: Arc<OpsWatchers>) {
     let v = vcs.clone();
     reg.method(
         "jj.op.unlabel",
-        MethodOpts::client("Remove a checkpoint's label; the operation stays in the op log"),
+        MethodOpts::client("Remove a checkpoint's label; the operation stays in the op log")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: JjOpIdParams| {
             let v = v.clone();
             async move {
@@ -1056,7 +1059,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>, watchers: Arc<OpsWatchers>) {
         "jj.op.restore",
         MethodOpts::client(
             "Restore to an operation: `workspace` scope adds a change on top of @ with the workspace's files then; `repo` scope is `jj op restore`, refused with `conflict` when other workspaces or bookmarks would rewind (unless `force`). Returns `before`: restore it to undo",
-        ),
+        ).permission(Permission::WorkspaceWrite),
         move |req, p: JjOpRestoreParams| {
             let v = v.clone();
             async move {
@@ -1068,7 +1071,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>, watchers: Arc<OpsWatchers>) {
     let v = vcs.clone();
     reg.method(
         "jj.op.revert",
-        MethodOpts::client("Undo one operation (`jj op revert`), keeping everything after it"),
+        MethodOpts::client("Undo one operation (`jj op revert`), keeping everything after it")
+            .permission(Permission::WorkspaceWrite),
         move |req, p: JjOpRevertParams| {
             let v = v.clone();
             async move {
@@ -1100,7 +1104,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>, watchers: Arc<OpsWatchers>) {
         TOPIC,
         MethodOpts::client(
             "A project's operations: the newest 500 with labels, then an upsert per new or relabelled operation",
-        ),
+        ).permission(Permission::WorkspaceRead),
         move |req| {
             let v = v.clone();
             let watchers = watchers.clone();

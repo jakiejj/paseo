@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
+use paseo_core::Permission;
 use paseo_core::agent_api::{AgentApi, Listener};
 use paseo_core::events::Event;
 use paseo_core::protocol::types::{AttentionKind, HostInfo};
@@ -173,7 +174,8 @@ pub fn register(
     let st = n.clone();
     reg.method(
         "notify.test",
-        MethodOpts::client("Send a test notification; returns the ntfy topic to subscribe to"),
+        MethodOpts::client("Send a test notification; returns the ntfy topic to subscribe to")
+            .permission(Permission::DaemonManage),
         move |_req, _: Empty| {
             let st = st.clone();
             async move {
@@ -219,7 +221,8 @@ pub fn register(
     let st = n.clone();
     reg.method(
         "notify.config.get",
-        MethodOpts::client("Notification settings of this host: enabled, ntfy topic and server"),
+        MethodOpts::client("Notification settings of this host: enabled, ntfy topic and server")
+            .permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let st = st.clone();
             async move { st.view(vec![]).await }
@@ -230,7 +233,7 @@ pub fn register(
         "notify.config.set",
         MethodOpts::client(
             "Turn notifications on or off and set the ntfy topic or server, here and on every reachable cluster host",
-        ),
+        ).permission(Permission::DaemonManage),
         move |_req, p: SetParams| {
             let st = st.clone();
             async move {
@@ -256,7 +259,8 @@ pub fn register(
     let st = n.clone();
     reg.method(
         "notify.subscribe_url",
-        MethodOpts::client("ntfy subscribe URLs for this host's topic, for a QR code or link"),
+        MethodOpts::client("ntfy subscribe URLs for this host's topic, for a QR code or link")
+            .permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let st = st.clone();
             async move {

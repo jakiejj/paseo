@@ -7,7 +7,7 @@ use std::future::Future;
 
 use async_trait::async_trait;
 use paseo_agents::holder::{CallClient, LeaseExpired, RemoteMethod};
-use paseo_core::{Caller, Method, ScopeProvider, SubReq, Topic};
+use paseo_core::{Caller, Method, Perm, ScopeProvider, SubReq, Topic};
 
 use super::*;
 
@@ -125,6 +125,14 @@ impl Front {
 fn opts(remote: &RemoteMethod) -> MethodOpts {
     MethodOpts {
         perm: remote.perm,
+        // COMPAT(holder-permissions): added in the Phase 2 permissions change,
+        // remove after 2027-03-01. A holder that predates permissions declares
+        // none: its agent methods need what every agent holds, its client-only
+        // ones what only the owner holds today.
+        permission: remote.permission.or(Some(match remote.perm {
+            Perm::Agent => Permission::WorkspaceWrite,
+            _ => Permission::DaemonManage,
+        })),
         doc: Box::leak(remote.doc.clone().into_boxed_str()),
         mcp: remote.mcp,
         ordered: remote.ordered,
