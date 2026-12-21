@@ -836,6 +836,9 @@ describe("calls", () => {
     const hosts = api.hosts.observe();
     await expect(hosts.ready).rejects.toMatchObject(failure);
     await hosts.release();
+    await expect(api.access.status()).rejects.toMatchObject(failure);
+    const ignore = () => undefined;
+    expect(() => api.access.accounts.observe(ignore)).toThrow(/not supported/);
     await api.dispose();
   });
 });

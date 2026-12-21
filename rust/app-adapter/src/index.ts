@@ -88,6 +88,28 @@ export function createPaseoApi(
       client: rejected("hosts.client"),
     },
     authentication: client.authentication,
+    access: {
+      status: rejected("access.status"),
+      setPolicy: rejected("access.setPolicy"),
+      accounts: {
+        list: rejected("access.accounts.list"),
+        observe: unavailable("access.accounts.observe"),
+        upsertExternal: rejected("access.accounts.upsertExternal"),
+        update: rejected("access.accounts.update"),
+        revoke: rejected("access.accounts.revoke"),
+      },
+      credentials: { revoke: rejected("access.credentials.revoke") },
+      invitations: {
+        create: rejected("access.invitations.create"),
+        list: rejected("access.invitations.list"),
+        revoke: rejected("access.invitations.revoke"),
+      },
+      sessions: {
+        list: rejected("access.sessions.list"),
+        evict: rejected("access.sessions.evict"),
+        setScope: rejected("access.sessions.setScope"),
+      },
+    },
     agents: {
       list: rejected("agents.list"),
       ref: unavailable("agents.ref"),
