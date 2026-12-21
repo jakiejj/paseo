@@ -296,7 +296,11 @@ class WorkerSession {
         shown = null;
         // Recorded before the denial, whose answer frame must follow the ask.
         this.permissionShadow.prompted(id, null);
-        void this.session.respondToPermission(id, { behavior: "deny" }).catch(() => undefined);
+        // The session emits permission_requested before it registers the request as
+        // pending, in the same synchronous step; deny once it has.
+        queueMicrotask(() => {
+          void this.session.respondToPermission(id, { behavior: "deny" }).catch(() => undefined);
+        });
       }
       if (shown) this.permissionShadow.prompted(id, shown);
     } else if (event.type === "permission_resolved" && this.permissions.delete(event.requestId)) {

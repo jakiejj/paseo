@@ -243,6 +243,19 @@ test("Claude worker reserves the native ID, carries MCP config and routes approv
   expect(close).toHaveBeenCalled();
 });
 
+test("Claude worker denies an AskUserQuestion it cannot show, and the turn goes on", async () => {
+  const { launch, frames, finish } = await open();
+  const question = launch.canUseTool!(
+    "AskUserQuestion",
+    { questions: [{ question: "Which one?", header: "Pick" }] },
+    { signal: new AbortController().signal, toolUseID: "tool-q" },
+  );
+  await expect(question).resolves.toMatchObject({ behavior: "deny" });
+  expect(frames).not.toContainEqual(expect.objectContaining({ method: "elicitation/create" }));
+  await finish();
+  expect(frames.at(-1)).toMatchObject({ id: 3, result: { stopReason: "end_turn" } });
+});
+
 test("Claude worker resumes with the same ID and cancels while the prompt is pending", async () => {
   const id = randomUUID();
   const { launch, sessionId, send, interrupt, frames, finish } = await open(id);
