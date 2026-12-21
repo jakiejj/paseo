@@ -2100,10 +2100,21 @@ impl AgentRt {
         queue: VecDeque<Arc<Queued>>,
         op: Option<(&str, &PromptReceipt)>,
     ) -> ApiResult<()> {
+        self.save_queue(st, queue, op).await?;
+        self.publish_queue(st);
+        Ok(())
+    }
+
+    /// [`Self::replace_queue`] without publishing, for a caller that publishes later.
+    async fn save_queue(
+        &self,
+        st: &mut State,
+        queue: VecDeque<Arc<Queued>>,
+        op: Option<(&str, &PromptReceipt)>,
+    ) -> ApiResult<()> {
         let json = queue_json(st.inflight.as_ref(), &queue)?;
         store::save_queue(&self.ctx, &st.agent.id, json, op).await?;
         st.queue = queue;
-        self.publish_queue(st);
         Ok(())
     }
 
@@ -2190,9 +2201,15 @@ impl AgentRt {
         q.admitted = true;
         let p = q.p.clone();
         let before = st.inflight.replace(Arc::new(q));
-        if let Err(e) = self.replace_queue(st, queue, None).await {
+        if let Err(e) = self.save_queue(st, queue, None).await {
             st.inflight = before;
             return Err(e);
+        }
+        // `begin_turn` publishes the shorter queue after the prompt's user message, so a
+        // client never sees the row leave the queue before it shows in the timeline. A
+        // provider switch runs first and can take a while: publish now.
+        if p.switch.is_some() {
+            self.publish_queue(st);
         }
         Ok(p)
     }
@@ -2369,6 +2386,9 @@ impl AgentRt {
             self.push(st, TimelineKind::UserMessage, p.user_data(true))
                 .await;
         }
+        // A prompt taken off the queue leaves the published queue only now, after its user
+        // message (see `take_queued`).
+        self.publish_queue(st);
         let prompted_at = Some(now_ms());
         self.update(st, |a| {
             a.last_turn_at = prompted_at;

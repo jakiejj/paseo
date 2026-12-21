@@ -1522,6 +1522,55 @@ fn queue_texts(q: &Value) -> Vec<String> {
         .collect()
 }
 
+/// TS #12571: a queued prompt that starts its turn shows in the timeline before it leaves
+/// the queue, so the composer's queue row and the new user message swap in one frame
+/// instead of the row vanishing first.
+#[tokio::test]
+async fn queued_prompt_shows_in_the_timeline_before_it_leaves_the_queue() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("slow first")).await?;
+    let home = e.dir.path().to_path_buf();
+    until("prompt sent", || {
+        read_log(&home)
+            .iter()
+            .any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+    let mut changes = e.ctx.changes.listen();
+    let mut events = e.ctx.events.subscribe();
+    let r = e
+        .call("agent.prompt", json!({"id": a.id, "text": "second"}))
+        .await?;
+    assert_eq!(r["queued"], true);
+    let drained = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let ev = events.recv().await?;
+            if ev.kind == "agent.queue"
+                && ev.data["agent_id"] == a.id.as_str()
+                && ev.data["prompts"] == json!([])
+            {
+                return anyhow::Ok(());
+            }
+        }
+    })
+    .await;
+    assert!(matches!(drained, Ok(Ok(()))), "queue never drained");
+    // Everything broadcast before the queue event is already buffered.
+    let mut shown = false;
+    while let Ok(c) = changes.try_recv() {
+        let item = &c.delta["item"];
+        shown |=
+            c.key == a.id && item["kind"] == "user_message" && item["data"]["text"] == "second";
+    }
+    assert!(
+        shown,
+        "the queue dropped the row before its user message was written"
+    );
+    let done = e.wait(&a.id).await?;
+    assert_eq!(done.status, AgentStatus::Idle);
+    Ok(())
+}
+
 /// An adapter that advertises the ACP steering extension gets `steer`:
 /// `agent.steer` and `agent.queue.promote` inject into the running turn
 /// instead of cancelling it; with no turn running, steering sends a prompt.
