@@ -332,6 +332,17 @@ The `jj` shim:
 3. Run the real jj with `--config operation.username=<agent id> --config git.executable-path=<real git>` ahead of the agent's args. Without the second option, jj's own fetch and push would hit the git shim.
 4. Refuse, with a message saying to ask the user, these commands that Paseo owns: `jj op restore`, `jj op abandon`, `jj util gc`, `jj workspace add|forget|rename|update-stale`, `jj git init|clone`. Allow `jj undo` only when the newest operation's `username` is this agent.
 5. In a shared working copy, refuse abandoning `@` and taking all its edits with a pathless commit, squash or split. Allow navigation and rebases because idle sessions can stay registered long after their last edit.
+6. Refuse a `jj git push` that moves a [protected bookmark](#protected-bookmarks) backward or sideways, or deletes it.
+
+#### Protected bookmarks
+
+The trunk bookmark (`trunk()`, usually `main`) and the names in the project's `.paseo/config.toml` (`[jj] protected_bookmarks = ["release"]`) are protected. A push may move them only forward. The shim and the `jj_git_push` tool run the push with `--dry-run` first and refuse when jj reports `move backward`, `move sideways` or `delete` for one of them. Feature bookmarks are not checked, so agents can keep rebasing and re-pushing their own.
+
+jj pushes with a lease on the remote bookmark it last saw, but every jj workspace of a repo shares those remote bookmarks. After agent A pushes `main`, agent B's lease already matches A's commit, so B's sideways `main` replaces A's commit on the remote without an error. jj 0.48 only warns when `bookmark set` moves a bookmark sideways. This happened in a project on 2026-12-08, 2026-12-09 and 2026-12-20.
+
+The guard does not fetch. A remote bookmark that moved since jj last saw it fails the push's lease anyway. Another workspace can still push between the dry run and the push. Branch protection on the forge closes that gap and also covers pushes from outside Paseo.
+
+To rewrite a protected bookmark on purpose, pass `--paseo-allow-rewrite` to the shim, which removes it before running jj, or `allow_rewrite: true` to `jj_git_push`.
 
 The `git` shim passes read-only subcommands to the real git: `status`, `diff`, `log`, `show`, `blame`, `grep`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `for-each-ref`, `describe`, `check-ignore`, `remote` (no args, `-v`, `get-url`), `config --get`/`--list`, `worktree list`, `version` and `help`. Everything else exits 1 with a one-line jj equivalent ("Use `jj git push -b <bookmark>`"). It applies only in jj projects; elsewhere it passes through.
 

@@ -4,7 +4,9 @@
 //!
 //! - `jj` takes the working-copy lock (`.jj/paseo.lock`), refuses the
 //!   commands Paseo owns, and in a shared working copy commands that discard or
-//!   consume everyone’s edits. Then it becomes the real jj (`exec`), with the
+//!   consume everyone’s edits. A `jj git push` that would move a protected
+//!   bookmark backward or sideways is refused (`paseo_jj::push_guard`).
+//!   Then it becomes the real jj (`exec`), with the
 //!   agent as `operation.username` and the real git as
 //!   `git.executable-path`, still holding the lock.
 //! - `git` runs read-only commands with the real git and refuses the rest
@@ -19,10 +21,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use paseo_jj::WcLock;
 use paseo_jj::agents::{
     AGENTS_FILE, ENV_AGENT, ENV_GIT, ENV_JJ, SHIM_DIR, is_shared, workspace_root,
 };
+use paseo_jj::{WcLock, push_guard};
 
 /// How long a jj command waits for the working-copy lock before giving up.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -93,6 +95,21 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
             }
         };
     }
+    // The push guard's override is the shim's, not jj's: take it out of the args.
+    let is_push = {
+        let p = JjArgs::parse(&strs);
+        p.command() == Some("git") && p.sub() == Some("push") && !p.is_help()
+    };
+    let allow_rewrite = is_push && strs.iter().any(|a| a == push_guard::OVERRIDE_FLAG);
+    let (args, strs): (Vec<OsString>, Vec<String>) = if is_push {
+        args.iter()
+            .zip(strs)
+            .filter(|(_, s)| s != push_guard::OVERRIDE_FLAG)
+            .map(|(a, s)| (a.clone(), s))
+            .unzip()
+    } else {
+        (args.to_vec(), strs)
+    };
     let parsed = JjArgs::parse(&strs);
     let start = parsed
         .repository
@@ -112,12 +129,9 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
             return 1;
         }
     }
+    let prefix = jj_prefix(agent.as_deref(), real_tool("git", ENV_GIT).as_deref());
     let mut cmd = Command::new(&real);
-    cmd.args(jj_prefix(
-        agent.as_deref(),
-        real_tool("git", ENV_GIT).as_deref(),
-    ))
-    .args(args);
+    cmd.args(&prefix).args(&args);
     // Reads that skip the working copy can't race a snapshot.
     let lock = match &root {
         Some(root) if !parsed.ignore_working_copy => {
@@ -140,7 +154,68 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
         eprintln!("jj team: {e:#}");
         return 1;
     }
+    if let Some(root) = &root
+        && is_push
+        && !allow_rewrite
+        && !parsed.has(&["--dry-run"])
+        && let Err(msg) = check_push(&real, root, &prefix, &strs)
+    {
+        eprintln!("{msg}");
+        return 1;
+    }
     exec_holding(cmd, lock)
+}
+
+/// Refuse a push that moves a protected bookmark backward or sideways, or
+/// deletes it ([`push_guard`]). Runs under the working-copy lock, so the dry
+/// run sees the snapshot the push will. A dry run that fails lets the push
+/// run and report the same error itself.
+fn check_push(
+    real: &Path,
+    root: &Path,
+    prefix: &[OsString],
+    push: &[String],
+) -> Result<(), String> {
+    let trunk = Command::new(real)
+        .arg("-R")
+        .arg(root)
+        .args([
+            "--no-pager",
+            "--color=never",
+            "--ignore-working-copy",
+            "log",
+            "--no-graph",
+            "-r",
+            "trunk()",
+            "-T",
+            push_guard::TRUNK_NAMES,
+        ])
+        .output()
+        .map_err(|e| format!("paseo jj shim: {e}"))?;
+    let protected = push_guard::protected(root, &String::from_utf8_lossy(&trunk.stdout));
+    if protected.is_empty() {
+        return Ok(());
+    }
+    let dry = Command::new(real)
+        .args(prefix)
+        .arg("--no-pager")
+        .args(push_guard::dry_run_args(push))
+        .output()
+        .map_err(|e| format!("paseo jj shim: {e}"))?;
+    if !dry.status.success() {
+        return Ok(());
+    }
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&dry.stderr),
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    let moves = push_guard::lossy_moves(&report, &protected);
+    if moves.is_empty() {
+        Ok(())
+    } else {
+        Err(push_guard::refusal(&moves))
+    }
 }
 
 /// `--config` options the shim puts ahead of the agent's own.

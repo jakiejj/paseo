@@ -80,10 +80,16 @@ impl Env {
     /// `name` (`jj` or `git`) as agent `agent` runs it: the shim first on
     /// `PATH`, with the env the daemon sets.
     fn agent(&self, agent: &str, name: &str, args: &[&str]) -> Output {
+        self.agent_in(&self.repo, agent, name, args)
+    }
+
+    /// [`Env::agent`] in another directory, such as a second jj workspace.
+    fn agent_in(&self, dir: &Path, agent: &str, name: &str, args: &[&str]) -> Output {
         // `Command` resolves a bare name on the parent's PATH, so name the
         // link directly; its argv[0] is still `.../jj`.
         let mut cmd = Command::new(self.shims.join(name));
         self.isolate(&mut cmd)
+            .current_dir(dir)
             .env("PATH", &self.path)
             .env(ENV_AGENT, agent)
             .env(ENV_JJ, &self.jj)
@@ -238,6 +244,95 @@ fn jj_push_through_the_shim_reaches_the_real_git() -> anyhow::Result<()> {
     // The same push through the git shim is refused.
     let direct = e.agent("agt_a", "git", &["push", "origin", "feat"]);
     assert!(stderr(&direct).contains("jj git push -b"));
+    Ok(())
+}
+
+/// 2026-12-20: two agents in jj workspaces of one repo share `main@origin`. A pushed `main`;
+/// B, based on the older `main`, set `main` sideways and pushed. jj's lease matched A's
+/// commit, so the push replaced it on the remote. The shim refuses that push.
+#[test]
+fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result<()> {
+    let Some(e) = setup()? else { return Ok(()) };
+    let remote = e.root.join("remote.git");
+    let bare = Command::new(&e.git)
+        .args(["init", "--bare", "-q"])
+        .arg(&remote)
+        .output()?;
+    assert!(bare.status.success(), "{}", stderr(&bare));
+    let remote_main = || -> anyhow::Result<String> {
+        let out = Command::new(&e.git)
+            .arg("--git-dir")
+            .arg(&remote)
+            .args(["rev-parse", "refs/heads/main"])
+            .output()?;
+        Ok(stdout(&out).trim().to_string())
+    };
+    let ok = |dir: &Path, agent: &str, args: &[&str]| -> anyhow::Result<Output> {
+        let out = e.agent_in(dir, agent, "jj", args);
+        anyhow::ensure!(out.status.success(), "jj {args:?}: {}", stderr(&out));
+        Ok(out)
+    };
+    let a = e.repo.clone();
+    ok(
+        &a,
+        "agt_a",
+        &["git", "remote", "add", "origin", &remote.to_string_lossy()],
+    )?;
+    std::fs::write(a.join("base.txt"), "base\n")?;
+    ok(&a, "agt_a", &["commit", "-m", "base"])?;
+    ok(&a, "agt_a", &["bookmark", "set", "main", "-r", "@-"])?;
+    ok(&a, "agt_a", &["git", "push", "-b", "main"])?;
+
+    let b = e.root.join("b");
+    // Colocated, jj adds a git worktree: name the real git, not a shim on the host's PATH.
+    let git = format!("git.executable-path={:?}", e.git.to_string_lossy());
+    let add = e.real_jj(&[
+        "--config",
+        &git,
+        "workspace",
+        "add",
+        "-r",
+        "main",
+        &b.to_string_lossy(),
+    ]);
+    assert!(add.status.success(), "{}", stderr(&add));
+
+    // A lands on main.
+    std::fs::write(a.join("a.txt"), "a\n")?;
+    ok(&a, "agt_a", &["commit", "-m", "a work"])?;
+    ok(&a, "agt_a", &["bookmark", "set", "main", "-r", "@-"])?;
+    ok(&a, "agt_a", &["git", "push", "-b", "main"])?;
+    let a_main = remote_main()?;
+
+    // B, still on the old main, moves main sideways and pushes.
+    std::fs::write(b.join("b.txt"), "b\n")?;
+    ok(&b, "agt_b", &["commit", "-m", "b work"])?;
+    ok(&b, "agt_b", &["bookmark", "set", "main", "-r", "@-"])?;
+    let refused = e.agent_in(&b, "agt_b", "jj", &["git", "push", "-b", "main"]);
+    assert!(!refused.status.success(), "the sideways push went through");
+    let msg = stderr(&refused);
+    assert!(msg.contains("Paseo refused `jj git push`"), "{msg}");
+    assert!(msg.contains("main@origin (move sideways"), "{msg}");
+    assert!(msg.contains("--paseo-allow-rewrite"), "{msg}");
+    assert_eq!(remote_main()?, a_main, "A's commit left the remote");
+
+    // Rewriting a feature bookmark stays allowed.
+    ok(&b, "agt_b", &["bookmark", "set", "feat", "-r", "@-"])?;
+    ok(&b, "agt_b", &["git", "push", "-b", "feat"])?;
+    ok(
+        &b,
+        "agt_b",
+        &["describe", "-r", "@-", "-m", "b work, reworded"],
+    )?;
+    ok(&b, "agt_b", &["git", "push", "-b", "feat"])?;
+
+    // The override rewrites main on purpose.
+    ok(
+        &b,
+        "agt_b",
+        &["git", "push", "-b", "main", "--paseo-allow-rewrite"],
+    )?;
+    assert_ne!(remote_main()?, a_main);
     Ok(())
 }
 

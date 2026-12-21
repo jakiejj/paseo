@@ -493,6 +493,57 @@ async fn push_a_bookmark_to_a_local_bare_remote() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The shim's push guard holds for `jj.git.push` too: a sideways move of the trunk bookmark
+/// is refused unless the caller asks for the rewrite.
+#[tokio::test]
+async fn push_refuses_moving_the_trunk_sideways_unless_asked() -> anyhow::Result<()> {
+    let (e, _, wid) = colocated().await?;
+    let bare = tempfile::tempdir()?;
+    let remote = bare.path().join("origin.git");
+    let init = std::process::Command::new("git")
+        .current_dir(bare.path())
+        .args(["init", "-q", "--bare"])
+        .arg(&remote)
+        .output()?;
+    anyhow::ensure!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    jj(
+        &e.repo,
+        &[
+            "git",
+            "remote",
+            "add",
+            "origin",
+            remote.to_str().unwrap_or_default(),
+        ],
+    );
+    commit_file(&e.repo, "a.txt", "a\n", "a");
+    jj(&e.repo, &["bookmark", "set", "main", "-r", "@-"]);
+    let push = json!({"workspace_id": wid, "bookmark": "main"});
+    e.call("jj.git.push", push.clone()).await?;
+
+    // A sibling of the pushed commit.
+    jj(&e.repo, &["new", "main-"]);
+    commit_file(&e.repo, "b.txt", "b\n", "b");
+    jj(&e.repo, &["bookmark", "set", "main", "-r", "@-"]);
+    let err = e
+        .call("jj.git.push", push.clone())
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the sideways push went through"))?;
+    let msg = format!("{err:#}");
+    assert!(msg.contains("main@origin (move sideways"), "{msg}");
+    assert!(msg.contains("allow_rewrite: true"), "{msg}");
+
+    let mut rewrite = push;
+    rewrite["allow_rewrite"] = json!(true);
+    e.call("jj.git.push", rewrite).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn log_defaults_to_the_stack_and_its_trunk() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;

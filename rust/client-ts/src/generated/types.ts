@@ -2757,6 +2757,12 @@ export interface PullRequest {
 
 export interface PushParams {
   /**
+   * Push even when it moves a protected bookmark (the trunk, or the project's
+   * `[jj] protected_bookmarks`) backward or sideways and drops commits from the remote.
+   * Only when the user asked for that rewrite.
+   */
+  allow_rewrite?: boolean | null;
+  /**
    * Default: the workspace's bookmark, set on the top non-empty committed
    * change of the stack.
    */

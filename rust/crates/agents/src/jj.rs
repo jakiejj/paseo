@@ -51,6 +51,8 @@ rather than commit hashes.
 - Get the latest trunk: `jj git fetch`, then `jj rebase -o 'trunk()'`.
 - Publish: `jj bookmark set <bookmark> -r @-`, then `jj git push -b <bookmark>`. Or use the
   Paseo `jj_git_push` tool, which picks the change for you.
+- Before you move the trunk bookmark (`main`), base your change on `main@origin`. Paseo refuses
+  a push that moves it backward or sideways, because that drops commits others pushed.
 - Conflicts do not stop you. `jj st` lists conflicted changes. To resolve one, run
   `jj new <change>`, fix the conflict markers in the files, then `jj squash`.
 - Never run git commands that change anything (commit, add, checkout, switch, reset, stash,

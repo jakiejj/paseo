@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry};
 use paseo_jj::model::Bookmark;
+use paseo_jj::push_guard;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -65,6 +66,11 @@ pub struct PushParams {
     /// change of the stack.
     #[serde(default)]
     pub bookmark: Option<String>,
+    /// Push even when it moves a protected bookmark (the trunk, or the project's
+    /// `[jj] protected_bookmarks`) backward or sideways and drops commits from the remote.
+    /// Only when the user asked for that rewrite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_rewrite: Option<bool>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -239,11 +245,11 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 if let Some(rev) = rev {
                     write(ws, &["bookmark", "set", &bm, &format!("--revision={rev}")]).await?;
                 }
-                let out = ws
-                    .write()
-                    .network()
-                    .run(&["git", "push", &format!("--bookmark={bm}")])
-                    .await?;
+                let push = ["git".to_string(), "push".into(), format!("--bookmark={bm}")];
+                if !p.allow_rewrite.unwrap_or(false) {
+                    check_push(ws, &push).await?;
+                }
+                let out = ws.write().network().run(&push).await?;
                 let pushed = bookmark(ws, &bm).await?;
                 let commit_id = pushed
                     .commit_id
@@ -261,4 +267,39 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
             }
         },
     );
+}
+
+/// The shim's push guard for `jj.git.push` ([`push_guard`]): refuse a push that moves a
+/// protected bookmark backward or sideways. A dry run that fails lets the push report it.
+async fn check_push(ws: &paseo_jj::Workspace, push: &[String]) -> ApiResult<()> {
+    let trunk = ws
+        .read()
+        .run(&[
+            "log",
+            "--no-graph",
+            "-r",
+            "trunk()",
+            "-T",
+            push_guard::TRUNK_NAMES,
+        ])
+        .await?;
+    let protected = push_guard::protected(ws.root(), &trunk);
+    if protected.is_empty() {
+        return Ok(());
+    }
+    let Ok(dry) = ws.write().output(&push_guard::dry_run_args(push)).await else {
+        return Ok(());
+    };
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&dry.stderr),
+        String::from_utf8_lossy(&dry.stdout)
+    );
+    let moves = push_guard::lossy_moves(&report, &protected);
+    if moves.is_empty() {
+        return Ok(());
+    }
+    let refusal =
+        push_guard::refusal(&moves).replace(push_guard::OVERRIDE_FLAG, "allow_rewrite: true");
+    Err(ApiError::failed_precondition(refusal))
 }
