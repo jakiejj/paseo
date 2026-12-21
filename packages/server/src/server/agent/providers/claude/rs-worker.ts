@@ -12,6 +12,7 @@ import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
 import { RecordedClaudeRuntimeSafety } from "./rs-runtime-safety.js";
+import { RecordedClaudePermissions } from "./rs-permission-shadow.js";
 import { createWorkerPaseoServer } from "./rs-worker-mcp.js";
 import { ClaudeWorkerEvents } from "./rs-worker-events.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
@@ -98,6 +99,7 @@ class WorkerSession {
     private readonly session: AgentSession,
     private readonly send: (message: Frame) => void,
     runtimeSafety: RecordedClaudeRuntimeSafety,
+    private readonly permissionShadow: RecordedClaudePermissions,
   ) {
     this.resumeMetadata = this.currentResumeMetadata();
     this.events = new ClaudeWorkerEvents(
@@ -241,13 +243,19 @@ class WorkerSession {
   private observe(event: AgentStreamEvent) {
     if (event.type === "permission_requested") {
       const id = event.request.id;
+      let shown: ReturnType<typeof permissionRequest> | null = null;
       try {
         const request = permissionRequest(this.id, event.request);
+        shown = request;
         this.permissions.set(id, request);
         this.send({ id, method: request.method, params: request.params });
       } catch {
+        shown = null;
+        // Recorded before the denial, whose answer frame must follow the ask.
+        this.permissionShadow.prompted(id, null);
         void this.session.respondToPermission(id, { behavior: "deny" }).catch(() => undefined);
       }
+      if (shown) this.permissionShadow.prompted(id, shown);
     } else if (event.type === "permission_resolved" && this.permissions.delete(event.requestId)) {
       this.send({ method: "$/cancel_request", params: { requestId: event.requestId } });
     }
@@ -282,7 +290,9 @@ class WorkerSession {
     const request = this.permissions.get(id);
     if (!request) return;
     this.permissions.delete(id);
-    await this.session.respondToPermission(id, request.answer(result));
+    const response = request.answer(result);
+    this.permissionShadow.answering(id, result, response);
+    await this.session.respondToPermission(id, response);
   }
 
   private async sendPrompt(params: Frame) {
@@ -439,8 +449,18 @@ export class ClaudeWorker {
             },
           });
         });
+        const permissionShadow = new RecordedClaudePermissions(({ input, expected }) => {
+          this.send({
+            method: "session/update",
+            params: {
+              sessionId: id,
+              update: { sessionUpdate: "paseo_claude_permission", input, expected },
+            },
+          });
+        });
         const context = {
           runtimeSafety,
+          permissionShadow,
           createWorkerPaseoServer: servers.paseo ? undefined : builtin,
         };
         const session = resuming
@@ -450,7 +470,7 @@ export class ClaudeWorker {
               context,
             )
           : await this.client.createSession(config, context, { freshSessionId: id });
-        const worker = new WorkerSession(id, session, this.send, runtimeSafety);
+        const worker = new WorkerSession(id, session, this.send, runtimeSafety, permissionShadow);
         try {
           if (this.closed) throw new Error("Worker closed");
           const response = await worker.start(resuming);

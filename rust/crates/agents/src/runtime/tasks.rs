@@ -44,6 +44,31 @@ pub struct BackgroundTasks {
     /// safety, and how the Rust and TypeScript decisions compared. Absent for other sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_safety: Option<RuntimeSafetyComparison>,
+    /// Claude sessions run by the SDK worker only: how the Rust shadow of this session's
+    /// permission decisions compared with the worker's. Absent for other sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<PermissionComparison>,
+}
+
+/// Counts of the Rust shadow's permission decisions checked against the TypeScript worker's,
+/// which stays authoritative, since the session started. An ask frame compares `bypass`
+/// (approved without a prompt), `retained` (a command the session granted covers it), the
+/// Paseo `request` and the ACP `prompt`; an answer frame compares the worker's `response`
+/// and the SDK `outcome`. A frame can disagree on more than one kind.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PermissionComparison {
+    /// Frames replayed and compared.
+    pub compared: u64,
+    pub matched: u64,
+    pub mismatched: u64,
+    pub bypass_mismatches: u64,
+    pub retention_mismatches: u64,
+    pub request_mismatches: u64,
+    pub prompt_mismatches: u64,
+    pub response_mismatches: u64,
+    pub outcome_mismatches: u64,
+    /// Frames that could not be parsed, or answered a request the shadow never saw.
+    pub invalid: u64,
 }
 
 /// Counts of the Rust runtime safety decisions (background inventory, pending wakeup, can stop
@@ -260,7 +285,10 @@ impl AgentRt {
         let guard = self.task_watch().await?;
         Ok(BackgroundTasks {
             tasks: self.tasks_tx.borrow().clone(),
-            runtime_safety: guard.and_then(|g| g.worker.as_ref().map(|w| w.runtime_safety())),
+            runtime_safety: guard
+                .as_ref()
+                .and_then(|g| g.worker.as_ref().map(|w| w.runtime_safety())),
+            permissions: guard.and_then(|g| g.worker.as_ref().map(|w| w.permissions())),
         })
     }
 

@@ -7506,6 +7506,17 @@ async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
             "step {step}: {tasks}"
         );
         assert_eq!(safety["invalid"], 0, "step {step}: {tasks}");
+        // Every session in this recording asks for approval, so the permission shadow ran.
+        let shadow = &tasks["permissions"];
+        assert!(
+            shadow["compared"].as_u64() > Some(0),
+            "step {step}: {tasks}"
+        );
+        assert_eq!(
+            (&shadow["matched"], &shadow["invalid"]),
+            (&shadow["compared"], &json!(0)),
+            "step {step}: {tasks}"
+        );
         assert_eq!(
             state.status,
             if row["pending"] == 1 {

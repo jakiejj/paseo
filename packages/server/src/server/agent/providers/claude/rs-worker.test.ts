@@ -717,3 +717,167 @@ test.each([
     expect(error.data).toEqual(code ? { errorKind: code } : undefined);
   },
 );
+
+// Each permission decision the worker made, recorded for the Rust shadow's replay
+// (rust/crates/agents/src/runtime/tasks/worker/permissions.rs). Covers every prompt type,
+// bypass, a session grant retained for the next matching ask but not an unrelated one, and a
+// fresh session that holds no grant.
+test("records permission decisions for the Rust shadow", async () => {
+  const records: string[] = [];
+  const ids = new Map<string, string>();
+  const stable = (text: string) =>
+    text.replace(/permission-[0-9a-f-]{36}/g, (id) => {
+      if (!ids.has(id)) ids.set(id, `permission-${ids.size + 1}`);
+      return ids.get(id)!;
+    });
+  const record = (session: number, frames: Record<string, unknown>[], from: number) => {
+    for (const frame of frames.slice(from)) {
+      const update = (frame.params as { update?: Record<string, unknown> } | undefined)?.update;
+      if (update?.sessionUpdate !== "paseo_claude_permission") continue;
+      records.push(
+        stable(JSON.stringify({ session, input: update.input, expected: update.expected })),
+      );
+    }
+  };
+  const drive = async (session: number, resume?: string) => {
+    const opened = await open(resume);
+    const { launch, frames, worker, send, sessionId } = opened;
+    let rpc = 10;
+    const seen = new Set<unknown>();
+    const ask = async (
+      toolName: string,
+      input: Record<string, unknown>,
+      options: Record<string, unknown>,
+      result: unknown,
+    ) => {
+      // Not awaited: a refused answer leaves the ask pending.
+      void launch.canUseTool!(toolName, input, {
+        signal: new AbortController().signal,
+        ...options,
+      }).catch(() => undefined);
+      if (result === undefined) return;
+      const request = () =>
+        frames.find(
+          (f) =>
+            (f.method === "session/request_permission" || f.method === "elicitation/create") &&
+            !seen.has(f.id),
+        );
+      await vi.waitFor(() => expect(request()).toBeDefined());
+      const id = request()!.id;
+      seen.add(id);
+      await worker.receive(JSON.stringify({ jsonrpc: "2.0", id, result }));
+    };
+    const mode = (modeId: string) => send("session/set_mode", { sessionId, modeId }, rpc++);
+    const pick = (optionId: string) => ({ outcome: { outcome: "selected", optionId } });
+    const npm = {
+      toolUseID: "tool-npm",
+      suggestions: [
+        {
+          type: "addRules",
+          rules: [{ toolName: "Bash", ruleContent: "npm test" }],
+          behavior: "allow",
+          destination: "localSettings",
+        },
+      ],
+    };
+    return { ...opened, ask, mode, pick, npm };
+  };
+
+  const first = await drive(1);
+  const { ask, mode, pick, npm } = first;
+  // Tool: allow for the session, then the same command again and an unrelated one.
+  await ask("Bash", { command: "npm test" }, npm, pick("allow_for_session"));
+  await ask("Bash", { command: "npm test" }, npm, pick("allow_once"));
+  await ask("Bash", { command: "ls -la" }, { toolUseID: "tool-ls" }, pick("reject_once"));
+  await ask(
+    "Bash",
+    { command: "rm -rf build > log" },
+    { decisionReason: "\u001b[1mDangerous\u001b[0m  ", suppressAlwaysAllowRule: true, ...npm },
+    pick("allow_once"),
+  );
+  await ask(
+    "mcp__example__write_note",
+    { text: "x".repeat(20_000) },
+    { toolUseID: "tool-mcp", mcpServer: { name: "example" } },
+    pick("allow_once"),
+  );
+  await ask(
+    "Write",
+    { file_path: "/tmp/a", content: "a" },
+    {},
+    { outcome: { outcome: "cancelled" } },
+  );
+  // Question: options, multi select, free text and a header; then declined and malformed.
+  const questions = [
+    {
+      question: "Which database?",
+      header: "Database",
+      options: [{ label: "Postgres", description: "Relational" }, { label: "Redis" }],
+    },
+    {
+      question: "Which extras?",
+      header: "Extras",
+      multiSelect: true,
+      options: [{ label: "Cache" }, { label: "Queue" }],
+    },
+  ];
+  await ask(
+    "AskUserQuestion",
+    { questions },
+    { toolUseID: "tool-ask" },
+    {
+      action: "accept",
+      content: {
+        question_0: "Postgres",
+        question_1: ["Cache", "Queue"],
+        question_1_custom: "Logs",
+      },
+    },
+  );
+  await ask(
+    "AskUserQuestion",
+    { questions: [questions[0]] },
+    { toolUseID: "tool-ask-2" },
+    { action: "decline" },
+  );
+  await ask(
+    "AskUserQuestion",
+    { questions: [{ question: "Free text?", header: "Note", options: [] }] },
+    {},
+    { action: "accept", content: { question_0_custom: "  " } },
+  );
+  await ask("AskUserQuestion", { questions: [{ question: "No options" }] }, {}, undefined);
+  // Plan: from Bypass, implement and resume Bypass; from the default mode, reject.
+  await mode("bypassPermissions");
+  await ask("Bash", { command: "rm -rf dist" }, { decisionReasonType: "safetyCheck" }, undefined);
+  await ask(
+    "Bash",
+    { command: "rm -rf dist" },
+    { decisionReasonType: "rule", matchedAskRule: true },
+    pick("allow_once"),
+  );
+  await mode("plan");
+  await ask(
+    "ExitPlanMode",
+    { plan: "1. Build\n2. Ship" },
+    { toolUseID: "tool-plan" },
+    pick("implement_resume"),
+  );
+  await mode("default");
+  await mode("plan");
+  await ask("ExitPlanMode", { plan: "Again" }, {}, pick("reject"));
+  record(1, first.frames, 0);
+  await first.finish();
+
+  // A fresh session: the grant is gone.
+  const second = await drive(2);
+  await second.ask("Bash", { command: "npm test" }, second.npm, second.pick("allow_once"));
+  record(2, second.frames, 0);
+  await second.finish();
+
+  const text = records.join("\n") + "\n";
+  expect(text).toContain('"retained":true');
+  await expect(text).toMatchFileSnapshot(
+    "../../../../../../../rust/crates/agents/tests/fixtures/claude-permissions.jsonl",
+  );
+});

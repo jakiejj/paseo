@@ -434,6 +434,11 @@ export interface BackgroundTask {
 /** `agent.tasks`'s result. */
 export interface BackgroundTasks {
   /**
+   * Claude sessions run by the SDK worker only: how the Rust shadow of this session's
+   * permission decisions compared with the worker's. Absent for other sessions.
+   */
+  permissions?: PermissionComparison;
+  /**
    * Claude sessions run by the SDK worker only: which side decided this session's runtime
    * safety, and how the Rust and TypeScript decisions compared. Absent for other sessions.
    */
@@ -1192,7 +1197,10 @@ export interface Effective {
 export type Empty = Record<string, unknown>;
 
 export interface Entry {
-  /** `file`, `dir` or `symlink`. */
+  /**
+   * `file`, `dir` or `symlink`; a symlink to a directory in the workspace
+   * is a `dir`.
+   */
   kind: string;
   /**
    * Last modification, ms since the epoch. For a symlink to a file in the
@@ -2208,6 +2216,28 @@ export interface PendingPermission {
   review?: TimelineItem;
   title: string;
   tool_call_id?: string;
+}
+
+/**
+ * Counts of the Rust shadow's permission decisions checked against the TypeScript worker's,
+ * which stays authoritative, since the session started. An ask frame compares `bypass`
+ * (approved without a prompt), `retained` (a command the session granted covers it), the
+ * Paseo `request` and the ACP `prompt`; an answer frame compares the worker's `response`
+ * and the SDK `outcome`. A frame can disagree on more than one kind.
+ */
+export interface PermissionComparison {
+  bypass_mismatches: number;
+  /** Frames replayed and compared. */
+  compared: number;
+  /** Frames that could not be parsed, or answered a request the shadow never saw. */
+  invalid: number;
+  matched: number;
+  mismatched: number;
+  outcome_mismatches: number;
+  prompt_mismatches: number;
+  request_mismatches: number;
+  response_mismatches: number;
+  retention_mismatches: number;
 }
 
 export type PermissionDecision = "allow" | "deny";

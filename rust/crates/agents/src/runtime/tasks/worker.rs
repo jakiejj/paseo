@@ -4,7 +4,10 @@
 //! is idle). With `[agents] claude_runtime_safety = "rust"` the runtime
 //! follows Rust's decision from the frames and takes each task's real fields
 //! from the snapshot by its label. With `typescript` it follows the snapshot.
+//! It also sends permission frames, each decision with its input, which Rust
+//! only compares ([`permissions`]); TypeScript decides permissions.
 
+mod permissions;
 mod safety;
 
 use super::*;
@@ -65,6 +68,7 @@ pub(in crate::runtime) struct Worker {
     conn: Arc<Conn>,
     sink: TaskSink,
     inventory: Mutex<Inventory>,
+    permissions: Mutex<permissions::Shadow>,
 }
 
 /// Both sides' state and the rule for which one decides.
@@ -175,6 +179,7 @@ impl Worker {
             session_id,
             sink,
             inventory: Mutex::new(Inventory::new(authority)),
+            permissions: Mutex::default(),
         }
     }
 
@@ -209,6 +214,10 @@ impl Worker {
     pub(super) fn runtime_safety(&self) -> RuntimeSafetyComparison {
         paseo_core::lock(&self.inventory).decisions.counts()
     }
+
+    pub(super) fn permissions(&self) -> PermissionComparison {
+        paseo_core::lock(&self.permissions).counts()
+    }
 }
 
 impl Drop for Worker {
@@ -227,12 +236,32 @@ impl Drop for Worker {
             invalid = c.invalid,
             "Claude runtime safety summary"
         );
+        let p = paseo_core::lock(&self.permissions).counts();
+        tracing::info!(
+            agent = %self.agent_id,
+            session = %self.session_id,
+            compared = p.compared,
+            matched = p.matched,
+            mismatched = p.mismatched,
+            bypass_mismatches = p.bypass_mismatches,
+            retention_mismatches = p.retention_mismatches,
+            request_mismatches = p.request_mismatches,
+            prompt_mismatches = p.prompt_mismatches,
+            response_mismatches = p.response_mismatches,
+            outcome_mismatches = p.outcome_mismatches,
+            invalid = p.invalid,
+            "Claude permission summary"
+        );
     }
 }
 
 #[async_trait]
 impl TaskWatch for Worker {
     fn session_update(&self, update: &Value) {
+        if update["sessionUpdate"] == "paseo_claude_permission" {
+            paseo_core::lock(&self.permissions).compare(update);
+            return;
+        }
         if update["sessionUpdate"] == "paseo_claude_runtime_safety" {
             let tasks = paseo_core::lock(&self.inventory).frame(update);
             if let Some(tasks) = tasks {

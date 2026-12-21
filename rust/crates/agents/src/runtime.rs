@@ -4743,7 +4743,7 @@ impl Handler for AgentRt {
             return;
         }
         // Shadow comparisons must never count as activity or enter the timeline.
-        if kind == "paseo_claude_runtime_safety" {
+        if kind == "paseo_claude_runtime_safety" || kind == "paseo_claude_permission" {
             if conn.sdk_worker
                 && let Some(live) = &st.live
                 && params["sessionId"] == live.session_id

@@ -1,6 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
+import type { ClaudePermissionObserver } from "./rs-permission-shadow.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
@@ -620,6 +621,7 @@ type ClaudeImportDescriptorResult =
 
 interface ClaudeWorkerLaunchOptions {
   runtimeSafety?: ClaudeRuntimeSafety;
+  permissionShadow?: ClaudePermissionObserver;
   // The worker has no AgentManager catalog. Build a fresh SDK server on
   // every query, including restarts and retries without external MCP.
   createWorkerPaseoServer?: () => McpServer;
@@ -1967,6 +1969,7 @@ export class ClaudeAgentClient implements AgentClient {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
       runtimeSafety: launchContext?.runtimeSafety,
+      permissionShadow: launchContext?.permissionShadow,
       createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -2004,6 +2007,7 @@ export class ClaudeAgentClient implements AgentClient {
       runtimeSettings: this.runtimeSettings,
       handle,
       runtimeSafety: launchContext?.runtimeSafety,
+      permissionShadow: launchContext?.permissionShadow,
       createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -2733,6 +2737,7 @@ class ClaudeAgentSession implements AgentSession {
   private activePaseoMcpServer: McpServer | null = null;
   private warnedSkippedExternalMcpKey: string | null = null;
   private readonly runtimeSafety: ClaudeRuntimeSafety;
+  private readonly permissionShadow: ClaudePermissionObserver | undefined;
   private readonly backgroundStops = new Map<string, (outcome: string) => void>();
   private processingSdkMessages = 0;
   private readonly harnessEnvironment: Record<string, string>;
@@ -2865,6 +2870,7 @@ class ClaudeAgentSession implements AgentSession {
   constructor(config: ClaudeAgentConfig, options: ClaudeAgentSessionOptions) {
     this.config = config;
     this.runtimeSafety = options.runtimeSafety ?? new ClaudeRuntimeSafety();
+    this.permissionShadow = options.permissionShadow;
     assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;
@@ -3542,19 +3548,27 @@ class ClaudeAgentSession implements AgentSession {
     // Before the delete below, so a rejected answer leaves the request pending
     // and answerable rather than consuming it for nothing. AgentManager only
     // drops its own copy once this resolves, so both maps survive the throw.
-    assertClaudeQuestionAnswerDeliverable(pending.request, response);
+    const resumeMode = this.planResumeMode;
+    try {
+      assertClaudeQuestionAnswerDeliverable(pending.request, response);
+    } catch (error) {
+      if (error instanceof ClaudeQuestionAnswerRequiredError) {
+        this.permissionShadow?.responded(requestId, resumeMode, { error: error.code });
+      }
+      throw error;
+    }
 
     this.pendingPermissions.delete(requestId);
     pending.cleanup?.();
 
+    let targetMode: PermissionMode | undefined;
     if (response.behavior === "allow") {
       if (pending.request.kind === "plan") {
         const selectedActionId = response.selectedActionId;
-        const resumeMode = this.planResumeMode;
         const shouldResumePriorMode =
           selectedActionId === "implement_resume" &&
           (resumeMode === "bypassPermissions" || resumeMode === "auto");
-        const targetMode: PermissionMode = shouldResumePriorMode ? resumeMode : "acceptEdits";
+        targetMode = shouldResumePriorMode ? resumeMode : "acceptEdits";
         await this.setMode(targetMode);
         this.pushToolCall(
           mapClaudeCompletedToolCall({
@@ -3580,9 +3594,15 @@ class ClaudeAgentSession implements AgentSession {
         updatedInput,
         updatedPermissions: this.normalizePermissionUpdates(response.updatedPermissions),
       };
+      this.permissionShadow?.responded(requestId, resumeMode, {
+        result,
+        ...(targetMode ? { mode: targetMode } : {}),
+      });
       pending.resolve(result);
     } else {
-      pending.resolve(this.resolveDeniedPermission(pending.request, response));
+      const result = this.resolveDeniedPermission(pending.request, response);
+      this.permissionShadow?.responded(requestId, resumeMode, { result });
+      pending.resolve(result);
       return;
     }
 
@@ -6545,8 +6565,17 @@ class ClaudeAgentSession implements AgentSession {
     input,
     options,
   ): Promise<PermissionResult> => {
+    const ask = {
+      mode: this.currentMode,
+      planResumeMode: this.planResumeMode,
+      toolName,
+      input,
+      options,
+      mcpServerNames: this.mcpServerNames(),
+    };
     // Decide before publishing anything: bypassed asks never enter the permission UI.
     if (this.currentMode === "bypassPermissions" && bypassApprovesAsk(toolName, options)) {
+      this.permissionShadow?.asked(ask, null);
       return { behavior: "allow", updatedInput: input, toolUseID: options.toolUseID };
     }
 
@@ -6595,6 +6624,7 @@ class ClaudeAgentSession implements AgentSession {
       metadata: Object.keys(metadata).length ? metadata : undefined,
     };
 
+    this.permissionShadow?.asked(ask, request);
     this.pushEvent({
       type: "permission_requested",
       provider: "claude",
