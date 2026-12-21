@@ -1160,8 +1160,8 @@ pub(crate) async fn verify_landed(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
     }
     // Edits plus a rewrite of this checkout's change from another workspace
     // leave it stale, and then every jj command here fails, `jj restore`
-    // included. Agents may not run `jj workspace update-stale`: update it
-    // here, as the status watcher does, so the answer is one they can act on.
+    // included. Recover it here, keeping its edits, as the status watcher
+    // does, so the answer is one the caller can act on.
     if let Some(ws) = vcs::jj_workspace(&jj, w) {
         vcs::status::snapshot(&ws).await?;
     }

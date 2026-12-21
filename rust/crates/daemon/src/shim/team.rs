@@ -132,6 +132,61 @@ fn snapshot(cmd: &mut Command) -> Result<String> {
     Ok(id)
 }
 
+/// When the checkout is stale: a line naming the operations that made it
+/// stale and how to recover. `None` when it is current or that can't be told.
+fn stale_since(jj: &dyn Fn() -> Command, root: &Path) -> Option<String> {
+    use paseo_jj::stale;
+    let since = stale::checkout_op(root)?;
+    let mut read = |extra: &[&str], args: &[&str]| -> Option<String> {
+        let out = jj()
+            .args(["--ignore-working-copy", "--color=never"])
+            .args(extra)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let head = ["log", "--no-graph", "-r", "@", "-T", "commit_id"];
+    let now = read(&[], &head)?;
+    let at = format!("--at-operation={since}");
+    let then = read(&[&at], &head)?;
+    if now == then {
+        return None;
+    }
+    let ops = read(
+        &[],
+        &[
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            stale::OP_LIMIT,
+            "-T",
+            stale::OP_LINES,
+        ],
+    )
+    .unwrap_or_default();
+    let cause = stale::ops_since(&ops, &since)
+        .iter()
+        .take(3)
+        .map(|o| {
+            format!(
+                "{} by {} ({})",
+                &o.id[..o.id.len().min(12)],
+                o.user.split('@').next().unwrap_or(&o.user),
+                o.description
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some(format!(
+        "Stale since operation {}: {cause}. Run `jj workspace update-stale`; Paseo keeps your edits.",
+        &since[..12]
+    ))
+}
+
 pub(super) fn run(
     root: &Path,
     cwd: &Path,
@@ -152,8 +207,18 @@ pub(super) fn run(
         .context("use jj team status, claim, release, save, recover or verify")?;
     match (action.as_str(), rest) {
         ("status", []) => {
-            let revision = snapshot(&mut jj())?;
-            println!("Current snapshot {revision}");
+            // A stale checkout can't be snapshotted; say why instead of failing.
+            let revision = match stale_since(&jj, root) {
+                Some(line) => {
+                    println!("{line}");
+                    String::new()
+                }
+                None => {
+                    let revision = snapshot(&mut jj())?;
+                    println!("Current snapshot {revision}");
+                    revision
+                }
+            };
             for (path, owner) in team.claims {
                 println!("claim {owner} {}", path.display());
             }

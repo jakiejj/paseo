@@ -339,6 +339,52 @@ async fn stale_workspace_after_a_rebase_from_main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The daemon's recovery of a stale working copy keeps edits jj had not recorded before
+/// another workspace rewrote its change; plain update-stale reverts them on disk.
+#[tokio::test]
+async fn recovering_a_stale_workspace_keeps_unrecorded_edits() -> anyhow::Result<()> {
+    let (e, pid, _) = colocated().await?;
+    let side = e.repo.with_file_name("myrepo-side");
+    let side_id = add_workspace(&e, &pid, "paseo-side", &side).await?;
+    write(&side.join("y.txt"), "recorded\n");
+    jj(&side, &["util", "snapshot"]);
+    write(&side.join("z.txt"), "unrecorded\n");
+    let side_change = change_id(&side, "@");
+
+    jj(&e.repo, &["new"]);
+    jj(&e.repo, &["rebase", "-r", &side_change, "-o", "@-"]);
+
+    let sub = e
+        .ctx
+        .subscribe_local(
+            client(),
+            "jj.status",
+            json!({"workspace_id": side_id}),
+            None,
+        )
+        .await?;
+    let snap = sub.snapshot.clone().unwrap_or_default();
+    drop(sub);
+    assert_eq!(snap["stale"], json!(false), "{snap}");
+    assert_eq!(std::fs::read_to_string(side.join("z.txt"))?, "unrecorded\n");
+    let files: Vec<&str> = snap["files"]
+        .as_array()
+        .map(|fs| fs.iter().filter_map(|f| f["path"].as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        files.contains(&"y.txt") && files.contains(&"z.txt"),
+        "{snap}"
+    );
+    assert_eq!(
+        jj(
+            &side,
+            &["log", "--no-graph", "-r", "divergent()", "-T", "commit_id"]
+        ),
+        ""
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn rebase_reports_a_conflicted_ancestor_even_when_the_tip_is_clean() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;

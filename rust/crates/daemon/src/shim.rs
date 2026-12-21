@@ -5,7 +5,8 @@
 //! - `jj` takes the working-copy lock (`.jj/paseo.lock`), refuses the
 //!   commands Paseo owns, and in a shared working copy commands that discard or
 //!   consume everyone’s edits. A `jj git push` that would move a protected
-//!   bookmark backward or sideways is refused (`paseo_jj::push_guard`).
+//!   bookmark backward or sideways is refused (`paseo_jj::push_guard`), and
+//!   `jj workspace update-stale` keeps unrecorded edits (`paseo_jj::stale`).
 //!   Then it becomes the real jj (`exec`), with the
 //!   agent as `operation.username` and the real git as
 //!   `git.executable-path`, still holding the lock.
@@ -24,7 +25,7 @@ use std::time::Duration;
 use paseo_jj::agents::{
     AGENTS_FILE, ENV_AGENT, ENV_GIT, ENV_JJ, SHIM_DIR, is_shared, workspace_root,
 };
-use paseo_jj::{WcLock, push_guard};
+use paseo_jj::{WcLock, push_guard, stale};
 
 /// How long a jj command waits for the working-copy lock before giving up.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -155,6 +156,24 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
         return 1;
     }
     if let Some(root) = &root
+        && parsed.command() == Some("workspace")
+        && parsed.sub() == Some("update-stale")
+        && !parsed.is_help()
+    {
+        let code = match recover_stale(&real, root, &prefix) {
+            Ok(report) => {
+                eprintln!("{report}");
+                0
+            }
+            Err(msg) => {
+                eprintln!("{msg}");
+                1
+            }
+        };
+        drop(lock);
+        return code;
+    }
+    if let Some(root) = &root
         && is_push
         && !allow_rewrite
         && !parsed.has(&["--dry-run"])
@@ -164,6 +183,74 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
         return 1;
     }
     exec_holding(cmd, lock)
+}
+
+/// `jj workspace update-stale` without losing edits ([`stale`]): update, then
+/// squash the copy of `@` that holds the edits made since the last snapshot
+/// back into `@`. Runs under the working-copy lock; returns the report.
+pub(crate) fn recover_stale(
+    real: &Path,
+    root: &Path,
+    prefix: &[OsString],
+) -> Result<String, String> {
+    use paseo_jj::stale::Outcome;
+    let jj = |args: &[&str], read: bool| -> Result<String, String> {
+        let mut cmd = Command::new(real);
+        cmd.current_dir(root)
+            .args(prefix)
+            .args(["--no-pager", "--color=never"]);
+        if read {
+            cmd.arg("--ignore-working-copy");
+        }
+        let out = cmd
+            .args(args)
+            .output()
+            .map_err(|e| format!("paseo jj shim: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    };
+    let log = |revset: &str, template: &str| {
+        jj(&["log", "--no-graph", "-r", revset, "-T", template], true)
+    };
+    let since = stale::checkout_op(root).unwrap_or_default();
+    let ops = jj(
+        &[
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            stale::OP_LIMIT,
+            "-T",
+            stale::OP_LINES,
+        ],
+        true,
+    )
+    .unwrap_or_default();
+    let change = log("@", "change_id")?;
+    let copies = stale::copies_revset(change.trim());
+    let before = log(&copies, stale::COMMIT_LINES)?;
+    jj(&["workspace", "update-stale"], false)?;
+    let current = log("@", "commit_id")?;
+    let after = log(&copies, stale::COMMIT_LINES)?;
+    let new = stale::new_copies(&before, &after, current.trim());
+    let outcome = match new.as_slice() {
+        [] => Outcome::Updated,
+        [copy] => {
+            let squash = stale::squash_args(copy);
+            jj(
+                &squash.iter().map(String::as_str).collect::<Vec<_>>(),
+                false,
+            )?;
+            Outcome::Kept {
+                conflicted: log("@", "conflict")?.trim() == "true",
+            }
+        }
+        _ => Outcome::Ambiguous(new),
+    };
+    Ok(stale::report(&stale::ops_since(&ops, &since), &outcome))
 }
 
 /// Refuse a push that moves a protected bookmark backward or sideways, or
@@ -428,9 +515,7 @@ pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
     let owned = match (cmd, args.sub()) {
         ("operation", Some(s @ ("restore" | "abandon"))) => Some(format!("jj op {s}")),
         ("util", Some("gc")) => Some("jj util gc".into()),
-        ("workspace", Some(s @ ("add" | "forget" | "rename" | "update-stale"))) => {
-            Some(format!("jj workspace {s}"))
-        }
+        ("workspace", Some(s @ ("add" | "forget" | "rename"))) => Some(format!("jj workspace {s}")),
         ("git", Some(s @ ("init" | "clone"))) => Some(format!("jj git {s}")),
         _ => None,
     };
@@ -710,7 +795,6 @@ mod tests {
             "workspace add ../x",
             "workspace forget paseo-x",
             "workspace rename y",
-            "workspace update-stale",
             "git init",
             "-R . git clone https://x",
         ] {
@@ -722,6 +806,8 @@ mod tests {
             "op log",
             "op revert abc",
             "workspace list",
+            // Runs Paseo's recovery instead (paseo_jj::stale).
+            "workspace update-stale",
             "git fetch",
             "git push -b feat",
             "util snapshot",

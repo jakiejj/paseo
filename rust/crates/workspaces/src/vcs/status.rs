@@ -9,6 +9,7 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, SubEvent, internal};
 use paseo_jj::model::{Bookmark, Change, FileStatus};
+use paseo_jj::stale::checkout_op;
 use paseo_jj::template::{DIFF_ENTRY, parse_diff_entries};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -246,35 +247,83 @@ async fn is_stale(ws: &paseo_jj::Workspace) -> bool {
     matches!((now, then), (Ok(a), Ok(b)) if a != b)
 }
 
-fn checkout_op(root: &Path) -> Option<String> {
-    let bytes = std::fs::read(root.join(".jj/working_copy/checkout")).ok()?;
-    if bytes.len() < 66 || bytes[0] != 0x12 || bytes[1] != 0x40 {
-        return None;
-    }
-    Some(bytes[2..66].iter().map(|b| format!("{b:02x}")).collect())
-}
-
 /// Run a jj write. If another operation left the working copy stale, bring
-/// it up to date (`jj workspace update-stale`) and run the write again.
+/// it up to date without losing edits ([`recover`]) and run the write again.
 pub async fn write<S: AsRef<str>>(ws: &paseo_jj::Workspace, args: &[S]) -> ApiResult<String> {
     match ws.write().run(args).await {
         Err(e) if is_stale_error(&e) => {
-            ws.write().run(&["workspace", "update-stale"]).await?;
+            recover(ws).await?;
             ws.write().run(args).await
         }
         other => other,
     }
 }
 
-/// Record files on disk into `@`, updating a stale working copy first.
+/// Record files on disk into `@`, recovering a stale working copy first.
 pub async fn snapshot(ws: &paseo_jj::Workspace) -> ApiResult<()> {
     match ws.snapshot().await {
         Err(e) if is_stale_error(&e) => {
-            ws.write().run(&["workspace", "update-stale"]).await?;
+            recover(ws).await?;
             ws.snapshot().await
         }
         other => other,
     }
+}
+
+/// Bring a stale working copy up to date and squash the edits update-stale
+/// strands in a divergent copy back into `@` ([`paseo_jj::stale`]).
+pub async fn recover(ws: &paseo_jj::Workspace) -> ApiResult<()> {
+    use paseo_jj::stale::{self, Outcome};
+    let log = |revset: String, template: &'static str| async move {
+        ws.read()
+            .run(&[
+                "log".to_string(),
+                "--no-graph".into(),
+                "-r".into(),
+                revset,
+                "-T".into(),
+                template.into(),
+            ])
+            .await
+    };
+    let since = checkout_op(ws.root()).unwrap_or_default();
+    let ops = ws
+        .read()
+        .run(&[
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            stale::OP_LIMIT,
+            "-T",
+            stale::OP_LINES,
+        ])
+        .await
+        .unwrap_or_default();
+    let change = log("@".into(), "change_id").await?;
+    let copies = stale::copies_revset(change.trim());
+    let before = log(copies.clone(), stale::COMMIT_LINES).await?;
+    ws.write().run(&["workspace", "update-stale"]).await?;
+    let current = log("@".into(), "commit_id").await?;
+    let after = log(copies, stale::COMMIT_LINES).await?;
+    let new = stale::new_copies(&before, &after, current.trim());
+    let outcome = match new.as_slice() {
+        [] => Outcome::Updated,
+        [copy] => {
+            ws.write().run(&stale::squash_args(copy)).await?;
+            let conflict = log("@".into(), "conflict").await?;
+            Outcome::Kept {
+                conflicted: conflict.trim() == "true",
+            }
+        }
+        _ => Outcome::Ambiguous(new),
+    };
+    tracing::info!(
+        root = %ws.root().display(),
+        "{}",
+        stale::report(&stale::ops_since(&ops, &since), &outcome)
+    );
+    Ok(())
 }
 
 /// A workspace `jj workspace forget` removed outside Paseo keeps its directory

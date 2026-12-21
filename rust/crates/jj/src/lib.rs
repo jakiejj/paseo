@@ -13,6 +13,7 @@
 //!   the shim directory and `.jj/paseo-agents`.
 //! - [`push_guard`]: fast-forward-only pushes of protected bookmarks, for
 //!   the shim and `jj.git.push`.
+//! - [`stale`]: recovering a stale working copy without losing edits.
 //!
 //! VCS only: nothing here knows about agents, providers or Paseo workspaces.
 
@@ -23,6 +24,7 @@ pub mod lock;
 pub mod model;
 pub mod push_guard;
 pub mod runner;
+pub mod stale;
 pub mod template;
 pub mod version;
 pub mod workspace;

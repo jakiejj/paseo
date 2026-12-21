@@ -336,6 +336,97 @@ fn a_sideways_push_of_main_from_another_workspace_is_refused() -> anyhow::Result
     Ok(())
 }
 
+/// 2026-12-20: another session rewrote the commit a workspace was built on while the workspace
+/// had edits jj had not recorded yet. jj's `update-stale` checks out the rewritten commit and
+/// strands those edits in a divergent copy, reverting them on disk. Through the shim it keeps
+/// every edit on `@`, and an edit that clashes with the rewrite becomes a jj conflict.
+#[test]
+fn update_stale_through_the_shim_keeps_unrecorded_edits() -> anyhow::Result<()> {
+    let Some(e) = setup()? else { return Ok(()) };
+    let ok = |dir: &Path, agent: &str, args: &[&str]| -> anyhow::Result<Output> {
+        let out = e.agent_in(dir, agent, "jj", args);
+        anyhow::ensure!(out.status.success(), "jj {args:?}: {}", stderr(&out));
+        Ok(out)
+    };
+    let a = e.repo.clone();
+    std::fs::write(a.join("f.txt"), "l1\nl2\nl3\n")?;
+    std::fs::write(a.join("c.txt"), "c\n")?;
+    ok(&a, "agt_a", &["commit", "-m", "base"])?;
+    ok(&a, "agt_a", &["bookmark", "set", "base", "-r", "@-"])?;
+
+    let b = e.root.join("b");
+    let git = format!("git.executable-path={:?}", e.git.to_string_lossy());
+    let add = e.real_jj(&[
+        "--config",
+        &git,
+        "workspace",
+        "add",
+        "-r",
+        "base",
+        &b.to_string_lossy(),
+    ]);
+    assert!(add.status.success(), "{}", stderr(&add));
+    ok(&b, "agt_b", &["describe", "-m", "b work"])?;
+    std::fs::write(b.join("g.txt"), "recorded\n")?;
+    ok(&b, "agt_b", &["util", "snapshot"])?;
+    // Edits jj has not recorded yet.
+    std::fs::write(b.join("f.txt"), "l1\nl2\nl3 edited\n")?;
+    std::fs::write(b.join("h.txt"), "new file\n")?;
+    std::fs::write(b.join("c.txt"), "b's c\n")?;
+
+    // A rewrites the commit B is built on.
+    ok(&a, "agt_a", &["new", "base"])?;
+    std::fs::write(a.join("c.txt"), "a's c\n")?;
+    std::fs::write(a.join("k.txt"), "from a\n")?;
+    ok(
+        &a,
+        "agt_a",
+        &["squash", "--into", "@-", "--use-destination-message"],
+    )?;
+
+    let st = e.agent_in(&b, "agt_b", "jj", &["st"]);
+    assert!(stderr(&st).contains("stale"), "{}", stderr(&st));
+    let team = ok(&b, "agt_b", &["team", "status"])?;
+    assert!(
+        stdout(&team).contains("Stale since operation"),
+        "{}",
+        stdout(&team)
+    );
+    assert!(
+        stdout(&team).contains("by agt_a (squash"),
+        "{}",
+        stdout(&team)
+    );
+
+    let recovered = ok(&b, "agt_b", &["workspace", "update-stale"])?;
+    let report = stderr(&recovered);
+    assert!(
+        report.contains("Paseo updated this stale workspace"),
+        "{report}"
+    );
+    assert!(report.contains("by agt_a"), "{report}");
+    assert!(report.contains("with conflicts"), "{report}");
+
+    let read = |f: &str| std::fs::read_to_string(b.join(f)).unwrap_or_default();
+    assert_eq!(read("f.txt"), "l1\nl2\nl3 edited\n");
+    assert_eq!(read("h.txt"), "new file\n");
+    assert_eq!(read("g.txt"), "recorded\n");
+    assert_eq!(
+        read("k.txt"),
+        "from a\n",
+        "B's @ is not on the rewritten base"
+    );
+    let c = read("c.txt");
+    assert!(
+        c.contains("b's c") && c.contains("a's c") && c.contains("<<<<<<<"),
+        "{c}"
+    );
+    let divergent = e.real_jj(&["log", "--no-graph", "-r", "divergent()", "-T", "commit_id"]);
+    assert_eq!(stdout(&divergent), "", "a divergent copy is left");
+    ok(&b, "agt_b", &["st"])?;
+    Ok(())
+}
+
 #[test]
 fn team_claims_and_selective_recovery_share_one_checkout() -> anyhow::Result<()> {
     let Some(e) = setup()? else { return Ok(()) };
