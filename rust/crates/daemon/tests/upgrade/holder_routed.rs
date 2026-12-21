@@ -528,8 +528,10 @@ async fn agent_scope(
 }
 
 /// The member's agent requests the operation on the holder. The holder must
-/// ask the member for the transcript and for the destination agent, without
-/// gaining access to any workspace outside the caller's scope.
+/// ask the member for the transcript and for the destination agent as the
+/// caller, without gaining access to any workspace outside the caller's scope.
+/// Reads are open to every agent, so the caller may seed from any agent; the
+/// destination stays limited to its scope.
 async fn agent_handoff(
     member: &Member,
     app: &Client,
@@ -553,15 +555,21 @@ async fn agent_handoff(
             "workspace_id":super::holder_boot::WS_B, "provider":"codex", "seed":{"agent":source}
         })
     };
-    let denied = caller
+    // Any agent may read any agent's timeline (d2ad0f461), so a seed from an
+    // agent in another workspace succeeds. It runs as the caller: the child
+    // still records the caller as its parent and keeps its read-only mode.
+    let other = caller
         .call(
             "agent.create",
             create(&format!("{peer}/{private_id}")),
             Some(holder.into()),
         )
         .await
-        .expect_err("a peer must not read another workspace as the daemon");
-    ensure!(denied.code == "forbidden", "private agent seed: {denied:?}");
+        .context("seed from an agent in another workspace")?;
+    ensure!(
+        other["parent"] == caller_ref && other["mode"] == "read-only",
+        "other-workspace seed lost its caller: {other}"
+    );
     let child = caller
         .call("agent.create", create(caller_ref), Some(holder.into()))
         .await
