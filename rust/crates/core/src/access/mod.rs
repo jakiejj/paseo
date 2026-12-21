@@ -806,10 +806,9 @@ async fn evict(ctx: &Ctx, caller: &Caller, p: EvictParams) -> ApiResult<EvictRes
             s.account_id.as_deref() == Some(account)
         }
     };
+    // A session without an account (a cluster peer link, an agent) is the owner's.
     for s in registry.list().iter().filter(|s| selected(s)) {
-        if let Some(target) = &s.account_id {
-            actor.require_owner_to_touch_owner(target)?;
-        }
+        actor.require_owner_to_touch_owner(s.account_id.as_deref().unwrap_or(OWNER_ACCOUNT))?;
     }
     if !account.is_empty() {
         actor.require_owner_to_touch_owner(account)?;

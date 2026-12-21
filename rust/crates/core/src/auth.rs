@@ -325,6 +325,11 @@ pub const TOKEN_CHANGED: &str = "token.changed";
 /// (`link:<host id>`). Such a token verifies as [`Caller::Peer`].
 pub const LINK_TOKEN_PREFIX: &str = "link:";
 
+/// SQL condition for the tokens a manager other than the owner administers:
+/// client tokens of accounts other than [`OWNER_ACCOUNT`], not `link:` ones.
+/// Tokens without an account belong to the owner.
+const NON_OWNER_TOKENS: &str = "kind='client' AND account_id IS NOT NULL AND account_id <> 'owner' AND substr(name, 1, 5) <> 'link:'";
+
 /// `link:` names are reserved for [`Auth::issue_link`].
 pub fn check_client_name(name: &str) -> anyhow::Result<()> {
     if name.starts_with(LINK_TOKEN_PREFIX) {
@@ -1125,11 +1130,22 @@ impl Auth {
     }
 
     pub async fn list(&self) -> anyhow::Result<Vec<TokenInfo>> {
+        self.list_where("1").await
+    }
+
+    /// The tokens a manager other than the owner may see and revoke: other
+    /// accounts' devices, never the owner's, a `link:` token or an agent's.
+    pub async fn list_non_owner(&self) -> anyhow::Result<Vec<TokenInfo>> {
+        self.list_where(NON_OWNER_TOKENS).await
+    }
+
+    async fn list_where(&self, cond: &str) -> anyhow::Result<Vec<TokenInfo>> {
+        let q = format!(
+            "SELECT id, name, kind, agent_id, workspace_id, created_at, revoked_at FROM tokens WHERE {cond} ORDER BY created_at",
+        );
         self.db
-            .call(|c| {
-                let mut s = c.prepare(
-                    "SELECT id, name, kind, agent_id, workspace_id, created_at, revoked_at FROM tokens ORDER BY created_at",
-                )?;
+            .call(move |c| {
+                let mut s = c.prepare(&q)?;
                 let rows = s.query_map([], |r| {
                     Ok(TokenInfo {
                         id: r.get(0)?,
@@ -1150,6 +1166,20 @@ impl Auth {
     /// connections using them are cut.
     pub async fn revoke(&self, id_or_name: &str) -> anyhow::Result<usize> {
         let ids = self.revoke_where("(id=?1 OR name=?1)", id_or_name).await?;
+        if !ids.is_empty() {
+            self.events.emit(TOKEN_CHANGED, serde_json::Value::Null);
+        }
+        Ok(ids.len())
+    }
+
+    /// [`Auth::revoke`] limited to the tokens [`Auth::list_non_owner`] shows.
+    pub async fn revoke_non_owner(&self, id_or_name: &str) -> anyhow::Result<usize> {
+        let ids = self
+            .revoke_where(
+                &format!("(id=?1 OR name=?1) AND {NON_OWNER_TOKENS}"),
+                id_or_name,
+            )
+            .await?;
         if !ids.is_empty() {
             self.events.emit(TOKEN_CHANGED, serde_json::Value::Null);
         }
@@ -1211,16 +1241,15 @@ impl Auth {
         Ok(())
     }
 
-    async fn revoke_where(&self, cond: &'static str, arg: &str) -> anyhow::Result<Vec<String>> {
+    async fn revoke_where(&self, cond: &str, arg: &str) -> anyhow::Result<Vec<String>> {
         let k = arg.to_string();
+        let q = format!("SELECT id, name FROM tokens WHERE {cond} AND revoked_at IS NULL");
         let rows = self
             .db
             .call(move |c| {
                 let tx = c.transaction()?;
                 let rows = {
-                    let mut s = tx.prepare(&format!(
-                        "SELECT id, name FROM tokens WHERE {cond} AND revoked_at IS NULL"
-                    ))?;
+                    let mut s = tx.prepare(&q)?;
                     s.query_map([&k], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                     })?

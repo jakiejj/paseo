@@ -2172,6 +2172,106 @@ async fn evicting_closes_with_4401_and_the_device_reconnects() -> anyhow::Result
     Ok(())
 }
 
+/// A delegated manager evicts accounts' sessions but not those without an
+/// account (cluster peer links, agents): those are the owner's to cut.
+#[tokio::test]
+async fn only_the_owner_evicts_a_session_without_an_account() -> anyhow::Result<()> {
+    use paseo_core::Permission::*;
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (_, _, manager) =
+        account_client(&ctx, &url, "Manager", &[DaemonRead, AccessManage]).await?;
+    let (link_info, link) = ctx.auth.issue_link("hst_b").await?;
+    let peer = Client::connect(&url, &link).await?;
+
+    let sessions = owner.call("daemon.clients.list", json!({}), None).await?;
+    let session = sessions["sessions"]
+        .as_array()
+        .and_then(|s| {
+            s.iter()
+                .find(|s| s["credentialId"] == link_info.id.as_str())
+        })
+        .and_then(|s| s["sessionId"].as_str().map(String::from))
+        .ok_or_else(|| anyhow::anyhow!("the peer link is not listed: {sessions}"))?;
+    let evict = json!({"sessionId": session});
+    forbidden(
+        manager
+            .call("access.session.evict", evict.clone(), None)
+            .await,
+    )?;
+    let r = owner.call("access.session.evict", evict, None).await?;
+    assert_eq!(r, json!({"evicted": 1}));
+    tokio::time::timeout(Duration::from_secs(5), peer.closed()).await?;
+    Ok(())
+}
+
+/// `token.list` and `token.revoke` give a delegated manager only other
+/// accounts' devices: never the owner's, a cluster `link:` token or an agent's.
+#[tokio::test]
+async fn a_manager_lists_and_revokes_only_other_accounts_tokens() -> anyhow::Result<()> {
+    use paseo_core::Permission::*;
+    let (_dir, ctx, url) = start_access().await?;
+    let (owner_dev, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (link, _) = ctx.auth.issue_link("hst_b").await?;
+    let (agent, _) = ctx
+        .auth
+        .issue_agent("agent:agt_a", "agt_a", "wks_a")
+        .await?;
+    let (_, manager_dev, manager) =
+        account_client(&ctx, &url, "Manager", &[DaemonRead, AccessManage]).await?;
+    let (_, viewer_dev, _viewer) = account_client(&ctx, &url, "Viewer", VIEWER).await?;
+
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| t["id"].as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let seen = names(&manager.call("token.list", Value::Null, None).await?);
+    assert_eq!(seen, [manager_dev.clone(), viewer_dev.clone()]);
+    let all = names(&owner.call("token.list", Value::Null, None).await?);
+    for id in [
+        &owner_dev.id,
+        &link.id,
+        &agent.id,
+        &manager_dev,
+        &viewer_dev,
+    ] {
+        assert!(all.contains(id), "the owner misses {id}");
+    }
+
+    for target in [
+        owner_dev.id.as_str(),
+        "laptop",
+        link.id.as_str(),
+        "link:hst_b",
+        agent.id.as_str(),
+        "agent:agt_a",
+    ] {
+        let err = manager
+            .call("token.revoke", json!({"token": target}), None)
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a manager revoked {target}"))?;
+        assert_eq!(err.code, code::NOT_FOUND, "{target}");
+    }
+    owner.call("access.status.get", json!({}), None).await?;
+    let r = manager
+        .call("token.revoke", json!({"token": viewer_dev}), None)
+        .await?;
+    assert_eq!(r["revoked"], 1);
+    let r = owner
+        .call("token.revoke", json!({"token": "link:hst_b"}), None)
+        .await?;
+    assert_eq!(r["revoked"], 1);
+    Ok(())
+}
+
 fn square_png(side: u32) -> String {
     use base64::Engine;
     let mut b = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];

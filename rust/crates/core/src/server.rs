@@ -1900,13 +1900,28 @@ pub(crate) fn register_core(reg: &mut Registry) {
     reg.method(
         "token.list",
         MethodOpts::client("List tokens").permission(Permission::AccessManage),
-        |req, _: Empty| async move { req.ctx.auth.list().await.map_err(internal) },
+        |req, _: Empty| async move {
+            let tokens = if acts_as_owner(&req.caller) {
+                req.ctx.auth.list().await
+            } else {
+                req.ctx.auth.list_non_owner().await
+            };
+            tokens.map_err(internal)
+        },
     );
     reg.method(
         "token.revoke",
-        MethodOpts::client("Revoke a token by id or name").permission(Permission::AccessManage),
+        MethodOpts::client(
+            "Revoke a token by id or name; managers other than the owner reach only other accounts' devices",
+        )
+        .permission(Permission::AccessManage),
         |req, p: RevokeParams| async move {
-            let n = req.ctx.auth.revoke(&p.token).await.map_err(internal)?;
+            let revoked = if acts_as_owner(&req.caller) {
+                req.ctx.auth.revoke(&p.token).await
+            } else {
+                req.ctx.auth.revoke_non_owner(&p.token).await
+            };
+            let n = revoked.map_err(internal)?;
             if n == 0 {
                 return Err(ApiError::not_found(format!("no active token {}", p.token)));
             }
@@ -1922,6 +1937,13 @@ pub(crate) fn register_core(reg: &mut Registry) {
             web_code(&req.ctx, &p.name, req.caller.account_id()).await
         },
     );
+}
+
+/// The owner's devices, the local socket and the daemon administer every
+/// token; a delegated manager only other accounts' devices, as
+/// `access.credential.revoke` allows (docs/permissions.md).
+fn acts_as_owner(caller: &Caller) -> bool {
+    caller.grant_account().unwrap_or(crate::auth::OWNER_ACCOUNT) == crate::auth::OWNER_ACCOUNT
 }
 
 /// `link:` names verify as cluster peers (full authority); only the cluster
