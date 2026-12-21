@@ -146,7 +146,24 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
         }
         "webSearch" => {
             let query = item["query"].as_str().unwrap_or_default();
-            json!({"title": format!("Search: {query}"), "kind": "search", "rawInput": {"query": query}})
+            // Codex reports a standalone search's hits beside the action; the timeline keeps
+            // the ones that link to a web page as the search's results, as TS does.
+            let results: Vec<Value> = item["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|hit| {
+                    let mut hit = hit.clone();
+                    if let Some(title) = hit["title"].as_str().map(str::trim) {
+                        hit["title"] = json!(title);
+                    }
+                    hit
+                })
+                .collect();
+            json!({
+                "title": format!("Search: {query}"), "kind": "search", "rawInput": {"query": query},
+                "rawOutput": {"toolName": "web_search", "results": results},
+            })
         }
         "imageView" => {
             let path = item["path"].as_str().unwrap_or_default();
@@ -1128,6 +1145,88 @@ mod tests {
                     Some("Tool call failed".into())
                 ),
             ]
+        );
+    }
+
+    /// The timeline's search detail of a finished Codex item.
+    fn codex_detail(item: Value) -> Value {
+        let mut tl = crate::timeline::Timeline::new("a", 0);
+        let mut last = Value::Null;
+        for started in [true, false] {
+            let u = tool_call(&item, started).expect("tool call");
+            if let Some(e) = tl.apply(&u, std::time::Instant::now()).pop() {
+                last = e.item.data;
+            }
+        }
+        last["detail"].clone()
+    }
+
+    /// TS codex/tool-call-mapper.test.ts: "maps Codex web search results to webResults".
+    #[test]
+    fn web_search_results_are_web_results() {
+        let opened = codex_detail(json!({
+            "type": "webSearch", "id": "codex-open-page", "status": "completed",
+            "query": "https://chatgpt.com/s/t_example",
+            "action": {"type": "openPage", "url": "https://chatgpt.com/s/t_example"},
+            "results": [{"type": "text_result", "domain": "chatgpt.com", "ref_id": "turn0view0",
+                "snippet": "Total lines: 40", "title": "ChatGPT - Example plan",
+                "url": "https://chatgpt.com/s/t_example"}],
+        }));
+        assert_eq!(
+            opened,
+            json!({"type": "search", "query": "https://chatgpt.com/s/t_example",
+                "tool_name": "web_search", "web_results": [
+                    {"title": "ChatGPT - Example plan", "url": "https://chatgpt.com/s/t_example"}]})
+        );
+
+        let searched = codex_detail(json!({
+            "type": "webSearch", "id": "codex-search-results", "status": "completed",
+            "query": "react native onLayout",
+            "action": {"type": "search", "query": "react native onLayout", "queries": null},
+            "results": [
+                {"type": "text_result", "title": "View", "url": "https://reactnative.dev/docs/view"},
+                {"type": "text_result", "title": "View (again)",
+                    "url": "https://reactnative.dev/docs/view"},
+                {"type": "text_result", "title": null,
+                    "url": "https://github.com/facebook/react-native"},
+                {"type": "text_result", "title": "Local", "url": "file:///etc/hosts"},
+                {"type": "image_result", "thumbnail_url": "https://example.com/a.png"},
+                "plain text summary",
+            ],
+        }));
+        assert_eq!(
+            searched,
+            json!({"type": "search", "query": "react native onLayout",
+                "tool_name": "web_search", "web_results": [
+                    {"title": "View", "url": "https://reactnative.dev/docs/view"},
+                    {"title": "https://github.com/facebook/react-native",
+                     "url": "https://github.com/facebook/react-native"}]})
+        );
+
+        let no_results = codex_detail(json!({
+            "type": "webSearch", "id": "codex-search-empty", "status": "completed",
+            "query": "nothing here", "action": {"type": "search", "query": "nothing here"},
+            "results": [],
+        }));
+        assert_eq!(
+            no_results,
+            json!({"type": "search", "query": "nothing here", "tool_name": "web_search"})
+        );
+    }
+
+    /// TS: "maps results for a page opened by reference ID without a display query".
+    #[test]
+    fn web_search_results_without_a_display_query() {
+        let d = codex_detail(json!({
+            "type": "webSearch", "id": "codex-open-by-reference", "status": "completed",
+            "query": "", "action": {"type": "other"},
+            "results": [{"type": "text_result", "ref_id": "turn0view0",
+                "title": "Example page", "url": "https://example.com/page"}],
+        }));
+        assert_eq!(
+            d,
+            json!({"type": "search", "query": "", "tool_name": "web_search",
+                "web_results": [{"title": "Example page", "url": "https://example.com/page"}]})
         );
     }
 }

@@ -898,16 +898,23 @@ pub fn tool_detail(data: &Value) -> Value {
                 .map(|l| l.iter().filter_map(|l| l["path"].as_str()).collect());
             let action = web_search_action(output);
             let results = web_search_results(output, action, content);
-            let query = read_str(input, &["query", "pattern"])
-                .or_else(|| action.and_then(|a| read_str(a, &["query"])))
-                .or_else(|| action.and_then(|a| read_str(a, &["url"])))
-                .unwrap_or(title);
-            let web = action.is_some() || !results.is_empty();
-            // The Claude SDK worker names the search tool (`rawOutput.toolName`) and
-            // sends the model's notes on its results (`rawOutput.annotations`).
+            // The Claude SDK worker and Codex name the search tool (`rawOutput.toolName`); the
+            // Claude worker also sends the model's notes on its results (`rawOutput.annotations`).
             let named = output["toolName"]
                 .as_str()
                 .filter(|n| matches!(*n, "search" | "grep" | "glob" | "web_search"));
+            // A named web search keeps an empty query, as TS's does (Codex opening a page by
+            // reference).
+            let query = read_str(input, &["query", "pattern"])
+                .or_else(|| action.and_then(|a| read_str(a, &["query"])))
+                .or_else(|| action.and_then(|a| read_str(a, &["url"])))
+                .or_else(|| {
+                    named
+                        .filter(|n| *n == "web_search")
+                        .and_then(|_| input["query"].as_str())
+                })
+                .unwrap_or(title);
+            let web = action.is_some() || !results.is_empty();
             let annotations: Vec<&str> = output["annotations"]
                 .as_array()
                 .into_iter()
