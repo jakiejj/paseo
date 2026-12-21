@@ -273,7 +273,7 @@ async fn dictation_preview_keeps_the_upload_open_and_final_uses_the_whole_clip()
     let err = other
         .call("dictation.preview", params.clone(), None)
         .await
-        .unwrap_err();
+        .expect_err("preview from another client");
     assert_eq!(err.code, "not_found");
     assert!(hits_of(&hits).is_empty());
 
@@ -315,7 +315,7 @@ async fn dictation_preview_keeps_the_upload_open_and_final_uses_the_whole_clip()
         client
             .call("dictation.preview", params, None)
             .await
-            .unwrap_err()
+            .expect_err("preview after finish")
             .code,
         "not_found"
     );
@@ -2289,7 +2289,7 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
         reg.method("agent.get", MethodOpts::agent("Find agent"), move |_, p: WatchParams| {
             let status = status.clone();
             async move {
-                let now = *status.lock().unwrap();
+                let now = *paseo_core::lock(&status);
                 Ok(json!({
                     "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Busy target",
                     "status": now, "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
@@ -2340,7 +2340,7 @@ async fn a_firing_while_the_agent_has_a_turn_in_flight_is_skipped_and_recorded()
     );
 
     // Once the turn ends, the next firing queues its prompt.
-    *status.lock().unwrap() = "idle";
+    *paseo_core::lock(&status) = "idle";
     let queued = tokio::time::timeout(Duration::from_secs(5), prompts.recv())
         .await?
         .expect("a prompt arrives after the turn ends");
@@ -2441,7 +2441,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
                     if p.id == "agt_slow" {
                         gate.acquire().await.map_err(paseo_core::internal)?.forget();
                     }
-                    let status = ends.lock().unwrap().get(&p.id).copied().unwrap_or("idle");
+                    let status = paseo_core::lock(&ends).get(&p.id).copied().unwrap_or("idle");
                     Ok(json!({
                         "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",
                         "status": status, "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
@@ -2455,23 +2455,19 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
         let ctx = ctx.clone();
         async move { ctx.call_local(client(), method, params, None, None).await }
     };
-    let make = |name: &'static str, agent: &'static str, every_ms: u64| {
-        let call = call.clone();
-        async move {
-            call(
-                "schedule.create",
-                json!({
-                    "name": name, "prompt": "Check in",
-                    "cadence": {"type": "every", "every_ms": every_ms},
-                    "target": {"kind": "agent", "agent_id": agent},
-                }),
-            )
-            .await
-        }
+    let make = |name: &'static str, agent: &'static str, every_ms: u64| async move {
+        call(
+            "schedule.create",
+            json!({
+                "name": name, "prompt": "Check in",
+                "cadence": {"type": "every", "every_ms": every_ms},
+                "target": {"kind": "agent", "agent_id": agent},
+            }),
+        )
+        .await
     };
-    let latest = |id: Value| {
-        let call = call.clone();
-        async move { anyhow::Ok(call("schedule.logs", json!({ "id": id })).await?["runs"][0].clone()) }
+    let latest = |id: Value| async move {
+        anyhow::Ok(call("schedule.logs", json!({ "id": id })).await?["runs"][0].clone())
     };
 
     let clean = make("Clean", "agt_ok", 3_600_000).await?;
@@ -2481,7 +2477,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     assert_eq!(run["detail"], "prm_1");
     assert_eq!(ran["runs"], 1);
 
-    ends.lock().unwrap().insert("agt_ask".into(), "blocked");
+    paseo_core::lock(&ends).insert("agt_ask".into(), "blocked");
     let asks = make("Asks", "agt_ask", 3_600_000).await?;
     let ran = call("schedule.run_once", json!({"id": asks["id"]})).await?;
     let run = latest(asks["id"].clone()).await?;
@@ -2495,7 +2491,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
         "a failed run does not end the schedule"
     );
 
-    ends.lock().unwrap().insert("agt_err".into(), "error");
+    paseo_core::lock(&ends).insert("agt_err".into(), "error");
     let broke = make("Broke", "agt_err", 3_600_000).await?;
     call("schedule.run_once", json!({"id": broke["id"]})).await?;
     let run = latest(broke["id"].clone()).await?;
@@ -2509,7 +2505,7 @@ async fn agent_target_runs_wait_for_the_turn_and_fail_like_workspace_runs() -> a
     let run = latest(queued["id"].clone()).await?;
     assert_eq!(run["status"], "sent");
     assert_eq!(run["detail"], "prm_1");
-    ends.lock().unwrap().insert("agt_long".into(), "running");
+    paseo_core::lock(&ends).insert("agt_long".into(), "running");
     let long = make("Long", "agt_long", 3_600_000).await?;
     call("schedule.run_once", json!({"id": long["id"]})).await?;
     assert_eq!(latest(long["id"].clone()).await?["status"], "sent");
@@ -2721,19 +2717,16 @@ async fn update_changes_the_definition_and_keeps_runs_and_pause() -> anyhow::Res
         let ctx = ctx.clone();
         async move { ctx.call_local(client(), method, params, None, None).await }
     };
-    let make = |name: &'static str| {
-        let call = call.clone();
-        async move {
-            call(
-                "schedule.create",
-                json!({
-                    "name": name, "prompt": "Check",
-                    "cadence": {"type": "every", "every_ms": 3_600_000},
-                    "target": {"kind": "agent", "agent_id": "agt_1"}
-                }),
-            )
-            .await
-        }
+    let make = |name: &'static str| async move {
+        call(
+            "schedule.create",
+            json!({
+                "name": name, "prompt": "Check",
+                "cadence": {"type": "every", "every_ms": 3_600_000},
+                "target": {"kind": "agent", "agent_id": "agt_1"}
+            }),
+        )
+        .await
     };
     let first = make("Daily").await?;
     make("Other").await?;
@@ -2807,7 +2800,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         reg.method("workspace.create", MethodOpts::internal("Fake create"), move |_, p: Value| {
             let w = w.clone();
             async move {
-                let mut w = w.lock().unwrap();
+                let mut w = paseo_core::lock(&w);
                 w.calls.push(("workspace.create".into(), p.clone()));
                 w.workspaces_made += 1;
                 let n = w.workspaces_made;
@@ -2822,7 +2815,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         reg.method("workspace.archive", MethodOpts::internal("Fake archive"), move |_, p: Value| {
             let w = w.clone();
             async move {
-                let mut w = w.lock().unwrap();
+                let mut w = paseo_core::lock(&w);
                 w.calls.push(("workspace.archive".into(), p.clone()));
                 if w.refuse_archive {
                     return Err(paseo_core::ApiError::conflict("nested checkout would be lost"));
@@ -2834,7 +2827,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         reg.method("agent.create", MethodOpts::internal("Fake agent"), move |_, p: Value| {
             let w = w.clone();
             async move {
-                let mut w = w.lock().unwrap();
+                let mut w = paseo_core::lock(&w);
                 w.calls.push(("agent.create".into(), p.clone()));
                 if w.fail_create {
                     return Err(paseo_core::ApiError::bad_request("provider misconfigured"));
@@ -2851,7 +2844,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         reg.method("agent.timeline.get", MethodOpts::internal("Fake timeline"), move |_, p: Value| {
             let w = w.clone();
             async move {
-                let mut w = w.lock().unwrap();
+                let mut w = paseo_core::lock(&w);
                 w.calls.push(("agent.timeline.get".into(), p.clone()));
                 let Some(text) = w.reply else {
                     return Err(paseo_core::ApiError::not_found("no timeline"));
@@ -2866,7 +2859,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         reg.method("agent.timeline.page", MethodOpts::agent("Fake page"), move |_, _: Value| {
             let w = w.clone();
             async move {
-                let w = w.lock().unwrap();
+                let w = paseo_core::lock(&w);
                 Ok(if w.open_turn {
                     turn_page(None, false)
                 } else {
@@ -2879,7 +2872,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
             reg.method(method, MethodOpts::internal("Fake agent"), move |_, p: Value| {
                 let w = w.clone();
                 async move {
-                    let mut w = w.lock().unwrap();
+                    let mut w = paseo_core::lock(&w);
                     w.calls.push((method.into(), p.clone()));
                     Ok(json!({
                         "id": p["id"], "workspace_id": "wks_1", "provider": "fake", "title": "Run",
@@ -2896,7 +2889,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         let ctx = ctx.clone();
         async move { ctx.call_local(client(), method, params, None, None).await }
     };
-    let take = || std::mem::take(&mut world.lock().unwrap().calls);
+    let take = || std::mem::take(&mut paseo_core::lock(&world).calls);
     let methods =
         |calls: &[(String, Value)]| calls.iter().map(|(m, _)| m.clone()).collect::<Vec<_>>();
     let def = |name: &str, target: Value| {
@@ -2905,12 +2898,9 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
             "cadence": {"type": "every", "every_ms": 3_600_000}, "target": target,
         })
     };
-    let latest = |id: Value| {
-        let call = call.clone();
-        async move {
-            let logs = call("schedule.logs", json!({ "id": id })).await?;
-            anyhow::Ok(logs["runs"][0].clone())
-        }
+    let latest = |id: Value| async move {
+        let logs = call("schedule.logs", json!({ "id": id })).await?;
+        anyhow::Ok(logs["runs"][0].clone())
     };
 
     // TS's `worktree` is accepted and stored as `jj`; archive_on_finish is left unset.
@@ -2969,7 +2959,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(run["detail"], Value::Null);
 
     // A refused workspace archive is recorded, not forced.
-    world.lock().unwrap().refuse_archive = true;
+    paseo_core::lock(&world).refuse_archive = true;
     call("schedule.run_once", json!({ "id": id })).await?;
     take();
     let run = latest(id.clone()).await?;
@@ -2978,11 +2968,11 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         run["detail"],
         "Workspace wks_run2 stayed active: nested checkout would be lost"
     );
-    world.lock().unwrap().refuse_archive = false;
+    paseo_core::lock(&world).refuse_archive = false;
 
     // An agent still waiting on a question keeps its agent and workspace, and
     // the run failed, as on TS.
-    world.lock().unwrap().status = "blocked";
+    paseo_core::lock(&world).status = "blocked";
     call("schedule.run_once", json!({ "id": id })).await?;
     assert!(!methods(&take()).contains(&"workspace.archive".to_string()));
     let run = latest(id.clone()).await?;
@@ -2992,12 +2982,12 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         "Scheduled agent agt_run3 is waiting for permission. \
          Kept agent agt_run3 and workspace wks_run3: the agent is still blocked"
     );
-    world.lock().unwrap().status = "idle";
+    paseo_core::lock(&world).status = "idle";
 
     // An agent that ended in error failed the run with its last reply; its
     // workspace is archived as after any finished run.
-    world.lock().unwrap().status = "error";
-    world.lock().unwrap().reply = Some("The build broke");
+    paseo_core::lock(&world).status = "error";
+    paseo_core::lock(&world).reply = Some("The build broke");
     call("schedule.run_once", json!({ "id": id })).await?;
     let calls = take();
     assert_eq!(
@@ -3017,7 +3007,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(run["detail"], "The build broke");
     assert_eq!(run["agent_id"], "agt_run4");
     // Without a reply the error is TS's generic one.
-    world.lock().unwrap().reply = None;
+    paseo_core::lock(&world).reply = None;
     let after = call("schedule.run_once", json!({ "id": id })).await?;
     take();
     let run = latest(id.clone()).await?;
@@ -3029,8 +3019,8 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
 
     // `agent.wait` gave up while the turn still runs: handed off, outcome
     // unknown, and the busy agent keeps its workspace.
-    world.lock().unwrap().status = "running";
-    world.lock().unwrap().open_turn = true;
+    paseo_core::lock(&world).status = "running";
+    paseo_core::lock(&world).open_turn = true;
     call("schedule.run_once", json!({ "id": id })).await?;
     take();
     let run = latest(id.clone()).await?;
@@ -3039,8 +3029,8 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         run["detail"],
         "Kept agent agt_run6 and workspace wks_run6: the agent is still running"
     );
-    world.lock().unwrap().open_turn = false;
-    world.lock().unwrap().status = "idle";
+    paseo_core::lock(&world).open_turn = false;
+    paseo_core::lock(&world).status = "idle";
 
     // Turned off, each run keeps its own workspace and agent.
     let updated = call(
@@ -3069,7 +3059,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(again["definition"]["target"]["archive_on_finish"], false);
 
     // A run whose agent never started archives its workspace anyway.
-    world.lock().unwrap().fail_create = true;
+    paseo_core::lock(&world).fail_create = true;
     let err = call("schedule.run_once", json!({ "id": id })).await;
     assert!(err.is_ok(), "run_once reports the run in the log");
     let calls = take();
@@ -3082,7 +3072,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(run["detail"], "provider misconfigured");
     assert_eq!(run["workspace_id"], "wks_run8");
     assert_eq!(run.get("agent_id"), None);
-    world.lock().unwrap().fail_create = false;
+    paseo_core::lock(&world).fail_create = false;
 
     // Local runs share the target workspace, which is never archived; the agent is.
     let local = call(
@@ -3106,7 +3096,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
 
     // A run whose agent's turn was cancelled failed, as TS fails a canceled
     // new-agent run, and its agent is archived as after any finished run.
-    world.lock().unwrap().end_reason = Some("cancelled");
+    paseo_core::lock(&world).end_reason = Some("cancelled");
     call("schedule.run_once", json!({ "id": local["id"] })).await?;
     assert_eq!(
         methods(&take()),
@@ -3117,7 +3107,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     assert_eq!(run["detail"], "Scheduled agent agt_run9 was canceled");
     // A turn the agent runtime's restart interrupted is `interrupted`, in
     // TS's words for a run a restart cut short, and its agent is archived.
-    world.lock().unwrap().end_reason = Some("interrupted");
+    paseo_core::lock(&world).end_reason = Some("interrupted");
     call("schedule.run_once", json!({ "id": local["id"] })).await?;
     assert_eq!(
         methods(&take()),
@@ -3129,7 +3119,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
         run["detail"],
         "Daemon restarted before the scheduled run completed"
     );
-    world.lock().unwrap().end_reason = None;
+    paseo_core::lock(&world).end_reason = None;
 
     let updated = call(
         "schedule.update",
@@ -3168,9 +3158,7 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
             move |_, p: Value| {
                 let m = m.clone();
                 async move {
-                    m.lock()
-                        .unwrap()
-                        .push(("workspace.create".into(), p.clone()));
+                    paseo_core::lock(&m).push(("workspace.create".into(), p.clone()));
                     Ok(json!({
                         "id": "wks_bg", "project_id": p["project_id"], "kind": "added",
                         "path": "/tmp/bg", "title": p["title"], "archived": false,
@@ -3186,7 +3174,7 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
             move |_, p: Value| {
                 let m = m.clone();
                 async move {
-                    m.lock().unwrap().push(("agent.create".into(), p.clone()));
+                    paseo_core::lock(&m).push(("agent.create".into(), p.clone()));
                     Ok(json!({
                         "id": "agt_bg", "workspace_id": p["workspace_id"], "provider": "fake",
                         "title": "Run", "status": "idle", "created_at": 0, "updated_at": 0,
@@ -3203,7 +3191,7 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
         let ctx = ctx.clone();
         async move { ctx.call_local(client(), method, params, None, None).await }
     };
-    let take = || std::mem::take(&mut *made.lock().unwrap());
+    let take = || std::mem::take(&mut *paseo_core::lock(&made));
     let def = |name: &str, background: Option<bool>| {
         let mut target = json!({
             "kind": "workspace", "workspace_id": "wks_1", "provider": "fake", "isolation": "jj",

@@ -223,21 +223,26 @@ test("Claude worker reserves the native ID, carries MCP config and routes approv
   );
   await expect(permission).resolves.toMatchObject({ behavior: "allow" });
   await finish();
-  // Recovery frames have their own recording (rs-recovery.test.ts).
-  const updates = frames.filter(
-    (frame) =>
-      (frame.params as { update?: { sessionUpdate?: string } } | undefined)?.update
-        ?.sessionUpdate !== "paseo_claude_recovery",
-  );
+  // Shadow frames have their own recordings (rs-recovery.test.ts, rs-subagents.test.ts).
+  const updates = frames.filter((frame) => {
+    const kind = (frame.params as { update?: { sessionUpdate?: string } } | undefined)?.update
+      ?.sessionUpdate;
+    return (
+      kind !== "paseo_claude_activity" &&
+      kind !== "paseo_claude_subagents" &&
+      kind !== "paseo_claude_recovery"
+    );
+  });
   expect(updates.at(-1)).toMatchObject({ id: 3, result: { stopReason: "end_turn" } });
+  // The runtime can stop only once the prompt has ended, so the result's metrics come first.
   expect(updates.at(-2)).toMatchObject({
+    params: { update: { sessionUpdate: "paseo_background_tasks", canStopRuntime: true } },
+  });
+  expect(updates.at(-3)).toMatchObject({
     params: {
       sessionId,
       update: { sessionUpdate: "paseo_session_metrics", metrics: expect.any(Array) },
     },
-  });
-  expect(updates.at(-3)).toMatchObject({
-    params: { update: { sessionUpdate: "paseo_background_tasks", canStopRuntime: true } },
   });
   await worker.close();
   expect(close).toHaveBeenCalled();
@@ -284,7 +289,9 @@ test("Claude worker reports and resumes with the prompt snapshot receipt for TS 
   const fresh = await open();
   expect(fresh.launch.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: "" });
   await fresh.finish();
+  // The SDK's init reported the permission mode, which TS persists with the session.
   const receipt = {
+    modeId: "default",
     claudePromptSnapshot: {
       sessionId: fresh.sessionId,
       appendHash: expect.stringMatching(/^[0-9a-f]{64}$/),
@@ -310,6 +317,7 @@ test("Claude worker reports and resumes with the prompt snapshot receipt for TS 
   expect(other.launch.systemPrompt).toMatchObject({ snapshot: false });
   await other.finish();
   expect(reportedResumeMetadata(other.frames).at(-1)).toEqual({
+    modeId: "default",
     claudePromptSnapshot: { sessionId: other.sessionId, detached: true },
   });
 });

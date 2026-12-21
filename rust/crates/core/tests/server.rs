@@ -1634,27 +1634,19 @@ async fn clients_topic_sends_the_list_then_each_change() -> anyhow::Result<()> {
         ))
         .await?;
     let first = loop {
-        let m = next_msg(&mut watcher).await?;
-        if m.snapshot.is_some() {
-            break m;
+        if let Some(snapshot) = next_msg(&mut watcher).await?.snapshot {
+            break snapshot;
         }
     };
-    assert_eq!(
-        first.snapshot.unwrap()["sessions"].as_array().map(Vec::len),
-        Some(1)
-    );
+    assert_eq!(first["sessions"].as_array().map(Vec::len), Some(1));
 
     let _second = raw(&url, &token).await?;
     let change = loop {
-        let m = next_msg(&mut watcher).await?;
-        if m.delta.is_some() {
-            break m;
+        if let Some(delta) = next_msg(&mut watcher).await?.delta {
+            break delta;
         }
     };
-    assert_eq!(
-        change.delta.unwrap()["sessions"].as_array().map(Vec::len),
-        Some(2)
-    );
+    assert_eq!(change["sessions"].as_array().map(Vec::len), Some(2));
     Ok(())
 }
 

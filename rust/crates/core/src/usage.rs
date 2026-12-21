@@ -270,10 +270,10 @@ pub(crate) fn register(reg: &mut Registry) {
             if p.counts.len() > MAX_IDS {
                 return Err(ApiError::bad_request("too many feature ids in one call"));
             }
-            if let Some(ids) = &p.registry {
-                if ids.len() > MAX_REGISTRY || ids.iter().any(|id| !valid_feature_id(id)) {
-                    return Err(ApiError::bad_request("invalid registry"));
-                }
+            if let Some(ids) = &p.registry
+                && (ids.len() > MAX_REGISTRY || ids.iter().any(|id| !valid_feature_id(id)))
+            {
+                return Err(ApiError::bad_request("invalid registry"));
             }
             let mut accepted = 0;
             for c in &p.counts {
