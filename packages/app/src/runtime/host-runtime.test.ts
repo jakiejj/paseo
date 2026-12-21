@@ -8673,9 +8673,16 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     ]);
     expect(await storage.getItem("@paseo:daemon-registry")).not.toContain("paseo_inv_test");
 
-    // A direct address with no invite is the Direct connection form's job, not a pairing link.
-    await expect(store.beginLinkPairing().submit("tcp://100.87.114.102:33367")).rejects.toThrow();
-    expect(probes).toHaveLength(2);
+    // FORK(rs-lan-pairing): a direct address with no invite pairs directly once the user
+    // confirms the host, and sends no invite.
+    await expect(
+      store.beginLinkPairing().submit("tcp://100.87.114.102:33367"),
+    ).resolves.toMatchObject({ status: "connected", serverId: "srv_invite_probe" });
+    expect(probes.map((probe) => probe.invite)).toEqual([
+      "paseo_inv_test",
+      "paseo_inv_test",
+      undefined,
+    ]);
   });
 
   it("redeems invited deep links via openProject before reporting connected and propagates rejections", async () => {
