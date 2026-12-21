@@ -1,6 +1,6 @@
 # Daemon permissions
 
-The daemon authorizes principals with semantic permissions. RPC names and protocol namespaces are not authority.
+The daemon authorizes principals with semantic permissions. RPC names and protocol namespaces are not authority. Paseo RS does not have accounts yet; see [RS accounts](rs-accounts.md).
 
 ## Model
 
