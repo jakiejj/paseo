@@ -73,7 +73,7 @@ function workspace(
 }
 
 const FIXTURE: WorkspaceDescriptor[] = [
-  workspace("fav-a", "alpha", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+  workspace("fav-a", "alpha", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
   workspace("rec-a", "delta", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
   workspace("old-a", "alpha"),
   workspace("rec-b", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
@@ -274,7 +274,7 @@ async function mount(fixture: WorkspaceDescriptor[] = FIXTURE) {
     setHosts([makeHost()]);
     useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
     useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
-    useSidebarViewStore.setState({ projectFavorites: ["alpha"] });
+    useSidebarViewStore.setState({ projectFavorites: [], favoritesImportedHosts: [SERVER_ID] });
     useSidebarOrderStore.setState({ projectOrder: [] });
     useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
     seedRuntimeWorkspaces(SERVER_ID, new Map(fixture.map((entry) => [entry.id, entry])));

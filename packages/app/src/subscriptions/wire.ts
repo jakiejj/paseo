@@ -92,6 +92,8 @@ export const wireWorkspace = parses<Workspace>()(
     created_at: z.number(),
     /** Archive the workspace when its pull request merges (V7); set with `workspace.update`. */
     auto_archive_on_merge: z.boolean().optional(),
+    /** Starred by the user (Favorites); set with `workspace.update`, shared by every device. */
+    favorite: z.boolean().optional(),
     origin: z.object({ kind: z.string(), source_id: z.string().optional() }).optional(),
     /** When a client last opened it, on any device (`workspace.open`); unix ms. */
     last_opened_at: z.number().optional(),

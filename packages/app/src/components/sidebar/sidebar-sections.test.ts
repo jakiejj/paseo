@@ -5,8 +5,11 @@ import type {
 } from "@/hooks/sidebar-workspaces-view-model";
 import {
   originAgentId,
+  planFavoritesImport,
+  planProjectFavoriteToggle,
   recentWindowMs,
   splitSidebarSections,
+  type FavoriteCandidate,
   type SidebarSectionEntry,
   type SidebarSectionsInput,
 } from "./sidebar-sections";
@@ -110,6 +113,154 @@ describe("project sections", () => {
       other,
       empty,
     ]);
+  });
+});
+
+describe("synced favorites", () => {
+  // Hosts a and b run the Rust daemon; host ts runs the TypeScript daemon.
+  const isRustHost = (serverId: string) => serverId !== "ts";
+  const repo = {
+    ...project("repo", [
+      placement("a-main", "repo"),
+      placement("a-old", "repo"),
+      placement("b-old", "repo", "b"),
+      placement("b-new", "repo", "b"),
+    ]),
+    aliases: ["repo", "alias"],
+  };
+  const mixed = project("mixed", [placement("m", "mixed"), placement("t", "mixed", "ts")]);
+  const candidate = (overrides: Partial<FavoriteCandidate> = {}): FavoriteCandidate => ({
+    workspaceKind: "worktree",
+    createdAt: hoursAgo(10),
+    ...overrides,
+  });
+  const candidates = (overrides: Record<string, Partial<FavoriteCandidate>> = {}) =>
+    new Map(
+      Object.entries({
+        "a:a-main": candidate({ workspaceKind: "local_checkout", createdAt: hoursAgo(50) }),
+        "a:a-old": candidate({ createdAt: hoursAgo(1) }),
+        "b:b-old": candidate({ createdAt: hoursAgo(5) }),
+        "b:b-new": candidate({ createdAt: hoursAgo(2) }),
+        "a:m": candidate(),
+        "ts:t": candidate(),
+        ...Object.fromEntries(
+          Object.entries(overrides).map(([key, value]) => [key, candidate(value)]),
+        ),
+      }),
+    );
+  const sectionEntries = (map: Map<string, FavoriteCandidate>) =>
+    new Map([...map].map(([key, value]) => [key, entry({ favorite: value.favorite })]));
+
+  it("shows a project as a favorite when any workspace on any host is starred", () => {
+    const result = splitSidebarSections({
+      projects: [repo, mixed],
+      entriesByKey: sectionEntries(candidates({ "b:b-old": { favorite: true } })),
+      localActivityAtByKey: {},
+      now: NOW,
+      recentWindowMs: null,
+      isRustHost,
+    });
+    expect(result.favorites).toEqual([repo]);
+  });
+
+  it("counts the device-local star only for projects on a TypeScript host", () => {
+    const result = splitSidebarSections({
+      projects: [repo, mixed],
+      entriesByKey: sectionEntries(candidates()),
+      projectFavorites: ["alias", "mixed"],
+      localActivityAtByKey: {},
+      now: NOW,
+      recentWindowMs: null,
+      isRustHost,
+    });
+    expect(result.favorites).toEqual([mixed]);
+    expect(result.projects).toEqual([repo]);
+  });
+
+  it("stars the main checkout per Rust host, else the newest workspace, and keeps no local star", () => {
+    expect(
+      planProjectFavoriteToggle({
+        project: repo,
+        entriesByKey: candidates(),
+        projectFavorites: ["other"],
+        isRustHost,
+      }),
+    ).toEqual({
+      favorite: true,
+      writes: [
+        { serverId: "a", workspaceId: "a-main", favorite: true },
+        { serverId: "b", workspaceId: "b-new", favorite: true },
+      ],
+      projectFavorites: ["other"],
+    });
+  });
+
+  it("stars a row spanning both kinds of host on the daemon and on the device", () => {
+    expect(
+      planProjectFavoriteToggle({
+        project: mixed,
+        entriesByKey: candidates(),
+        projectFavorites: [],
+        isRustHost,
+      }),
+    ).toEqual({
+      favorite: true,
+      writes: [{ serverId: "a", workspaceId: "m", favorite: true }],
+      projectFavorites: ["mixed"],
+    });
+  });
+
+  it("unstars by clearing every starred workspace on every host and the local star", () => {
+    expect(
+      planProjectFavoriteToggle({
+        project: repo,
+        entriesByKey: candidates({
+          "a:a-old": { favorite: true, createdAt: hoursAgo(1) },
+          "b:b-old": { favorite: true, createdAt: hoursAgo(5) },
+        }),
+        projectFavorites: ["alias", "other"],
+        isRustHost,
+      }),
+    ).toEqual({
+      favorite: false,
+      writes: [
+        { serverId: "a", workspaceId: "a-old", favorite: false },
+        { serverId: "b", workspaceId: "b-old", favorite: false },
+      ],
+      projectFavorites: ["other"],
+    });
+  });
+
+  it("imports local stars to one host, dropping only projects that live on Rust hosts alone", () => {
+    const elsewhere = project("elsewhere", [placement("e", "elsewhere", "b")]);
+    const plan = planFavoritesImport({
+      serverId: "a",
+      projects: [repo, mixed, elsewhere],
+      entriesByKey: candidates(),
+      projectFavorites: ["alias", "mixed", "elsewhere"],
+      isRustHost,
+    });
+    expect(plan).toEqual({
+      writes: [
+        { serverId: "a", workspaceId: "a-main", favorite: true },
+        { serverId: "a", workspaceId: "m", favorite: true },
+      ],
+      dropped: ["alias"],
+    });
+  });
+
+  it("imports nothing to a host already starred and nothing to a TypeScript host", () => {
+    const input = {
+      projects: [repo],
+      entriesByKey: candidates({ "a:a-old": { favorite: true } }),
+      projectFavorites: ["repo"],
+      isRustHost,
+    };
+    expect(planFavoritesImport({ ...input, serverId: "a" })).toEqual({
+      writes: [],
+      dropped: ["repo"],
+    });
+    expect(planFavoritesImport({ ...input, serverId: "ts" })).toEqual({ writes: [], dropped: [] });
   });
 });
 

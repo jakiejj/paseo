@@ -1,6 +1,6 @@
 import Star from "lucide-react-native/icons/star";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
-import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { toggleProjectFavorite } from "@/rust-v2/favorite";
 import { useHosts } from "@/runtime/host-runtime";
 import { SidebarFoldMenu, SidebarWorkspacesFoldMenu } from "../../sidebar-fold-menu";
 import { SidebarFoldedHostDot, SidebarFoldedIdleDot } from "../../sidebar-folded-idle-dot";
@@ -620,11 +620,9 @@ function ProjectStar({
   const { t } = useTranslation();
   const revealsWithoutHover = useRevealsWithoutHover();
   const starred = project.section === "favorites";
-  const toggle = useCallback(
-    () =>
-      useSidebarViewStore.getState().toggleProjectFavorite(project.aliases ?? [project.viewKey]),
-    [project],
-  );
+  const toggle = useCallback(() => {
+    toggleProjectFavorite(project);
+  }, [project]);
   return (
     <PressHighlight
       style={[

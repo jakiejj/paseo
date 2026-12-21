@@ -33,6 +33,10 @@ import { useSidebarCollapsedSectionsStore as useCollapsedStore } from "@/stores/
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedRuntimeWorkspaces } from "@/test/seed-session";
+import { subscriptions } from "@/subscriptions/store";
+import { subscriptionHostKey } from "@/subscriptions/host-key";
+import type { TopicSource } from "@/subscriptions/source";
+import { useProjectFavoritesImport } from "@/rust-v2/favorite";
 import type { HostProfile } from "@/types/host-connection";
 
 vi.stubGlobal("React", React);
@@ -155,10 +159,16 @@ function click(testId: string) {
 
 const SHOW_MORE = "projects-show-more";
 
+function FavoritesImport() {
+  useProjectFavoritesImport();
+  return null;
+}
+
 /** A hovered row opens its hover card through a portal, so the sidebar needs the portal host. */
 function SidebarUnderTest() {
   return (
     <PortalProvider>
+      <FavoritesImport />
       <SidebarModelProvider active>
         <ModelList />
       </SidebarModelProvider>
@@ -169,6 +179,139 @@ function SidebarUnderTest() {
 
 let root: Root | null = null;
 let container: HTMLElement | null = null;
+
+function mount() {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  const created = createRoot(container);
+  root = created;
+  act(() =>
+    created.render(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nextProvider i18n={i18n}>
+          <SafeAreaProvider>
+            <CoreActionsProvider>
+              <ToastProvider>
+                <SidebarUnderTest />
+              </ToastProvider>
+            </CoreActionsProvider>
+          </SafeAreaProvider>
+        </I18nextProvider>
+      </QueryClientProvider>,
+    ),
+  );
+}
+
+
+/** The host's daemon: records each `workspace.update` star. */
+const starCalls: Array<{ method: string; id: string; favorite: boolean }> = [];
+const daemon: TopicSource = {
+  subscribe: () => ({ close: () => {} }),
+  call: async (method, params) => {
+    starCalls.push({ method, ...(params as { id: string; favorite: boolean }) });
+    return {};
+  },
+};
+
+/** Waits for the stars the app sends, then publishes them back as the workspaces topic does. */
+async function daemonApplies(expected: Array<{ id: string; favorite: boolean }>, from = 0) {
+  const stars = expected.map((star) => ({ method: "workspace.update", ...star }));
+  await vi.waitFor(() => expect(starCalls.slice(from)).toEqual(expect.arrayContaining(stars)));
+  expect(starCalls.slice(from)).toHaveLength(stars.length);
+  update(expected.map((star) => ({ ...workspaces.get(star.id)!, favorite: star.favorite })));
+}
+
+describe("sidebar project group across placements", () => {
+  const LOCAL_ID = "sections-host";
+  const REMOTE_ID = "sections-remote";
+
+  function hostFor(serverId: string, label: string): HostProfile {
+    return { ...makeHost(), serverId, label };
+  }
+
+  function titleOf(serverId: string, workspaceId: string): string | null {
+    return byTestId(`sidebar-workspace-title-${serverId}:${workspaceId}`)?.textContent ?? null;
+  }
+
+  let placementRoot: Root | null = null;
+  let placementContainer: HTMLElement | null = null;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
+    useCollapsedStore.setState({ showAllProjects: true, expandedProjectKeys: new Set(["shared"]) });
+    act(() => {
+      setHosts([hostFor(LOCAL_ID, "Sections host"), hostFor(REMOTE_ID, "Remote host")]);
+      for (const serverId of [LOCAL_ID, REMOTE_ID]) {
+        useSessionStore.getState().initializeSession(serverId, null as unknown as DaemonClient);
+        useSessionStore.getState().setHasHydratedWorkspaces(serverId, true);
+      }
+      useSidebarOrderStore.setState({ projectOrder: [] });
+      useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
+    });
+    act(() => {
+      seedRuntimeWorkspaces(
+        LOCAL_ID,
+        new Map([
+          ["ws-a", workspace("ws-a", "shared", { statusEnteredAt: new Date(NOW - 80 * HOUR) })],
+        ]),
+      );
+      seedRuntimeWorkspaces(
+        REMOTE_ID,
+        new Map([
+          ["ws-b", workspace("ws-b", "shared", { statusEnteredAt: new Date(NOW - 80 * HOUR) })],
+        ]),
+      );
+    });
+    placementContainer = document.createElement("div");
+    document.body.appendChild(placementContainer);
+    const created = createRoot(placementContainer);
+    placementRoot = created;
+    act(() =>
+      created.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <I18nextProvider i18n={i18n}>
+            <SafeAreaProvider>
+              <CoreActionsProvider>
+                <ToastProvider>
+                  <SidebarModelProvider active>
+                    <ModelList />
+                  </SidebarModelProvider>
+                </ToastProvider>
+              </CoreActionsProvider>
+            </SafeAreaProvider>
+          </I18nextProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  });
+
+  afterEach(() => {
+    act(() => {
+      placementRoot?.unmount();
+      useSessionStore.getState().clearSession(LOCAL_ID);
+      useSessionStore.getState().clearSession(REMOTE_ID);
+      setHosts([]);
+    });
+    placementContainer?.remove();
+    placementRoot = null;
+    placementContainer = null;
+    vi.useRealTimers();
+  });
+
+  it("titles each row by its workspace when one project spans two hosts; the host is the tag", () => {
+    expect(titleOf(LOCAL_ID, "ws-a")).toBe("ws-a");
+    expect(titleOf(REMOTE_ID, "ws-b")).toBe("ws-b");
+  });
+
+  it("offers a host and folder target per placement from the + of a spanning group", () => {
+    click("sidebar-project-new-worktree-shared");
+    expect(byTestId(`sidebar-project-new-workspace-target-${LOCAL_ID}`)?.textContent).toBe(
+      "Sections host · shared",
+    );
+    act(() => byTestId(`sidebar-project-new-workspace-target-${REMOTE_ID}`)!.click());
+    expect(String(vi.mocked(router.navigate).mock.lastCall?.[0])).toContain(REMOTE_ID);
+  });
+});
 
 describe("sidebar sections", () => {
   beforeEach(() => {
@@ -184,8 +327,10 @@ describe("sidebar sections", () => {
       useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
       useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true);
       useSidebarOrderStore.setState({ projectOrder: [] });
+      subscriptions.setSource(subscriptionHostKey(SERVER_ID), daemon);
       useSidebarViewStore.setState({
-        projectFavorites: ["fav"],
+        projectFavorites: [],
+        favoritesImportedHosts: [SERVER_ID],
         workspaceSort: "created",
         recentWindow: "24h",
       });
@@ -193,42 +338,26 @@ describe("sidebar sections", () => {
       useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
     });
     seed([
-      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
       workspace("old-a", "gamma"),
       workspace("old-b", "omega"),
     ]);
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    const created = createRoot(container);
-    root = created;
-    act(() =>
-      created.render(
-        <QueryClientProvider client={new QueryClient()}>
-          <I18nextProvider i18n={i18n}>
-            <SafeAreaProvider>
-              <CoreActionsProvider>
-                <ToastProvider>
-                  <SidebarUnderTest />
-                </ToastProvider>
-              </CoreActionsProvider>
-            </SafeAreaProvider>
-          </I18nextProvider>
-        </QueryClientProvider>,
-      ),
-    );
+    mount();
   });
 
   afterEach(() => {
     act(() => {
       root?.unmount();
       useSessionStore.getState().clearSession(SERVER_ID);
+      subscriptions.setSource(subscriptionHostKey(SERVER_ID), null);
       setHosts([]);
     });
     container?.remove();
     root = null;
     container = null;
+    starCalls.length = 0;
     vi.useRealTimers();
   });
 
@@ -356,19 +485,34 @@ describe("sidebar sections", () => {
     });
   });
 
-  it("stars a whole project and returns it to Recent on unstar", async () => {
-    update([workspace("sibling", "alpha")]);
+  it("stars a whole project on the daemon and returns it to Recent on unstar", async () => {
+    update([
+      workspace("sibling", "alpha", { createdAt: new Date(NOW - HOUR) }),
+      workspace("checkout", "alpha", { workspaceKind: "local_checkout", createdAt: new Date(0) }),
+    ]);
     const star = "sidebar-project-favorite-button-alpha";
     click(star);
     const rows = (kind: string) =>
       byTestId(`sidebar-${kind}-section-project-alpha`)?.querySelectorAll(
         '[data-testid^="sidebar-workspace-row-"]',
       ).length;
-    await vi.waitFor(() => expect(rows("favorites")).toBe(2));
+    await daemonApplies([{ id: "checkout", favorite: true }]);
+    await vi.waitFor(() => expect(rows("favorites")).toBe(3));
+    expect(useSidebarViewStore.getState().projectFavorites).toEqual([]);
     expect(rows("recent")).toBeUndefined();
     expect(byTestId(star)?.getAttribute("aria-label")).toBe("Remove from favorites");
+
+    // Another device starred a second workspace; unstar clears both.
+    update([{ ...workspaces.get("sibling")!, favorite: true }]);
     click(star);
-    await vi.waitFor(() => expect(rows("recent")).toBe(2));
+    await daemonApplies(
+      [
+        { id: "sibling", favorite: false },
+        { id: "checkout", favorite: false },
+      ],
+      1,
+    );
+    await vi.waitFor(() => expect(rows("recent")).toBe(3));
     expect(rows("favorites")).toBeUndefined();
   });
 
@@ -533,7 +677,7 @@ describe("sidebar sections", () => {
       );
     // Alpha is running and gamma has no activity.
     update([
-      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", {
         status: "running",
         statusEnteredAt: new Date(NOW - 2 * HOUR),
@@ -582,7 +726,7 @@ describe("sidebar sections", () => {
 
   it("a project header shows its status dot only while folded, in every section", async () => {
     update([
-      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", { statusEnteredAt: new Date(NOW - 2 * HOUR) }),
       workspace("busy", "beta", { status: "running", statusEnteredAt: new Date(NOW - 50 * HOUR) }),
       workspace("old-a", "gamma"),
@@ -646,7 +790,7 @@ describe("sidebar sections", () => {
         (serverId: string) => ({ ...realSnapshot(serverId), connectionStatus: status }) as never,
       );
     const current = (): WorkspaceDescriptor[] => [
-      workspace("starred", "fav", { statusEnteredAt: new Date(NOW - 3 * HOUR) }),
+      workspace("starred", "fav", { favorite: true, statusEnteredAt: new Date(NOW - 3 * HOUR) }),
       workspace("touched", "alpha", {
         status: "running",
         statusEnteredAt: new Date(NOW - 2 * HOUR),
@@ -719,96 +863,28 @@ describe("sidebar sections", () => {
       expect(byTestId(`sidebar-project-context-menu-${viewKey}`)).not.toBeNull();
     }
   });
-});
-
-describe("sidebar project group across placements", () => {
-  const LOCAL_ID = "sections-host";
-  const REMOTE_ID = "sections-remote";
-
-  function hostFor(serverId: string, label: string): HostProfile {
-    return { ...makeHost(), serverId, label };
-  }
-
-  function titleOf(serverId: string, workspaceId: string): string | null {
-    return byTestId(`sidebar-workspace-title-${serverId}:${workspaceId}`)?.textContent ?? null;
-  }
-
-  let placementRoot: Root | null = null;
-  let placementContainer: HTMLElement | null = null;
-
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: NOW });
-    useCollapsedStore.setState({ showAllProjects: true, expandedProjectKeys: new Set(["shared"]) });
-    act(() => {
-      setHosts([hostFor(LOCAL_ID, "Sections host"), hostFor(REMOTE_ID, "Remote host")]);
-      for (const serverId of [LOCAL_ID, REMOTE_ID]) {
-        useSessionStore.getState().initializeSession(serverId, null as unknown as DaemonClient);
-        useSessionStore.getState().setHasHydratedWorkspaces(serverId, true);
-      }
-      useSidebarOrderStore.setState({ projectOrder: [] });
-      useSidebarLocalActivityStore.setState({ activityAtByKey: {} });
-    });
-    act(() => {
-      seedRuntimeWorkspaces(
-        LOCAL_ID,
-        new Map([
-          ["ws-a", workspace("ws-a", "shared", { statusEnteredAt: new Date(NOW - 80 * HOUR) })],
-        ]),
-      );
-      seedRuntimeWorkspaces(
-        REMOTE_ID,
-        new Map([
-          ["ws-b", workspace("ws-b", "shared", { statusEnteredAt: new Date(NOW - 80 * HOUR) })],
-        ]),
-      );
-    });
-    placementContainer = document.createElement("div");
-    document.body.appendChild(placementContainer);
-    const created = createRoot(placementContainer);
-    placementRoot = created;
+  // Keep last: a sidebar view store change inside one test leaves the next test's sidebar empty,
+  // as it does before this change.
+  it("moves this device's stars to the daemon once", async () => {
+    // A star saved by an earlier build.
     act(() =>
-      created.render(
-        <QueryClientProvider client={new QueryClient()}>
-          <I18nextProvider i18n={i18n}>
-            <SafeAreaProvider>
-              <CoreActionsProvider>
-                <ToastProvider>
-                  <SidebarModelProvider active>
-                    <ModelList />
-                  </SidebarModelProvider>
-                </ToastProvider>
-              </CoreActionsProvider>
-            </SafeAreaProvider>
-          </I18nextProvider>
-        </QueryClientProvider>,
-      ),
+      useSidebarViewStore.setState({ projectFavorites: ["gamma"], favoritesImportedHosts: [] }),
     );
-  });
-
-  afterEach(() => {
-    act(() => {
-      placementRoot?.unmount();
-      useSessionStore.getState().clearSession(LOCAL_ID);
-      useSessionStore.getState().clearSession(REMOTE_ID);
-      setHosts([]);
+    await daemonApplies([{ id: "old-a", favorite: true }]);
+    await vi.waitFor(() =>
+      expect(byTestId("sidebar-favorites-section-project-gamma")).not.toBeNull(),
+    );
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      projectFavorites: [],
+      favoritesImportedHosts: [SERVER_ID],
     });
-    placementContainer?.remove();
-    placementRoot = null;
-    placementContainer = null;
-    vi.useRealTimers();
-  });
 
-  it("titles each row by its workspace when one project spans two hosts; the host is the tag", () => {
-    expect(titleOf(LOCAL_ID, "ws-a")).toBe("ws-a");
-    expect(titleOf(REMOTE_ID, "ws-b")).toBe("ws-b");
-  });
+    // The next load, with another local star.
+    act(() => useSidebarViewStore.setState({ projectFavorites: ["omega"] }));
+    act(() => useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, false));
+    act(() => useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true));
+    await act(async () => vi.advanceTimersByTime(100));
+    expect(starCalls).toHaveLength(1);
 
-  it("offers a host and folder target per placement from the + of a spanning group", () => {
-    click("sidebar-project-new-worktree-shared");
-    expect(byTestId(`sidebar-project-new-workspace-target-${LOCAL_ID}`)?.textContent).toBe(
-      "Sections host · shared",
-    );
-    act(() => byTestId(`sidebar-project-new-workspace-target-${REMOTE_ID}`)!.click());
-    expect(String(vi.mocked(router.navigate).mock.lastCall?.[0])).toContain(REMOTE_ID);
   });
 });

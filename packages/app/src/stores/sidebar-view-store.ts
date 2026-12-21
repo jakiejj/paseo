@@ -1,4 +1,3 @@
-import { isGroupMarked, setGroupMarked } from "@/projects/group-aliases";
 import { SIDEBAR_SORTS, type SidebarSort } from "@/components/sidebar/sidebar-sort";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
@@ -67,8 +66,16 @@ interface SidebarViewStoreState {
    */
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
+  /**
+   * Projects this device starred. Only projects with a TypeScript-host placement read it; Rust
+   * hosts store `favorite` on the workspace (docs/rs-accounts.md, "Favorites").
+   */
   projectFavorites: string[];
-  toggleProjectFavorite: (aliases: readonly string[]) => void;
+  setProjectFavorites: (projectFavorites: string[]) => void;
+  /** Rust hosts this device has written its local stars to; the import runs once per host. */
+  favoritesImportedHosts: string[];
+  /** Marks `serverId` imported and drops the stars that now live on the daemon. */
+  completeFavoritesImport: (serverId: string, dropped: readonly string[]) => void;
   /** How far back the sidebar's Recent section reaches (Rust builds). */
   recentWindow: RecentWindow;
   setRecentWindow: (window: RecentWindow) => void;
@@ -95,6 +102,7 @@ interface SidebarViewPersistedState {
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
   projectFavorites?: string[];
+  favoritesImportedHosts?: string[];
   recentWindow?: RecentWindow;
 }
 
@@ -116,6 +124,8 @@ const SidebarViewPersistedStateSchema = z.object({
   // COMPAT(sidebarFold): "always" and expandedFoldProjectKeys come from the version 8 fold, read
   // so its state still validates and migrates; remove after 2027-03-01.
   projectFavorites: z.array(z.string()).optional(),
+  // Optional, so state saved before the import (and by builds without it) still validates.
+  favoritesImportedHosts: z.array(z.string()).optional(),
   recentWindow: z.enum(["24h", "3d", "7d", "off", "always"]).optional(),
   expandedFoldProjectKeys: z.array(z.string()).optional(),
 });
@@ -200,8 +210,15 @@ export function migrateSidebarViewState(persistedState: unknown): SidebarViewPer
 
 // Spread, not assigned: an `undefined` key would overwrite the store's current favorites when the
 // migrated state is merged in, and state saved before version 9 has none to carry.
-function readProjectFavorites(state: SidebarViewStorageState): { projectFavorites?: string[] } {
-  return state.projectFavorites ? { projectFavorites: state.projectFavorites } : {};
+function readProjectFavorites(
+  state: SidebarViewStorageState,
+): Pick<SidebarViewPersistedState, "projectFavorites" | "favoritesImportedHosts"> {
+  return {
+    ...(state.projectFavorites ? { projectFavorites: state.projectFavorites } : {}),
+    ...(state.favoritesImportedHosts
+      ? { favoritesImportedHosts: state.favoritesImportedHosts }
+      : {}),
+  };
 }
 
 /**
@@ -239,11 +256,16 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
       projectFavorites: [],
-      toggleProjectFavorite: (aliases) =>
+      setProjectFavorites: (projectFavorites) => set({ projectFavorites }),
+      favoritesImportedHosts: [],
+      completeFavoritesImport: (serverId, dropped) =>
         set((state) => {
-          const keys = new Set(state.projectFavorites);
+          const drop = new Set(dropped);
           return {
-            projectFavorites: [...setGroupMarked(keys, aliases, !isGroupMarked(keys, aliases))],
+            projectFavorites: state.projectFavorites.filter((alias) => !drop.has(alias)),
+            favoritesImportedHosts: state.favoritesImportedHosts.includes(serverId)
+              ? state.favoritesImportedHosts
+              : [...state.favoritesImportedHosts, serverId],
           };
         }),
       recentWindow: DEFAULT_RECENT_WINDOW,
@@ -299,6 +321,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
         projectFilters: state.projectFilters,
         labelFilter: state.labelFilter,
         projectFavorites: state.projectFavorites,
+        favoritesImportedHosts: state.favoritesImportedHosts,
         recentWindow: state.recentWindow,
       }),
       migrate: migrateSidebarViewState,

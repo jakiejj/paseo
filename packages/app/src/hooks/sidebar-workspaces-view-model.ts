@@ -67,6 +67,8 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
   /** A project row can display its sort timestamp instead of activity. */
   trailingTimestamp?: Date | null;
   pinnedAt?: string | null;
+  /** Starred on a Rust host; its project shows in Favorites. */
+  favorite?: boolean;
   origin?: WorkspaceOrigin | null;
   labels?: string[];
   // Checkout branch (null when not a git checkout or detached HEAD).
@@ -186,6 +188,7 @@ export function createSidebarWorkspaceEntry(input: {
     title: input.workspace.title ?? null,
     lastPromptSortAt: workspaceLastPromptSortAt(input.workspace),
     pinnedAt: input.workspace.pinnedAt,
+    favorite: input.workspace.favorite ?? false,
     origin: input.workspace.origin ?? null,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,
     currentBranch: resolveWorkspaceBranch(input.workspace),

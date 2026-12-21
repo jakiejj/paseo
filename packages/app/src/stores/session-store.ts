@@ -110,6 +110,8 @@ export interface WorkspaceDescriptor {
   project?: ProjectPlacementPayload;
   /** Rust hosts: archive the workspace when its pull request merges (`workspace.update`). */
   autoArchiveOnMerge?: boolean;
+  /** Rust hosts: starred by the user (`workspace.update`), shared by every device. */
+  favorite?: boolean;
   origin?: WorkspaceOrigin;
   /** Rust hosts: the tab that drives the status and opens from the sidebar (if one exists). */
   latestTab?: WorkspaceTab | null;

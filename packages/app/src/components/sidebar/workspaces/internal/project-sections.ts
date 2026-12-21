@@ -7,6 +7,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { splitPinnedSidebarGroups } from "@/hooks/use-sidebar-pins";
+import { isRustHost } from "@/rust-v2/favorite";
 import type { SidebarProjectionInput } from "./types";
 
 // FORK(sidebar-sections): the visual and keyboard-only producers share this partition.
@@ -52,6 +53,7 @@ export function useProjectSections({
       entriesByKey: workspaceEntriesByKey,
       localActivityAtByKey,
       projectFavorites,
+      isRustHost,
       now,
       recentWindowMs: rust ? recentWindowMs(recentWindow) : null,
       retainedRecentWorkspaceKey,

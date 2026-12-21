@@ -287,6 +287,26 @@ describe("sidebar view store", () => {
     });
   });
 
+  it("keeps the hosts the local stars were imported to through the version migration", () => {
+    expect(
+      migrateSidebarViewState({ projectFavorites: ["root:abc"], favoritesImportedHosts: ["a"] }),
+    ).toMatchObject({ projectFavorites: ["root:abc"], favoritesImportedHosts: ["a"] });
+  });
+
+  it("drops imported stars and records the host once", () => {
+    useSidebarViewStore.setState({
+      projectFavorites: ["root:abc", "remote:x", "root:ts"],
+      favoritesImportedHosts: [],
+    });
+    const store = useSidebarViewStore.getState();
+    store.completeFavoritesImport("host-a", ["root:abc", "remote:x"]);
+    store.completeFavoritesImport("host-a", []);
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      projectFavorites: ["root:ts"],
+      favoritesImportedHosts: ["host-a"],
+    });
+  });
+
   it("keeps starred projects when migrating the legacy per-host group modes", () => {
     expect(
       migrateSidebarViewState({
@@ -410,5 +430,39 @@ describe("sidebar view store hydration", () => {
       state: { workspaceSort: "lastTurn", projectFavorites: favorites },
       version: 9,
     });
+  });
+
+  it("persists the imported hosts in an entry an older build still parses", async () => {
+    // Set first: a state change writes the entry.
+    useSidebarViewStore.setState({ favoritesImportedHosts: [] });
+    asyncStorageEntries.set(
+      "sidebar-view",
+      JSON.stringify({
+        state: {
+          workspaceSort: "created",
+          showBackground: false,
+          groupMode: "project",
+          hostFilters: [],
+          projectFilters: [],
+          labelFilter: { labels: [] },
+          projectFavorites: ["root:abc"],
+          recentWindow: "24h",
+        },
+        version: 9,
+      }),
+    );
+    await useSidebarViewStore.persist.rehydrate();
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      projectFavorites: ["root:abc"],
+      favoritesImportedHosts: [],
+    });
+    useSidebarViewStore.getState().completeFavoritesImport("host-a", ["root:abc"]);
+    const saved = JSON.parse(asyncStorageEntries.get("sidebar-view") ?? "null");
+    expect(saved).toMatchObject({
+      state: { projectFavorites: [], favoritesImportedHosts: ["host-a"] },
+      version: 9,
+    });
+    // The schema of builds before the import: non-strict, so the new field is ignored.
+    expect(migrateSidebarViewState(saved.state)).toMatchObject({ projectFavorites: [] });
   });
 });
