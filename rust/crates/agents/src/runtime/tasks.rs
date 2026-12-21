@@ -48,6 +48,10 @@ pub struct BackgroundTasks {
     /// permission decisions compared with the worker's. Absent for other sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionComparison>,
+    /// Claude sessions run by the SDK worker only: how the Rust shadow of the worker's turn and
+    /// session recovery decisions compared with TypeScript's, which stay in charge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryComparison>,
 }
 
 /// Counts of the Rust shadow's permission decisions checked against the TypeScript worker's,
@@ -69,6 +73,26 @@ pub struct PermissionComparison {
     pub outcome_mismatches: u64,
     /// Frames that could not be parsed, or answered a request the shadow never saw.
     pub invalid: u64,
+}
+
+/// Counts of the Rust shadow's recovery decisions checked against the TypeScript worker's,
+/// since the session opened, in total and by kind: `open`, `launch`, `child`, `turn`,
+/// `prompt` and `exit`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveryComparison {
+    pub compared: u64,
+    pub matched: u64,
+    pub mismatched: u64,
+    /// Frames that could not be parsed, so were not compared.
+    pub invalid: u64,
+    #[serde(default)]
+    pub by_kind: std::collections::BTreeMap<String, RecoveryKindCounts>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveryKindCounts {
+    pub compared: u64,
+    pub mismatched: u64,
 }
 
 /// Counts of the Rust runtime safety decisions (background inventory, pending wakeup, can stop
@@ -324,12 +348,12 @@ impl AgentRt {
     /// The agent's background tasks (`agent.tasks`); empty without a live session.
     pub async fn tasks(&self) -> ApiResult<BackgroundTasks> {
         let guard = self.task_watch().await?;
+        let worker = guard.as_ref().and_then(|g| g.worker.as_ref());
         Ok(BackgroundTasks {
             tasks: self.tasks_tx.borrow().clone(),
-            runtime_safety: guard
-                .as_ref()
-                .and_then(|g| g.worker.as_ref().map(|w| w.runtime_safety())),
-            permissions: guard.and_then(|g| g.worker.as_ref().map(|w| w.permissions())),
+            runtime_safety: worker.map(|w| w.runtime_safety()),
+            permissions: worker.map(|w| w.permissions()),
+            recovery: worker.map(|w| w.recovery()),
         })
     }
 

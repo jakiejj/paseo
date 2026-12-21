@@ -223,14 +223,20 @@ test("Claude worker reserves the native ID, carries MCP config and routes approv
   );
   await expect(permission).resolves.toMatchObject({ behavior: "allow" });
   await finish();
-  expect(frames.at(-1)).toMatchObject({ id: 3, result: { stopReason: "end_turn" } });
-  expect(frames.at(-2)).toMatchObject({
+  // Recovery frames have their own recording (rs-recovery.test.ts).
+  const updates = frames.filter(
+    (frame) =>
+      (frame.params as { update?: { sessionUpdate?: string } } | undefined)?.update
+        ?.sessionUpdate !== "paseo_claude_recovery",
+  );
+  expect(updates.at(-1)).toMatchObject({ id: 3, result: { stopReason: "end_turn" } });
+  expect(updates.at(-2)).toMatchObject({
     params: {
       sessionId,
       update: { sessionUpdate: "paseo_session_metrics", metrics: expect.any(Array) },
     },
   });
-  expect(frames.at(-3)).toMatchObject({
+  expect(updates.at(-3)).toMatchObject({
     params: { update: { sessionUpdate: "paseo_background_tasks", canStopRuntime: true } },
   });
   await worker.close();
@@ -454,7 +460,11 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
     const visible = frames.filter((frame) => {
       const kind = (frame.params as { update?: { sessionUpdate?: string } } | undefined)?.update
         ?.sessionUpdate;
-      return kind !== "paseo_claude_activity" && kind !== "paseo_claude_subagents";
+      return (
+        kind !== "paseo_claude_activity" &&
+        kind !== "paseo_claude_subagents" &&
+        kind !== "paseo_claude_recovery"
+      );
     });
     expect(visible.at(-3)).toMatchObject({
       params: {

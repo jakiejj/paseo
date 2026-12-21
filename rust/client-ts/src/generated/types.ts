@@ -439,6 +439,11 @@ export interface BackgroundTasks {
    */
   permissions?: PermissionComparison;
   /**
+   * Claude sessions run by the SDK worker only: how the Rust shadow of the worker's turn and
+   * session recovery decisions compared with TypeScript's, which stay in charge.
+   */
+  recovery?: RecoveryComparison;
+  /**
    * Claude sessions run by the SDK worker only: which side decided this session's runtime
    * safety, and how the Rust and TypeScript decisions compared. Absent for other sessions.
    */
@@ -2908,6 +2913,25 @@ export interface RecordParams {
 
 export interface RecordResult {
   accepted: number;
+}
+
+/**
+ * Counts of the Rust shadow's recovery decisions checked against the TypeScript worker's,
+ * since the session opened, in total and by kind: `open`, `launch`, `child`, `turn`,
+ * `prompt` and `exit`.
+ */
+export interface RecoveryComparison {
+  by_kind: Record<string, RecoveryKindCounts>;
+  compared: number;
+  /** Frames that could not be parsed, so were not compared. */
+  invalid: number;
+  matched: number;
+  mismatched: number;
+}
+
+export interface RecoveryKindCounts {
+  compared: number;
+  mismatched: number;
 }
 
 export interface RefreshProviderCatalogParams {

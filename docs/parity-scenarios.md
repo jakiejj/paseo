@@ -100,7 +100,8 @@ because the readers consume different formats. `runtime-safety.test.ts` records 
 wakeups and inventory changes from the same observer used in packaged Claude sessions, and,
 in `claude-task-details.jsonl`, the labels and real inventory Rust resolves them against.
 `rs-subagents.test.ts` records a Claude session's subagent decisions through the worker's
-recorder. The observers substitute opaque labels for private values. Preserve equality and event
+recorder. `rs-recovery.test.ts` records the worker's resume, replay, turn, prompt and CLI exit
+decisions. The observers substitute opaque labels for private values. Preserve equality and event
 order when extending the recording. CI checks these snapshots and the [Codex recordings](providers.md#paseo-rs-provider-transports) against TS.
 To refresh them after an intentional TS change, run the affected test with `-u`, inspect
 the diff in `rust/crates/agents/tests/fixtures/`, then run

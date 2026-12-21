@@ -9,6 +9,7 @@ import type {
   ProviderSubagentInputEvent,
   ProviderSubagentStatus,
 } from "../../provider-subagents/store.js";
+import type { RecordedClaudeRecovery } from "./rs-recovery.js";
 
 interface WorkerTask {
   id: string;
@@ -129,7 +130,18 @@ export class ClaudeWorkerEvents {
     private readonly sessionId: string,
     private readonly notify: Notify,
     private readonly safetyId?: (item: AgentBackgroundWorkInput) => string,
+    private readonly recovery?: RecordedClaudeRecovery,
   ) {}
+
+  /** How the last turn terminal applied, for the RS recovery comparison. */
+  lastTurnEnd: { applied: boolean; state: "completed" | "failed" | "stopped" | null } = {
+    applied: false,
+    state: null,
+  };
+
+  get autonomous(): boolean {
+    return Boolean(this.autonomousId);
+  }
 
   setForeground(foreground: boolean): void {
     this.foreground = foreground;
@@ -286,7 +298,14 @@ export class ClaudeWorkerEvents {
     event: Extract<AgentStreamEvent, { type: keyof typeof TURN_END_STATE }>,
   ): void {
     // Match AgentManager.applyActiveTurnTerminal before applying any side effects.
-    if (event.turnId && this.turnId && event.turnId !== this.turnId) return;
+    if (event.turnId && this.turnId && event.turnId !== this.turnId) {
+      this.lastTurnEnd = { applied: false, state: null };
+      return;
+    }
+    this.lastTurnEnd = {
+      applied: true,
+      state: this.autonomousId ? TURN_END_STATE[event.type] : null,
+    };
     this.turnId = undefined;
     if (event.type === "turn_canceled") this.promptCancelled = true;
     if (event.type === "turn_completed") this.publishUsage(event.usage);
@@ -308,7 +327,33 @@ export class ClaudeWorkerEvents {
   private child(event: ProviderSubagentInputEvent, replay: boolean): void {
     // Child timeline rows belong only to the child's panel.
     if (event.type === "timeline") return;
-    if (replay && this.children.has(event.id) && !this.historicalChildren.has(event.id)) return;
+    const applied = !(
+      replay &&
+      this.children.has(event.id) &&
+      !this.historicalChildren.has(event.id)
+    );
+    if (applied) this.applyChild(event, replay);
+    const recovery = this.recovery;
+    if (!recovery) return;
+    recovery.record({
+      input: {
+        type: "child",
+        replay,
+        child: recovery.label(event.id),
+        remove: event.type === "remove",
+        status: event.type === "upsert" ? (event.status ?? null) : null,
+      },
+      expected: {
+        applied,
+        listed: this.inventory().subagents.map((child) => recovery.label(child.id)),
+      },
+    });
+  }
+
+  private applyChild(
+    event: Exclude<ProviderSubagentInputEvent, { type: "timeline" }>,
+    replay: boolean,
+  ): void {
     if (event.type === "remove") {
       this.children.delete(event.id);
       this.historicalChildren.delete(event.id);

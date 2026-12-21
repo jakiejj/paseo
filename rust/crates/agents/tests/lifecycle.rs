@@ -7505,6 +7505,22 @@ async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
             safety["matched"], safety["compared"],
             "step {step}: {tasks}"
         );
+        // The recovery shadow, including the frames sent with the open response.
+        // The native transport has no TypeScript decisions to compare.
+        let recovery = &tasks["recovery"];
+        assert!(
+            if native {
+                recovery["compared"] == 0
+            } else {
+                recovery["by_kind"]["open"]["compared"].as_u64() > Some(0)
+            },
+            "step {step}: {tasks}"
+        );
+        assert_eq!(
+            (&recovery["matched"], &recovery["invalid"]),
+            (&recovery["compared"], &json!(0)),
+            "step {step}: {tasks}"
+        );
         assert_eq!(safety["invalid"], 0, "step {step}: {tasks}");
         // Every session in this recording asks for approval, so the worker's permission
         // shadow ran. The native transport has no TypeScript side to compare.

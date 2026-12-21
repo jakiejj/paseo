@@ -2,6 +2,7 @@ import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
 import type { ClaudePermissionObserver } from "./rs-permission-shadow.js";
+import type { ClaudeRecoveryObserver } from "./rs-recovery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
@@ -628,6 +629,8 @@ interface ClaudeWorkerLaunchOptions {
     source(input: ClaudeTaskProtocolSourceInput): ClaudeTaskProtocolSource;
     tracker(input: ConstructorParameters<typeof ClaudeSidechainTracker>[0]): ClaudeSidechainTracker;
   };
+  // The RS worker records launch and runtime exit decisions for Rust to compare.
+  recovery?: ClaudeRecoveryObserver;
   // The worker has no AgentManager catalog. Build a fresh SDK server on
   // every query, including restarts and retries without external MCP.
   createWorkerPaseoServer?: () => McpServer;
@@ -1977,6 +1980,7 @@ export class ClaudeAgentClient implements AgentClient {
       runtimeSafety: launchContext?.runtimeSafety,
       permissionShadow: launchContext?.permissionShadow,
       subagentDecisions: launchContext?.subagentDecisions,
+      recovery: launchContext?.recovery,
       createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -2016,6 +2020,7 @@ export class ClaudeAgentClient implements AgentClient {
       runtimeSafety: launchContext?.runtimeSafety,
       permissionShadow: launchContext?.permissionShadow,
       subagentDecisions: launchContext?.subagentDecisions,
+      recovery: launchContext?.recovery,
       createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -2746,6 +2751,7 @@ class ClaudeAgentSession implements AgentSession {
   private warnedSkippedExternalMcpKey: string | null = null;
   private readonly runtimeSafety: ClaudeRuntimeSafety;
   private readonly permissionShadow: ClaudePermissionObserver | undefined;
+  private readonly recovery: ClaudeRecoveryObserver | undefined;
   private readonly backgroundStops = new Map<string, (outcome: string) => void>();
   private processingSdkMessages = 0;
   private readonly harnessEnvironment: Record<string, string>;
@@ -2862,6 +2868,7 @@ class ClaudeAgentSession implements AgentSession {
     const subagents = this.trackSubagents(options.subagentDecisions);
     this.taskProtocolSource = subagents.source;
     this.sidechainTracker = subagents.tracker;
+    this.recovery = options.recovery;
     assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;
@@ -4624,6 +4631,17 @@ class ClaudeAgentSession implements AgentSession {
     };
   }
 
+  /** Reports the launch plan to the RS worker's recovery comparison. */
+  private recordLaunch(
+    binding: Pick<ClaudeOptions, "resume" | "sessionId">,
+    appendedSystemPrompt: string,
+    plan: ClaudePromptSnapshotPlan,
+  ): void {
+    if (!this.recovery) return;
+    const appendHash = createHash("sha256").update(appendedSystemPrompt).digest("hex");
+    this.recovery.launch(binding, this.promptSnapshot, appendHash, plan);
+  }
+
   private commitPromptSnapshot(plan: ClaudePromptSnapshotPlan): void {
     if (this.promptSnapshot === plan.receipt && this.unboundAppendHash === plan.unboundAppendHash) {
       return;
@@ -4709,6 +4727,7 @@ class ClaudeAgentSession implements AgentSession {
       sessionBinding.resume = this.claudeSessionId;
     }
     const promptSnapshot = this.planPromptSnapshot(appendedSystemPrompt, sessionBinding);
+    this.recordLaunch(sessionBinding, appendedSystemPrompt, promptSnapshot);
 
     const base: ClaudeOptions = {
       cwd: this.config.cwd,
@@ -5277,7 +5296,28 @@ class ClaudeAgentSession implements AgentSession {
     code: number | null,
     signal: NodeJS.Signals | null,
   ): void {
-    if (this.closed || this.childProcess !== child) {
+    const current = !this.closed && this.childProcess === child;
+    // Facts read before any branch changes them, for the RS recovery comparison.
+    const facts =
+      this.recovery && current
+        ? {
+            current,
+            clean: code === 0 && signal === null,
+            safe: this.isRuntimeSafeToStop(),
+            notificationTurn: Boolean(this.notificationTurnId),
+            runningTasks: this.taskProtocolSource.hasRunningTasks(),
+            turnActive: Boolean(this.activeForegroundTurnId || this.autonomousTurn),
+          }
+        : {
+            current,
+            clean: false,
+            safe: false,
+            notificationTurn: false,
+            runningTasks: false,
+            turnActive: false,
+          };
+    if (!current) {
+      this.recovery?.exit(facts, "ignored");
       return;
     }
     this.childProcess = null;
@@ -5288,6 +5328,7 @@ class ClaudeAgentSession implements AgentSession {
       !this.notificationTurnId &&
       !this.taskProtocolSource.hasRunningTasks()
     ) {
+      this.recovery?.exit(facts, "clean");
       this.detachQuery();
       this.failRunningRuntimeTasks();
       this.logger.info(
@@ -5301,12 +5342,14 @@ class ClaudeAgentSession implements AgentSession {
       "Claude runtime exited unexpectedly",
     );
     if (this.activeForegroundTurnId || this.autonomousTurn) {
+      this.recovery?.exit(facts, "pump");
       this.failRunningRuntimeTasks();
       // The pump is about to throw. It waits for stderr to flush and reports the
       // real cause; reporting here first would replace that with a bare exit code
       // and detach this.query, which is how the pump recognizes its own stream.
       return;
     }
+    this.recovery?.exit(facts, "failed");
     // Drop the dead handles so the next write spawns a fresh process instead of
     // failing against a dead transport forever.
     this.detachQuery();

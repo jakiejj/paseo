@@ -16,6 +16,7 @@
 mod children;
 mod idle;
 mod permissions;
+mod recovery;
 mod safety;
 
 use super::*;
@@ -81,6 +82,7 @@ pub(in crate::runtime) struct Worker {
     sink: TaskSink,
     inventory: Mutex<Inventory>,
     permissions: Mutex<permissions::Shadow>,
+    recovery: Mutex<recovery::Recovery>,
 }
 
 /// Both sides' state and the rule for which one decides.
@@ -290,6 +292,17 @@ impl Worker {
             sink,
             inventory: Mutex::new(Inventory::new(authority, details)),
             permissions: Mutex::default(),
+            recovery: Mutex::default(),
+        }
+    }
+
+    /// The recovery frames the worker recorded while the session opened.
+    pub(in crate::runtime) fn opened(&self, frames: &Value) {
+        let mut recovery = paseo_core::lock(&self.recovery);
+        // COMPAT(claude-worker-recovery): workers before the recovery shadow send none;
+        // remove after 2027-03-01.
+        for frame in frames.as_array().into_iter().flatten() {
+            recovery.compare(frame);
         }
     }
 
@@ -328,6 +341,10 @@ impl Worker {
 
     pub(super) fn permissions(&self) -> PermissionComparison {
         paseo_core::lock(&self.permissions).counts()
+    }
+
+    pub(super) fn recovery(&self) -> RecoveryComparison {
+        paseo_core::lock(&self.recovery).counts()
     }
 }
 
@@ -380,6 +397,22 @@ impl Drop for Worker {
             invalid = p.invalid,
             "Claude permission summary"
         );
+        let r = paseo_core::lock(&self.recovery).counts();
+        let mismatches: Vec<String> = r
+            .by_kind
+            .iter()
+            .map(|(kind, k)| format!("{kind}={}/{}", k.mismatched, k.compared))
+            .collect();
+        tracing::info!(
+            agent = %self.agent_id,
+            session = %self.session_id,
+            compared = r.compared,
+            matched = r.matched,
+            mismatched = r.mismatched,
+            invalid = r.invalid,
+            by_kind = %mismatches.join(" "),
+            "Claude recovery summary"
+        );
     }
 }
 
@@ -402,6 +435,9 @@ impl TaskWatch for Worker {
             }
             Some("paseo_claude_subagents") => {
                 return paseo_core::lock(&self.inventory).children.compare(update);
+            }
+            Some("paseo_claude_recovery") => {
+                return paseo_core::lock(&self.recovery).compare(update);
             }
             _ => {}
         }

@@ -12,6 +12,7 @@ import type { AgentSession, AgentStreamEvent, McpServerConfig } from "../../agen
 import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
+import { RecordedClaudeRecovery } from "./rs-recovery.js";
 import { RecordedClaudeRuntimeSafety } from "./rs-runtime-safety.js";
 import { RecordedClaudePermissions } from "./rs-permission-shadow.js";
 import { ClaudeSubagentRecorder } from "./rs-subagents.js";
@@ -83,6 +84,12 @@ class ClaudeTurnError extends Error {
   }
 }
 
+const TURN_END = {
+  turn_completed: "completed",
+  turn_failed: "failed",
+  turn_canceled: "canceled",
+} as const;
+
 class WorkerSession {
   private readonly events: ClaudeWorkerEvents;
   private readonly unsubscribe: () => void;
@@ -103,12 +110,14 @@ class WorkerSession {
     runtimeSafety: RecordedClaudeRuntimeSafety,
     private readonly permissionShadow: RecordedClaudePermissions,
     private readonly subagents: ClaudeSubagentRecorder,
+    private readonly recovery: RecordedClaudeRecovery,
   ) {
     this.resumeMetadata = this.currentResumeMetadata();
     this.events = new ClaudeWorkerEvents(
       id,
       (method, params) => this.send({ method, params }),
       (item) => runtimeSafety.safetyId(item),
+      recovery,
     );
     this.unsubscribe = session.subscribe((event) => this.observe(event));
   }
@@ -142,7 +151,9 @@ class WorkerSession {
     }
     return {
       sessionId: this.id,
-      _meta: { paseo: { inventory: this.events.inventory() } },
+      _meta: {
+        paseo: { inventory: this.events.inventory(), recovery: this.recovery.opened() },
+      },
       modes: { currentModeId: await this.session.getCurrentMode(), availableModes },
       models: {
         currentModelId: (await this.session.getRuntimeInfo()).model ?? "default",
@@ -306,6 +317,7 @@ class WorkerSession {
       this.failureCode = event.code;
     }
     this.events.observe(event);
+    this.recordTurn(event);
     this.publishResumeMetadata();
     // Claude's SDK message pump holds a safety veto during subscriber callbacks.
     // Probe after the pump releases it, coalescing events in the same tick.
@@ -316,6 +328,49 @@ class WorkerSession {
         if (!this.closed) void this.refreshSafety();
       });
     }
+  }
+
+  private turnState() {
+    return {
+      active: this.recovery.label(this.events.activeTurnId),
+      autonomous: this.events.autonomous,
+      cancelled: this.events.cancelled,
+      failure: this.failureCode !== undefined,
+    };
+  }
+
+  private recordTurn(event: AgentStreamEvent) {
+    if (event.type === "turn_started") {
+      this.recovery.record({
+        input: { type: "turn_start", turn: this.recovery.label(event.turnId) },
+        expected: this.turnState(),
+      });
+    } else if (
+      event.type === "turn_completed" ||
+      event.type === "turn_failed" ||
+      event.type === "turn_canceled"
+    ) {
+      this.recovery.record({
+        input: {
+          type: "turn_end",
+          event: TURN_END[event.type],
+          turn: this.recovery.label(event.turnId),
+          code: event.type === "turn_failed" && event.code !== undefined,
+        },
+        expected: { ...this.turnState(), ...this.events.lastTurnEnd },
+      });
+    }
+  }
+
+  private promptEnd(
+    input: { outcome: "returned" | "threw"; canceled: boolean; error: boolean },
+    stopReason: "cancelled" | "end_turn" | null,
+    errorKind: boolean,
+  ) {
+    this.recovery.record({
+      input: { type: "prompt_end", ...input },
+      expected: { stopReason, errorKind },
+    });
   }
 
   async resolve(id: string, result: unknown) {
@@ -335,12 +390,22 @@ class WorkerSession {
     this.activity({ type: "prompt", active: true });
     this.failureCode = undefined;
     this.events.setForeground(true);
+    this.recovery.record({ input: { type: "prompt_start" }, expected: this.turnState() });
     this.events.setCanStopRuntime(false);
     try {
       const result = await this.session.run(blocks, { clientMessageId: randomUUID() });
-      return { stopReason: result.canceled || this.events.cancelled ? "cancelled" : "end_turn" };
+      const stopReason = result.canceled || this.events.cancelled ? "cancelled" : "end_turn";
+      const canceled = result.canceled === true;
+      this.promptEnd({ outcome: "returned", canceled, error: false }, stopReason, false);
+      return { stopReason };
     } catch (error) {
-      if (this.events.cancelled) return { stopReason: "cancelled" };
+      const threw = { outcome: "threw" as const, canceled: false, error: error instanceof Error };
+      if (this.events.cancelled) {
+        this.promptEnd(threw, "cancelled", false);
+        return { stopReason: "cancelled" };
+      }
+      const errorKind = Boolean(this.failureCode) && error instanceof Error;
+      this.promptEnd(threw, null, errorKind);
       if (this.failureCode && error instanceof Error) {
         throw new ClaudeTurnError(error.message, this.failureCode);
       }
@@ -492,10 +557,14 @@ export class ClaudeWorker {
         const permissionShadow = new RecordedClaudePermissions(({ input, expected }) =>
           update({ sessionUpdate: "paseo_claude_permission", input, expected }),
         );
+        const recovery = new RecordedClaudeRecovery(({ input, expected }) =>
+          update({ sessionUpdate: "paseo_claude_recovery", input, expected }),
+        );
         const context = {
           runtimeSafety,
           permissionShadow,
           subagentDecisions: subagents,
+          recovery,
           createWorkerPaseoServer: servers.paseo ? undefined : builtin,
         };
         const session = resuming
@@ -505,6 +574,19 @@ export class ClaudeWorker {
               context,
             )
           : await this.client.createSession(config, context, { freshSessionId: id });
+        const storedModel = resumeMetadata.model;
+        recovery.record({
+          input: {
+            type: "open",
+            resuming,
+            requested: recovery.label(id),
+            storedModel: recovery.label(typeof storedModel === "string" ? storedModel : null),
+          },
+          expected: {
+            session: recovery.label(session.id),
+            model: recovery.label((await session.getRuntimeInfo()).model ?? null),
+          },
+        });
         worker = new WorkerSession(
           id,
           session,
@@ -512,6 +594,7 @@ export class ClaudeWorker {
           runtimeSafety,
           permissionShadow,
           subagents,
+          recovery,
         );
         try {
           if (this.closed) throw new Error("Worker closed");

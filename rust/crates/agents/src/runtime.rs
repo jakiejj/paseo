@@ -3240,6 +3240,7 @@ impl AgentRt {
                         "invalid Claude SDK worker session inventory: {e}"
                     ))
                 })?;
+            worker.opened(&resp["_meta"]["paseo"]["recovery"]);
         }
         if tasks.is_some() {
             capabilities.push("background_tasks".to_string());
@@ -4749,6 +4750,7 @@ impl Handler for AgentRt {
                 | "paseo_claude_permission"
                 | "paseo_claude_activity"
                 | "paseo_claude_subagents"
+                | "paseo_claude_recovery"
         ) {
             if conn.sdk_worker
                 && let Some(live) = &st.live
