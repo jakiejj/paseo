@@ -192,7 +192,7 @@ pub struct CreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op: Option<String>,
     /// Background: hidden from default listings and sidebars, and it raises no attention.
-    /// Omitted, it inherits from the calling agent and its workspace (see `inherit_background`).
+    /// Inherits your visibility when omitted. Omit unless the user asks for a specific value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
     /// Hidden: kept out of the user's sidebar until they open it. Omitted, it is hidden when an

@@ -4278,7 +4278,7 @@ export type WorkspaceChange =
 export interface WorkspaceCreateParams {
   /**
    * Background: hidden from default listings and sidebars, and it raises no attention.
-   * Omitted, it inherits from the calling agent and its workspace (see `inherit_background`).
+   * Inherits your visibility when omitted. Omit unless the user asks for a specific value.
    */
   background?: boolean | null;
   /**
