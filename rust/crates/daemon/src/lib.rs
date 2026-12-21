@@ -37,6 +37,9 @@ pub use holder_owner::run as holder_run;
 /// `paseo daemon holder-stop`: stop the marked home's holder over its own socket.
 #[cfg(unix)]
 pub use holder_owner::stop as holder_stop;
+/// The holder's grant checks read the daemon's accounts.
+#[cfg(unix)]
+pub use holder_owner::use_host_accounts as holder_use_host_accounts;
 /// `paseo daemon holder-status`: the read-only diagnosis of a marked home's holder.
 #[cfg(unix)]
 pub mod holder_status;

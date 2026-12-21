@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
 
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -115,8 +114,8 @@ pub struct CtxInner {
     registry: OnceLock<Arc<Registry>>,
     router: OnceLock<Arc<dyn Router>>,
     presence: Mutex<HashMap<String, usize>>,
-    /// One-time browser login codes: code → (token, issued at).
-    pub(crate) web_codes: Mutex<HashMap<String, (String, Instant)>>,
+    /// One-time browser login codes: code → what `/login` issues for it.
+    pub(crate) web_codes: Mutex<HashMap<String, crate::server::WebCode>>,
     /// Addresses the HTTP server is bound to (`server::serve_on`), port 0 resolved.
     listening: Mutex<Vec<std::net::SocketAddr>>,
 }

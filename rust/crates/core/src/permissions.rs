@@ -218,6 +218,10 @@ pub fn authority(
 ) -> Result<PermissionSet, ApiError> {
     match caller {
         Caller::Internal | Caller::Peer { .. } => Ok(PermissionSet::ALL),
+        // COMPAT(agent-token-account): added in the Phase 2 permissions
+        // change, remove after 2027-06-01. Agent tokens record no account
+        // yet, and every one issued before Phase 2 has none: an agent acts
+        // for `owner`, so its preset is not narrowed by any account.
         Caller::Agent { .. } => Ok(AGENT_PERMISSIONS),
         Caller::Client { account_id, .. } => match account {
             Some(grants) => Ok(routed_authority(grants, PermissionSet::ALL)),

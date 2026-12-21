@@ -901,16 +901,25 @@ async fn only_plain_web_paths_are_gzipped() -> anyhow::Result<()> {
 
 /// `token.web_code` → `GET /login?code=` (a confirm page) → `POST /login` →
 /// cookie → a WebSocket that authenticates with only that cookie, as a
-/// browser on the same origin.
+/// browser on the same origin. The browser's token belongs to the account
+/// that asked for the code, never the owner.
 #[tokio::test]
 async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Result<()> {
+    use paseo_core::permissions::{Permission, PermissionSet};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (ctx, url) = start().await?;
     let addr = url
         .trim_start_matches("ws://")
         .trim_end_matches("/ws")
         .to_string();
-    let (_, token) = ctx.auth.issue_client("cli").await?;
+    let admin = ctx
+        .auth
+        .create_account(
+            "Admin",
+            PermissionSet::of(&[Permission::AccessManage, Permission::WorkspaceRead]),
+        )
+        .await?;
+    let (_, token) = ctx.auth.issue_client_for("cli", &admin).await?;
     let client = Client::connect(&url, &token).await?;
     let code = client
         .call("token.web_code", json!({ "name": "laptop-browser" }), None)
@@ -1017,6 +1026,15 @@ async fn browser_login_code_gives_a_cookie_that_opens_a_socket() -> anyhow::Resu
     assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
     let pair = cookie.split(';').next().unwrap_or_default().to_string();
     assert!(pair.starts_with("paseo_token="), "{pair}");
+    let browser_token = pair.trim_start_matches("paseo_token=");
+    assert_eq!(
+        ctx.auth
+            .verify(browser_token)
+            .await?
+            .and_then(|c| c.account_id().map(str::to_owned)),
+        Some(admin.clone()),
+        "the browser signs in as the account that asked for the code"
+    );
 
     // The code works once.
     let again = post(format!("http://localhost:{port}"), code_value).await?;

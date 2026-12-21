@@ -89,6 +89,7 @@ pub async fn run_owner() -> anyhow::Result<()> {
         ctx.host_id == host,
         "the fixture store did not keep the host id"
     );
+    paseo_daemon::holder_use_host_accounts(&ctx, &home);
     let workspace: Arc<dyn WorkspaceService> = Arc::new(FixtureWorkspace(home.join("repo")));
     ctx.services.put(workspace);
     let mut registry = ctx.new_registry();

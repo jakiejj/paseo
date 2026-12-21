@@ -80,8 +80,53 @@ pub struct Auth {
     refused: Arc<Mutex<Refused>>,
     recheck: Duration,
     /// Account grants read so far; `None` for a revoked or unknown account.
-    /// Every account write here clears it.
+    /// Every account write here clears it. Unused once accounts are delegated.
     accounts: Arc<Mutex<HashMap<String, Option<PermissionSet>>>>,
+    accounts_from: Arc<std::sync::OnceLock<Arc<dyn AccountAuthority>>>,
+}
+
+/// Where accounts live when this process is not the daemon that owns them
+/// (the agent session holder): [`Auth::account_permissions`] asks it on
+/// every check, because account changes are made and announced elsewhere.
+#[async_trait::async_trait]
+pub trait AccountAuthority: Send + Sync {
+    /// The account's grants; `None` when it is revoked or unknown.
+    async fn account_permissions(&self, account_id: &str) -> anyhow::Result<Option<PermissionSet>>;
+}
+
+/// The daemon's database at a path, read only: the accounts a process
+/// beside the daemon checks callers against.
+pub struct HostAccounts(pub std::path::PathBuf);
+
+#[async_trait::async_trait]
+impl AccountAuthority for HostAccounts {
+    async fn account_permissions(&self, account_id: &str) -> anyhow::Result<Option<PermissionSet>> {
+        let (path, id) = (self.0.clone(), account_id.to_string());
+        let json = tokio::task::spawn_blocking(move || {
+            crate::db::read_host(&path, |c| -> anyhow::Result<Option<String>> {
+                // COMPAT(holder-accounts): added in the Phase 2 permissions
+                // change, remove after 2027-03-01. A database restored from
+                // before migration step 3 has no grants: only `owner` exists
+                // there, and it holds everything.
+                let graded = c
+                    .prepare(
+                        "SELECT 1 FROM pragma_table_info('accounts') WHERE name='permissions_json'",
+                    )?
+                    .exists([])?;
+                if !graded {
+                    return Ok((id == OWNER_ACCOUNT).then(|| PermissionSet::ALL.to_json()));
+                }
+                Ok(c.query_row(
+                    "SELECT permissions_json FROM accounts WHERE id=?1 AND revoked_at IS NULL",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?)
+            })
+        })
+        .await??;
+        Ok(json.map(|j| PermissionSet::from_json(&j)).transpose()?)
+    }
 }
 
 /// Where this host's agent tokens live when another process runs its agents
@@ -303,6 +348,7 @@ impl Auth {
             refused: Arc::default(),
             recheck: DELEGATED_RECHECK,
             accounts: Arc::default(),
+            accounts_from: Arc::default(),
         })
     }
 
@@ -327,6 +373,14 @@ impl Auth {
     pub fn delegate_agent_tokens(&self, authority: Arc<dyn AgentTokenAuthority>) {
         if self.authority.set(authority).is_err() {
             tracing::warn!("agent tokens were already delegated");
+        }
+    }
+
+    /// From now on accounts are `authority`'s: every grant check asks it,
+    /// and this database's own accounts are ignored. Set once.
+    pub fn delegate_accounts(&self, authority: Arc<dyn AccountAuthority>) {
+        if self.accounts_from.set(authority).is_err() {
+            tracing::warn!("accounts were already delegated");
         }
     }
 
@@ -484,11 +538,15 @@ impl Auth {
     }
 
     /// The permissions `account_id` grants, or `None` when the account is
-    /// revoked or this host does not know it. Cached until an account changes.
+    /// revoked or this host does not know it. Cached until an account
+    /// changes, unless [`Auth::delegate_accounts`] moved them elsewhere.
     pub async fn account_permissions(
         &self,
         account_id: &str,
     ) -> anyhow::Result<Option<PermissionSet>> {
+        if let Some(authority) = self.accounts_from.get() {
+            return authority.account_permissions(account_id).await;
+        }
         if let Some(found) = crate::lock(&self.accounts).get(account_id) {
             return Ok(*found);
         }
@@ -1201,6 +1259,39 @@ mod tests {
         assert_eq!(auth.verify(&secret).await?, None);
         assert_eq!(auth.account_permissions(&viewer).await?, None);
         assert!(auth.revoke_account(OWNER_ACCOUNT).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn delegated_accounts_are_read_at_every_check() -> anyhow::Result<()> {
+        use crate::permissions::Permission;
+        let dir = tempfile::tempdir()?;
+        let host = Auth::open(
+            &Db::open(&dir.path().join("paseo.db"))?,
+            "h1",
+            Events::default(),
+        )?;
+        let read = PermissionSet::of(&[Permission::WorkspaceRead]);
+        let viewer = host.create_account("Viewer", read).await?;
+        let holder = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        assert_eq!(holder.account_permissions(&viewer).await?, None);
+        holder.delegate_accounts(Arc::new(HostAccounts(dir.path().join("paseo.db"))));
+        assert_eq!(holder.account_permissions(&viewer).await?, Some(read));
+        assert!(host.revoke_account(&viewer).await?);
+        assert_eq!(holder.account_permissions(&viewer).await?, None);
+
+        // A database from before grants existed: only the owner, holding all.
+        let old = dir.path().join("old.db");
+        rusqlite::Connection::open(&old)?.execute_batch(
+            "CREATE TABLE accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL, revoked_at INTEGER);
+             INSERT INTO accounts (id, label) VALUES ('owner', 'Owner');",
+        )?;
+        let old = HostAccounts(old);
+        assert_eq!(
+            old.account_permissions(OWNER_ACCOUNT).await?,
+            Some(PermissionSet::ALL)
+        );
+        assert_eq!(old.account_permissions(&viewer).await?, None);
         Ok(())
     }
 

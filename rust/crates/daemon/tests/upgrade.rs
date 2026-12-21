@@ -142,6 +142,8 @@ fn main() -> ExitCode {
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_forwards_prompts", 6),
         #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_checks_account_grants", 40),
+        #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_upgrades_and_hands_back", 7),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_daemon_starts_holder", 8),
@@ -226,6 +228,8 @@ fn main() -> ExitCode {
                 5 => holder_boot::boots_and_reattaches().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 6 => holder_prompt::forwards_prompts().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                40 => holder_prompt::checks_account_grants().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 7 => holder_upgrade::upgrades_and_hands_back().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]

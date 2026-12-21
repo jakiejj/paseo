@@ -195,6 +195,16 @@ pub(crate) fn pin_host_id(store: &Db, host: &str) -> anyhow::Result<()> {
     })
 }
 
+/// Check callers' grants against the daemon's accounts in `home`, the one
+/// copy, read at every check, so a revoke or narrowing there reaches the
+/// calls the holder runs. The holder store's own `owner` is never consulted.
+pub fn use_host_accounts(ctx: &Ctx, home: &Path) {
+    ctx.auth
+        .delegate_accounts(Arc::new(paseo_core::auth::HostAccounts(
+            home.join("paseo.db"),
+        )));
+}
+
 pub async fn run(config: Config) -> anyhow::Result<()> {
     // stderr is `agent-runtime/holder.log` (the daemon opens it for us);
     // `daemon.log` belongs to the daemon.
@@ -231,6 +241,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         ctx.host_id == host,
         "the agent store did not keep the host id"
     );
+    use_host_accounts(&ctx, &home);
     let workspaces: Arc<dyn WorkspaceService> = Arc::new(HostWorkspaces(home.join("paseo.db")));
     ctx.services.put(workspaces);
     ctx.scopes

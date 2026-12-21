@@ -341,3 +341,57 @@ pub async fn forwards_prompts() -> anyhow::Result<()> {
     assert_eq!(tables, 0);
     fixture.stop_owner().await
 }
+
+/// The holder checks a client's grants against the daemon's accounts, the
+/// only copy: a viewer reads through it and is refused a write, and once
+/// the account is revoked the holder refuses it even while the front still
+/// lets the open connection's call through.
+pub async fn checks_account_grants() -> anyhow::Result<()> {
+    use paseo_core::permissions::{Permission, PermissionSet};
+    let mut fixture = Fixture::start("pa", "").await?;
+    let home = fixture.home.clone();
+    let db = Db::open(&home.join("paseo.db"))?;
+    let host = paseo_core::ctx::host_id(&db)?;
+    let auth = paseo_core::auth::Auth::open(&db, &host, paseo_core::events::Events::default())?;
+    let viewer = auth
+        .create_account("Viewer", PermissionSet::of(&[Permission::WorkspaceRead]))
+        .await?;
+    let (_, token) = auth.issue_client_for("viewer-phone", &viewer).await?;
+
+    let mut front = daemon(&home, true)?;
+    let local = unix_client(&home, &mut front).await?;
+    let ws = Client::connect(&format!("ws://127.0.0.1:{}/ws", fixture.port), &token).await?;
+    let id = json!({"id": fixture.initial.id});
+    // `agent.timeline.get` runs in the holder; the front only forwards it.
+    let items = ws.call("agent.timeline.get", id.clone(), None).await?;
+    ensure!(
+        items.as_array().is_some_and(|i| !i.is_empty()),
+        "a viewer reads the timeline: {items}"
+    );
+    let write = ws
+        .call(
+            "agent.prompt",
+            json!({"id": fixture.initial.id, "text": "from a viewer"}),
+            None,
+        )
+        .await
+        .expect_err("a viewer cannot prompt");
+    assert_eq!(write.code, "forbidden", "{write:?}");
+    assert_eq!(queue(&ws, &id).await?.len(), 1, "nothing was queued");
+
+    // Revoked in the daemon's database by another process: the front's
+    // grants are cached, so the holder's own check is what refuses it.
+    assert!(auth.revoke_account(&viewer).await?);
+    let cut = ws
+        .call("agent.timeline.get", id.clone(), None)
+        .await
+        .expect_err("a revoked account reads nothing through the holder");
+    assert_eq!(cut.code, "forbidden", "{cut:?}");
+    assert!(cut.message.contains(&viewer), "{cut:?}");
+
+    local.shutdown().await;
+    ws.shutdown().await;
+    paseo_daemon::pidfile::stop(&home, TIMEOUT).await?;
+    ensure!(front.wait().await?.success());
+    fixture.stop_owner().await
+}

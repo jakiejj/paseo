@@ -19,6 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use common::Daemon;
 use paseo_core::client::{Client, ClientEvent, SubHandle};
+use paseo_core::permissions::{Permission, PermissionSet};
 use serde_json::{Value, json};
 
 const FAKE_ENV: &str = "PASEO_E2E_FAKE_ACP";
@@ -885,6 +886,99 @@ async fn agent_on_another_host() -> anyhow::Result<()> {
         .await?;
     assert_eq!(done["status"], "idle");
     ca.unsubscribe(timeline.id).await?;
+
+    // Each prompt's stored user message records the account of the
+    // connection that sent it, on B directly and forwarded through A.
+    // Accounts do not replicate yet, so the operator is seeded on both.
+    let operator = a
+        .ctx
+        .auth
+        .create_account(
+            "Operator",
+            PermissionSet::of(&[Permission::WorkspaceRead, Permission::WorkspaceWrite]),
+        )
+        .await?;
+    let row = operator.clone();
+    b.ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "INSERT INTO accounts (id, label, created_at, permissions_json) VALUES (?1, 'Operator', 0, ?2)",
+                rusqlite::params![
+                    row,
+                    PermissionSet::of(&[Permission::WorkspaceRead, Permission::WorkspaceWrite])
+                        .to_json()
+                ],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let op_a = Client::connect(
+        &a.url,
+        &a.ctx
+            .auth
+            .issue_client_for("operator-a", &operator)
+            .await?
+            .1,
+    )
+    .await?;
+    let op_b = Client::connect(
+        &b.url,
+        &b.ctx
+            .auth
+            .issue_client_for("operator-b", &operator)
+            .await?
+            .1,
+    )
+    .await?;
+    let a_id = a.ctx.host_id.clone();
+    for (client, target, account, via) in [
+        (&cb, None, "owner", None),
+        (&ca, on_b(), "owner", Some(&a_id)),
+        (&op_b, None, operator.as_str(), None),
+        (&op_a, on_b(), operator.as_str(), Some(&a_id)),
+    ] {
+        let text = format!("from {account} via {via:?}");
+        client
+            .call(
+                "agent.prompt",
+                json!({ "id": id, "text": text }),
+                target.clone(),
+            )
+            .await?;
+        let done = cb
+            .call(
+                "agent.wait",
+                json!({ "id": id, "timeout_ms": 10_000 }),
+                None,
+            )
+            .await?;
+        assert_eq!(done["status"], "idle", "{done}");
+        let origin = cb
+            .call("agent.origin", json!({ "agent_id": id }), None)
+            .await?;
+        assert_eq!(origin["kind"], "device", "{text}: {origin}");
+        assert_eq!(origin["account_id"], account, "{text}: {origin}");
+        assert_eq!(
+            origin.get("via_host"),
+            via.map(|h| json!(h)).as_ref(),
+            "{text}: {origin}"
+        );
+        let message = origin["message_id"].as_str().context("message id")?;
+        let items = cb
+            .call("agent.timeline.get", json!({ "id": id }), None)
+            .await?;
+        let stored = items
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|i| i["id"] == message)
+            .with_context(|| format!("{text}: no item {message}"))?;
+        assert_eq!(stored["kind"], "user_message", "{stored}");
+        assert_eq!(stored["data"]["text"], text.as_str(), "{stored}");
+    }
+    op_a.close();
+    op_b.close();
     ca.close();
     cb.close();
     Ok(())

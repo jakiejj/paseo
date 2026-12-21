@@ -863,18 +863,22 @@ async fn login(
         tracing::warn!("web login refused: foreign origin or host");
         return (StatusCode::FORBIDDEN, "foreign origin or host").into_response();
     }
-    let name = {
+    let code = {
         let mut codes = crate::lock(&ctx.web_codes);
         prune_web_codes(&mut codes);
-        codes.remove(&q.code).map(|(name, _)| name)
+        codes.remove(&q.code)
     };
-    let Some(name) = name else {
+    let Some(WebCode { name, account, .. }) = code else {
         tracing::warn!("web login failed: code expired or already used");
         return (StatusCode::UNAUTHORIZED, "code expired or already used").into_response();
     };
     // The token exists only once the code is redeemed, so an unused code
     // leaves nothing live behind.
-    match ctx.auth.issue_client(&name).await {
+    let issued = match &account {
+        Some(account) => ctx.auth.issue_client_for(&name, account).await,
+        None => ctx.auth.issue_client(&name).await,
+    };
+    match issued {
         Ok((_, t)) => {
             tracing::info!(name = %name, "web login redeemed");
             let cookie = login_cookie(&t, ctx.config.server.https);
@@ -887,8 +891,17 @@ async fn login(
     }
 }
 
-fn prune_web_codes(codes: &mut HashMap<String, (String, Instant)>) {
-    codes.retain(|_, (_, at)| at.elapsed() < WEB_CODE_TTL);
+/// A browser login code waiting for `/login`: the token name, and the
+/// account the token will belong to (the one that asked for the code;
+/// `None` for the daemon itself, which issues to the owner).
+pub(crate) struct WebCode {
+    name: String,
+    account: Option<String>,
+    at: Instant,
+}
+
+fn prune_web_codes(codes: &mut HashMap<String, WebCode>) {
+    codes.retain(|_, code| code.at.elapsed() < WEB_CODE_TTL);
 }
 
 /// `Secure` only by config (`[server] https`): a client-sent
@@ -1761,7 +1774,10 @@ pub(crate) fn register_core(reg: &mut Registry) {
         "token.web_code",
         MethodOpts::client("One-time browser login code for a new client token")
             .permission(Permission::AccessManage),
-        |req, p: IssueParams| async move { web_code(&req.ctx, &p.name).await },
+        |req, p: IssueParams| async move {
+            // Redeemed for the caller's own account, as `token.issue`.
+            web_code(&req.ctx, &p.name, req.caller.account_id()).await
+        },
     );
 }
 
@@ -1771,14 +1787,21 @@ fn check_token_name(name: &str) -> ApiResult<()> {
     crate::auth::check_client_name(name).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-/// A one-time code that `/login` trades for a new client token named `name`
-/// and a cookie holding it.
-async fn web_code(ctx: &Ctx, name: &str) -> ApiResult<WebCodeResult> {
+/// A one-time code that `/login` trades for a new client token named `name`,
+/// belonging to `account` (the owner when `None`), and a cookie holding it.
+async fn web_code(ctx: &Ctx, name: &str, account: Option<&str>) -> ApiResult<WebCodeResult> {
     check_token_name(name)?;
     let code = crate::ids::secret(16);
     let mut codes = crate::lock(&ctx.web_codes);
     prune_web_codes(&mut codes);
-    codes.insert(code.clone(), (name.to_string(), Instant::now()));
+    codes.insert(
+        code.clone(),
+        WebCode {
+            name: name.to_string(),
+            account: account.map(str::to_string),
+            at: Instant::now(),
+        },
+    );
     Ok(WebCodeResult {
         path: format!("/login?code={code}"),
         code,
@@ -2335,8 +2358,15 @@ mod tests {
         let old = Instant::now()
             .checked_sub(WEB_CODE_TTL + Duration::from_secs(1))
             .ok_or_else(|| anyhow::anyhow!("clock too early"))?;
-        crate::lock(&ctx.web_codes).insert("stale".into(), ("old".into(), old));
-        let r = web_code(&ctx, "laptop-browser").await?;
+        crate::lock(&ctx.web_codes).insert(
+            "stale".into(),
+            WebCode {
+                name: "old".into(),
+                account: None,
+                at: old,
+            },
+        );
+        let r = web_code(&ctx, "laptop-browser", None).await?;
         {
             let codes = crate::lock(&ctx.web_codes);
             assert!(
