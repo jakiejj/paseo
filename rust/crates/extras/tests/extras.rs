@@ -2806,7 +2806,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
     }));
     let (_dir, ctx) = daemon(NO_KEYS, |reg| {
         let w = world.clone();
-        reg.method("workspace.create", MethodOpts::internal("Fake create"), move |_, p: Value| {
+        reg.method("workspace.create", MethodOpts::agent("Fake create").permission(Permission::WorkspaceManage), move |_, p: Value| {
             let w = w.clone();
             async move {
                 let mut w = paseo_core::lock(&w);
@@ -2833,7 +2833,7 @@ async fn isolated_runs_get_their_own_workspace_and_archive_it_when_they_end() ->
             }
         });
         let w = world.clone();
-        reg.method("agent.create", MethodOpts::internal("Fake agent"), move |_, p: Value| {
+        reg.method("agent.create", MethodOpts::agent("Fake agent").permission(Permission::WorkspaceWrite), move |_, p: Value| {
             let w = w.clone();
             async move {
                 let mut w = paseo_core::lock(&w);
@@ -3163,7 +3163,7 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
         let m = made.clone();
         reg.method(
             "workspace.create",
-            MethodOpts::internal("Fake create"),
+            MethodOpts::agent("Fake create").permission(Permission::WorkspaceManage),
             move |_, p: Value| {
                 let m = m.clone();
                 async move {
@@ -3179,7 +3179,7 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
         let m = made.clone();
         reg.method(
             "agent.create",
-            MethodOpts::internal("Fake agent"),
+            MethodOpts::agent("Fake agent").permission(Permission::WorkspaceWrite),
             move |_, p: Value| {
                 let m = m.clone();
                 async move {
@@ -3382,5 +3382,250 @@ async fn recovers_an_interrupted_final_slot() -> anyhow::Result<()> {
         ctx.cancel.cancel();
         ctx2.cancel.cancel();
     }
+    Ok(())
+}
+
+/// What a scheduled run handed an agent: the method, the account the caller
+/// acted for, what that caller may do, and the prompt's origin.
+#[derive(Debug)]
+struct Handed {
+    method: &'static str,
+    account: Option<String>,
+    held: paseo_core::PermissionSet,
+    origin: Value,
+}
+
+/// A schedule acts for the account that created it (docs/rs-accounts.md,
+/// "Routed authority"): its agent holds that account's grants within the
+/// agent preset, and its prompt's origin names the account. An account that
+/// cannot write starts or prompts nothing, a revoked creator's runs are
+/// refused, and a schedule from before accounts acts for the owner.
+#[tokio::test]
+async fn scheduled_runs_act_for_the_account_that_created_them() -> anyhow::Result<()> {
+    use paseo_core::PermissionSet;
+    use paseo_core::permissions::AGENT_PERMISSIONS;
+    let handed = Arc::new(Mutex::new(Vec::<Handed>::new()));
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        let h = handed.clone();
+        reg.method(
+            "agent.create",
+            MethodOpts::agent("Fake agent").permission(Permission::WorkspaceWrite),
+            move |req, p: Value| {
+                let h = h.clone();
+                async move {
+                    let held = req.ctx.authority(&req.caller).await?;
+                    paseo_core::lock(&h).push(Handed {
+                        method: "agent.create",
+                        account: req.caller.grant_account().map(str::to_owned),
+                        held,
+                        origin: json!(paseo_core::origin::current()),
+                    });
+                    Ok(json!({
+                        "id": "agt_run", "workspace_id": p["workspace_id"], "provider": "fake",
+                        "title": "Run", "status": "idle", "created_at": 0, "updated_at": 0,
+                        "archived": false,
+                    }))
+                }
+            },
+        );
+        let h = handed.clone();
+        reg.method(
+            "agent.queue_prompt",
+            MethodOpts::internal("Queue test prompt"),
+            move |_, _: Value| {
+                let h = h.clone();
+                async move {
+                    paseo_core::lock(&h).push(Handed {
+                        method: "agent.queue_prompt",
+                        account: None,
+                        held: PermissionSet::EMPTY,
+                        origin: json!(paseo_core::origin::current()),
+                    });
+                    Ok(json!({"prompt": "prm_1"}))
+                }
+            },
+        );
+        for method in ["agent.get", "agent.wait"] {
+            reg.method(method, MethodOpts::agent("Fake agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
+                Ok(json!({
+                    "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",
+                    "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+                }))
+            });
+        }
+        reg.method("agent.timeline.page", MethodOpts::agent("Fake page").permission(Permission::WorkspaceRead), |_, _: Value| async move {
+            Ok(turn_page(Some("prm_1"), true))
+        });
+    })
+    .await?;
+    let ws: Arc<dyn paseo_core::services::WorkspaceService> = Arc::new(FakeWorkspaces);
+    ctx.services.put(ws);
+    let call = |caller: Caller, method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(caller, method, params, None, None).await }
+    };
+    let as_account = |account: &str| Caller::Client {
+        name: "phone".into(),
+        account_id: account.into(),
+        grants: None,
+    };
+    let take = || std::mem::take(&mut *paseo_core::lock(&handed));
+    let def = |name: &str, target: Value| {
+        json!({
+            "name": name, "prompt": "Check the queue",
+            "cadence": {"type": "every", "every_ms": 3_600_000}, "target": target,
+        })
+    };
+    let in_workspace = json!({
+        "kind": "workspace", "workspace_id": "wks_1", "provider": "fake", "archive_on_finish": false,
+    });
+    let to_agent = json!({"kind": "agent", "agent_id": "agt_1"});
+    let run = |id: Value| async move {
+        call(client(), "schedule.run_once", json!({ "id": id.clone() })).await?;
+        let logs = call(client(), "schedule.logs", json!({ "id": id })).await?;
+        anyhow::Ok(logs["runs"][0].clone())
+    };
+
+    let writer_grants = PermissionSet::of(&[
+        Permission::WorkspaceRead,
+        Permission::WorkspaceWrite,
+        Permission::AutomationManage,
+        Permission::DaemonManage,
+    ]);
+    let writer = ctx.auth.create_account("Writer", writer_grants).await?;
+    let watcher = ctx
+        .auth
+        .create_account(
+            "Watcher",
+            PermissionSet::of(&[
+                Permission::DaemonRead,
+                Permission::WorkspaceRead,
+                Permission::AutomationManage,
+            ]),
+        )
+        .await?;
+
+    // The writer's run starts its agent as the writer, within the agent
+    // preset (no daemon.manage), and the prompt's origin names the writer.
+    let nightly = call(
+        as_account(&writer),
+        "schedule.create",
+        def("Nightly", in_workspace.clone()),
+    )
+    .await?;
+    assert_eq!(run(nightly["id"].clone()).await?["status"], "succeeded");
+    let got = take();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].account.as_deref(), Some(writer.as_str()));
+    assert_eq!(got[0].held, writer_grants.intersection(AGENT_PERMISSIONS));
+    assert!(!got[0].held.contains(Permission::DaemonManage));
+    assert_eq!(got[0].origin["kind"], "schedule");
+    assert_eq!(got[0].origin["source_id"], nightly["id"]);
+    assert_eq!(got[0].origin["account_id"], writer.as_str());
+    let prompt = call(
+        as_account(&writer),
+        "schedule.create",
+        def("Ping", to_agent.clone()),
+    )
+    .await?;
+    run(prompt["id"].clone()).await?;
+    let got = take();
+    assert_eq!(got[0].method, "agent.queue_prompt");
+    assert_eq!(got[0].origin["account_id"], writer.as_str());
+    // A heartbeat acts for the account its agent acts for.
+    let agent = Caller::Agent {
+        host: ctx.host_id.clone(),
+        agent_id: "agt_1".into(),
+        workspace_id: "wks_1".into(),
+        name: "agt_1".into(),
+        account_id: Some(writer.clone()),
+        grants: None,
+    };
+    let beat = call(
+        agent,
+        "heartbeat.create",
+        json!({"name": "Beat", "prompt": "Status", "every_ms": 3_600_000}),
+    )
+    .await?;
+    run(beat["id"].clone()).await?;
+    assert_eq!(take()[0].origin["account_id"], writer.as_str());
+
+    // A viewer with automation.manage cannot write: its schedules start and
+    // prompt nothing, and each run fails naming the missing permission.
+    for (name, target) in [("Watch", in_workspace.clone()), ("Poke", to_agent.clone())] {
+        let s = call(as_account(&watcher), "schedule.create", def(name, target)).await?;
+        let last = run(s["id"].clone()).await?;
+        assert_eq!(last["status"], "failed", "{last}");
+        assert!(
+            last["detail"]
+                .as_str()
+                .is_some_and(|d| d.contains("workspace.write")),
+            "{last}"
+        );
+        assert!(take().is_empty());
+    }
+    // Nor can it change, replace or run a schedule that acts for the writer.
+    let id = nightly["id"].clone();
+    for (method, params) in [
+        (
+            "schedule.update",
+            json!({"id": id, "prompt": "Delete everything"}),
+        ),
+        ("schedule.create", def("Nightly", in_workspace.clone())),
+        ("schedule.run_once", json!({"id": id})),
+    ] {
+        let err = call(as_account(&watcher), method, params)
+            .await
+            .expect_err(method);
+        assert_eq!(err.code, "forbidden", "{method}: {}", err.message);
+    }
+    // The owner may change it, and it still acts for the writer.
+    call(
+        client(),
+        "schedule.update",
+        json!({"id": id, "prompt": "Check again"}),
+    )
+    .await?;
+    run(id.clone()).await?;
+    assert_eq!(take()[0].account.as_deref(), Some(writer.as_str()));
+
+    // A schedule stored before schedules recorded their creator acts for the owner.
+    let legacy = call(
+        as_account(&writer),
+        "schedule.create",
+        def("Legacy", in_workspace.clone()),
+    )
+    .await?;
+    let legacy_id = legacy["id"].as_str().unwrap_or_default().to_owned();
+    ctx.db
+        .call(move |c| {
+            c.execute(
+                "UPDATE schedules SET account_id=NULL WHERE id=?1",
+                [legacy_id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    assert_eq!(run(legacy["id"].clone()).await?["status"], "succeeded");
+    let got = take();
+    assert_eq!(
+        got[0].account.as_deref(),
+        Some(paseo_core::auth::OWNER_ACCOUNT)
+    );
+    assert_eq!(got[0].held, AGENT_PERMISSIONS);
+    assert_eq!(got[0].origin["account_id"], paseo_core::auth::OWNER_ACCOUNT);
+
+    // A revoked creator's runs are refused.
+    ctx.auth.revoke_account(&writer).await?;
+    let last = run(id).await?;
+    assert_eq!(last["status"], "failed", "{last}");
+    assert!(
+        last["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("revoked")),
+        "{last}"
+    );
+    assert!(take().is_empty());
+    ctx.cancel.cancel();
     Ok(())
 }

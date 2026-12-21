@@ -4,12 +4,16 @@ use std::time::Duration;
 
 mod cron;
 
-use paseo_core::Permission;
 use paseo_core::agent_api::{AgentApi, AgentView, NewAgent};
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
+use paseo_core::origin::MessageOrigin;
+use paseo_core::permissions::AGENT_PERMISSIONS;
 use paseo_core::protocol::types::Workspace;
-use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
+use paseo_core::{
+    ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Permission, PermissionSet, Registry,
+    internal,
+};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -42,8 +46,22 @@ pub static MIGRATIONS: Migrations = Migrations {
             )?;
             Ok(())
         },
+        add_account,
     ],
 };
+
+/// `schedules.account_id`: the account that created the schedule, which its
+/// runs act for (docs/rs-accounts.md, "Routed authority"). Null on schedules
+/// from before it, which act for the owner (`COMPAT(schedule-account)`).
+fn add_account(c: &rusqlite::Connection) -> anyhow::Result<()> {
+    let has: bool = c
+        .prepare("SELECT 1 FROM pragma_table_info('schedules') WHERE name = 'account_id'")?
+        .exists([])?;
+    if !has {
+        c.execute_batch("ALTER TABLE schedules ADD COLUMN account_id TEXT;")?;
+    }
+    Ok(())
+}
 
 /// Where a workspace-target run's agent works, TS's `isolation`.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -304,7 +322,7 @@ pub fn register(reg: &mut Registry) {
                     }
                 }
             }
-            create(&req.ctx, d, false).await
+            create(&req.ctx, &req.caller, d, false).await
         },
     );
     reg.method(
@@ -364,6 +382,7 @@ pub fn register(reg: &mut Registry) {
             .mcp(),
         |req, p: Update| async move {
             agent_may_change(&req.ctx, &req.caller, &p.id).await?;
+            may_act_for(&req.ctx, &req.caller, &p.id).await?;
             update(&req.ctx, p).await
         },
     );
@@ -374,6 +393,7 @@ pub fn register(reg: &mut Registry) {
             .mcp(),
         |req, p: Id| async move {
             agent_may_change(&req.ctx, &req.caller, &p.id).await?;
+            may_act_for(&req.ctx, &req.caller, &p.id).await?;
             run_once(&req.ctx, p.id).await
         },
     );
@@ -396,6 +416,7 @@ pub fn register(reg: &mut Registry) {
             let agent_id = own_agent(&req.ctx, &req.caller)?;
             create(
                 &req.ctx,
+                &req.caller,
                 Definition {
                     name: p.name,
                     prompt: p.prompt,
@@ -455,6 +476,65 @@ async fn agent_may_change(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()>
     ctx.check_workspace(caller, workspace_id).await
 }
 
+/// The account a schedule's runs act for: the one that created it.
+fn acting_account(stored: Option<String>) -> String {
+    // COMPAT(schedule-account): added in the schedule creator change, remove
+    // after 2027-06-01. Schedules stored before it record no creator; every
+    // account was `owner` then.
+    stored.unwrap_or_else(|| paseo_core::auth::OWNER_ACCOUNT.into())
+}
+
+/// What a run of a schedule acting for `account` may do: the account's
+/// grants on this host within the agent preset, as the agent the run starts
+/// holds them. A revoked account holds nothing.
+async fn run_grants(ctx: &Ctx, account: &str) -> ApiResult<PermissionSet> {
+    let held = ctx
+        .auth
+        .account_permissions(account)
+        .await
+        .map_err(internal)?;
+    Ok(held
+        .unwrap_or(PermissionSet::EMPTY)
+        .intersection(AGENT_PERMISSIONS))
+}
+
+/// A schedule keeps the account that created it, so a change or a manual
+/// run by another account would act with the creator's grants. Refuse a
+/// caller that does not hold what the schedule's runs hold. TS schedules
+/// record no creator, so it has no such rule.
+async fn may_act_as(ctx: &Ctx, caller: &Caller, account: &str) -> ApiResult<()> {
+    let needed = run_grants(ctx, account).await?;
+    if ctx.authority(caller).await?.contains_all(needed) {
+        return Ok(());
+    }
+    Err(ApiError::forbidden(format!(
+        "{} may not change or run a schedule that acts for account {account}, which holds more than it",
+        caller.name()
+    )))
+}
+
+/// [`may_act_as`] for the stored schedule `id`; a missing one is left to the
+/// handler's `not_found`.
+async fn may_act_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()> {
+    let id = id.to_owned();
+    let row: Option<Option<String>> = ctx
+        .db
+        .call(move |c| {
+            Ok(
+                c.query_row("SELECT account_id FROM schedules WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?,
+            )
+        })
+        .await
+        .map_err(internal)?;
+    match row {
+        Some(account) => may_act_as(ctx, caller, &acting_account(account)).await,
+        None => Ok(()),
+    }
+}
+
 fn require_found(changed: usize) -> ApiResult<Empty> {
     if changed == 0 {
         return Err(ApiError::not_found("schedule not found"));
@@ -462,7 +542,9 @@ fn require_found(changed: usize) -> ApiResult<Empty> {
     Ok(Empty {})
 }
 
-async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule> {
+/// A new schedule records `caller`'s account ([`Caller::grant_account`]); a
+/// replace keeps the stored one, and needs [`may_act_as`] for it.
+async fn create(ctx: &Ctx, caller: &Caller, d: Definition, heartbeat: bool) -> ApiResult<Schedule> {
     let now = now_ms();
     if d.name.trim().is_empty() || d.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("name and prompt are required"));
@@ -493,18 +575,42 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
         }
     }
     let target = target_key(&d.target).map_err(internal)?;
+    let replaced: Option<Option<String>> = {
+        let (name, target) = (d.name.clone(), target.clone());
+        ctx.db
+            .call(move |c| {
+                Ok(c.query_row(
+                    "SELECT account_id FROM schedules WHERE name=?1 AND target=?2 AND heartbeat=?3",
+                    params![name, target, heartbeat],
+                    |r| r.get(0),
+                )
+                .optional()?)
+            })
+            .await
+            .map_err(internal)?
+    };
+    if let Some(account) = &replaced {
+        may_act_as(ctx, caller, &acting_account(account.clone())).await?;
+    }
+    let account = caller.grant_account().map(str::to_owned);
     let (id, runs, d) = ctx
         .db
         .call(move |c| {
             let mut d = d;
             let tx = c.transaction()?;
-            let stored: Option<String> = tx
+            let stored: Option<(String, Option<String>)> = tx
                 .query_row(
-                    "SELECT definition FROM schedules WHERE name=?1 AND target=?2 AND heartbeat=?3",
+                    "SELECT definition, account_id FROM schedules WHERE name=?1 AND target=?2 AND heartbeat=?3",
                     params![d.name, target, heartbeat],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
+            // The schedule checked above is the one replaced: one that
+            // appeared or changed hands since was not checked.
+            if stored.as_ref().map(|(_, account)| account) != replaced.as_ref() {
+                return Ok(Err(ApiError::conflict("the schedule changed; try again")));
+            }
+            let stored = stored.map(|(definition, _)| definition);
             // A replace that leaves out archive_on_finish keeps the stored choice.
             if let (
                 Some(stored),
@@ -522,18 +628,18 @@ async fn create(ctx: &Ctx, d: Definition, heartbeat: bool) -> ApiResult<Schedule
             }
             let json = serde_json::to_string(&d)?;
             let (id, runs) = tx.query_row(
-                "INSERT INTO schedules(id, name, target, heartbeat, definition, next_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO schedules(id, name, target, heartbeat, definition, next_at, account_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(name, target, heartbeat) DO UPDATE SET definition=excluded.definition, next_at=excluded.next_at, paused=0
                  RETURNING id, runs",
-                params![new_id("sch"), d.name, target, heartbeat, json, next_at],
+                params![new_id("sch"), d.name, target, heartbeat, json, next_at, account],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
             tx.commit()?;
-            Ok((id, runs, d))
+            Ok(Ok((id, runs, d)))
         })
         .await
-        .map_err(internal)?;
+        .map_err(internal)??;
     Ok(Schedule {
         id,
         definition: d,
@@ -815,6 +921,8 @@ struct Claim {
     run_id: String,
     definition: Definition,
     heartbeat: bool,
+    /// The account the run acts for ([`acting_account`]).
+    account: String,
 }
 
 async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
@@ -827,13 +935,13 @@ async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
             [now],
         )?;
         let due = tx.query_row(
-            "SELECT id, definition, heartbeat FROM schedules s WHERE paused=0 AND next_at<=?1 AND
+            "SELECT id, definition, heartbeat, account_id FROM schedules s WHERE paused=0 AND next_at<=?1 AND
              NOT EXISTS (SELECT 1 FROM schedule_runs r WHERE r.schedule_id=s.id AND status='running')
              ORDER BY next_at, id LIMIT 1",
             [now],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?)),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<String>>(3)?)),
         ).optional()?;
-        let Some((schedule_id, definition, heartbeat)) = due else {
+        let Some((schedule_id, definition, heartbeat, account)) = due else {
             tx.commit()?;
             return Ok(None);
         };
@@ -847,7 +955,7 @@ async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
         )?;
         prune_runs(&tx, &schedule_id)?;
         tx.commit()?;
-        Ok(Some(Claim { schedule_id, run_id, definition, heartbeat }))
+        Ok(Some(Claim { schedule_id, run_id, definition, heartbeat, account: acting_account(account) }))
     }).await
 }
 
@@ -870,14 +978,14 @@ async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
             let id = id.clone();
             move |c| {
                 let tx = c.transaction()?;
-                let row: Option<(String, Option<i64>, bool)> = tx
+                let row: Option<(String, Option<i64>, bool, Option<String>)> = tx
                     .query_row(
-                        "SELECT definition, next_at, heartbeat FROM schedules WHERE id=?1",
+                        "SELECT definition, next_at, heartbeat, account_id FROM schedules WHERE id=?1",
                         [&id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                     )
                     .optional()?;
-                let Some((definition, next_at, heartbeat)) = row else {
+                let Some((definition, next_at, heartbeat, account)) = row else {
                     return Ok(Err(ApiError::not_found("schedule not found")));
                 };
                 // The claim path clears next_at once a schedule completes, so NULL means completed.
@@ -901,7 +1009,7 @@ async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
                 tx.execute("UPDATE schedules SET runs=runs+1 WHERE id=?1", [&id])?;
                 prune_runs(&tx, &id)?;
                 tx.commit()?;
-                Ok(Ok(Claim { schedule_id: id, run_id, definition, heartbeat }))
+                Ok(Ok(Claim { schedule_id: id, run_id, definition, heartbeat, account: acting_account(account) }))
             }
         })
         .await
@@ -1079,13 +1187,37 @@ async fn deliver(ctx: Ctx, run: Claim) {
     }
 }
 
-/// Run one claimed firing. Its prompt records the schedule as its origin (heartbeats too).
+/// Run one claimed firing. Its prompt records the schedule (heartbeats too)
+/// and the account it acts for as its origin.
 async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
-    let origin = paseo_core::origin::MessageOrigin::source("schedule", &run.schedule_id);
+    let origin = MessageOrigin {
+        account_id: Some(run.account.clone()),
+        ..MessageOrigin::source("schedule", &run.schedule_id)
+    };
     paseo_core::origin::scope(Some(origin), dispatch_run(ctx, run)).await
 }
 
+/// The caller a run starts agents and workspaces as: the schedule's account,
+/// held within the agent preset, so the agent it starts records that account
+/// and its token never holds more. Named as the run's prompts are sent.
+fn run_caller(run: &Claim) -> Caller {
+    let kind = if run.heartbeat {
+        "heartbeat"
+    } else {
+        "schedule"
+    };
+    Caller::Client {
+        name: format!("{kind}:{}", run.definition.name),
+        account_id: run.account.clone(),
+        grants: Some(AGENT_PERMISSIONS),
+    }
+}
+
 async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
+    let caller = run_caller(run);
+    // Starting or prompting an agent is a write; a revoked account fails here too.
+    ctx.check_permission(&caller, Some(Permission::WorkspaceWrite), "a scheduled run")
+        .await?;
     match &run.definition.target {
         Target::Agent { agent_id } => {
             // A firing while the agent has a turn in flight is skipped, not queued: it is recorded
@@ -1097,14 +1229,15 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
                     format!("Agent {agent_id} already has an active run"),
                 ));
             }
-            let kind = if run.heartbeat {
-                "heartbeat"
-            } else {
-                "schedule"
-            };
-            let sender = format!("{kind}:{}", run.definition.name);
+            // The agent keeps the account it was started for; the check
+            // above stands for the prompt's own `agent.prompt` permission.
             let prompt = ctx
-                .agent_queue_prompt(&Caller::Internal, agent_id, &run.definition.prompt, &sender)
+                .agent_queue_prompt(
+                    &Caller::Internal,
+                    agent_id,
+                    &run.definition.prompt,
+                    caller.name(),
+                )
                 .await?;
             // As TS, the run lasts the agent's turn and fails as a workspace run does. Each
             // delivery is its own task, so the wait holds up only this schedule, never the
@@ -1125,8 +1258,10 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
             let isolated = *isolation == Isolation::Jj;
             let workspace = if isolated {
                 let project_id = ctx.workspace(workspace_id).await?.project_id;
-                let made: Workspace = ctx
-                    .call_internal(
+                let made = ctx
+                    .call(
+                        &caller,
+                        None,
                         "workspace.create",
                         json!({
                             "project_id": project_id,
@@ -1136,7 +1271,9 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
                         }),
                     )
                     .await?;
-                made.id
+                serde_json::from_value::<Workspace>(made)
+                    .map_err(internal)?
+                    .id
             } else {
                 workspace_id.clone()
             };
@@ -1149,7 +1286,7 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
                 op: Some(run.run_id.clone()),
                 background: Some(background),
             };
-            let created = ctx.agent_create(&Caller::Internal, &new).await;
+            let created = ctx.agent_create(&caller, &new).await;
             let agent = created.as_ref().ok().map(|a| a.id.clone());
             if let Some(agent) = &agent {
                 record_place(ctx, &run.run_id, &workspace, Some(agent)).await;
