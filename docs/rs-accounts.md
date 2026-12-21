@@ -45,7 +45,7 @@ Phase 1 changes identity, not authority. Every existing token keeps full access.
 
 1. Classify every RPC with one permission from the [permissions table](permissions.md#permissions), enforced at the registry. A test fails when a registered method has no permission.
 2. Routed calls run with the caller's grants, checked on the host that runs them. See [routed authority](#routed-authority). This replaces "a client token has full access on every host".
-3. `access.*` RPCs: accounts list and update, invitations through LAN approval with chosen permissions, credential and account revoke, session evict. Advertise `daemonAccounts` once they all exist.
+3. `access.*` RPCs and [invitations](#invitations).
 4. Avatars last. Hub external accounts (`upsert_external`, `policy.set`) only if the Hub runs against RS.
 
 ### Routed authority
@@ -79,6 +79,54 @@ Tests (`rust/crates/daemon/tests/cluster.rs` two- and three-host fixtures):
 - Downgrade an operator to viewer on C while A's link to C is cut: a write from A to B is denied once B has the entry, and an open subscription from A to B closes.
 - An operator-started agent on A writes to B, and after a downgrade to viewer it is denied.
 - A caller without `grants` is allowed while the record holds only `owner` and refused once it holds another account. Account creation is refused while an older member is live.
+
+### Invitations
+
+An invitation is the only way to create an account or a credential that is not the owner's. It follows TS (`packages/server/src/server/access/`): a hashed, expiring, single-use token that carries its issuer's authority. A credential on RS stays a client token in the `tokens` table, not a device key.
+
+**Creating.** A caller with `access.manage` calls `access.invitation.create` for one of two targets:
+
+- `new_account`: a label and explicit permissions. The app and CLI expand the owner, operator and viewer presets from `ACCESS_PERMISSION_PRESETS` in `packages/protocol/src/access.ts`. Store the expanded list, never the preset name.
+- `existing_account`: another device for an account that already exists. Its permissions come from the account at use time.
+
+The issuer can grant only permissions it holds, and only the owner can target the owner account. Redemption checks the issuer again, so an invitation dies when its issuer is revoked or narrowed. Defaults match TS: 24 hours, at most 30 days; the app asks for 10 minutes. Store invitations in a core table shaped like TS `pairing_invitations`, keyed by the SHA-256 of `paseo_inv_<secret>`. They stay on the host that issued them.
+
+**Redeeming.** Every route ends in the same hello. `hello` gains optional `invite` and `token` fields. The client generates its own `psk_` token and sends both. In one transaction the daemon checks the invitation is unconsumed, unexpired and still within its issuer's authority, sets `consumed_at`, creates the account for `new_account`, and inserts the client's token with the target `account_id`. The connection then proceeds as that token. Because the client chose the token, a welcome lost after redemption costs nothing: the client reconnects with the token. A failed redemption closes with the TS hello rejection reasons `invalid_invite` or `invite_expired`.
+
+| Route               | How the invite reaches the device                                                                                                                                                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LAN approval on Mac | **Pair iPhone** gains a preset picker, default Owner. Opening the window creates a `new_account` invitation that expires with the window. After code approval the desktop redeems it, records the token digest in its device list, and sends the token to the phone. |
+| QR or link (direct) | The app's **Pair or invite** form composes the TS direct link with `invite=`. The adapter redeems it on first connect and saves the token in place of the invite.                                                                                                    |
+| CLI                 | `paseo pair --invite <preset> [--label]` prints the same link and QR. `paseo-rs host add <link>` redeems and stores the token.                                                                                                                                       |
+| Relay               | RS has no relay. The app hides the relay option when the host offers no relay pairing URL.                                                                                                                                                                           |
+
+**Revoking.** All of these cut live sessions without waiting for a reconnect.
+
+- `access.invitation.revoke` consumes a pending invitation.
+- `access.credential.revoke` revokes one token. The existing token watch closes its connections with 4003. An account may revoke its own credentials without `access.manage`.
+- `access.account.revoke` sets `revoked_at`, revokes every token of the account, and consumes the invitations it issued or targets. The owner cannot be revoked.
+- `access.session.evict { accountId | sessionId }` closes connections with 4401 and revokes nothing, so the device can reconnect. `sessionId` is the connection id that the connected-clients list reports.
+- `access.account.update` changes take effect on the account's open sessions at their next call.
+
+**Wire mapping.** RS registers the TS names without the `.request` suffix (`access.status.get`, `access.accounts.list` with `observe` and `access.accounts.changed`, `access.account.update`, `access.account.revoke`, `access.credential.revoke`, `access.invitation.create`, `access.invitation.list`, `access.invitation.revoke`, `access.session.evict`). It also takes and returns the TS payloads field for field, so the adapter's access methods only rename the method. Report the credential's `alg` as `ed25519` and `publicKeyB64` as an empty string: the app then names the current device through the connected-clients list. `access.status.get` reports the policy as `protected`. RS always requires a token. `avatarRevision` is null until avatars land. `token.issue` and `token.web_code` issue to the caller's own account. Otherwise anyone with `access.manage` could mint owner tokens.
+
+**Cluster.** Invitations stay on the issuing host. The account and token a redemption creates replicate under [routed authority](#routed-authority), which also refuses the first non-`owner` account while an older member is live. A redemption that would create it fails the same way, before `consumed_at` is set. An issuer revoked on another host kills its invitations once the account entry arrives, because redemption checks the issuer's local copy.
+
+**Before advertising `daemonAccounts`:** item 1's complete classification and item 2's routed checks are enforced, every RPC above exists, and hello redemption works on the LAN, direct link and CLI routes.
+
+#### Checklist and tests
+
+- [ ] Core migration: `invitations` table; hello `invite` and `token`; redemption in one transaction.
+- [ ] `access.*` handlers with the issuer-ceiling and owner rules; `access.accounts.changed` events.
+- [ ] `token.issue` and `token.web_code` issue to the caller's account.
+- [ ] Desktop **Pair iPhone** preset picker; `paseo pair --invite`; `host add` redeems.
+- [ ] Adapter maps `access.*` and saves the token in place of the invite; `daemonAccounts` advertised last.
+- [ ] Test: a viewer invitation redeemed once fails a second redemption with `invalid_invite`, including two redemptions racing.
+- [ ] Test: an expired invitation fails with `invite_expired`. An invitation whose issuer was narrowed or revoked fails.
+- [ ] Test: an account with `access.manage` but not `daemon.manage` cannot invite with `daemon.manage`, and cannot target the owner.
+- [ ] Test: a revoked account's open session closes and its reconnect is refused. An evicted session can reconnect.
+- [ ] Test: a viewer's session gets `forbidden` on `agent.prompt`. After `access.account.update` narrows an operator, the same open session is refused.
+- [ ] Test: a redemption that would create the first non-`owner` account while an older member is live fails and leaves the invitation unconsumed.
 
 ## Favorites
 
