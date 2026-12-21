@@ -631,10 +631,11 @@ impl PermissionDecisionParams {
                     n += 1;
                 }
                 // The app keys each answer by both header and question text.
-                // Prefer the text, which is unique (a repeated header holds
-                // only the last answer), and drop the header copy.
-                let by_header = keyed.remove(&header);
-                if let Some(v) = keyed.remove(text).or(by_header) {
+                // Prefer the header: the app makes it unique as above, while
+                // a repeated question text holds only the last answer. Drop
+                // the text copy either way.
+                let by_text = keyed.remove(text);
+                if let Some(v) = keyed.remove(&header).or(by_text) {
                     mapped.insert(q["field"].as_str().unwrap_or(text).to_string(), v);
                 }
             }
@@ -6862,6 +6863,94 @@ mod tests {
         assert_eq!(mcp_url("[::]:7767"), "http://[::1]:7767/mcp");
         assert_eq!(mcp_url("[fd00::1]:9"), "http://[fd00::1]:9/mcp");
         assert_eq!(mcp_url("myhost:7767"), "http://127.0.0.1:7767/mcp");
+    }
+
+    /// A question item as `ask_question` records it from the Claude worker's AskUserQuestion
+    /// form (rs-worker-permissions.ts: `question_<n>` titled by the header and described by
+    /// the question, plus `question_<n>_custom`).
+    fn worker_question_item(questions: Value) -> Value {
+        let mut properties = serde_json::Map::new();
+        for (i, q) in questions.as_array().expect("questions").iter().enumerate() {
+            let one_of: Vec<Value> = q["options"]
+                .as_array()
+                .expect("options")
+                .iter()
+                .map(|o| json!({"const": o["label"], "title": o["label"]}))
+                .collect();
+            let select = json!({"type": "string", "oneOf": one_of});
+            let mut p = json!({"title": q["header"], "description": q["question"]});
+            if q["multiSelect"] == true {
+                p["type"] = json!("array");
+                p["items"] = select;
+            } else {
+                p.as_object_mut()
+                    .expect("object")
+                    .extend(select.as_object().cloned().expect("object"));
+            }
+            properties.insert(format!("question_{i}"), p);
+            properties.insert(format!("question_{i}_custom"), json!({"type": "string"}));
+        }
+        let params = json!({"toolCallId": "toolu_1", "mode": "form", "message": "AskUserQuestion",
+            "requestedSchema": {"type": "object", "properties": properties}});
+        let input = json!({"questions": questions});
+        let parsed = elicitation::parse(&params, Some(&input)).expect("a form Paseo shows");
+        json!({
+            "question": true,
+            "fields": elicitation::fields(&parsed),
+            "detail": {"type": "plain_text", "questions": elicitation::detail_questions(&parsed)},
+            "options": [{"id": "submit", "kind": "allow_once"}, {"id": "dismiss", "kind": "reject_once"}],
+        })
+    }
+
+    /// The reply content for the app's `agent.permission.decide` answers.
+    fn decide(item: &Value, answers: Value) -> Result<Value, String> {
+        let params: PermissionDecisionParams = serde_json::from_value(
+            json!({"id": "agt", "request_id": "perm", "behavior": "allow", "answers": answers}),
+        )
+        .expect("params");
+        let (option, answers) = params.resolve(item).map_err(|e| e.to_string())?;
+        assert_eq!(option, elicitation::SUBMIT);
+        elicitation::accept_content(item, &answers.expect("answers"))
+    }
+
+    /// The 2026-12-19 AskUserQuestion from the desktop app's log: the question form sends
+    /// each answer under the question's header and under its text, one answer per question.
+    #[test]
+    fn app_answers_keyed_by_header_and_text_are_one_answer_each() {
+        let text = "You wrote: \"Grand rule to the Repo: No more counts is allowed. Comments\". Which rule do you mean?";
+        let item = worker_question_item(json!([{"question": text, "header": "Counts rule",
+            "multiSelect": false, "options": [{"label": "No counts in code comments"},
+            {"label": "No count figures in output"}, {"label": "Rule in AGENTS.md only"}]}]));
+        let pick = "No counts in code comments";
+        assert_eq!(
+            decide(&item, json!({"Counts rule": pick, text: pick})),
+            Ok(json!({"question_0": pick}))
+        );
+        let other = "Both, and a guard";
+        assert_eq!(
+            decide(&item, json!({"Counts rule": other, text: other})),
+            Ok(json!({"question_0_custom": other}))
+        );
+    }
+
+    /// Two questions share their text: the text key holds only the last answer, while the
+    /// app makes each header unique (`Scope (2)`), so the header copy is each question's own.
+    #[test]
+    fn app_answers_to_questions_sharing_their_text_stay_with_their_question() {
+        let item = worker_question_item(json!([
+            {"question": "Which one?", "header": "Server", "options": [{"label": "A"}, {"label": "B"}]},
+            {"question": "Which one?", "header": "Client", "multiSelect": true,
+             "options": [{"label": "C"}, {"label": "D"}]},
+            {"question": "Proceed?", "header": "Client", "options": [{"label": "Yes"}, {"label": "No"}]},
+        ]));
+        let answers = json!({
+            "Server": "A", "Client": "C, D", "Client (2)": "No",
+            "Which one?": "C, D", "Proceed?": "No",
+        });
+        assert_eq!(
+            decide(&item, answers),
+            Ok(json!({"question_0": "A", "question_1": ["C", "D"], "question_2": "No"}))
+        );
     }
 }
 
