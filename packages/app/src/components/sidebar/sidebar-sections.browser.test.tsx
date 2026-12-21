@@ -202,7 +202,6 @@ function mount() {
   );
 }
 
-
 /** The host's daemon: records each `workspace.update` star. */
 const starCalls: Array<{ method: string; id: string; favorite: boolean }> = [];
 const daemon: TopicSource = {
@@ -885,6 +884,5 @@ describe("sidebar sections", () => {
     act(() => useSessionStore.getState().setHasHydratedWorkspaces(SERVER_ID, true));
     await act(async () => vi.advanceTimersByTime(100));
     expect(starCalls).toHaveLength(1);
-
   });
 });

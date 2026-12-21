@@ -96,8 +96,12 @@ import {
   AccessPolicySetResponseSchema,
   AccessSessionEvictRequestSchema,
   AccessSessionEvictResponseSchema,
+  AccessSessionSetScopeRequestSchema,
+  AccessSessionSetScopeResponseSchema,
   AccessStatusGetRequestSchema,
   AccessStatusGetResponseSchema,
+  HelloRejectedActionSchema,
+  type HelloRejectedAction,
 } from "./access.js";
 export * from "./access.js";
 import {
@@ -452,7 +456,6 @@ import type {
   AgentPermissionRequest,
   AgentPermissionResponse,
   AgentPersistenceHandle,
-  AgentRuntimeInfo,
   AgentProviderNotice,
   AgentUsage,
 } from "./agent-types.js";
@@ -461,6 +464,7 @@ export {
   AgentAttachmentSchema,
   AgentBackgroundWorkSummarySchema,
   AgentMetricSchema,
+  AgentModeSchema,
   AgentStatusSchema,
   AgentTimelineItemPayloadSchema,
   CompactProviderSnapshotEntrySchema,
@@ -499,6 +503,12 @@ export {
   UserMessageAuthorSchema,
   WorkspaceGitHubRuntimePayloadSchema,
   parseServerInfoStatusPayload,
+  AgentOptionChoiceSchema,
+  AgentOptionToggleControlSchema,
+  AgentOptionSelectControlSchema,
+  AgentOptionControlSchema,
+  ProviderOptionsSchema,
+  AgentRuntimeInfoSchema,
 } from "./payload-schemas.js";
 import {
   McpToolIdentitySchema,
@@ -539,6 +549,9 @@ import {
   UsageReportSchema,
   WorkspaceGitHubRuntimePayloadSchema,
   WorktreeSetupDetailPayloadSchema,
+  AgentOptionControlSchema,
+  ProviderOptionsSchema,
+  AgentRuntimeInfoSchema,
 } from "./payload-schemas.js";
 
 const AgentProviderNoticeSchema: z.ZodType<AgentProviderNotice> = z.discriminatedUnion("type", [
@@ -572,39 +585,6 @@ export const AgentFeatureSelectSchema = z.object({
 export const AgentFeatureSchema = z.discriminatedUnion("type", [
   AgentFeatureToggleSchema,
   AgentFeatureSelectSchema,
-]);
-
-export const AgentOptionChoiceSchema = z.object({
-  value: z.string(),
-  label: z.string(),
-  description: z.string().optional(),
-});
-
-export const AgentOptionToggleControlSchema = z.object({
-  type: z.literal("toggle"),
-  key: z.string(),
-  label: z.string(),
-  description: z.string().optional(),
-  tooltip: z.string().optional(),
-  icon: z.string().optional(),
-  defaultValue: z.boolean().optional(),
-});
-
-export const AgentOptionSelectControlSchema = z.object({
-  type: z.literal("select"),
-  key: z.string(),
-  label: z.string(),
-  description: z.string().optional(),
-  tooltip: z.string().optional(),
-  icon: z.string().optional(),
-  desktopTrigger: z.enum(["icon", "label"]).optional(),
-  defaultValue: z.string().optional(),
-  choices: z.array(AgentOptionChoiceSchema),
-});
-
-export const AgentOptionControlSchema = z.discriminatedUnion("type", [
-  AgentOptionToggleControlSchema,
-  AgentOptionSelectControlSchema,
 ]);
 
 const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
@@ -661,8 +641,6 @@ const McpServerConfigSchema = z.discriminatedUnion("type", [
   McpHttpServerConfigSchema,
   McpSseServerConfigSchema,
 ]);
-
-const ProviderOptionsSchema = z.record(z.string(), z.unknown());
 
 const McpToolRefSchema = z.object({
   kind: z.literal("mcp"),
@@ -819,15 +797,6 @@ const AgentPersistenceHandleSchema: z.ZodType<AgentPersistenceHandle | null> = z
   })
   .nullable();
 
-const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
-  provider: AgentProviderSchema,
-  sessionId: z.string().nullable(),
-  model: z.string().nullable().optional(),
-  thinkingOptionId: z.string().nullable().optional(),
-  modeId: z.string().nullable().optional(),
-  extra: z.record(z.string(), z.unknown()).optional(),
-});
-
 const AgentActiveTurnPayloadSchema = z.object({
   turnId: z.string(),
   startedAt: z.string().nullable(),
@@ -866,6 +835,12 @@ export const AgentSnapshotPayloadSchema = z.object({
   localWaitingOn: z.number().int().nonnegative().optional(),
   activeTurn: AgentActiveTurnPayloadSchema.nullable().optional(),
   nextTurnPending: z.boolean().optional(),
+  /**
+   * Opaque identifier for the most recent settlement (a completed turn ID, or a synthetic ID
+   * generated when a turn has no ID or on an error outside a turn). `null` means no recorded
+   * identifier; absent from daemons that predate this field.
+   */
+  lastSettledTurnId: z.string().nullable().optional(),
   capabilities: AgentCapabilityFlagsSchema,
   currentModeId: z.string().nullable(),
   availableModes: z.array(AgentModeSchema),
@@ -3838,6 +3813,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AccessInvitationListRequestSchema,
   AccessInvitationRevokeRequestSchema,
   AccessSessionEvictRequestSchema,
+  AccessSessionSetScopeRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
   AuthenticationListSourcesRequestSchema,
   AuthenticationStartRequestSchema,
@@ -7841,6 +7817,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AccessInvitationListResponseSchema,
   AccessInvitationRevokeResponseSchema,
   AccessSessionEvictResponseSchema,
+  AccessSessionSetScopeResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
   AuthenticationListSourcesResponseSchema,
   AuthenticationStartResponseSchema,
@@ -8692,6 +8669,11 @@ export const WSHelloMessageSchema = z.object({
     .discriminatedUnion("kind", [
       z.object({ kind: z.literal("password"), password: z.string() }),
       z.object({ kind: z.literal("localCredential"), token: z.string() }),
+      z.object({
+        kind: z.literal("plugin"),
+        pluginId: z.string().min(1).max(128).optional(),
+        payload: z.record(z.string(), z.unknown()).optional(),
+      }),
     ])
     .optional(),
   device: z
@@ -8786,8 +8768,10 @@ export const WSHelloRejectedMessageSchema = z.object({
   reason: z.string().min(1),
   accepts: z.array(z.string().min(1)).optional(),
   message: z.string().optional(),
+  action: HelloRejectedActionSchema.optional(),
 });
 export type WSHelloRejectedMessage = z.infer<typeof WSHelloRejectedMessageSchema>;
+export type { HelloRejectedAction };
 
 // Complete WebSocket message schemas
 export const WSInboundMessageSchema = z.discriminatedUnion("type", [

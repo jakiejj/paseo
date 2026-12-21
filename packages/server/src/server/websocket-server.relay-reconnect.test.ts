@@ -79,6 +79,13 @@ const sessionMock = vi.hoisted(() => {
     setPermissions = (permissions: string[]) => {
       this.args.permissions = permissions;
     };
+    setScope = (scope: unknown) => {
+      this.args.scope = scope;
+    };
+    getScope = () => this.args.scope;
+    applyScope = vi.fn(async (scope: unknown) => {
+      this.args.scope = scope;
+    });
     // FORK(connected-host-hops): the session counts the host hops it was routed through.
     private hostRouteDepth = 0;
     setHostRouteDepth = (depth: number) => {

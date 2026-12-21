@@ -22,7 +22,14 @@ import {
   createWorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
+import {
+  authenticateAndResolve,
+  runAccessAdmission,
+  sanitizeAccessHeaders,
+} from "./plugins/access-policy.js";
+import { resolvePluginActorAccount } from "./plugins/access-audit.js";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
+import type { DaemonCaller } from "./authorization/index.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants } from "fs";
@@ -122,6 +129,7 @@ import type { RequestedSpeechProviders } from "./speech/speech-types.js";
 import { createSpeechService, type SpeechService } from "./speech/speech-runtime.js";
 import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
+import { AgentProjector } from "./agent/agent-projections.js";
 import {
   createStoredAgentTimeline,
   timelineSchema,
@@ -993,10 +1001,87 @@ async function assemblePaseoDaemon({
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),
-
     managedByEnv: passwordStore.getStatus().managedByEnv,
     passwordStore,
     accessService,
+    authorizeHttpWithPlugins: async ({ headers, remoteAddress, peer }) => {
+      const sanitizedHeaders = sanitizeAccessHeaders(headers);
+      const auth = await authenticateAndResolve({
+        connection: {
+          transport: "http",
+          peer,
+          ...(remoteAddress ? { remoteAddress } : {}),
+          ...(typeof headers.host === "string" ? { host: headers.host } : {}),
+          ...(typeof headers.origin === "string" ? { origin: headers.origin } : {}),
+          ...(typeof headers["user-agent"] === "string"
+            ? { userAgent: headers["user-agent"] }
+            : {}),
+          ...(sanitizedHeaders ? { headers: sanitizedHeaders } : {}),
+        },
+        authenticate: (conn) => pluginRuntime.authenticateAccess(conn),
+        resolveIdentity: (identity) => accessService.resolvePluginAuthenticatedAccount(identity),
+      });
+      if (auth.kind === "abstain") return auth;
+      if (auth.kind === "rejected") {
+        return {
+          kind: "rejected",
+          status: auth.status,
+          message: auth.message ?? auth.reason,
+          ...(auth.action ? { action: auth.action } : {}),
+        };
+      }
+      const accountId = auth.admission.accountId ?? auth.admission.principalId;
+      return {
+        kind: "admitted",
+        accountId,
+        permissions: auth.admission.permissions,
+        ...(auth.admission.permissionCeiling !== undefined
+          ? { permissionCeiling: auth.admission.permissionCeiling }
+          : {}),
+        ...(auth.admission.scope !== undefined ? { scope: auth.admission.scope } : {}),
+        ...(auth.admission.expiresAt !== undefined ? { expiresAt: auth.admission.expiresAt } : {}),
+        ...(auth.admission.sessionMetadata !== undefined
+          ? { sessionMetadata: auth.admission.sessionMetadata }
+          : {}),
+      };
+    },
+    checkHttpAdmitWithPlugins: async ({
+      accountId,
+      authMethod,
+      permissions,
+      permissionCeiling,
+      scope,
+      expiresAt,
+      sessionMetadata,
+    }) => {
+      const finalized = await runAccessAdmission({
+        authMethod,
+        transport: "http",
+        originTransport: "direct",
+        resumed: false,
+        accountId,
+        permissions: permissions ?? accessService.resolveAccount(accountId)?.permissions ?? [],
+        permissionCeiling,
+        scope,
+        expiresAt,
+        sessionMetadata,
+        checkAccessAdmitBefore: (request, context) =>
+          pluginRuntime.checkAccessAdmitBefore(request, context),
+        resolveActorAccount: (id) => resolvePluginActorAccount(accessService, id),
+        refresh: (params) => accessService.refreshAdmission(params),
+      });
+      if (!finalized || finalized.kind === "rejected") {
+        return {
+          allowed: false as const,
+          message: finalized ? (finalized.message ?? finalized.reason) : "Access denied",
+          ...(finalized?.action ? { action: finalized.action } : {}),
+        };
+      }
+      return {
+        allowed: true as const,
+        ...(finalized.scope !== undefined ? { scope: finalized.scope } : {}),
+      };
+    },
   };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {
@@ -1040,6 +1125,10 @@ async function assemblePaseoDaemon({
     const entry = downloadTokenStore.consumeToken(token);
     if (!entry) {
       res.status(403).json({ error: "Invalid or expired token" });
+      return;
+    }
+    if (entry.isAllowed && !entry.isAllowed()) {
+      res.status(403).json({ error: "File download is no longer within session scope" });
       return;
     }
 
@@ -1136,9 +1225,13 @@ async function assemblePaseoDaemon({
       if (!hasActiveWorkspace) workspaceRuntimeStore.remove(cwd);
     }
     if (mutation.kind === "archive" && mutation.workspace) {
-      pluginRuntime.emit("workspace.archive.after", {
-        workspace: describeHookWorkspace(mutation.workspace),
-      });
+      pluginRuntime.emit(
+        "workspace.archive.after",
+        {
+          workspace: describeHookWorkspace(mutation.workspace),
+        },
+        mutation.caller,
+      );
     }
   });
   const workspaceProvisioning = createWorkspaceProvisioningService({
@@ -1212,6 +1305,10 @@ async function assemblePaseoDaemon({
       );
     },
     logger,
+  });
+  const agentProjector = new AgentProjector({
+    agentManager,
+    providerSnapshotManager,
   });
   const runningAgentCwdById = new Map<string, string>();
   const unsubscribeRunningAgentInvalidation = agentManager.subscribe((event) => {
@@ -1448,8 +1545,8 @@ async function assemblePaseoDaemon({
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
     listActiveWorkspaces: listActiveWorkspacesExternal,
     getWorkspace: (workspaceIdToGet) => workspaceRegistry.get(workspaceIdToGet),
-    archiveWorkspaceRecord: (workspaceIdToArchive, archivedAt) =>
-      archiveWorkspaceRecordExternal(workspaceIdToArchive, undefined, archivedAt),
+    archiveWorkspaceRecord: (workspaceIdToArchive, archivedAt, context) =>
+      archiveWorkspaceRecordExternal(workspaceIdToArchive, context, archivedAt),
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     markWorkspaceArchiving,
     clearWorkspaceArchiving,
@@ -1626,6 +1723,7 @@ async function assemblePaseoDaemon({
         daemonId,
         agentManager,
         agentStorage,
+        agentProjector,
         createAgent,
         interruptAgent: (agentId) =>
           cancelAgentRunCommand({ agentManager, agentStorage, logger }, agentId),
@@ -1638,12 +1736,13 @@ async function assemblePaseoDaemon({
   const createScheduleLocalWorkspaceExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    caller?: DaemonCaller;
   }) => {
     const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
       input.cwd,
       resolveFirstAgentPromptTitle(input.firstAgentContext),
       undefined,
-      { inheritWorktreeProject: true },
+      { inheritWorktreeProject: true, ...(input.caller ? { caller: input.caller } : {}) },
     );
     workspaceAutoName.scheduleForDirectory({
       workspaceId: workspace.workspaceId,
@@ -1656,10 +1755,12 @@ async function assemblePaseoDaemon({
   const createSchedulePaseoWorktreeExternal = async (input: {
     cwd: string;
     firstAgentContext: FirstAgentContext;
+    caller?: DaemonCaller;
   }) => {
     const result = await createPaseoWorktreeForTools({
       cwd: input.cwd,
       firstAgentContext: input.firstAgentContext,
+      ...(input.caller ? { caller: input.caller } : {}),
     });
     await emitWorkspaceUpdatesExternal([result.workspace.workspaceId]);
     return result;
@@ -1742,6 +1843,7 @@ async function assemblePaseoDaemon({
     ...createSubscriptionObservation({
       agentManager,
       agentStorage,
+      agentProjector,
       waitForResume: restartRecovery.waitForResume,
       serverId,
       logger,
@@ -1918,8 +2020,8 @@ async function assemblePaseoDaemon({
     isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
     listActiveWorkspaces: listActiveWorkspacesExternal,
-    archiveWorkspaceRecord: (workspaceId, archivedAt) =>
-      archiveWorkspaceRecordExternal(workspaceId, undefined, archivedAt),
+    archiveWorkspaceRecord: (workspaceId, archivedAt, context) =>
+      archiveWorkspaceRecordExternal(workspaceId, context, archivedAt),
     lifecycle: pluginRuntime,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
     workspaceRegistry,

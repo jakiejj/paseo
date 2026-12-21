@@ -12,6 +12,7 @@ import EnrichedMarkdownTextNativeComponent, {
   Commands as TextNativeCommands,
 } from '../EnrichedMarkdownTextNativeComponent';
 import type {
+  LinkContextMenuEvent as NativeLinkContextMenuEvent,
   MarkdownStyleInternal,
   OnRequestSpanRectsResultEvent,
   OnTextSelectionChangeEvent,
@@ -54,6 +55,7 @@ import type {
 import type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
@@ -74,6 +76,7 @@ export type {
 export type {
   LinkPressEvent,
   LinkLongPressEvent,
+  LinkContextMenuEvent,
   ImagePressEvent,
   TaskListItemPressEvent,
   CopyPressEvent,
@@ -187,6 +190,7 @@ const EnrichedMarkdownTextView = forwardRef<
   containerStyle,
   onLinkPress,
   onLinkLongPress,
+  onLinkContextMenu,
   onImagePress,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
@@ -384,6 +388,19 @@ const EnrichedMarkdownTextView = forwardRef<
     [onLinkLongPress]
   );
 
+  const handleLinkContextMenu = useCallback(
+    (e: NativeSyntheticEvent<NativeLinkContextMenuEvent>) => {
+      const { url, sourceType, pageX, pageY } = e.nativeEvent;
+      onLinkContextMenu?.({
+        url,
+        sourceType: sourceType as LinkContextMenuEvent['sourceType'],
+        pageX,
+        pageY,
+      });
+    },
+    [onLinkContextMenu]
+  );
+
   const handleImagePress = useCallback(
     (e: NativeSyntheticEvent<ImagePressEvent>) => {
       const { url, altText } = e.nativeEvent;
@@ -526,6 +543,7 @@ const EnrichedMarkdownTextView = forwardRef<
     markdownStyle: normalizedStyle,
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
+    onLinkContextMenu: handleLinkContextMenu,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
     onTaskListItemPress: handleTaskListItemPress,

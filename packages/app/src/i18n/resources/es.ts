@@ -2543,6 +2543,7 @@ export const es: TranslationResources = {
       pairLink: "Pegar enlace de invitación",
       scanQr: "Escanear código QR",
       checkForUpdates: "Buscar actualizaciones",
+      openSignIn: "Iniciar sesión",
     },
     passwordSheet: {
       title: "Contraseña para {{hostName}}",

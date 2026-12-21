@@ -81,6 +81,7 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
   containerStyle,
   onLinkPress,
   onLinkLongPress,
+  onLinkContextMenu,
   onImagePress,
   onTaskListItemPress,
   enableTaskListItemToggle = true,
@@ -259,6 +260,20 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
       url
     });
   }, [onLinkLongPress]);
+  const handleLinkContextMenu = useCallback(e => {
+    const {
+      url,
+      sourceType,
+      pageX,
+      pageY
+    } = e.nativeEvent;
+    onLinkContextMenu?.({
+      url,
+      sourceType: sourceType,
+      pageX,
+      pageY
+    });
+  }, [onLinkContextMenu]);
   const handleImagePress = useCallback(e => {
     const {
       url,
@@ -386,6 +401,7 @@ const EnrichedMarkdownTextView = /*#__PURE__*/forwardRef(function EnrichedMarkdo
     markdownStyle: normalizedStyle,
     onLinkPress: handleLinkPress,
     onLinkLongPress: handleLinkLongPress,
+    onLinkContextMenu: handleLinkContextMenu,
     onImagePress: handleImagePress,
     enableImagePress: onImagePress != null,
     onTaskListItemPress: handleTaskListItemPress,

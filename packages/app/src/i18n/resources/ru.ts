@@ -2533,6 +2533,7 @@ export const ru: TranslationResources = {
       pairLink: "Вставить ссылку-приглашение",
       scanQr: "Сканировать QR-код",
       checkForUpdates: "Проверить обновления",
+      openSignIn: "Войти",
     },
     passwordSheet: {
       title: "Пароль для {{hostName}}",

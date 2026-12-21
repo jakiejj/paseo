@@ -2,7 +2,8 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { toQueuedSender, type AgentMessageDelivery } from "../agent-messages/index.js";
+import { SYSTEM_PLUGIN_CALLER, type DaemonCaller } from "../../authorization/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import {
   describeSubscribedUpdates,
@@ -50,7 +51,7 @@ import {
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
-import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
+import { AgentProjector, toAgentPayload } from "../agent-projections.js";
 import {
   AgentDiscoveryItemSchema,
   toAgentMcpListItem,
@@ -110,7 +111,11 @@ import {
   serializeSnapshotWithMetadata,
   toScheduleSummary,
 } from "../mcp-shared.js";
-import { sendPromptToAgent, waitForAgentRunStartWithTimeout } from "../agent-prompt.js";
+import {
+  resolveLocalSenderTitle,
+  sendPromptToAgent,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
 import {
   archiveAgentCommand,
@@ -200,6 +205,7 @@ export interface PaseoToolHostDependencies {
       background?: boolean;
       callerWorkspaceId?: string;
       metadata?: Record<string, JsonValue>;
+      caller?: DaemonCaller;
     },
   ) => Promise<PersistedWorkspaceRecord>;
   createManagedDirectoryWorkspace?: (input: {
@@ -208,6 +214,7 @@ export interface PaseoToolHostDependencies {
     metadata?: Record<string, JsonValue>;
     background?: boolean;
     callerWorkspaceId?: string;
+    caller?: DaemonCaller;
   }) => Promise<PersistedWorkspaceRecord>;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
@@ -755,6 +762,7 @@ function createToolCatalog(
     logger,
   } = options;
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
+  const agentProjector = new AgentProjector({ agentManager, providerSnapshotManager });
   const callerContext = callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
   const callerPolicy = createAgentCallerPolicy({
     callerAgentId,
@@ -1108,6 +1116,20 @@ function createToolCatalog(
     }
     return parentAgent;
   };
+
+  const resolveToolCaller = (): DaemonCaller => {
+    if (callerAgentId) {
+      const active = agentManager.getActiveCaller(callerAgentId) ?? SYSTEM_PLUGIN_CALLER;
+      return {
+        account: active.account,
+        origin: { ...active.origin, agentId: callerAgentId },
+      };
+    }
+    return SYSTEM_PLUGIN_CALLER;
+  };
+
+  const toQueuedToolSender = (caller: DaemonCaller) =>
+    toQueuedSender(caller, { permissionCeiling: caller.account.permissions });
 
   const workspaceBackgroundIntent = (background: boolean | undefined) => {
     const caller = resolveCallerAgent();
@@ -1786,6 +1808,7 @@ function createToolCatalog(
           ...(title ? { title } : {}),
           ...workspaceBackgroundIntent(background),
           ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+          caller: resolveToolCaller(),
         });
       } else if (isolation === "local") {
         const cwd = resolveScopedCwd(path, { required: true });
@@ -1799,6 +1822,7 @@ function createToolCatalog(
         workspace = await options.createDirectoryWorkspace(cwd, title, projectId, {
           ...workspaceBackgroundIntent(background),
           ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
+          caller: resolveToolCaller(),
         });
       } else {
         let cwd =
@@ -1832,6 +1856,7 @@ function createToolCatalog(
             ...(title ? { title } : {}),
             ...(initialMetadata !== undefined ? { metadata: initialMetadata } : {}),
             ...workspaceBackgroundIntent(background),
+            caller: resolveToolCaller(),
           },
         );
         if (!result.ok) {
@@ -1879,8 +1904,7 @@ function createToolCatalog(
         },
         projectLive: (agent) =>
           projectLiveAgentSnapshot({ agentManager, agentStorage, logger: childLogger }, agent),
-        projectStored: (record) =>
-          projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record),
+        projectStored: (record) => agentProjector.projectStored(record),
         isProviderVisible: () => true,
         isStoredProviderAvailable: (record) =>
           isStoredAgentProviderAvailable(
@@ -2089,6 +2113,7 @@ function createToolCatalog(
         requestId: "mcp:archive_workspace",
         force,
         ...(callerAgentId ? { actorAgentId: callerAgentId } : {}),
+        caller: resolveToolCaller(),
         scope: { kind: "workspace", workspaceId: workspace.workspaceId },
       });
       if (result.status === "blocked") {
@@ -2190,6 +2215,7 @@ function createToolCatalog(
           detached,
           callerAgentId,
           callerContext,
+          caller: resolveToolCaller(),
         },
       );
 
@@ -2549,16 +2575,18 @@ function createToolCatalog(
         };
       }
 
+      const toolCaller = resolveToolCaller();
       if (useQueue) {
         const receipt = await agentMessages().enqueue({
           recipientId: agentId,
           messageId,
           text: prompt,
+          author: toQueuedToolSender(toolCaller),
           source: callerAgentId
             ? {
                 kind: "agent-message",
                 agentId: callerAgentId,
-                title: resolveCallerAgent()?.config.title ?? undefined,
+                title: await resolveLocalSenderTitle(callerAgentId, agentManager, agentStorage),
               }
             : undefined,
           sessionMode,
@@ -2573,6 +2601,7 @@ function createToolCatalog(
         agentStorage,
         agentId,
         prompt,
+        identity: { caller: toolCaller, permissionCeiling: toolCaller.account.permissions },
         source: undefined,
         sessionMode,
         activeTurnBehavior,
@@ -2889,7 +2918,7 @@ function createToolCatalog(
   }
 
   function projectStoredAgent(record: StoredAgentRecord) {
-    return projectStoredAgentSnapshot({ agentManager, providerSnapshotManager }, record);
+    return agentProjector.projectStored(record);
   }
 
   registerTool(
@@ -3067,7 +3096,10 @@ function createToolCatalog(
           logger: childLogger,
         },
         agentId,
-        callerAgentId ? { actorAgentId: callerAgentId } : undefined,
+        {
+          ...(callerAgentId ? { actorAgentId: callerAgentId } : {}),
+          caller: resolveToolCaller(),
+        },
       );
       return {
         content: [],
@@ -3090,7 +3122,7 @@ function createToolCatalog(
     },
     async ({ agentId: requestedAgentId }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      await closeAgentCommand({ agentManager }, agentId);
+      await closeAgentCommand({ agentManager }, agentId, { caller: resolveToolCaller() });
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
@@ -3431,7 +3463,7 @@ function createToolCatalog(
       const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
 
       const terminal = await terminalManager.createTerminal({
-        origin: { source: "agent" },
+        origin: { source: "agent", caller: resolveToolCaller() },
         cwd: resolvedCwd,
         workspaceId,
         ...(name?.trim() ? { name: name.trim() } : {}),
@@ -4072,9 +4104,10 @@ function createToolCatalog(
       description:
         "List agent profiles: named provider/model/mode bundles a human configured for specific " +
         "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating, then copy its `provider`, `model`, `modeId`, `thinkingOptionId`, " +
-        "`systemPrompt` (as `settings.systemPrompt`), and `options` (as `settings.features`) " +
-        "into create_agent (there is no `profile` parameter). " +
+        "delegating, then map it into create_agent (there is no `profile` parameter): " +
+        "`provider` and `model` combined as `provider/model` go to `provider`, `modeId` to " +
+        "`settings.modeId`, `thinkingOptionId` to `settings.thinkingOptionId`, `systemPrompt` " +
+        "to `settings.systemPrompt`, and `options` to `settings.features`. " +
         "Returns an empty list if none are configured. When host usage reporting is enabled, " +
         "usage is keyed by report ID and matching profiles reference it in usageReportIds. " +
         "Factor usage, exhaustion, reset times and staleness into profile choice alongside notes.",
@@ -4317,6 +4350,7 @@ function createToolCatalog(
         agentId,
         requestId,
         response,
+        caller: resolveToolCaller(),
         logger: childLogger,
       });
       return {
@@ -4424,25 +4458,6 @@ async function projectLiveAgentSnapshot(
     ...snapshot,
     ...(backgroundWork ? { backgroundWork } : {}),
     waitingOn: deps.agentManager.getAgentWaitingOn(agent.id),
-    localWaitingOn:
-      typeof deps.agentManager.getAgentLocalWaitingOn === "function"
-        ? deps.agentManager.getAgentLocalWaitingOn(agent.id)
-        : deps.agentManager.getAgentWaitingOn(agent.id),
+    localWaitingOn: deps.agentManager.getAgentLocalWaitingOn(agent.id),
   };
-}
-
-function projectStoredAgentSnapshot(
-  deps: { agentManager: AgentManager; providerSnapshotManager: ProviderSnapshotManager },
-  record: StoredAgentRecord,
-) {
-  return buildStoredAgentPayload(
-    record,
-    new Set(deps.providerSnapshotManager.listRegisteredProviderIds()),
-    (provider, own) => deps.agentManager.effectiveOptionsFor(provider, own),
-    deps.agentManager.getAgentBackgroundWorkSummary(record.id),
-    deps.agentManager.getAgentWaitingOn(record.id),
-    typeof deps.agentManager.getAgentLocalWaitingOn === "function"
-      ? deps.agentManager.getAgentLocalWaitingOn(record.id)
-      : deps.agentManager.getAgentWaitingOn(record.id),
-  );
 }

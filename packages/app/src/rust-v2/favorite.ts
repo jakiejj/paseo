@@ -138,7 +138,9 @@ export function useProjectFavoritesImport(): void {
   );
   // Rehydration can bring back stars and unmark hosts, so a change to either reruns it.
   const pending = useSidebarViewStore(
-    (state) => state.projectFavorites.length > 0 && hosts.some((id) => !state.favoritesImportedHosts.includes(id)),
+    (state) =>
+      state.projectFavorites.length > 0 &&
+      hosts.some((id) => !state.favoritesImportedHosts.includes(id)),
   );
   useEffect(() => {
     if (!viewHydrated || !pending) return;

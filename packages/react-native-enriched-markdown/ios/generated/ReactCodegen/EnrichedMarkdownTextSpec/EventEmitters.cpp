@@ -32,6 +32,18 @@ void EnrichedMarkdownEventEmitter::onLinkLongPress(OnLinkLongPress event) const 
 }
 
 
+void EnrichedMarkdownEventEmitter::onLinkContextMenu(OnLinkContextMenu event) const {
+  dispatchEvent("linkContextMenu", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "sourceType", event.sourceType);
+payload.setProperty(runtime, "pageX", event.pageX);
+payload.setProperty(runtime, "pageY", event.pageY);
+    return payload;
+  });
+}
+
+
 void EnrichedMarkdownEventEmitter::onImagePress(OnImagePress event) const {
   dispatchEvent("imagePress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
@@ -403,6 +415,18 @@ void EnrichedMarkdownTextEventEmitter::onLinkLongPress(OnLinkLongPress event) co
   dispatchEvent("linkLongPress", [event=std::move(event)](jsi::Runtime &runtime) {
     auto payload = jsi::Object(runtime);
     payload.setProperty(runtime, "url", event.url);
+    return payload;
+  });
+}
+
+
+void EnrichedMarkdownTextEventEmitter::onLinkContextMenu(OnLinkContextMenu event) const {
+  dispatchEvent("linkContextMenu", [event=std::move(event)](jsi::Runtime &runtime) {
+    auto payload = jsi::Object(runtime);
+    payload.setProperty(runtime, "url", event.url);
+payload.setProperty(runtime, "sourceType", event.sourceType);
+payload.setProperty(runtime, "pageX", event.pageX);
+payload.setProperty(runtime, "pageY", event.pageY);
     return payload;
   });
 }

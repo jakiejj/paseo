@@ -19,13 +19,12 @@ import Animated, {
 import { useKeyboardShift } from "@/keyboard/shift";
 import {
   resolveCenteredClearance,
-  resolveComposerBottomPlacement,
   resolveInlineComposerCapacity,
   updateComposerCapacity,
   type ComposerCapacity,
 } from "./internal/capacity";
-import { SPACING } from "@/styles/theme";
 import { ComposerAutoHideSlot, useIsComposerFloating } from "@/composer/auto-hide";
+import { resolveDockBottomPlacement } from "./resting-height";
 
 const ViewportSizing = createContext<SharedValue<ComposerCapacity | undefined> | null>(null);
 
@@ -220,10 +219,7 @@ export function ComposerDock({
   const insets = useSafeAreaInsets();
   const contentMaxWidth = resolveContentMaxWidth(useAppSettings().settings);
   const centeredClearance = useCenteredClearance(insets.bottom, fullscreen);
-  const placement = resolveComposerBottomPlacement({
-    safeAreaBottom: insets.bottom,
-    contentSpacing: SPACING[4],
-  });
+  const placement = resolveDockBottomPlacement(insets.bottom);
   // Preserve the existing centered form's visual balance on tablets.
   const bottomInset = centered ? HEADER_INNER_HEIGHT + 24 : 0;
   const conversationReservation = useInlineSlotReservation(fullscreen);

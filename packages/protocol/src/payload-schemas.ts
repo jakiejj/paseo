@@ -8,6 +8,7 @@ import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { AuthenticationLinkSchema } from "./authentication.js";
 import { ProviderInstanceSettingsSnapshotSchema } from "./provider-config.js";
 import type {
+  AgentRuntimeInfo,
   AgentMetric,
   AgentModelDefinition,
   AgentMode,
@@ -1182,3 +1183,47 @@ export function parseServerInfoStatusPayload(payload: unknown): ServerInfoStatus
   }
   return parsed.data;
 }
+
+export const AgentOptionChoiceSchema = z.object({
+  value: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+});
+
+export const AgentOptionToggleControlSchema = z.object({
+  type: z.literal("toggle"),
+  key: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  tooltip: z.string().optional(),
+  icon: z.string().optional(),
+  defaultValue: z.boolean().optional(),
+});
+
+export const AgentOptionSelectControlSchema = z.object({
+  type: z.literal("select"),
+  key: z.string(),
+  label: z.string(),
+  description: z.string().optional(),
+  tooltip: z.string().optional(),
+  icon: z.string().optional(),
+  desktopTrigger: z.enum(["icon", "label"]).optional(),
+  defaultValue: z.string().optional(),
+  choices: z.array(AgentOptionChoiceSchema),
+});
+
+export const AgentOptionControlSchema = z.discriminatedUnion("type", [
+  AgentOptionToggleControlSchema,
+  AgentOptionSelectControlSchema,
+]);
+
+export const ProviderOptionsSchema = z.record(z.string(), z.unknown());
+
+export const AgentRuntimeInfoSchema: z.ZodType<AgentRuntimeInfo> = z.object({
+  provider: AgentProviderSchema,
+  sessionId: z.string().nullable(),
+  model: z.string().nullable().optional(),
+  thinkingOptionId: z.string().nullable().optional(),
+  modeId: z.string().nullable().optional(),
+  extra: z.record(z.string(), z.unknown()).optional(),
+});
