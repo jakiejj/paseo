@@ -4,11 +4,11 @@
 
 Use the RS builds on both devices. Keep the Mac app open with the daemon listening on IPv4 loopback. Put the iPhone on Wi-Fi on the same IPv4 subnet as the Mac. The Mac can use Ethernet. Allow local network access on both devices. Guest networks that isolate clients or block Bonjour can prevent pairing.
 
-1. On the Mac, choose **LAN & Trusted Devices… → Pair iPhone**. This enables LAN access and opens a two-minute window for one successful pairing.
+1. On the Mac, choose **LAN & Trusted Devices… → Pair iPhone**, then who the iPhone is for: **Owner** (your own, the default), **Operator** or **Viewer**. This enables LAN access and opens a two-minute window for one successful pairing.
 2. On iPhone, choose **Add host → Direct → Find nearby Macs** and select your Mac.
 3. Compare all eight characters on both screens. Deny an unexpected request or a mismatch. Allow the matching device on the Mac and confirm on the phone.
 
-Approval grants full daemon access, including files, terminals, agents and connected hosts. Treat it like granting someone access to your development machine. If you cancel after Mac approval, revoke the entry on the Mac.
+Owner grants full daemon access, including files, terminals, agents and connected hosts. Treat it like granting someone access to your development machine. Operator and Viewer create an account for another person with those presets ([invitations](rs-accounts.md#invitations)). If you cancel after Mac approval, revoke the entry on the Mac.
 
 LAN access starts disabled. Once enabled, it resumes when the Mac app starts. Paired phones can reconnect outside the pairing window. Use **Disable LAN** to disconnect phones while keeping trust. Use **Revoke iPhone** with the pairing time to invalidate one credential and disconnect its sessions. For a lost phone, revoke its credential even if you disabled LAN.
 

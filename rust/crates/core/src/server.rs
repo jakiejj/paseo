@@ -766,15 +766,30 @@ async fn ws_handler(
         |Extension(ConnectInfo(p))| (p.addr, p.local, p.progress),
     );
     if local {
-        let caller = Caller::client(LOCAL_CALLER);
+        let admission = Admission::Known(Caller::client(LOCAL_CALLER), None);
         return ws
             .max_message_size(64 << 20)
-            .on_upgrade(move |s| connection(ctx, caller, None, peer, progress, s));
+            .on_upgrade(move |s| connection(ctx, admission, peer, progress, s));
     }
     match authenticate_id(&ctx, &headers, q.token.as_deref()).await {
-        Ok((token_id, caller)) => ws
-            .max_message_size(64 << 20)
-            .on_upgrade(move |s| connection(ctx, caller, Some(token_id), peer, progress, s)),
+        Ok((token_id, caller)) => {
+            let admission = Admission::Known(caller, Some(token_id));
+            ws.max_message_size(64 << 20)
+                .on_upgrade(move |s| connection(ctx, admission, peer, progress, s))
+        }
+        // A well-formed token this host does not know may be one the client
+        // chose for an invitation: its hello must redeem one, else it gets
+        // the 4003 close below after the hello.
+        Err(r)
+            if r.status() == StatusCode::UNAUTHORIZED
+                && let Some(token) = token_candidates(&headers, q.token.as_deref())
+                    .into_iter()
+                    .find(|t| crate::auth::is_standard_token(t)) =>
+        {
+            let admission = Admission::Redeem(token);
+            ws.max_message_size(64 << 20)
+                .on_upgrade(move |s| connection(ctx, admission, peer, progress, s))
+        }
         // A wrong or revoked token gets the socket and a 4003 close, the code a
         // revoked connection gets: browsers cannot read a refused handshake's
         // status, so the app could not tell a bad password from a dead host.
@@ -1017,67 +1032,87 @@ fn bad_msg(id: Option<u64>, e: String) -> Out {
 type Sink = futures::stream::SplitSink<WebSocket, Message>;
 type Stream = futures::stream::SplitStream<WebSocket>;
 
+/// Who a connection is before its hello.
+enum Admission {
+    /// A verified token and its id, or the local socket (no token).
+    Known(Caller, Option<String>),
+    /// A standard-format token this host does not know. The hello must redeem
+    /// an invitation for it ([`crate::auth::Auth::redeem_invitation`]), else
+    /// the connection closes with [`CLOSE_TOKEN_REVOKED`].
+    Redeem(String),
+}
+
 async fn connection(
     ctx: Ctx,
-    caller: Caller,
-    token_id: Option<String>,
+    admission: Admission,
     peer: String,
     progress: Progress,
     socket: WebSocket,
 ) {
     let started = Instant::now();
+    let (name, kind) = match &admission {
+        Admission::Known(caller, _) => (caller.name().to_string(), caller.kind()),
+        Admission::Redeem(_) => ("(invitation)".to_string(), "client"),
+    };
+    tracing::info!(peer = %peer, caller = %name, kind, "connection opened");
+    let (reason, name) = run_connection(ctx, admission, &peer, &progress, socket).await;
     tracing::info!(
         peer = %peer,
-        caller = caller.name(),
-        kind = caller.kind(),
-        "connection opened"
-    );
-    let reason = run_connection(
-        ctx,
-        caller.clone(),
-        token_id.as_deref(),
-        &peer,
-        &progress,
-        socket,
-    )
-    .await;
-    tracing::info!(
-        peer = %peer,
-        caller = caller.name(),
+        caller = %name.unwrap_or_default(),
         reason = %reason,
         duration_ms = started.elapsed().as_millis() as u64,
         "connection closed"
     );
 }
 
-/// Serve one connection; returns why it closed.
+/// Serve one connection; returns why it closed, and the caller's name once
+/// the hello admitted it.
 async fn run_connection(
     ctx: Ctx,
-    caller: Caller,
-    token_id: Option<&str>,
+    admission: Admission,
     peer: &str,
     progress: &Progress,
     socket: WebSocket,
-) -> String {
-    // Watch first, then re-check: a revoke between verify and here still cuts.
-    // A local-socket connection has no token to revoke.
-    let revoked = match token_id {
-        Some(id) => {
-            let w = ctx.auth.watch(id);
-            if !ctx.auth.is_active(id).await.unwrap_or(false) {
-                return "token revoked before upgrade".into();
-            }
-            w
-        }
-        None => crate::auth::TokenWatch::none(),
-    };
+) -> (String, Option<String>) {
     let (mut sink, mut stream) = socket.split();
     let registry = ctx.services.get::<crate::clients::ClientRegistry>();
     let session = registry.as_ref().map(|r| r.allocate());
-    let (codec, hello) = match handshake(&ctx, &caller, session, &mut sink, &mut stream).await {
+    let Admitted {
+        caller,
+        token_id,
+        revoked,
+        codec,
+        hello,
+    } = match handshake(&ctx, admission, session, &mut sink, &mut stream).await {
         Ok(done) => done,
-        Err(reason) => return reason,
+        Err(reason) => return (reason, None),
     };
+    let name = caller.name().to_string();
+    let reason = serve_admitted(
+        ctx, caller, token_id, revoked, codec, hello, registry, session, peer, progress, sink,
+        stream,
+    )
+    .await;
+    (reason, Some(name))
+}
+
+/// Serve an admitted connection until it closes; returns why.
+#[allow(clippy::too_many_arguments)]
+async fn serve_admitted(
+    ctx: Ctx,
+    caller: Caller,
+    token_id: Option<String>,
+    revoked: crate::auth::TokenWatch,
+    codec: Option<Codec>,
+    hello: paseo_protocol::Hello,
+    registry: Option<Arc<crate::clients::ClientRegistry>>,
+    session: Option<u64>,
+    peer: &str,
+    progress: &Progress,
+    sink: Sink,
+    mut stream: Stream,
+) -> String {
+    let token_id = token_id.as_deref();
     // Listed in `daemon.clients` until this connection ends, under the id the welcome named.
     let identity = crate::clients::Identity {
         principal: caller.name(),
@@ -1204,16 +1239,96 @@ fn abort_all(subs: &mut HashMap<u64, (AbortHandle, Option<Lease>)>) {
     }
 }
 
-/// Read `hello` and answer `welcome`. `Ok((codec, hello))`: `codec` is `None` when uncompressed
-/// when the connection may proceed; on failure the reply (or close frame) is already sent and the
-/// error says why.
+/// A connection past its hello: who it is, the watch on its token, and the codec (`None` when
+/// uncompressed).
+struct Admitted {
+    caller: Caller,
+    token_id: Option<String>,
+    revoked: crate::auth::TokenWatch,
+    codec: Option<Codec>,
+    hello: paseo_protocol::Hello,
+}
+
+/// Close before the welcome with [`CLOSE_TOKEN_REVOKED`], the code a wrong or revoked token gets.
+async fn refuse(sink: &mut Sink, reason: &'static str) {
+    let _ = sink
+        .send(Message::Close(Some(CloseFrame {
+            code: CLOSE_TOKEN_REVOKED,
+            reason: reason.into(),
+        })))
+        .await;
+}
+
+/// Resolve who the connection is once its hello arrived: a known token, or a redemption of the
+/// hello's invitation for the token the client presented. Then watch the token: a revoke
+/// between verify and here still cuts, because the watch is taken before the re-check.
+async fn admit(
+    ctx: &Ctx,
+    admission: Admission,
+    hello: &paseo_protocol::Hello,
+    sink: &mut Sink,
+) -> Result<(Caller, Option<String>, crate::auth::TokenWatch), String> {
+    let (caller, token_id) = match admission {
+        Admission::Known(caller, token_id) => (caller, token_id),
+        Admission::Redeem(presented) => {
+            let token = hello.token.as_deref().unwrap_or(&presented);
+            let Some(invite) = hello.invite.as_deref().filter(|_| token == presented) else {
+                refuse(sink, "invalid token").await;
+                return Err(format!("invalid token (close {CLOSE_TOKEN_REVOKED})"));
+            };
+            let name = hello
+                .client_info
+                .as_ref()
+                .and_then(|i| i.name.clone())
+                .or_else(|| hello.client.clone())
+                .unwrap_or_default();
+            let name: String = name.chars().take(64).collect();
+            match ctx.auth.redeem_invitation(invite, token, &name).await {
+                Ok(Ok((token_id, caller))) => (caller, Some(token_id)),
+                Ok(Err(rejected)) => {
+                    tracing::warn!(
+                        reason = rejected.reason,
+                        "invitation refused: {}",
+                        rejected.message
+                    );
+                    let e = ApiError::new(code::UNAUTHORIZED, rejected.message)
+                        .with_data(serde_json::json!({ "reason": rejected.reason }));
+                    send_err(sink, e).await;
+                    refuse(sink, rejected.reason).await;
+                    return Err(format!("invitation refused ({})", rejected.reason));
+                }
+                Err(e) => {
+                    tracing::error!("invitation redemption failed: {e:#}");
+                    send_err(sink, ApiError::new(code::INTERNAL, "redemption failed")).await;
+                    return Err("invitation redemption failed".into());
+                }
+            }
+        }
+    };
+    let revoked = match &token_id {
+        Some(id) => {
+            let w = ctx.auth.watch(id);
+            if !ctx.auth.is_active(id).await.unwrap_or(false) {
+                refuse(sink, "token revoked").await;
+                return Err("token revoked before welcome".into());
+            }
+            w
+        }
+        // A local-socket connection has no token to revoke.
+        None => crate::auth::TokenWatch::none(),
+    };
+    Ok((caller, token_id, revoked))
+}
+
+/// Read `hello`, admit the connection, and answer `welcome`. On failure the reply (or close frame)
+/// is already sent and the error says why.
 async fn handshake(
     ctx: &Ctx,
-    caller: &Caller,
+    admission: Admission,
     session: Option<u64>,
     sink: &mut Sink,
     stream: &mut Stream,
-) -> Result<(Option<Codec>, paseo_protocol::Hello), String> {
+) -> Result<Admitted, String> {
     let timeout = ctx.config.server.hello_timeout();
     let deadline = tokio::time::Instant::now() + timeout;
     let hello = loop {
@@ -1246,6 +1361,7 @@ async fn handshake(
         send_err(sink, e).await;
         return Err(format!("protocol mismatch (client {})", hello.protocol));
     }
+    let (caller, token_id, revoked) = admit(ctx, admission, &hello, sink).await?;
     let codec = Codec::negotiate(&hello.codecs);
     let welcome = Welcome {
         protocol: PROTOCOL_VERSION,
@@ -1266,7 +1382,13 @@ async fn handshake(
         .await
         .map_err(|e| format!("welcome not sent: {e}"))?;
     tracing::debug!(client = ?hello.client, caller = caller.name(), codec = codec.map(Codec::name), "handshake done");
-    Ok((codec, hello))
+    Ok(Admitted {
+        caller,
+        token_id,
+        revoked,
+        codec,
+        hello,
+    })
 }
 
 /// A pre-welcome error reply (always text).

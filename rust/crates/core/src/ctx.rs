@@ -65,6 +65,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         crate::auth::add_accounts,
         // 3: account grants (`permissions_json`, the owner's: all) and plugin data.
         crate::auth::add_account_permissions,
+        // 4: invitations (`access.invitation.*`, redeemed by a hello).
+        crate::access::invitations::create_schema,
     ],
 };
 

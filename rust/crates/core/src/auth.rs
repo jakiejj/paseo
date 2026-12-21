@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::{CancellationToken, DropGuard};
 
+use crate::access::invitations::{Grant, InviteRejected, claim};
 use crate::db::Db;
 use crate::events::Events;
 use crate::ids::{new_id, now_ms, secret};
@@ -189,6 +190,31 @@ fn issued_shape(token: &str) -> bool {
     token
         .strip_prefix(TOKEN_PREFIX)
         .is_some_and(|s| s.len() == SECRET_BYTES * 2 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Whether `token` is a client token in the standard format: [`TOKEN_PREFIX`]
+/// and [`SECRET_BYTES`] as lowercase hex, as [`Auth::issue`] mints them. A
+/// client that chooses its own token for an invitation must send this shape.
+pub fn is_standard_token(token: &str) -> bool {
+    token.strip_prefix(TOKEN_PREFIX).is_some_and(|s| {
+        s.len() == SECRET_BYTES * 2 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Insert an account row; returns its id. Both [`Auth::create_account`] and a
+/// redemption ([`Auth::redeem_invitation`]) create accounts through this and
+/// then [`Auth::account_created`].
+fn insert_account(
+    c: &rusqlite::Connection,
+    label: &str,
+    permissions: PermissionSet,
+) -> anyhow::Result<String> {
+    let id = new_id("acc");
+    c.execute(
+        "INSERT INTO accounts (id, label, created_at, permissions_json) VALUES (?1,?2,?3,?4)",
+        params![id, label, now_ms(), permissions.to_json()],
+    )?;
+    Ok(id)
 }
 
 /// Hashes of tokens the authority refused, for [`Refused::TTL`], at most
@@ -798,20 +824,110 @@ impl Auth {
         permissions: PermissionSet,
     ) -> anyhow::Result<String> {
         self.check_new_account()?;
-        let (id, label) = (new_id("acc"), label.to_string());
-        let row = id.clone();
-        self.db
+        let label = label.to_string();
+        let id = self
+            .db
+            .call(move |c| insert_account(c, &label, permissions))
+            .await?;
+        self.account_created(&id);
+        Ok(id)
+    }
+
+    /// After an account row was inserted (and committed): announce it for
+    /// replication and the `access.accounts` topic.
+    fn account_created(&self, id: &str) {
+        crate::lock(&self.accounts).remove(id);
+        self.announce_account(id);
+    }
+
+    /// Redeem invitation `invite` for the client token `token` the client
+    /// chose, in one transaction: the invitation is checked and consumed, the
+    /// account it invites to is created (`new_account`), and `token` is stored
+    /// (hash only) for that account under `name`. Returns `(token id, caller)`
+    /// for the connection to proceed as, or why the hello is refused, in which
+    /// case nothing changed.
+    pub async fn redeem_invitation(
+        &self,
+        invite: &str,
+        token: &str,
+        name: &str,
+    ) -> anyhow::Result<Result<(String, Caller), InviteRejected>> {
+        if !is_standard_token(token) {
+            return Ok(Err(InviteRejected::new(
+                "invalid_credential",
+                "the client token must be psk_ and 48 lowercase hex digits",
+            )));
+        }
+        let name = if check_client_name(name).is_ok() && !name.trim().is_empty() {
+            name.to_string()
+        } else {
+            "invited device".to_string()
+        };
+        let (invite, h, issuer) = (invite.to_string(), hash(token), self.host.clone());
+        let info = TokenInfo {
+            id: new_id("tok"),
+            name,
+            kind: "client".into(),
+            agent_id: None,
+            workspace_id: None,
+            created_at: now_ms(),
+            revoked_at: None,
+        };
+        let row = info.clone();
+        // The cluster gate for a first non-owner account, checked before the
+        // invitation is consumed so a refusal leaves it pending.
+        let may_create = self.check_new_account().map_err(|e| format!("{e:#}"));
+        let outcome = self
+            .db
             .call(move |c| {
-                c.execute(
-                    "INSERT INTO accounts (id, label, created_at, permissions_json) VALUES (?1,?2,?3,?4)",
-                    params![row, label, now_ms(), permissions.to_json()],
+                let tx = c.transaction()?;
+                let grant = match claim(&tx, &invite, row.created_at)? {
+                    Ok(grant) => grant,
+                    Err(rejected) => return Ok(Err(rejected)),
+                };
+                let (account, created) = match grant {
+                    Grant::Account(id) => (id, false),
+                    Grant::NewAccount { label, permissions } => match &may_create {
+                        Ok(()) => (insert_account(&tx, &label, permissions)?, true),
+                        Err(why) => {
+                            return Ok(Err(InviteRejected::new("update_required", why.clone())));
+                        }
+                    },
+                };
+                let taken = tx
+                    .prepare("SELECT 1 FROM tokens WHERE hash=?1")?
+                    .exists([&h])?;
+                if taken {
+                    return Ok(Err(InviteRejected::new(
+                        "invalid_credential",
+                        "choose another client token",
+                    )));
+                }
+                tx.execute(
+                    "INSERT INTO tokens (id, hash, name, kind, created_at, issuer, account_id) VALUES (?1,?2,?3,'client',?4,?5,?6)",
+                    params![row.id, h, row.name, row.created_at, issuer, account],
                 )?;
-                Ok(())
+                tx.commit()?;
+                Ok(Ok((account, created)))
             })
             .await?;
-        crate::lock(&self.accounts).remove(&id);
-        self.announce_account(&id);
-        Ok(id)
+        let (account, created) = match outcome {
+            Ok(done) => done,
+            Err(rejected) => return Ok(Err(rejected)),
+        };
+        if created {
+            self.account_created(&account);
+        } else {
+            self.events.emit(ACCOUNTS_CHANGED, serde_json::Value::Null);
+        }
+        tracing::info!(name = %info.name, account = %account, "invitation redeemed");
+        self.events.emit(TOKEN_CHANGED, serde_json::Value::Null);
+        let caller = Caller::Client {
+            name: info.name,
+            account_id: account,
+            grants: None,
+        };
+        Ok(Ok((info.id, self.bind_grants(caller).await?)))
     }
 
     /// Revoke an account: its tokens stop verifying and its live connections

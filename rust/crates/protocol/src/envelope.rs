@@ -26,6 +26,14 @@ pub struct Hello {
     /// What the client says about its device and OS, shown in the Devices view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_info: Option<ClientInfo>,
+    /// An invitation secret (`paseo_inv_…`) to redeem. The connection then
+    /// proceeds as `token`, which the redemption stores for the invited account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<String>,
+    /// The client token this client chose for itself (`psk_` and 48 lowercase
+    /// hex digits), sent with `invite`. The daemon stores only its hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 /// A client's own description of its device. Display text only: the daemon cleans it before showing.

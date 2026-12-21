@@ -16,6 +16,30 @@ export interface AccessAccountUpdateParams {
   permissions?: Permission[] | null;
 }
 
+export interface AccessInvitationCreateParams {
+  /** Default 24 hours, at most 30 days. */
+  expiresInMs?: number | null;
+  /** Required for `existing_account`. */
+  targetAccountId?: string | null;
+  targetKind: TargetKind;
+  /** Required for `new_account`; 1 to 128 characters. */
+  targetLabel?: string | null;
+  /**
+   * Required for `new_account`: explicit permissions, never a preset name,
+   * and no more than the caller holds.
+   */
+  targetPermissions?: Permission[] | null;
+}
+
+export interface AccessInvitationRevokeParams {
+  invitationId: string;
+}
+
+export interface AccessInvitationRevokeResult {
+  invitationId: string;
+  revoked: boolean;
+}
+
 export interface AccessPolicy {
   /** Always `protected`: RS requires a token on every connection. */
   mode: string;
@@ -56,8 +80,8 @@ export interface AccountRevokeResult {
 
 export interface AccountsSnapshot {
   accounts: AccountEntry[];
-  /** Pending invitations, for an account manager. Empty until RS has invitations. */
-  invitations?: unknown[];
+  /** Pending invitations, for an account manager. */
+  invitations?: InvitationSummary[];
 }
 
 export interface AddParams {
@@ -1028,6 +1052,12 @@ export interface CreateDirParams {
   parent: string;
 }
 
+export interface CreateResult {
+  invitation: InvitationSummary;
+  /** The secret, shown once. The daemon keeps only its SHA-256. */
+  token: string;
+}
+
 export interface CreateTerminal {
   agentId?: string | null;
   args?: string[] | null;
@@ -1786,6 +1816,18 @@ export interface Inspection {
   paths: string[];
 }
 
+/** An invitation as TS lists it (`AccessInvitationSummary`). */
+export interface InvitationSummary {
+  createdAt: string;
+  createdByAccountId: string;
+  expiresAt: string;
+  id: string;
+  targetAccountId: string | null;
+  targetKind: TargetKind;
+  targetLabel: string | null;
+  targetPermissions: Permission[] | null;
+}
+
 export interface InviteResult {
   /** One-time join code for `cluster.join`. */
   code: string;
@@ -2003,6 +2045,10 @@ export interface LinkInfo {
 export interface LinkParams {
   /** Address of another member of this cluster. */
   address: string;
+}
+
+export interface ListResult {
+  invitations: InvitationSummary[];
 }
 
 export interface LocalParams {
@@ -3208,11 +3254,6 @@ export interface RestoreParams {
 
 export type ReviewDecision = "approved" | "changes_requested" | "review_required";
 
-export interface RevokeResult {
-  /** Tokens revoked (a name can match several). */
-  revoked: number;
-}
-
 export interface RewindIdParams {
   id: string;
 }
@@ -3820,6 +3861,12 @@ export type TargetInput =
     workspace_id: string;
   };
 
+export type TargetKind =
+  /** Another device for an account that exists; its grants come from the account at use time. */
+  | "existing_account"
+  /** A new account with `targetLabel` and `targetPermissions`. */
+  | "new_account";
+
 /** `agent.tasks` params. */
 export interface TaskListParams {
   /** The agent. */
@@ -4195,6 +4242,11 @@ export interface TokenParams {
 export interface TokenRevokeParams {
   /** Token id or name. */
   token: string;
+}
+
+export interface TokenRevokeResult {
+  /** Tokens revoked (a name can match several). */
+  revoked: number;
 }
 
 export interface TopicParams {

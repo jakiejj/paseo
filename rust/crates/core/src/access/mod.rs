@@ -10,6 +10,7 @@
 //! and nobody grants a permission they do not hold.
 
 pub mod avatar;
+pub mod invitations;
 mod store;
 
 use futures::StreamExt;
@@ -76,9 +77,9 @@ pub struct CredentialSummary {
 #[serde(rename_all = "camelCase")]
 pub struct AccountsSnapshot {
     pub accounts: Vec<AccountEntry>,
-    /// Pending invitations, for an account manager. Empty until RS has invitations.
+    /// Pending invitations, for an account manager.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invitations: Option<Vec<Value>>,
+    pub invitations: Option<Vec<invitations::InvitationSummary>>,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -372,9 +373,15 @@ async fn avatar_revision(ctx: &Ctx, id: &str) -> ApiResult<Option<String>> {
 /// The directory as `caller` may see it (TS `listAccounts`).
 async fn snapshot(ctx: &Ctx, caller: &Caller) -> ApiResult<AccountsSnapshot> {
     let actor = Actor::of(ctx, caller).await?;
-    let (rows, credentials) = ctx
+    let (rows, credentials, pending) = ctx
         .db
-        .call(|c| Ok((store::live_accounts(c)?, store::credentials(c)?)))
+        .call(|c| {
+            Ok((
+                store::live_accounts(c)?,
+                store::credentials(c)?,
+                invitations::pending(c)?,
+            ))
+        })
         .await
         .map_err(internal)?;
     let revisions = avatar_revisions(ctx, rows.iter().map(|r| r.id.clone()).collect()).await?;
@@ -392,7 +399,7 @@ async fn snapshot(ctx: &Ctx, caller: &Caller) -> ApiResult<AccountsSnapshot> {
         .collect();
     Ok(AccountsSnapshot {
         accounts,
-        invitations: actor.manages().then(Vec::new),
+        invitations: actor.manages().then_some(pending),
     })
 }
 
@@ -510,6 +517,11 @@ async fn revoke_account(ctx: &Ctx, account_id: &str) -> ApiResult<AccountRevokeR
     for token in &tokens {
         ctx.auth.revoke_id(token).await.map_err(internal)?;
     }
+    let id = account_id.to_string();
+    ctx.db
+        .call(move |c| invitations::consume_for_account(c, &id))
+        .await
+        .map_err(internal)?;
     if revoked {
         let home = ctx.config.home.clone();
         let id = account_id.to_string();
@@ -705,6 +717,7 @@ fn accounts_topic(reg: &mut Registry) {
 }
 
 pub fn register(reg: &mut Registry) {
+    invitations::register(reg);
     reg.method(
         "access.status.get",
         MethodOpts::client("Your account and its permissions, and the access policy")

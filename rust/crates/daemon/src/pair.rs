@@ -70,6 +70,47 @@ pub fn uri(address: &str, token: &str) -> anyhow::Result<String> {
     Ok(format!("tcp://{host}:{port}?password={}", encode(token)))
 }
 
+/// The direct-connection URI for `address` carrying invitation `invite`
+/// (`?invite=`, as the TS daemon's direct invite link). The app redeems it on
+/// first connect and saves the token it chose in its place.
+pub fn invite_uri(address: &str, invite: &str) -> anyhow::Result<String> {
+    let (host, port) = split_address(address)?;
+    Ok(format!("tcp://{host}:{port}?invite={}", encode(invite)))
+}
+
+/// An invited direct link, raw (`tcp://host:port?invite=…`) or in the app's
+/// `#connect=` fragment: `(host:port, invitation)`. `ssl=true` is refused,
+/// since the daemon serves plain `ws://`.
+pub fn parse_invite_link(link: &str) -> anyhow::Result<(String, String)> {
+    let link = link.trim();
+    let uri = match link.split_once("#connect=") {
+        Some((_, enc)) => decode(enc).ok_or_else(|| anyhow::anyhow!("bad #connect= encoding"))?,
+        None => link.to_string(),
+    };
+    let rest = uri
+        .strip_prefix("tcp://")
+        .ok_or_else(|| anyhow::anyhow!("expected a tcp:// link from `paseo pair --invite`"))?;
+    let (authority, query) = rest.split_once('?').unwrap_or((rest, ""));
+    if authority.contains('@') || authority.contains('/') {
+        anyhow::bail!("the link's address {authority:?} is not host:port");
+    }
+    let (host, port) = split_address(authority)?;
+    let mut invite = None;
+    for kv in query.split('&').filter(|kv| !kv.is_empty()) {
+        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+        let v = decode(v).ok_or_else(|| anyhow::anyhow!("bad encoding in {k}"))?;
+        match k {
+            "invite" => invite = Some(v),
+            "ssl" if v == "true" => anyhow::bail!("TLS links are not supported"),
+            _ => {}
+        }
+    }
+    let invite = invite.filter(|i| !i.is_empty()).ok_or_else(|| {
+        anyhow::anyhow!("the link has no invite= (use a link from `paseo pair --invite`)")
+    })?;
+    Ok((format!("{host}:{port}"), invite))
+}
+
 /// `uri` as a link that opens the app: `<APP_BASE_URL>/#connect=<uri, encoded>`.
 pub fn app_link(uri: &str) -> String {
     format!("{APP_BASE_URL}/#connect={}", encode(uri))
@@ -311,6 +352,22 @@ mod tests {
         assert!(uri("host:0", token).is_err());
         assert!(uri("user@host:1", token).is_err());
         assert!(uri("[nope]:1", token).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invite_links_round_trip() -> anyhow::Result<()> {
+        let u = invite_uri("192.168.1.5:7767", "paseo_inv_ab12")?;
+        assert_eq!(u, "tcp://192.168.1.5:7767?invite=paseo_inv_ab12");
+        let want = ("192.168.1.5:7767".to_string(), "paseo_inv_ab12".to_string());
+        assert_eq!(parse_invite_link(&u)?, want);
+        assert_eq!(parse_invite_link(&app_link(&u))?, want);
+        let v6 = invite_uri("[fd00::1]:9000", "paseo_inv_x")?;
+        assert_eq!(parse_invite_link(&v6)?.0, "[fd00::1]:9000");
+        assert!(parse_invite_link("tcp://h:1?password=psk_x").is_err());
+        assert!(parse_invite_link("tcp://h:1?invite=").is_err());
+        assert!(parse_invite_link("tcp://h:1?invite=a&ssl=true").is_err());
+        assert!(parse_invite_link("https://example.com").is_err());
         Ok(())
     }
 

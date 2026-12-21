@@ -35,6 +35,21 @@ export interface Methods {
     params: T.CredentialParams;
     result: T.CredentialRevokeResult;
   };
+  /** Invite a device: a new account with explicit permissions (no more than yours), or another device for an existing account. Returns the secret once */
+  "access.invitation.create": {
+    params: T.AccessInvitationCreateParams;
+    result: T.CreateResult;
+  };
+  /** Pending invitations */
+  "access.invitation.list": {
+    params: T.Empty;
+    result: T.ListResult;
+  };
+  /** Consume a pending invitation so it can no longer be redeemed */
+  "access.invitation.revoke": {
+    params: T.AccessInvitationRevokeParams;
+    result: T.AccessInvitationRevokeResult;
+  };
   /** Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect */
   "access.session.evict": {
     params: T.EvictParams;
@@ -1103,7 +1118,7 @@ export interface Methods {
   /** Revoke a token by id or name */
   "token.revoke": {
     params: T.TokenRevokeParams;
-    result: T.RevokeResult;
+    result: T.TokenRevokeResult;
   };
   /** One-time browser login code for a new client token */
   "token.web_code": {
@@ -1413,6 +1428,9 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "access.account.update": { perm: "client", mcp: false, doc: "Rename an account (your own, or any with access.manage); permissions and metadata need access.manage" },
   "access.accounts.list": { perm: "client", mcp: false, doc: "Accounts and their devices; permissions, metadata and every account's devices need access.manage" },
   "access.credential.revoke": { perm: "client", mcp: false, doc: "Revoke one token (your own, or any with access.manage), closing its sessions with 4003" },
+  "access.invitation.create": { perm: "client", mcp: false, doc: "Invite a device: a new account with explicit permissions (no more than yours), or another device for an existing account. Returns the secret once" },
+  "access.invitation.list": { perm: "client", mcp: false, doc: "Pending invitations" },
+  "access.invitation.revoke": { perm: "client", mcp: false, doc: "Consume a pending invitation so it can no longer be redeemed" },
   "access.session.evict": { perm: "client", mcp: false, doc: "Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect" },
   "access.status.get": { perm: "client", mcp: false, doc: "Your account and its permissions, and the access policy" },
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },

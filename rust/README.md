@@ -101,6 +101,8 @@ paseo terminal attach <id>             # raw TTY to the terminal, sized to this 
 paseo attention [ls]                   # finished agents, pending permissions, waiting terminals
 paseo attention clear <id> | --target <agent or terminal id>
 paseo pair [--name phone] [--address HOST:PORT]   # token, QR code and link for the app (see "Pairing the app")
+paseo pair --invite viewer [--label Guest]        # an invitation link instead of a token
+paseo host add '<tcp://…?invite=… link>'          # redeem an invitation; --url then uses the saved token
 paseo skill ls | add <git url> [--path P] [--name N]
 paseo hosts                            # cluster members with reachability (host.list)
 paseo cluster create|invite|join|link|unlink|remove|leave|get   # see "Clusters"
@@ -131,6 +133,8 @@ Paste the token into the app's password field. In a browser, open the `--web` UR
 ### Pairing the app
 
 `paseo pair [--name phone] [--address HOST:PORT]` issues a token and prints it three ways: a QR code of `tcp://<host>:<port>?password=<token>` for the app's scanner, the same URI as an `https://app.paseo.sh/#connect=…` link, and the host, port and token for the app's Direct connection form. `--address` defaults to `[server] listen`. A loopback address only works from this machine, so pass the forwarded address (ET, `ssh -L`) or a LAN or Tailscale name the daemon listens on; `pair` warns when the address is loopback. The daemon serves plain `ws://`, so the URI never asks for TLS.
+
+`paseo pair --invite owner|operator|viewer [--label NAME]` creates a single-use invitation valid 24 hours and prints `tcp://<host>:<port>?invite=paseo_inv_…` the same three ways. `owner` adds a device to the owner account; `operator` and `viewer` invite a new account with those presets expanded into permissions. No token exists until a device redeems it. `paseo host add <link>` on another machine chooses a token, redeems the invitation in its hello, and saves the token in `$PASEO_RS_HOME/remotes.json` (mode 0600), which later commands with `--url ws://<host>:<port>/ws` use when no `--token` is given. See `docs/rs-accounts.md`, "Invitations".
 
 Agents get their own tokens, named `agent:<id>`. These are limited to methods marked `agent` in API.md and to the agent's workspace, plus workspaces it created and workspaces holding its descendants (see `Caller` in API.md). In a cluster, client tokens replicate to every member, so a token issued on one host works on all of them.
 

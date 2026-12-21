@@ -244,6 +244,23 @@ impl Client {
         ping: Duration,
         idle: Duration,
     ) -> anyhow::Result<Self> {
+        Self::dial(url, token, ping, idle, None).await
+    }
+
+    /// Redeem invitation `invite` for `token`, a client token this client
+    /// chose ([`crate::auth::is_standard_token`]), and stay connected as it.
+    /// Retrying with the same pair after a lost welcome connects as the token.
+    pub async fn redeem(url: &str, invite: &str, token: &str) -> anyhow::Result<Self> {
+        Self::dial(url, token, PING_INTERVAL, IDLE_TIMEOUT, Some(invite)).await
+    }
+
+    async fn dial(
+        url: &str,
+        token: &str,
+        ping: Duration,
+        idle: Duration,
+        invite: Option<&str>,
+    ) -> anyhow::Result<Self> {
         let mut req = url.into_client_request()?;
         req.headers_mut()
             .insert("Authorization", format!("Bearer {token}").parse()?);
@@ -256,7 +273,8 @@ impl Client {
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
         // TCP_NODELAY, so small messages are not held back by Nagle.
         tcp.set_nodelay(true)?;
-        Self::over(req, Tracked::new(tcp), ping, idle).await
+        let redeem = invite.map(|i| (i, token));
+        Self::over(req, Tracked::new(tcp), ping, idle, redeem).await
     }
 
     /// [`Client::connect_with_keepalive`] over a byte stream the caller
@@ -275,7 +293,7 @@ impl Client {
         let mut req = url.into_client_request()?;
         req.headers_mut()
             .insert("Authorization", format!("Bearer {token}").parse()?);
-        Self::over(req, Tracked::new(io), ping, idle).await
+        Self::over(req, Tracked::new(io), ping, idle, None).await
     }
 
     /// Connect over the daemon's local Unix socket (`$PASEO_RS_HOME/paseo.sock`).
@@ -285,15 +303,17 @@ impl Client {
     pub async fn connect_unix(path: &std::path::Path) -> anyhow::Result<Self> {
         let stream = tokio::net::UnixStream::connect(path).await?;
         let req = "ws://localhost/ws".into_client_request()?;
-        Self::over(req, Tracked::new(stream), PING_INTERVAL, IDLE_TIMEOUT).await
+        Self::over(req, Tracked::new(stream), PING_INTERVAL, IDLE_TIMEOUT, None).await
     }
 
-    /// Speak the protocol over an open byte stream.
+    /// Speak the protocol over an open byte stream. `redeem` is an
+    /// `(invitation, token)` pair the hello redeems.
     async fn over<S>(
         req: tokio_tungstenite::tungstenite::handshake::client::Request,
         io: Tracked<S>,
         ping: Duration,
         idle: Duration,
+        redeem: Option<(&str, &str)>,
     ) -> anyhow::Result<Self>
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -308,6 +328,8 @@ impl Client {
                 client: Some("rust".into()),
                 app_version: IDENTITY.get().and_then(|(v, _)| v.clone()),
                 client_info: IDENTITY.get().map(|(_, info)| info.clone()),
+                invite: redeem.map(|(invite, _)| invite.to_string()),
+                token: redeem.map(|(_, token)| token.to_string()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -319,6 +341,15 @@ impl Client {
                 Some(Ok(Message::Text(t))) => {
                     let m: ServerMsg = serde_json::from_str(&t)?;
                     if let Some(e) = m.err {
+                        // A refused invitation names the TS reason (`invalid_invite`, ...).
+                        if e.code == paseo_protocol::code::UNAUTHORIZED {
+                            let reason = e.data.as_ref().and_then(|d| d["reason"].as_str());
+                            return Err(Unauthorized(match reason {
+                                Some(r) => format!("{r}: {}", e.message),
+                                None => e.message,
+                            })
+                            .into());
+                        }
                         anyhow::bail!("{e}");
                     }
                     if let Some(w) = m.welcome {

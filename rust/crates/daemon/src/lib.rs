@@ -47,6 +47,7 @@ pub mod listeners;
 pub mod logfile;
 pub mod pair;
 pub mod pidfile;
+pub mod remotes;
 pub mod render;
 pub mod service;
 pub mod shim;

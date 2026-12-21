@@ -390,6 +390,94 @@ async fn web_login_link_uses_localhost_for_loopback() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `pair --invite viewer` prints a direct link with `invite=`; `host add` on
+/// another machine redeems it once, saves the token, and later commands with
+/// `--url` use it as the new viewer account.
+#[tokio::test]
+async fn pair_invite_and_host_add_redeem_a_viewer() -> anyhow::Result<()> {
+    let d = Daemon::start().await?;
+    let (code, out, err) = output(cli(
+        &d,
+        &[
+            "--json",
+            "pair",
+            "--invite",
+            "viewer",
+            "--label",
+            "Guest",
+            "--address",
+            &d.addr,
+        ],
+    ))
+    .await?;
+    assert_eq!(code, 0, "{err}");
+    let printed: Value = serde_json::from_str(&out)?;
+    let uri = printed["uri"].as_str().context("uri")?.to_string();
+    assert!(
+        uri.starts_with(&format!("tcp://{}?invite=paseo_inv_", d.addr)),
+        "{uri}"
+    );
+    assert_eq!(
+        printed["invitation"]["targetPermissions"],
+        json!(["daemon.read", "workspace.read"])
+    );
+
+    let other = tempfile::tempdir()?;
+    let mut add = paseo(other.path());
+    add.args(["--json", "host", "add", &uri]);
+    let (code, out, err) = output(add).await?;
+    assert_eq!(code, 0, "{err}");
+    let added: Value = serde_json::from_str(&out)?;
+    assert_eq!(added["account"]["label"], "Guest");
+    let mut again = paseo(other.path());
+    again.args(["host", "add", &uri]);
+    let (code, _, err) = output(again).await?;
+    assert_ne!(code, 0);
+    assert!(err.contains("invalid_invite"), "{err}");
+
+    // `token redeem` (the desktop's LAN pairing) takes the invitation from the
+    // environment and prints the token it chose.
+    let (_, out, _) = output(cli(
+        &d,
+        &["--json", "pair", "--invite", "owner", "--address", &d.addr],
+    ))
+    .await?;
+    let printed: Value = serde_json::from_str(&out)?;
+    let mut redeem = cli(&d, &["--json", "token", "redeem", "--name", "lan-iphone-1"]);
+    redeem.env(
+        "PASEO_INVITE",
+        printed["invite"].as_str().context("invite")?,
+    );
+    let (code, out, err) = output(redeem).await?;
+    assert_eq!(code, 0, "{err}");
+    let redeemed: Value = serde_json::from_str(&out)?;
+    assert_eq!(redeemed["accountId"], "owner");
+    let token = redeemed["token"].as_str().context("token")?;
+    assert!(paseo_core::auth::is_standard_token(token), "{token}");
+    let names: Vec<String> = d
+        .ctx
+        .auth
+        .list()
+        .await?
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
+    assert!(names.contains(&"lan-iphone-1".to_string()), "{names:?}");
+
+    // The saved token still works after the refused second add.
+    let mut status = paseo(other.path());
+    status.args(["--json", "--url", &d.url, "call", "access.status.get"]);
+    let (code, out, err) = output(status).await?;
+    assert_eq!(code, 0, "{err}");
+    let status: Value = serde_json::from_str(&out)?;
+    assert_eq!(status["currentAccount"]["label"], "Guest");
+    assert_eq!(
+        status["currentAccount"]["permissions"],
+        json!(["daemon.read", "workspace.read"])
+    );
+    Ok(())
+}
+
 /// `project trust` trusts the hash `project.trust.status` returned; the
 /// agent commands added for v1 reach their methods.
 #[tokio::test]

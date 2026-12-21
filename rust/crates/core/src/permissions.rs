@@ -199,6 +199,26 @@ impl<'de> Deserialize<'de> for PermissionSet {
     }
 }
 
+/// The owner, operator and viewer UI presets, expanded into explicit
+/// permissions for an invitation or an account update. Operator is TS's
+/// `collaborator` preset: everything but daemon, tunnel and access management.
+pub fn preset(name: &str) -> Option<PermissionSet> {
+    use Permission::*;
+    match name {
+        "owner" => Some(PermissionSet::ALL),
+        "operator" => Some(PermissionSet::of(&[
+            DaemonRead,
+            WorkspaceRead,
+            WorkspaceWrite,
+            WorkspaceManage,
+            AutomationManage,
+            HubExecute,
+        ])),
+        "viewer" => Some(PermissionSet::of(&[DaemonRead, WorkspaceRead])),
+        _ => None,
+    }
+}
+
 /// What an agent token may do, inside its workspace scope ([`Caller`]). TS
 /// agents reach the same through their tool catalog: workspace tools,
 /// schedules and heartbeats, and the read-only host and provider listings.

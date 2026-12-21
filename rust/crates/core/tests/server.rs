@@ -2268,3 +2268,354 @@ async fn the_accounts_topic_sends_the_directory_after_each_change() -> anyhow::R
     assert_eq!(find(&change, "owner")["label"], "Mo");
     Ok(())
 }
+
+// ---------------------------------------------------------------- invitations
+
+/// A fresh client token in the standard format, as a redeeming client makes one.
+fn new_token() -> String {
+    format!("psk_{}", paseo_core::ids::secret(24))
+}
+
+/// A `new_account` invitation from `issuer`: the secret.
+async fn invite(
+    issuer: &Client,
+    label: &str,
+    permissions: &[paseo_core::Permission],
+) -> paseo_core::ApiResult<String> {
+    let r = issuer
+        .call(
+            "access.invitation.create",
+            json!({"targetKind": "new_account", "targetLabel": label, "targetPermissions": permissions}),
+            None,
+        )
+        .await?;
+    Ok(r["token"].as_str().unwrap_or_default().to_string())
+}
+
+/// The TS hello rejection reason a refused redemption names.
+fn refused_reason(r: anyhow::Result<Client>) -> anyhow::Result<String> {
+    let err = r
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the redemption connected"))?;
+    assert!(paseo_core::client::is_unauthorized(&err), "{err:#}");
+    let text = err.to_string();
+    let reason = text
+        .trim_start_matches("unauthorized: ")
+        .split(':')
+        .next()
+        .unwrap_or_default();
+    Ok(reason.to_string())
+}
+
+#[tokio::test]
+async fn a_viewer_invitation_redeems_once_into_a_new_account() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let secret = invite(&owner, "Guest", VIEWER).await?;
+    assert!(secret.starts_with("paseo_inv_"));
+    let pending = owner
+        .call("access.invitation.list", json!({}), None)
+        .await?;
+    assert_eq!(pending["invitations"][0]["targetLabel"], "Guest");
+    assert_eq!(
+        pending["invitations"][0]["targetPermissions"],
+        json!(["daemon.read", "workspace.read"])
+    );
+
+    let token = new_token();
+    let guest = Client::redeem(&url, &secret, &token).await?;
+    let status = guest.call("access.status.get", json!({}), None).await?;
+    let account = status["currentAccount"]["id"].as_str().unwrap_or_default();
+    assert_ne!(account, "owner");
+    assert_eq!(status["currentAccount"]["label"], "Guest");
+    assert_eq!(
+        status["currentAccount"]["permissions"],
+        json!(["daemon.read", "workspace.read"])
+    );
+    // The viewer cannot manage, so it cannot invite.
+    forbidden(
+        guest
+            .call(
+                "access.invitation.create",
+                json!({"targetKind": "new_account", "targetLabel": "x", "targetPermissions": ["daemon.read"]}),
+                None,
+            )
+            .await,
+    )?;
+    let pending = owner
+        .call("access.invitation.list", json!({}), None)
+        .await?;
+    assert_eq!(pending["invitations"], json!([]));
+
+    // A second redemption, with another token, is refused and creates nothing.
+    assert_eq!(
+        refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
+        "invalid_invite"
+    );
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(account_ids(&list).len(), 2);
+
+    // The redeemed token connects on its own, and a retried hello with the same pair
+    // (a lost welcome) connects as it again.
+    let again = Client::connect(&url, &token).await?;
+    let status = again.call("access.status.get", json!({}), None).await?;
+    assert_eq!(status["currentAccount"]["id"], account);
+    let retried = Client::redeem(&url, &secret, &token).await?;
+    let status = retried.call("access.status.get", json!({}), None).await?;
+    assert_eq!(status["currentAccount"]["id"], account);
+    Ok(())
+}
+
+#[tokio::test]
+async fn racing_redemptions_of_one_invitation_admit_one() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let secret = invite(&owner, "Guest", VIEWER).await?;
+    let attempts = (0..8).map(|_| {
+        let (url, secret) = (url.clone(), secret.clone());
+        tokio::spawn(async move { Client::redeem(&url, &secret, &new_token()).await })
+    });
+    let results = futures::future::join_all(attempts).await;
+    let mut admitted = 0;
+    for r in results {
+        match r? {
+            Ok(_) => admitted += 1,
+            Err(e) => assert!(paseo_core::client::is_unauthorized(&e), "{e:#}"),
+        }
+    }
+    assert_eq!(admitted, 1);
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(account_ids(&list).len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_or_revoked_invitation_is_refused() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let r = owner
+        .call(
+            "access.invitation.create",
+            json!({"targetKind": "new_account", "targetLabel": "Late", "targetPermissions": VIEWER, "expiresInMs": 1}),
+            None,
+        )
+        .await?;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let secret = r["token"].as_str().unwrap_or_default();
+    assert_eq!(
+        refused_reason(Client::redeem(&url, secret, &new_token()).await)?,
+        "invite_expired"
+    );
+
+    for ttl in [0, 31 * 24 * 60 * 60 * 1000_i64] {
+        let err = owner
+            .call(
+                "access.invitation.create",
+                json!({"targetKind": "new_account", "targetLabel": "x", "targetPermissions": VIEWER, "expiresInMs": ttl}),
+                None,
+            )
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("ttl {ttl} accepted"))?;
+        assert_eq!(err.code, code::BAD_REQUEST);
+    }
+
+    let secret = invite(&owner, "Revoked", VIEWER).await?;
+    let pending = owner
+        .call("access.invitation.list", json!({}), None)
+        .await?;
+    let id = pending["invitations"][0]["id"].clone();
+    let r = owner
+        .call(
+            "access.invitation.revoke",
+            json!({"invitationId": id}),
+            None,
+        )
+        .await?;
+    assert_eq!(r["revoked"], true);
+    assert_eq!(
+        refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
+        "invalid_invite"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_malformed_client_token_is_refused_and_leaves_the_invitation() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let secret = invite(&owner, "Guest", VIEWER).await?;
+    let upper = new_token().to_uppercase().replacen("PSK_", "psk_", 1);
+    let short = format!("psk_{}", paseo_core::ids::secret(16));
+    for bad in [upper, short, "hunter2".to_string()] {
+        // An off-format token never reaches redemption: it is an invalid token.
+        assert!(
+            Client::redeem(&url, &secret, &bad)
+                .await
+                .is_err_and(|e| paseo_core::client::is_unauthorized(&e)),
+            "{bad}"
+        );
+    }
+    // The client's token must be a fresh one: an existing token is not re-assigned.
+    let (_, existing) = ctx.auth.issue_client("other").await?;
+    ctx.auth.revoke("other").await?;
+    assert_eq!(
+        refused_reason(Client::redeem(&url, &secret, &existing).await)?,
+        "invalid_credential"
+    );
+    // Nothing was consumed.
+    Client::redeem(&url, &secret, &new_token()).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_issuer_grants_only_what_it_holds_and_dies_with_its_authority() -> anyhow::Result<()> {
+    use paseo_core::Permission::*;
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let manager_grants = &[DaemonRead, AccessManage, WorkspaceRead, WorkspaceWrite];
+    let (manager_id, _, manager) = account_client(&ctx, &url, "Manager", manager_grants).await?;
+
+    let err = forbidden(
+        invite(&manager, "Admin", &[DaemonRead, DaemonManage])
+            .await
+            .map(Value::from),
+    )?;
+    assert_eq!(err.data, Some(json!({"permission": "daemon.manage"})));
+    let err = manager
+        .call(
+            "access.invitation.create",
+            json!({"targetKind": "existing_account", "targetAccountId": "owner"}),
+            None,
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a manager invited to the owner account"))?;
+    assert_eq!(err.code, code::FORBIDDEN);
+
+    // Narrowing the issuer kills its pending invitation.
+    let narrowed = invite(&manager, "Guest", VIEWER).await?;
+    owner
+        .call(
+            "access.account.update",
+            json!({"accountId": manager_id, "permissions": ["daemon.read", "workspace.read"]}),
+            None,
+        )
+        .await?;
+    assert_eq!(
+        refused_reason(Client::redeem(&url, &narrowed, &new_token()).await)?,
+        "invalid_invite"
+    );
+
+    // So does revoking it.
+    let (other_id, _, other) = account_client(&ctx, &url, "Other", manager_grants).await?;
+    let orphan = invite(&other, "Guest", VIEWER).await?;
+    owner
+        .call(
+            "access.account.revoke",
+            json!({"accountId": other_id}),
+            None,
+        )
+        .await?;
+    assert_eq!(
+        refused_reason(Client::redeem(&url, &orphan, &new_token()).await)?,
+        "invalid_invite"
+    );
+
+    // The owner invites another device onto its own account.
+    let r = owner
+        .call(
+            "access.invitation.create",
+            json!({"targetKind": "existing_account", "targetAccountId": "owner"}),
+            None,
+        )
+        .await?;
+    let phone = Client::redeem(&url, r["token"].as_str().unwrap_or_default(), &new_token()).await?;
+    let status = phone.call("access.status.get", json!({}), None).await?;
+    assert_eq!(status["currentAccount"]["id"], "owner");
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoking_a_redeemed_account_cuts_its_session_and_refuses_reconnects() -> anyhow::Result<()>
+{
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let operator = &[
+        paseo_core::Permission::DaemonRead,
+        paseo_core::Permission::WorkspaceRead,
+        paseo_core::Permission::WorkspaceWrite,
+    ];
+    let secret = invite(&owner, "Operator", operator).await?;
+    let token = new_token();
+    let session = Client::redeem(&url, &secret, &token).await?;
+    let status = session.call("access.status.get", json!({}), None).await?;
+    let account = status["currentAccount"]["id"].clone();
+
+    // Narrowing cuts the open session; it reconnects under the new grants.
+    owner
+        .call(
+            "access.account.update",
+            json!({"accountId": account, "permissions": ["daemon.read"]}),
+            None,
+        )
+        .await?;
+    tokio::time::timeout(Duration::from_secs(5), session.closed()).await?;
+    let session = Client::connect(&url, &token).await?;
+    let status = session.call("access.status.get", json!({}), None).await?;
+    assert_eq!(
+        status["currentAccount"]["permissions"],
+        json!(["daemon.read"])
+    );
+
+    owner
+        .call("access.account.revoke", json!({"accountId": account}), None)
+        .await?;
+    tokio::time::timeout(Duration::from_secs(5), session.closed()).await?;
+    assert_eq!(
+        session.close_reason().map(|(code, _)| code),
+        Some(paseo_core::server::CLOSE_TOKEN_REVOKED)
+    );
+    let err = Client::connect(&url, &token).await.err();
+    let err = err.ok_or_else(|| anyhow::anyhow!("a revoked account reconnected"))?;
+    assert!(paseo_core::client::is_unauthorized(&err), "{err:#}");
+    // Nor does its old invitation pair bring it back.
+    assert!(Client::redeem(&url, &secret, &token).await.is_err());
+    Ok(())
+}
+
+/// Refuses every new account, as a cluster with an older member live does.
+struct OlderMemberLive;
+
+impl paseo_core::auth::AccountGate for OlderMemberLive {
+    fn may_add_accounts(&self) -> Result<(), String> {
+        Err("update hst_old first".into())
+    }
+}
+
+#[tokio::test]
+async fn a_redemption_the_cluster_gate_refuses_leaves_the_invitation_pending() -> anyhow::Result<()>
+{
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let secret = invite(&owner, "Guest", VIEWER).await?;
+    ctx.auth.gate_accounts(Arc::new(OlderMemberLive));
+    assert_eq!(
+        refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
+        "update_required"
+    );
+    let pending = owner
+        .call("access.invitation.list", json!({}), None)
+        .await?;
+    assert_eq!(pending["invitations"].as_array().map(Vec::len), Some(1));
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(account_ids(&list), ["owner"]);
+    Ok(())
+}

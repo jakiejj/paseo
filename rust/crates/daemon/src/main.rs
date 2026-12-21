@@ -131,6 +131,15 @@ enum Cmd {
         /// Token name, one per device.
         #[arg(long, default_value = "phone")]
         name: String,
+        /// Print an invitation link instead of a token: `owner` adds a device
+        /// to the owner account; `operator` and `viewer` invite a new account
+        /// with those permissions. Single use, valid 24 hours.
+        #[arg(long, value_name = "PRESET", conflicts_with = "et",
+              value_parser = ["owner", "operator", "viewer"])]
+        invite: Option<String>,
+        /// The invited account's name (with --invite operator or viewer).
+        #[arg(long, requires = "invite")]
+        label: Option<String>,
         /// host:port the phone dials (default: the configured listen address).
         /// With --et, the public host name (and optional ET port) to dial.
         #[arg(long)]
@@ -479,6 +488,18 @@ enum TokenCmd {
     /// List tokens, revoked ones included.
     #[command(alias = "ls")]
     List,
+    /// Redeem an invitation for a fresh token on this home's daemon (or
+    /// `--url`), and print the token. The desktop's LAN pairing hands it to
+    /// the phone it approved.
+    Redeem {
+        /// The invitation secret (`paseo_inv_…`). From the environment so it
+        /// stays out of the process list.
+        #[arg(long, env = "PASEO_INVITE", hide_env_values = true)]
+        invite: String,
+        /// The token's name, one per device.
+        #[arg(long)]
+        name: String,
+    },
     /// Revoke a token by id or name; its open connections close.
     Revoke {
         // Not `token`: that id is taken by the global `--token` flag, and clap
@@ -664,6 +685,9 @@ enum SkillCmd {
 enum HostCmd {
     /// Rename this host: its `host_name` in config.toml, and its member record on every peer.
     Rename { name: String },
+    /// Redeem an invitation link from `paseo pair --invite` and save the
+    /// token it gives this machine, which `--url` then uses without `--token`.
+    Add { link: String },
 }
 
 #[derive(Subcommand)]
@@ -1372,6 +1396,9 @@ async fn real_main() -> anyhow::Result<i32> {
             Some(Output::Text(text, out))
         }
         Cmd::Token {
+            cmd: TokenCmd::Redeem { invite, name },
+        } => Some(token_redeem(&cli, &config, invite, name).await?),
+        Cmd::Token {
             cmd: TokenCmd::Issue { name, web: false },
         } => {
             let token = issue_token(&cli, &config, name).await?;
@@ -1382,11 +1409,26 @@ async fn real_main() -> anyhow::Result<i32> {
             address,
             et,
             user,
+            invite: Some(preset),
+            label,
+        } if !*et => {
+            let _ = (name, user);
+            Some(pair_invite(&cli, &config, preset, label.as_deref(), address.as_deref()).await?)
+        }
+        Cmd::Pair {
+            name,
+            address,
+            et,
+            user,
+            ..
         } => Some(if *et {
             pair_et(address.as_deref(), user.as_deref())?
         } else {
             pair(&cli, &config, name, address.as_deref()).await?
         }),
+        Cmd::Host {
+            cmd: HostCmd::Add { link },
+        } => Some(host_add(&config, link).await?),
         Cmd::PtyHolder { socket, linger_ms } => {
             // stderr is `pty-holder.log` (the daemon opens it for us).
             let _ = tracing_subscriber::fmt()
@@ -1871,7 +1913,9 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             }
         },
         Cmd::Host { cmd } => {
-            let HostCmd::Rename { name } = cmd;
+            let HostCmd::Rename { name } = cmd else {
+                return Ok(code); // `host add` is handled before connecting.
+            };
             api.show(View::Json, "cluster.rename", json!({ "name": name }))
                 .await?
         }
@@ -1936,6 +1980,9 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         Cmd::Build(_) => Output::Done,
         // Handled before connecting, or rewritten to `agent` commands.
         Cmd::Daemon { .. }
+        | Cmd::Token {
+            cmd: TokenCmd::Redeem { .. },
+        }
         | Cmd::Pair { .. }
         | Cmd::Debug { .. }
         | Cmd::PtyHolder { .. }
@@ -2135,6 +2182,131 @@ async fn pair(
     Ok(Output::Text(text, json))
 }
 
+/// `pair --invite <preset>`: an invitation on this daemon and the app's
+/// direct link carrying it (`?invite=`). No token exists until it is redeemed.
+async fn pair_invite(
+    cli: &Cli,
+    config: &Config,
+    preset: &str,
+    label: Option<&str>,
+    address: Option<&str>,
+) -> anyhow::Result<Output> {
+    use paseo_daemon::pair;
+    let address = address
+        .unwrap_or(config.server.listen.primary())
+        .to_string();
+    let (host, _) = pair::split_address(&address)?;
+    let params = if preset == "owner" {
+        json!({ "targetKind": "existing_account", "targetAccountId": paseo_core::auth::OWNER_ACCOUNT })
+    } else {
+        let permissions = paseo_core::permissions::preset(preset)
+            .ok_or_else(|| anyhow::anyhow!("unknown preset {preset}"))?;
+        let mut name = preset.to_string();
+        name[..1].make_ascii_uppercase();
+        json!({
+            "targetKind": "new_account",
+            "targetLabel": label.unwrap_or(&name),
+            "targetPermissions": permissions,
+        })
+    };
+    let client = connect(cli, config).await?;
+    let created = client
+        .call("access.invitation.create", params, cli.host.clone())
+        .await;
+    client.shutdown().await;
+    let created = created?;
+    let secret = created["token"].as_str().unwrap_or_default();
+    let uri = pair::invite_uri(&address, secret)?;
+    let link = pair::app_link(&uri);
+    if pair::is_local_only(&host) {
+        eprintln!(
+            "warning: {address} is only reachable from this machine. Pass --address with a \
+             LAN or Tailscale name; the daemon must listen there too."
+        );
+    }
+    let text = format!(
+        "{}\nInvitation ({preset}) created; it works once and expires {}. Scan the QR code \
+         with the Paseo app, or open this link on the device:\n  {link}\n\
+         From another machine: paseo host add '{uri}'",
+        pair::qr(&uri)?,
+        created["invitation"]["expiresAt"]
+            .as_str()
+            .unwrap_or("in 24 hours"),
+    );
+    let json = json!({
+        "invitation": created["invitation"],
+        "invite": secret,
+        "address": address,
+        "uri": uri,
+        "link": link,
+    });
+    Ok(Output::Text(text, json))
+}
+
+/// `token redeem`: choose a token and redeem `invite` for it, the hello
+/// naming the device `name`.
+async fn token_redeem(
+    cli: &Cli,
+    config: &Config,
+    invite: &str,
+    name: &str,
+) -> anyhow::Result<Output> {
+    paseo_core::client::set_identity(
+        Some(config.reported_version()),
+        paseo_protocol::ClientInfo {
+            name: Some(name.to_string()),
+            ..Default::default()
+        },
+    );
+    let url = ws_url(cli, config);
+    let token = format!("psk_{}", paseo_core::ids::secret(24));
+    let client = Client::redeem(&url, invite, &token).await?;
+    let status = client.call("access.status.get", json!({}), None).await;
+    client.shutdown().await;
+    let account = status?["currentAccount"]["id"].clone();
+    Ok(Output::Text(
+        token.clone(),
+        json!({ "token": token, "name": name, "accountId": account }),
+    ))
+}
+
+/// `host add <link>`: choose a token, redeem the link's invitation for it,
+/// and save it for the link's address.
+async fn host_add(config: &Config, link: &str) -> anyhow::Result<Output> {
+    let (address, invite) = paseo_daemon::pair::parse_invite_link(link)?;
+    let url = format!("ws://{address}/ws");
+    let token = format!("psk_{}", paseo_core::ids::secret(24));
+    // Saved first: if the welcome is lost after the daemon redeemed the
+    // invitation, the saved token already works. A refusal puts back what
+    // was saved before.
+    let before = paseo_daemon::remotes::token(config, &url)?;
+    paseo_daemon::remotes::save(config, &url, &token)?;
+    let client = match Client::redeem(&url, &invite, &token).await {
+        Ok(c) => c,
+        Err(e) => {
+            if paseo_core::client::is_unauthorized(&e) {
+                match before {
+                    Some(t) => paseo_daemon::remotes::save(config, &url, &t)?,
+                    None => paseo_daemon::remotes::forget(config, &url)?,
+                }
+            }
+            return Err(e.context(format!("redeeming the invitation at {url}")));
+        }
+    };
+    let status = client.call("access.status.get", json!({}), None).await;
+    client.shutdown().await;
+    let account = status?["currentAccount"].clone();
+    let text = format!(
+        "Added {address} as {} ({}). Use it with --url {url}",
+        account["label"].as_str().unwrap_or_default(),
+        account["id"].as_str().unwrap_or_default(),
+    );
+    Ok(Output::Text(
+        text,
+        json!({ "url": url, "account": account }),
+    ))
+}
+
 fn install(config: &Config, print: bool) -> anyhow::Result<Output> {
     use paseo_daemon::service::{UnitSpec, unit_for_os};
     let user_home = std::env::var_os("HOME")
@@ -2255,7 +2427,11 @@ async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
     let url = ws_url(cli, config);
     match &cli.token {
         Some(t) => Client::connect(&url, t).await,
-        None => paseo_daemon::cli_connect(config, &url).await,
+        None => match paseo_daemon::remotes::token(config, &url)? {
+            // A host this machine joined with `host add`.
+            Some(t) => Client::connect(&url, &t).await,
+            None => paseo_daemon::cli_connect(config, &url).await,
+        },
     }
 }
 

@@ -117,6 +117,10 @@ async fn run_all() -> bool {
             first_prompt_names_the_workspace().await,
         ),
         (
+            "invited_accounts_hold_their_grants",
+            invited_accounts_hold_their_grants(&client, &d.url).await,
+        ),
+        (
             "closed_client_fails_fast",
             closed_client_fails_fast(&client).await,
         ),
@@ -369,6 +373,55 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
 }
 
 /// A closed client fails calls at once instead of hanging.
+/// An invited viewer's session is refused `agent.prompt`; an invited operator's
+/// reaches it, until the owner narrows the account, which cuts its session:
+/// the reconnect is refused (docs/rs-accounts.md, "Invitations").
+async fn invited_accounts_hold_their_grants(owner: &Client, url: &str) -> anyhow::Result<()> {
+    async fn redeem(owner: &Client, url: &str, preset: &str) -> anyhow::Result<(Client, String)> {
+        let permissions = paseo_core::permissions::preset(preset).context("preset")?;
+        let r = owner
+            .call(
+                "access.invitation.create",
+                json!({"targetKind": "new_account", "targetLabel": preset, "targetPermissions": permissions}),
+                None,
+            )
+            .await?;
+        let token = format!("psk_{}", paseo_core::ids::secret(24));
+        let client = Client::redeem(url, r["token"].as_str().context("token")?, &token).await?;
+        Ok((client, token))
+    }
+    let prompt = json!({"id": "agt_missing", "text": "hi"});
+    let (viewer, _) = redeem(owner, url, "viewer").await?;
+    let err = viewer
+        .call("agent.prompt", prompt.clone(), None)
+        .await
+        .err();
+    let err = err.context("a viewer prompted")?;
+    anyhow::ensure!(err.code == "forbidden", "{err:?}");
+
+    let (operator, token) = redeem(owner, url, "operator").await?;
+    let err = operator
+        .call("agent.prompt", prompt.clone(), None)
+        .await
+        .err();
+    let err = err.context("prompting a missing agent succeeded")?;
+    anyhow::ensure!(err.code != "forbidden", "{err:?}");
+    let status = operator.call("access.status.get", json!({}), None).await?;
+    owner
+        .call(
+            "access.account.update",
+            json!({"accountId": status["currentAccount"]["id"], "permissions": ["daemon.read", "workspace.read"]}),
+            None,
+        )
+        .await?;
+    tokio::time::timeout(WAIT, operator.closed()).await?;
+    let operator = Client::connect(url, &token).await?;
+    let err = operator.call("agent.prompt", prompt, None).await.err();
+    let err = err.context("a narrowed operator prompted")?;
+    anyhow::ensure!(err.code == "forbidden", "{err:?}");
+    Ok(())
+}
+
 async fn closed_client_fails_fast(client: &Client) -> anyhow::Result<()> {
     client.close();
     let err = tokio::time::timeout(
