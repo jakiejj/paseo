@@ -67,6 +67,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         crate::auth::add_account_permissions,
         // 4: invitations (`access.invitation.*`, redeemed by a hello).
         crate::access::invitations::create_schema,
+        // 5: external identities (`access.account.upsert_external`).
+        crate::access::add_external_identity,
     ],
 };
 

@@ -1188,10 +1188,18 @@ async fn deliver(ctx: Ctx, run: Claim) {
 }
 
 /// Run one claimed firing. Its prompt records the schedule (heartbeats too)
-/// and the account it acts for as its origin.
+/// and the account it acts for as its origin, unless that is a service
+/// account, which is never a prompt author.
 async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
+    let author = match ctx.auth.prompt_author(&run.account).await {
+        Ok(author) => author,
+        Err(e) => {
+            tracing::warn!(account = %run.account, "cannot read the account's kind: {e:#}");
+            Some(run.account.clone())
+        }
+    };
     let origin = MessageOrigin {
-        account_id: Some(run.account.clone()),
+        account_id: author,
         ..MessageOrigin::source("schedule", &run.schedule_id)
     };
     paseo_core::origin::scope(Some(origin), dispatch_run(ctx, run)).await

@@ -467,6 +467,50 @@ describe("access accounts", () => {
     expect(await c.getAccessAccountAvatar("acc_1")).toMatchObject({ avatar: null });
   });
 
+  it("maps the Hub's external accounts and the policy to the RS methods", async () => {
+    const policy = {
+      mode: "protected",
+      relayRequiresAuth: true,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    daemon.methods.set("access.account.upsert_external", (p) => ({
+      account: { id: "acc_ada", service: false, label: p.label, avatarRevision: null },
+    }));
+    daemon.methods.set("access.policy.set", () => ({
+      policy,
+      enrolledCredentialId: null,
+      disconnectedSessionCount: 0,
+    }));
+    const c = client();
+    await c.connect();
+
+    const input = {
+      provider: "paseo-hub",
+      subject: "usr_ada",
+      label: "Ada",
+      permissions: ["workspace.read" as const],
+      metadata: { team: "core" },
+    };
+    expect(await c.upsertExternalAccessAccount(input, "r1")).toEqual({
+      requestId: "r1",
+      account: { id: "acc_ada", service: false, label: "Ada", avatarRevision: null },
+    });
+    expect(calls("access.account.upsert_external")[0].params).toEqual(input);
+    expect(await c.setAccessPolicy({ mode: "protected" }, "r2")).toEqual({
+      requestId: "r2",
+      policy,
+      enrolledCredentialId: null,
+      disconnectedSessionCount: 0,
+    });
+    expect(calls("access.policy.set")[0].params).toEqual({ mode: "protected" });
+    // The SDK's access section maps to the same methods.
+    const api = createPaseoApi(c);
+    expect(await api.access.accounts.upsertExternal(input)).toMatchObject({ id: "acc_ada" });
+    expect(await api.access.setPolicy({ relayRequiresAuth: true })).toEqual(policy);
+    expect(calls("access.policy.set")[1].params).toEqual({ relayRequiresAuth: true });
+    await api.dispose();
+  });
+
   it("observes the directory: the list, then an access.accounts.changed update", async () => {
     daemon.topics.set("access.accounts", { snapshot: () => ({ accounts: [owner] }) });
     const c = client();

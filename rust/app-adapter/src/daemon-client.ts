@@ -19,6 +19,8 @@ import type {
   AccessAccountEntry,
   AccessAccountRevokeResponse,
   AccessAccountsListResponse,
+  AccessAccountUpsertExternalInput,
+  AccessAccountUpsertExternalResponse,
   AccessAccountUpdateRequest,
   AccessAccountUpdateResponse,
   AccessAvatarSource,
@@ -28,6 +30,8 @@ import type {
   AccessInvitationRequest,
   AccessInvitationRevokeResponse,
   AccessInvitationSummary,
+  AccessMode,
+  AccessPolicySetResponse,
   AccessSessionEvictResponse,
   AccessStatusGetResponse,
 } from "@getpaseo/protocol/access";
@@ -2316,6 +2320,23 @@ class AdapterDaemonClient {
     return this.access("access.status.get", {}, requestId);
   }
 
+  /** RS always requires a token: the daemon refuses `open` and keeps the policy otherwise. */
+  setAccessPolicy(
+    input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+    requestId?: string,
+  ): Promise<AccessPolicySetResponse["payload"]> {
+    return this.access(
+      "access.policy.set",
+      {
+        ...(input.mode !== undefined ? { mode: input.mode } : {}),
+        ...(input.relayRequiresAuth !== undefined
+          ? { relayRequiresAuth: input.relayRequiresAuth }
+          : {}),
+      },
+      requestId,
+    );
+  }
+
   async listAccessAccounts(_requestId?: string): Promise<AccessAccountsSnapshot> {
     const result = await this.call<AccessAccountsSnapshot>("access.accounts.list", {});
     return {
@@ -2446,6 +2467,17 @@ class AdapterDaemonClient {
     requestId?: string,
   ): Promise<AccessInvitationRevokeResponse["payload"]> {
     return this.access("access.invitation.revoke", { invitationId }, requestId);
+  }
+
+  upsertExternalAccessAccount(
+    input: AccessAccountUpsertExternalInput,
+    requestId?: string,
+  ): Promise<AccessAccountUpsertExternalResponse["payload"]> {
+    return this.access(
+      "access.account.upsert_external",
+      { ...input, permissions: [...input.permissions] },
+      requestId,
+    );
   }
 
   // ---------------------------------------------------------------- provider installation

@@ -13,6 +13,8 @@ pub mod avatar;
 pub mod invitations;
 mod store;
 
+pub(crate) use store::add_external_identity;
+
 use futures::StreamExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -127,6 +129,58 @@ pub struct UpdateParams {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct UpdateResult {
     pub account: AccountEntry,
+}
+
+/// TS `access.account.upsert_external`: the account linked to an identity
+/// at another system (the Hub's users and roles). The daemon never
+/// interprets `provider` or `subject`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertExternalParams {
+    /// Who issued the identity, such as `paseo-hub` or `okta`; 1 to 128 characters.
+    pub provider: String,
+    /// The identity at `provider`; 1 to 256 characters.
+    pub subject: String,
+    pub label: String,
+    /// Software rather than a person. Default: unchanged, `false` for a new account.
+    #[serde(default)]
+    pub service: Option<bool>,
+    /// 1 to 32, and no more than the caller holds.
+    pub permissions: Vec<Permission>,
+    /// Plugin data: top-level keys replace, null removes.
+    #[serde(default)]
+    pub metadata: Option<Map<String, Value>>,
+    /// Link a revoked identity again. RS revocation is final, so this links
+    /// it to a new account that keeps the old one's metadata.
+    #[serde(default)]
+    pub allow_reactivate: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessMode {
+    Open,
+    Protected,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicySetParams {
+    /// Only `protected`: RS always requires a token.
+    #[serde(default)]
+    pub mode: Option<AccessMode>,
+    /// Only `true`: RS has no relay, and TS never turns this off once on.
+    #[serde(default)]
+    pub relay_requires_auth: Option<bool>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicySetResult {
+    pub policy: AccessPolicy,
+    /// Always null: RS credentials are bearer tokens, never enrolled device keys.
+    pub enrolled_credential_id: Option<String>,
+    pub disconnected_session_count: usize,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -403,19 +457,24 @@ async fn snapshot(ctx: &Ctx, caller: &Caller) -> ApiResult<AccountsSnapshot> {
     })
 }
 
+/// RS always requires a token, as a TS daemon with `PASEO_PASSWORD` set does,
+/// so the policy never changes. It dates from the owner account.
+async fn policy(ctx: &Ctx) -> ApiResult<AccessPolicy> {
+    let since = account(ctx, OWNER_ACCOUNT)
+        .await?
+        .map_or(0, |owner| owner.created_at);
+    Ok(AccessPolicy {
+        mode: "protected".into(),
+        relay_requires_auth: true,
+        updated_at: iso(since),
+    })
+}
+
 async fn status(ctx: &Ctx, caller: &Caller) -> ApiResult<StatusResult> {
     let actor = Actor::of(ctx, caller).await?;
     let row = live_account(ctx, &actor.account_id).await?;
-    let owner_since = match account(ctx, OWNER_ACCOUNT).await? {
-        Some(owner) => owner.created_at,
-        None => row.created_at,
-    };
     Ok(StatusResult {
-        policy: AccessPolicy {
-            mode: "protected".into(),
-            relay_requires_auth: true,
-            updated_at: iso(owner_since),
-        },
+        policy: policy(ctx).await?,
         current_account: CurrentAccount {
             avatar_revision: avatar_revision(ctx, &row.id).await?,
             id: row.id,
@@ -480,6 +539,17 @@ async fn update(ctx: &Ctx, caller: &Caller, p: UpdateParams) -> ApiResult<Update
         ctx.auth.account_changed(&row.id).await.map_err(internal)?;
     }
     ctx.auth.announce_account(&row.id);
+    Ok(UpdateResult {
+        account: entry_with_credentials(ctx, &actor, &row).await?,
+    })
+}
+
+/// The entry for `row` as `actor` may see it, with its credentials and avatar.
+async fn entry_with_credentials(
+    ctx: &Ctx,
+    actor: &Actor,
+    row: &AccountRow,
+) -> ApiResult<AccountEntry> {
     let credentials = ctx
         .db
         .call(|c| store::credentials(c))
@@ -490,8 +560,148 @@ async fn update(ctx: &Ctx, caller: &Caller, p: UpdateParams) -> ApiResult<Update
         .map(credential_summary)
         .collect();
     let revision = avatar_revision(ctx, &row.id).await?;
+    Ok(entry(actor, row, revision, Some(credentials)))
+}
+
+/// `value` trimmed, refused unless it is 1 to `max` characters (TS's schema).
+fn bounded(value: &str, max: usize, what: &str) -> ApiResult<String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > max {
+        return Err(ApiError::bad_request(format!(
+            "{what} must be 1 to {max} characters"
+        )));
+    }
+    Ok(value.to_string())
+}
+
+/// What an upsert did to the linked account.
+enum Upserted {
+    Created(String),
+    Updated { id: String, regranted: bool },
+}
+
+/// TS `upsertExternalAccount`: create or update the one account linked to
+/// `(provider, subject)`, in one transaction. Needs `access.manage` and
+/// grants only what the caller holds. A revoked account is refused unless
+/// `allowReactivate`; then the identity moves to a new account, because RS
+/// revocation is final (a cluster tombstone).
+async fn upsert_external(
+    ctx: &Ctx,
+    caller: &Caller,
+    p: UpsertExternalParams,
+) -> ApiResult<UpdateResult> {
+    let actor = Actor::of(ctx, caller).await?;
+    actor.require_manage("Linking an external account")?;
+    let provider = bounded(&p.provider, 128, "provider")?;
+    let subject = bounded(&p.subject, 256, "subject")?;
+    let label = bounded(&p.label, 128, "label")?;
+    if p.permissions.is_empty() || p.permissions.len() > 32 {
+        return Err(ApiError::bad_request(
+            "permissions must list 1 to 32 permissions",
+        ));
+    }
+    let requested: PermissionSet = p.permissions.into_iter().collect();
+    actor.require_within_ceiling(requested)?;
+    // The cluster gate for a new account, checked before the transaction so
+    // a refusal changes nothing.
+    let may_create = ctx.auth.check_new_account().map_err(|e| format!("{e:#}"));
+    let (service, patch) = (p.service, p.metadata);
+    let reactivate = p.allow_reactivate == Some(true);
+    let upserted = ctx
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            let existing = store::external_account(&tx, &provider, &subject)?;
+            let mut metadata = match existing {
+                Some(row) if row.id == OWNER_ACCOUNT => {
+                    return Ok(Err(ApiError::bad_request(
+                        "Built-in owner account cannot be linked as an external account",
+                    )));
+                }
+                Some(mut row) if row.revoked_at.is_none() => {
+                    let regranted = row.permissions != requested;
+                    row.label = label;
+                    row.service = service.unwrap_or(row.service);
+                    row.permissions = requested;
+                    if let Some(patch) = patch {
+                        store::patch_metadata(&mut row.metadata, patch);
+                    }
+                    store::write_account(&tx, &row)?;
+                    tx.commit()?;
+                    return Ok(Ok(Upserted::Updated {
+                        id: row.id,
+                        regranted,
+                    }));
+                }
+                Some(_) if !reactivate => {
+                    return Ok(Err(ApiError::failed_precondition("Account is revoked")));
+                }
+                Some(revoked) => {
+                    store::link_external(&tx, &revoked.id, None)?;
+                    revoked.metadata
+                }
+                None => Map::new(),
+            };
+            if let Err(why) = &may_create {
+                return Ok(Err(ApiError::conflict(why.clone())));
+            }
+            if let Some(patch) = patch {
+                store::patch_metadata(&mut metadata, patch);
+            }
+            let id = crate::auth::insert_account(
+                &tx,
+                &label,
+                requested,
+                service.unwrap_or(false),
+                &metadata,
+            )?;
+            store::link_external(&tx, &id, Some((&provider, &subject)))?;
+            tx.commit()?;
+            Ok(Ok(Upserted::Created(id)))
+        })
+        .await
+        .map_err(internal)??;
+    let id = match upserted {
+        Upserted::Created(id) => {
+            ctx.auth.account_created(&id);
+            id
+        }
+        Upserted::Updated { id, regranted } => {
+            if regranted {
+                // Open sessions reconnect under the new grants, as after
+                // `access.account.update`.
+                ctx.auth.account_changed(&id).await.map_err(internal)?;
+            } else {
+                ctx.auth.forget_account(&id);
+            }
+            ctx.auth.announce_account(&id);
+            id
+        }
+    };
+    let row = live_account(ctx, &id).await?;
     Ok(UpdateResult {
-        account: entry(&actor, &row, revision, Some(credentials)),
+        account: entry_with_credentials(ctx, &actor, &row).await?,
+    })
+}
+
+/// TS `setPolicy` on a daemon whose password comes from `PASEO_PASSWORD`:
+/// access control cannot be turned off, and the relay latch is on, so every
+/// accepted change leaves the policy as it is.
+async fn set_policy(ctx: &Ctx, p: PolicySetParams) -> ApiResult<PolicySetResult> {
+    if p.mode == Some(AccessMode::Open) {
+        return Err(ApiError::bad_request(
+            "Access control cannot be disabled: Paseo RS always requires a token",
+        ));
+    }
+    if p.relay_requires_auth == Some(false) {
+        return Err(ApiError::bad_request(
+            "Invite-only relay cannot be turned off",
+        ));
+    }
+    Ok(PolicySetResult {
+        policy: policy(ctx).await?,
+        enrolled_credential_id: None,
+        disconnected_session_count: 0,
     })
 }
 
@@ -733,6 +943,24 @@ pub fn register(reg: &mut Registry) {
         |req, _: Empty| async move { snapshot(&req.ctx, &req.caller).await },
     );
     accounts_topic(reg);
+    reg.method(
+        "access.policy.set",
+        MethodOpts::client(
+            "Change the access policy; RS always requires a token, so it can only stay protected",
+        )
+        .permission(Permission::AccessManage),
+        |req, p: PolicySetParams| async move { set_policy(&req.ctx, p).await },
+    );
+    reg.method(
+        "access.account.upsert_external",
+        MethodOpts::client(
+            "Create or update the account linked to an external identity (the Hub's users), granting no more than you hold",
+        )
+        .permission(Permission::AccessManage),
+        |req, p: UpsertExternalParams| async move {
+            upsert_external(&req.ctx, &req.caller, p).await
+        },
+    );
     reg.method(
         "access.account.update",
         MethodOpts::client(

@@ -203,16 +203,27 @@ pub fn is_standard_token(token: &str) -> bool {
 
 /// Insert an account row; returns its id. Both [`Auth::create_account`] and a
 /// redemption ([`Auth::redeem_invitation`]) create accounts through this and
-/// then [`Auth::account_created`].
-fn insert_account(
+/// then [`Auth::account_created`], as does `access.account.upsert_external`
+/// (a `service` account with plugin `metadata`).
+pub(crate) fn insert_account(
     c: &rusqlite::Connection,
     label: &str,
     permissions: PermissionSet,
+    service: bool,
+    metadata: &serde_json::Map<String, serde_json::Value>,
 ) -> anyhow::Result<String> {
     let id = new_id("acc");
     c.execute(
-        "INSERT INTO accounts (id, label, created_at, permissions_json) VALUES (?1,?2,?3,?4)",
-        params![id, label, now_ms(), permissions.to_json()],
+        "INSERT INTO accounts (id, label, service, created_at, permissions_json, metadata_json)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            id,
+            label,
+            i64::from(service),
+            now_ms(),
+            permissions.to_json(),
+            serde_json::Value::Object(metadata.clone()).to_string()
+        ],
     )?;
     Ok(id)
 }
@@ -504,6 +515,25 @@ impl Auth {
             ACCOUNTS_CHANGED,
             serde_json::json!({ "account_id": account_id }),
         );
+    }
+
+    /// The account a prompt from `account_id` names as its author: `None`
+    /// for a `service` account (the Hub, plugins), which surfaces about
+    /// people leave out (TS `AccessSession.promptAuthor`).
+    pub async fn prompt_author(&self, account_id: &str) -> anyhow::Result<Option<String>> {
+        let id = account_id.to_string();
+        let service: Option<bool> = self
+            .db
+            .call(move |c| {
+                Ok(
+                    c.query_row("SELECT service FROM accounts WHERE id=?1", [id], |r| {
+                        r.get::<_, i64>(0).map(|s| s != 0)
+                    })
+                    .optional()?,
+                )
+            })
+            .await?;
+        Ok((service != Some(true)).then(|| account_id.to_string()))
     }
 
     /// Does this host know any account but the owner, revoked or not?
@@ -827,7 +857,7 @@ impl Auth {
         let label = label.to_string();
         let id = self
             .db
-            .call(move |c| insert_account(c, &label, permissions))
+            .call(move |c| insert_account(c, &label, permissions, false, &Default::default()))
             .await?;
         self.account_created(&id);
         Ok(id)
@@ -835,7 +865,7 @@ impl Auth {
 
     /// After an account row was inserted (and committed): announce it for
     /// replication and the `access.accounts` topic.
-    fn account_created(&self, id: &str) {
+    pub(crate) fn account_created(&self, id: &str) {
         crate::lock(&self.accounts).remove(id);
         self.announce_account(id);
     }
@@ -888,7 +918,10 @@ impl Auth {
                 let (account, created) = match grant {
                     Grant::Account(id) => (id, false),
                     Grant::NewAccount { label, permissions } => match &may_create {
-                        Ok(()) => (insert_account(&tx, &label, permissions)?, true),
+                        Ok(()) => (
+                            insert_account(&tx, &label, permissions, false, &Default::default())?,
+                            true,
+                        ),
                         Err(why) => {
                             return Ok(Err(InviteRejected::new("update_required", why.clone())));
                         }

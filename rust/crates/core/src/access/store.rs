@@ -116,16 +116,67 @@ pub(super) fn live_token_ids(c: &Connection, account_id: &str) -> anyhow::Result
     Ok(ids)
 }
 
-/// Write an account's label, grants and plugin data.
+/// Write an account's label, service flag, grants and plugin data.
 pub(super) fn write_account(c: &Connection, row: &AccountRow) -> anyhow::Result<()> {
     c.execute(
-        "UPDATE accounts SET label=?2, permissions_json=?3, metadata_json=?4 WHERE id=?1",
+        "UPDATE accounts SET label=?2, service=?3, permissions_json=?4, metadata_json=?5 WHERE id=?1",
         params![
             row.id,
             row.label,
+            i64::from(row.service),
             row.permissions.to_json(),
             Value::Object(row.metadata.clone()).to_string()
         ],
+    )?;
+    Ok(())
+}
+
+/// Core migration step 5 ([`crate::ctx::MIGRATIONS`]): the external identity
+/// an account is linked to (TS `external_provider`, `external_subject`), at
+/// most one account per identity. Local to this host: it does not replicate.
+pub(crate) fn add_external_identity(c: &Connection) -> anyhow::Result<()> {
+    for column in ["external_provider", "external_subject"] {
+        let has = c
+            .prepare("SELECT 1 FROM pragma_table_info('accounts') WHERE name = ?1")?
+            .exists([column])?;
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE accounts ADD COLUMN {column} TEXT;"))?;
+        }
+    }
+    c.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS accounts_external
+         ON accounts (external_provider, external_subject)
+         WHERE external_provider IS NOT NULL;",
+    )?;
+    Ok(())
+}
+
+/// The account linked to `(provider, subject)`, revoked or not.
+pub(super) fn external_account(
+    c: &Connection,
+    provider: &str,
+    subject: &str,
+) -> anyhow::Result<Option<AccountRow>> {
+    let row = c
+        .query_row(
+            &format!("{SELECT_ACCOUNTS} WHERE external_provider=?1 AND external_subject=?2"),
+            [provider, subject],
+            account_row,
+        )
+        .optional()?;
+    Ok(row.map(parse_account))
+}
+
+/// Link account `id` to `(provider, subject)`, or unlink it with `None`.
+pub(super) fn link_external(
+    c: &Connection,
+    id: &str,
+    identity: Option<(&str, &str)>,
+) -> anyhow::Result<()> {
+    let (provider, subject) = identity.unzip();
+    c.execute(
+        "UPDATE accounts SET external_provider=?2, external_subject=?3 WHERE id=?1",
+        params![id, provider, subject],
     )?;
     Ok(())
 }

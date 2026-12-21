@@ -46,7 +46,7 @@ Phase 1 changes identity, not authority. Every existing token keeps full access.
 1. Classify every RPC with one permission from the [permissions table](permissions.md#permissions), enforced at the registry. Done; see [classification](#classification).
 2. Routed calls run with the caller's grants, checked on the host that runs them. See [routed authority](#routed-authority). This replaces "a client token has full access on every host".
 3. `access.*` RPCs and [invitations](#invitations).
-4. Avatars last. Hub external accounts (`upsert_external`, `policy.set`) only if the Hub runs against RS.
+4. Avatars last. Hub external accounts are [Phase 3](#phase-3-hub-external-accounts).
 
 ### Classification
 
@@ -168,6 +168,22 @@ The issuer can grant only permissions it holds, and only the owner can target th
 - [x] Test: a revoked account's open session closes and its reconnect is refused. An evicted session can reconnect.
 - [x] Test: a viewer's session gets `forbidden` on `agent.prompt`. After `access.account.update` narrows an operator, its session is cut and the reconnected one is refused.
 - [x] Test: a redemption that would create the first non-`owner` account while an older member is live fails with `update_required` and leaves the invitation unconsumed.
+
+## Phase 3: Hub external accounts
+
+The Hub reaches RS as an account like any other ([permissions](permissions.md#hub)). The owner links it with `access.account.upsert_external { service: true }` and gives it a token through an `existing_account` invitation. Its grants decide what it may do: `hub.execute` runs agents, and `access.manage` lets it link and revoke accounts for its users. RS follows TS `upsertExternalAccount` and `setPolicy` (`packages/server/src/server/access/`), with the payloads field for field.
+
+- `access.account.upsert_external` creates or updates the one account linked to `(provider, subject)`, in one transaction. The daemon never interprets either, so Hub user and role ids stay opaque. It needs `access.manage`, and the permissions it sets must be within the caller's, as for invitations. A repeat with the same subject (trimmed) updates the label, `service`, permissions and metadata in place. A change of permissions cuts the account's open sessions, as `access.account.update` does on RS; TS updates them live.
+- Core migration step 5 adds `accounts.external_provider` and `external_subject` with a unique index. The link stays on the host that made it, like invitations and metadata; the account replicates. Link a user on the host the Hub enrolled with.
+- A revoked account is refused (`failed_precondition`) unless `allowReactivate`. TS revives the same account. RS revocation is final (a cluster tombstone), so RS moves the identity to a new account that keeps the old metadata. The response carries the new id. The revoked account's tokens stay dead.
+- Revoking the Hub's account revokes one principal, as in TS: its tokens close with 4003 and the invitations it issued die. The accounts it linked keep their own sessions until the Hub or a manager revokes them. TS also closes routed sessions opened through the Hub's link; RS has no such link.
+- A `service` account is never a prompt author (TS `promptAuthor`): the origin of its prompts, and of a schedule it created, has no `account_id` (`Auth::prompt_author`). Authority still follows the account. The app leaves service accounts out of **Shared access** by the `service` flag.
+- `access.policy.set` takes `access.manage`. RS always requires a token, as a TS daemon with `PASEO_PASSWORD` set does, and reports the relay latch on. So `mode: "open"` and `relayRequiresAuth: false` are `bad_request`, and any other change returns the unchanged policy with `enrolledCredentialId: null` and `disconnectedSessionCount: 0`.
+- The adapter maps `setAccessPolicy` and `upsertExternalAccessAccount` to these methods, behind `daemonAccounts` like the rest of `access.*`.
+
+- [x] `access.account.upsert_external` and `access.policy.set`, with the adapter mapping.
+- [x] Tests in `rust/crates/core/tests/server.rs`: a Hub without `access.manage` cannot link; it cannot grant more than it holds; the upsert is idempotent on the subject, and reactivation is explicit; revoking the Hub cuts its sessions and invitations and leaves linked accounts; a service account is not a prompt author; `policy.set` needs `access.manage` and stays protected.
+- [ ] `daemonAccounts` advertised after the security review (Phase 2 checklist).
 
 ## Favorites
 

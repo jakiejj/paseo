@@ -1127,13 +1127,23 @@ async fn serve_admitted(
     let (out_tx, out_rx) = mpsc::channel::<Out>(1024);
     let writer = tokio::spawn(write_loop(sink, out_rx, codec));
 
+    // A person's prompts name their account; a service account's (the Hub's)
+    // name none, as TS `promptAuthor` leaves them out.
+    let author = match caller.account_id() {
+        Some(account) => match ctx.auth.prompt_author(account).await {
+            Ok(author) => author,
+            Err(e) => {
+                tracing::warn!(%account, "cannot read the account's kind: {e:#}");
+                Some(account.to_string())
+            }
+        },
+        None => None,
+    };
     let state = Arc::new(Mutex::new(ConnState {
-        origin: caller
-            .account_id()
-            .map(|account| crate::origin::MessageOrigin {
-                account_id: Some(account.into()),
-                ..crate::origin::from_hello(&hello)
-            }),
+        origin: caller.account_id().map(|_| crate::origin::MessageOrigin {
+            account_id: author,
+            ..crate::origin::from_hello(&hello)
+        }),
         ..Default::default()
     }));
     let calls = TaskTracker::new();

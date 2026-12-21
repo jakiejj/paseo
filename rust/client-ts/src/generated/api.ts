@@ -25,6 +25,11 @@ export interface Methods {
     params: T.AccessAccountUpdateParams;
     result: T.UpdateResult;
   };
+  /** Create or update the account linked to an external identity (the Hub's users), granting no more than you hold */
+  "access.account.upsert_external": {
+    params: T.UpsertExternalParams;
+    result: T.UpdateResult;
+  };
   /** Accounts and their devices; permissions, metadata and every account's devices need access.manage */
   "access.accounts.list": {
     params: T.Empty;
@@ -49,6 +54,11 @@ export interface Methods {
   "access.invitation.revoke": {
     params: T.AccessInvitationRevokeParams;
     result: T.AccessInvitationRevokeResult;
+  };
+  /** Change the access policy; RS always requires a token, so it can only stay protected */
+  "access.policy.set": {
+    params: T.PolicySetParams;
+    result: T.PolicySetResult;
   };
   /** Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect */
   "access.session.evict": {
@@ -1426,11 +1436,13 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "access.account.avatar.set": { perm: "client", mcp: false, doc: "Set or clear an account's avatar (your own, or any with access.manage)" },
   "access.account.revoke": { perm: "client", mcp: false, doc: "Revoke an account and its tokens, closing its sessions with 4003" },
   "access.account.update": { perm: "client", mcp: false, doc: "Rename an account (your own, or any with access.manage); permissions and metadata need access.manage" },
+  "access.account.upsert_external": { perm: "client", mcp: false, doc: "Create or update the account linked to an external identity (the Hub's users), granting no more than you hold" },
   "access.accounts.list": { perm: "client", mcp: false, doc: "Accounts and their devices; permissions, metadata and every account's devices need access.manage" },
   "access.credential.revoke": { perm: "client", mcp: false, doc: "Revoke one token (your own, or any with access.manage), closing its sessions with 4003" },
   "access.invitation.create": { perm: "client", mcp: false, doc: "Invite a device: a new account with explicit permissions (no more than yours), or another device for an existing account. Returns the secret once" },
   "access.invitation.list": { perm: "client", mcp: false, doc: "Pending invitations" },
   "access.invitation.revoke": { perm: "client", mcp: false, doc: "Consume a pending invitation so it can no longer be redeemed" },
+  "access.policy.set": { perm: "client", mcp: false, doc: "Change the access policy; RS always requires a token, so it can only stay protected" },
   "access.session.evict": { perm: "client", mcp: false, doc: "Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect" },
   "access.status.get": { perm: "client", mcp: false, doc: "Your account and its permissions, and the access policy" },
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },

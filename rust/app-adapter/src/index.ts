@@ -90,11 +90,11 @@ export function createPaseoApi(
     authentication: client.authentication,
     access: {
       status: rejected("access.status"),
-      setPolicy: rejected("access.setPolicy"),
+      setPolicy: async (input) => (await client.setAccessPolicy(input)).policy,
       accounts: {
         list: rejected("access.accounts.list"),
         observe: unavailable("access.accounts.observe"),
-        upsertExternal: rejected("access.accounts.upsertExternal"),
+        upsertExternal: async (input) => (await client.upsertExternalAccessAccount(input)).account,
         update: rejected("access.accounts.update"),
         revoke: rejected("access.accounts.revoke"),
       },

@@ -1866,6 +1866,13 @@ async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Re
 
 /// A daemon with `access.*` and the connected-clients registry, its home in a temp dir.
 async fn start_access() -> anyhow::Result<(tempfile::TempDir, Ctx, String)> {
+    start_access_with(|_| {}).await
+}
+
+/// [`start_access`] with more methods.
+async fn start_access_with(
+    more: impl FnOnce(&mut paseo_core::Registry),
+) -> anyhow::Result<(tempfile::TempDir, Ctx, String)> {
     let dir = tempfile::tempdir()?;
     let ctx = Ctx::with_db(
         Config {
@@ -1877,6 +1884,7 @@ async fn start_access() -> anyhow::Result<(tempfile::TempDir, Ctx, String)> {
     let mut reg = ctx.new_registry();
     paseo_core::clients::register_list(&mut reg);
     paseo_core::access::register(&mut reg);
+    more(&mut reg);
     ctx.services
         .put(Arc::new(paseo_core::clients::ClientRegistry::default()));
     ctx.install_registry(reg);
@@ -2617,5 +2625,390 @@ async fn a_redemption_the_cluster_gate_refuses_leaves_the_invitation_pending() -
     assert_eq!(pending["invitations"].as_array().map(Vec::len), Some(1));
     let list = owner.call("access.accounts.list", json!({}), None).await?;
     assert_eq!(account_ids(&list), ["owner"]);
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Hub external accounts
+
+const HUB: &[paseo_core::Permission] = &[
+    paseo_core::Permission::AccessManage,
+    paseo_core::Permission::DaemonRead,
+    paseo_core::Permission::WorkspaceRead,
+    paseo_core::Permission::HubExecute,
+];
+
+/// `access.account.upsert_external` from `by` for `subject` at the Hub.
+async fn upsert(
+    by: &Client,
+    subject: &str,
+    label: &str,
+    extra: Value,
+) -> paseo_core::ApiResult<Value> {
+    let mut params = json!({"provider": "paseo-hub", "subject": subject, "label": label});
+    if let (Some(p), Some(e)) = (params.as_object_mut(), extra.as_object()) {
+        p.extend(e.clone());
+    }
+    let r = by
+        .call("access.account.upsert_external", params, None)
+        .await?;
+    Ok(r["account"].clone())
+}
+
+/// The owner links the Hub as a service account holding `permissions` and
+/// connects it: `(account id, client)`.
+async fn hub_client(
+    ctx: &Ctx,
+    url: &str,
+    owner: &Client,
+    permissions: &[paseo_core::Permission],
+) -> anyhow::Result<(String, Client)> {
+    let hub = upsert(
+        owner,
+        "hub_org_1",
+        "Paseo Hub",
+        json!({"service": true, "permissions": permissions}),
+    )
+    .await?;
+    assert_eq!(hub["service"], true);
+    let id = hub["id"].as_str().unwrap_or_default().to_string();
+    let (_, token) = ctx.auth.issue_client_for("hub", &id).await?;
+    Ok((id, Client::connect(url, &token).await?))
+}
+
+/// TS `requireManagePermission`: the Hub creates linked accounts only with
+/// `access.manage`, whatever else it holds.
+#[tokio::test]
+async fn a_hub_without_access_manage_cannot_link_accounts() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let executor = [
+        paseo_core::Permission::HubExecute,
+        paseo_core::Permission::DaemonRead,
+        paseo_core::Permission::WorkspaceRead,
+    ];
+    let (_, hub) = hub_client(&ctx, &url, &owner, &executor).await?;
+    let err = forbidden(
+        upsert(
+            &hub,
+            "usr_ada",
+            "Ada",
+            json!({"permissions": ["workspace.read"]}),
+        )
+        .await,
+    )?;
+    assert_eq!(err.data, Some(json!({"permission": "access.manage"})));
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(account_ids(&list).len(), 2, "only the owner and the Hub");
+    Ok(())
+}
+
+/// TS `enforcePermissionCeiling`: a delegating principal grants only what it holds.
+#[tokio::test]
+async fn a_hub_links_accounts_only_within_its_own_grants() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (_, hub) = hub_client(&ctx, &url, &owner, HUB).await?;
+    for permissions in [
+        json!(["workspace.write"]),
+        json!(["workspace.read", "daemon.manage"]),
+    ] {
+        let err =
+            forbidden(upsert(&hub, "usr_ada", "Ada", json!({"permissions": permissions})).await)?;
+        assert!(
+            err.message.contains("only grant permissions you hold"),
+            "{err:?}"
+        );
+    }
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(account_ids(&list).len(), 2, "nothing was linked");
+    // Nor may it widen an account it linked earlier.
+    let ada = upsert(
+        &hub,
+        "usr_ada",
+        "Ada",
+        json!({"permissions": ["workspace.read"]}),
+    )
+    .await?;
+    forbidden(
+        upsert(
+            &hub,
+            "usr_ada",
+            "Ada",
+            json!({"permissions": ["daemon.manage"]}),
+        )
+        .await,
+    )?;
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(
+        find(&list, ada["id"].as_str().unwrap_or_default())["permissions"],
+        json!(["workspace.read"])
+    );
+    // Empty or unknown permissions are refused as TS's schema refuses them.
+    let err = upsert(&hub, "usr_bob", "Bob", json!({"permissions": []}))
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("linked with no permissions"))?;
+    assert_eq!(err.code, code::BAD_REQUEST);
+    Ok(())
+}
+
+/// TS `upsertExternalAccount`: one account per `(provider, subject)`; a repeat
+/// updates it in place, and a revoked one comes back only on request.
+#[tokio::test]
+async fn upserting_is_idempotent_on_the_external_subject() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (_, hub) = hub_client(&ctx, &url, &owner, HUB).await?;
+
+    let created = upsert(
+        &hub,
+        "usr_ada",
+        "Ada",
+        json!({"permissions": ["workspace.read"], "metadata": {"team": "core"}}),
+    )
+    .await?;
+    let id = created["id"].as_str().unwrap_or_default().to_string();
+    assert!(id.starts_with("acc_"), "{created}");
+    assert_eq!(created["service"], false);
+    assert_eq!(created["permissions"], json!(["workspace.read"]));
+    assert_eq!(created["metadata"], json!({"team": "core"}));
+
+    // The same subject, trimmed, is the same account: label, grants and
+    // metadata update in place.
+    let (_, token) = ctx.auth.issue_client_for("ada", &id).await?;
+    let ada = Client::connect(&url, &token).await?;
+    let again = upsert(
+        &hub,
+        "  usr_ada ",
+        "Ada Lovelace",
+        json!({"permissions": ["daemon.read", "workspace.read"], "metadata": {"team": null, "unix": "ada"}}),
+    )
+    .await?;
+    assert_eq!(again["id"], id.as_str());
+    assert_eq!(again["label"], "Ada Lovelace");
+    assert_eq!(
+        again["permissions"],
+        json!(["daemon.read", "workspace.read"])
+    );
+    assert_eq!(again["metadata"], json!({"unix": "ada"}));
+    // A change of grants reconnects her open session under the new ones, as
+    // `access.account.update` does on RS.
+    tokio::time::timeout(Duration::from_secs(5), ada.closed()).await?;
+    let ada = Client::connect(&url, &token).await?;
+    let same = upsert(
+        &hub,
+        "usr_ada",
+        "Ada Lovelace",
+        json!({"permissions": ["workspace.read", "daemon.read"]}),
+    )
+    .await?;
+    assert_eq!(same["id"], id.as_str());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), ada.closed())
+            .await
+            .is_err(),
+        "an unchanged upsert cut the session"
+    );
+
+    // Another provider's subject is another account.
+    let other = upsert(
+        &hub,
+        "usr_ada",
+        "Ada",
+        json!({"provider": "okta", "permissions": ["workspace.read"]}),
+    )
+    .await?;
+    assert_ne!(other["id"], id.as_str());
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(account_ids(&list).len(), 4, "owner, Hub, Ada and Okta Ada");
+
+    // Revoked: refused unless the caller asks to reactivate.
+    owner
+        .call("access.account.revoke", json!({"accountId": id}), None)
+        .await?;
+    let err = upsert(
+        &hub,
+        "usr_ada",
+        "Ada",
+        json!({"permissions": ["workspace.read"]}),
+    )
+    .await
+    .err()
+    .ok_or_else(|| anyhow::anyhow!("a revoked account came back"))?;
+    assert_eq!(err.code, code::FAILED_PRECONDITION);
+    let back = upsert(
+        &hub,
+        "usr_ada",
+        "Ada Back",
+        json!({"permissions": ["workspace.read"], "allowReactivate": true}),
+    )
+    .await?;
+    assert_eq!(back["label"], "Ada Back");
+    assert_eq!(back["metadata"], json!({"unix": "ada"}));
+    // Revocation is final on RS (a cluster tombstone): the subject moves to a
+    // new account, and the revoked token stays dead.
+    assert_ne!(back["id"], id.as_str());
+    assert!(Client::connect(&url, &token).await.is_err());
+    let again = upsert(
+        &hub,
+        "usr_ada",
+        "Ada Back",
+        json!({"permissions": ["workspace.read"]}),
+    )
+    .await?;
+    assert_eq!(again["id"], back["id"]);
+    Ok(())
+}
+
+/// TS `revokeAccount` revokes one principal. Revoking the Hub cuts the Hub's
+/// sessions and kills the invitations it issued; the accounts it linked are
+/// their own principals and stay until the Hub or a manager revokes them.
+#[tokio::test]
+async fn revoking_the_hub_cuts_its_sessions_and_leaves_linked_accounts() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (hub_id, hub) = hub_client(&ctx, &url, &owner, HUB).await?;
+    let ada = upsert(
+        &hub,
+        "usr_ada",
+        "Ada",
+        json!({"permissions": ["workspace.read", "daemon.read"]}),
+    )
+    .await?;
+    let ada_id = ada["id"].as_str().unwrap_or_default().to_string();
+    let (_, ada_token) = ctx.auth.issue_client_for("ada", &ada_id).await?;
+    let ada = Client::connect(&url, &ada_token).await?;
+    let pending = hub
+        .call(
+            "access.invitation.create",
+            json!({"targetKind": "existing_account", "targetAccountId": ada_id}),
+            None,
+        )
+        .await?;
+    let secret = pending["token"].as_str().unwrap_or_default().to_string();
+
+    owner
+        .call("access.account.revoke", json!({"accountId": hub_id}), None)
+        .await?;
+    tokio::time::timeout(Duration::from_secs(5), hub.closed()).await?;
+    assert_eq!(
+        hub.close_reason().map(|(code, _)| code),
+        Some(paseo_core::server::CLOSE_TOKEN_REVOKED)
+    );
+    assert_eq!(
+        refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
+        "invalid_invite"
+    );
+    let status = ada.call("access.status.get", json!({}), None).await?;
+    assert_eq!(status["currentAccount"]["id"], ada_id.as_str());
+
+    // A Hub with access.manage revokes the accounts it linked, which cuts them.
+    let (_, hub) = {
+        let next = upsert(
+            &owner,
+            "hub_org_2",
+            "Hub 2",
+            json!({"service": true, "permissions": HUB}),
+        )
+        .await?;
+        let id = next["id"].as_str().unwrap_or_default().to_string();
+        let (_, token) = ctx.auth.issue_client_for("hub2", &id).await?;
+        (id, Client::connect(&url, &token).await?)
+    };
+    hub.call("access.account.revoke", json!({"accountId": ada_id}), None)
+        .await?;
+    tokio::time::timeout(Duration::from_secs(5), ada.closed()).await?;
+    Ok(())
+}
+
+/// TS `AccessSession.promptAuthor` skips service accounts: a prompt the Hub
+/// sends records no account, a person's prompt records theirs.
+#[tokio::test]
+async fn a_service_account_is_not_a_prompt_author() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access_with(|reg| {
+        reg.method(
+            "test.origin",
+            paseo_core::MethodOpts::client("the call's origin")
+                .permission(paseo_core::Permission::DaemonRead),
+            |_req, _: paseo_core::Empty| async move {
+                paseo_core::ApiResult::<Value>::Ok(json!(paseo_core::origin::current()))
+            },
+        );
+    })
+    .await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (_, hub) = hub_client(&ctx, &url, &owner, HUB).await?;
+    let origin = hub.call("test.origin", json!({}), None).await?;
+    assert_eq!(origin["kind"], "device");
+    assert!(origin.get("account_id").is_none(), "{origin}");
+    let ada = upsert(
+        &hub,
+        "usr_ada",
+        "Ada",
+        json!({"permissions": ["daemon.read"]}),
+    )
+    .await?;
+    let ada_id = ada["id"].as_str().unwrap_or_default().to_string();
+    let (_, token) = ctx.auth.issue_client_for("ada", &ada_id).await?;
+    let ada = Client::connect(&url, &token).await?;
+    let origin = ada.call("test.origin", json!({}), None).await?;
+    assert_eq!(origin["account_id"], ada_id.as_str());
+    Ok(())
+}
+
+/// TS `access.policy.set`: `access.manage`, and no change may turn access
+/// control off. RS always requires a token, as a TS daemon with
+/// `PASEO_PASSWORD` set does, and its relay latch is always on.
+#[tokio::test]
+async fn the_access_policy_needs_access_manage_and_stays_protected() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (_, _, viewer) = account_client(&ctx, &url, "Viewer", VIEWER).await?;
+    let err = forbidden(
+        viewer
+            .call("access.policy.set", json!({"mode": "protected"}), None)
+            .await,
+    )?;
+    assert_eq!(err.data, Some(json!({"permission": "access.manage"})));
+
+    let (_, hub) = hub_client(&ctx, &url, &owner, HUB).await?;
+    let status = owner.call("access.status.get", json!({}), None).await?;
+    for set in [
+        json!({"mode": "protected"}),
+        json!({"relayRequiresAuth": true}),
+        json!({}),
+    ] {
+        let r = hub.call("access.policy.set", set, None).await?;
+        assert_eq!(
+            r,
+            json!({
+                "policy": status["policy"],
+                "enrolledCredentialId": null,
+                "disconnectedSessionCount": 0,
+            })
+        );
+    }
+    for by in [&hub, &owner] {
+        for set in [json!({"mode": "open"}), json!({"relayRequiresAuth": false})] {
+            let err = by
+                .call("access.policy.set", set.clone(), None)
+                .await
+                .err()
+                .ok_or_else(|| anyhow::anyhow!("{set} was applied"))?;
+            assert_eq!(err.code, code::BAD_REQUEST, "{set}");
+        }
+    }
+    let err = owner
+        .call("access.policy.set", json!({"mode": "closed"}), None)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("an unknown mode was applied"))?;
+    assert_eq!(err.code, code::BAD_REQUEST);
     Ok(())
 }

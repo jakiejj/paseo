@@ -40,6 +40,8 @@ export interface AccessInvitationRevokeResult {
   revoked: boolean;
 }
 
+export type AccessMode = "open" | "protected";
+
 export interface AccessPolicy {
   /** Always `protected`: RS requires a token on every connection. */
   mode: string;
@@ -2547,6 +2549,20 @@ export interface PluginList {
   plugins: PluginEntry[];
 }
 
+export interface PolicySetParams {
+  /** Only `protected`: RS always requires a token. */
+  mode?: AccessMode | null;
+  /** Only `true`: RS has no relay, and TS never turns this off once on. */
+  relayRequiresAuth?: boolean | null;
+}
+
+export interface PolicySetResult {
+  disconnectedSessionCount: number;
+  /** Always null: RS credentials are bearer tokens, never enrolled device keys. */
+  enrolledCredentialId: string | null;
+  policy: AccessPolicy;
+}
+
 /**
  * What populating a new workspace did: `ms` covers filling the directory
  * (the clone, if any, plus jj adopting or writing the files).
@@ -4447,6 +4463,30 @@ export interface UploadStarted {
   /** Upload channel: send binary frames on it, the last with the END flag. */
   channel: number;
   upload: string;
+}
+
+/**
+ * TS `access.account.upsert_external`: the account linked to an identity
+ * at another system (the Hub's users and roles). The daemon never
+ * interprets `provider` or `subject`.
+ */
+export interface UpsertExternalParams {
+  /**
+   * Link a revoked identity again. RS revocation is final, so this links
+   * it to a new account that keeps the old one's metadata.
+   */
+  allowReactivate?: boolean | null;
+  label: string;
+  /** Plugin data: top-level keys replace, null removes. */
+  metadata?: Record<string, unknown> | null;
+  /** 1 to 32, and no more than the caller holds. */
+  permissions: Permission[];
+  /** Who issued the identity, such as `paseo-hub` or `okta`; 1 to 128 characters. */
+  provider: string;
+  /** Software rather than a person. Default: unchanged, `false` for a new account. */
+  service?: boolean | null;
+  /** The identity at `provider`; 1 to 256 characters. */
+  subject: string;
 }
 
 export interface UsageList {
