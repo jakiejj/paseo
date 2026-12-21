@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 use crate::api::{RemovedParams, RemovedResult};
 use crate::code::{advertised, removed_url, ws_url};
 use crate::log::{ClusterLog, Flood, LwwLog};
-use crate::state::{ClusterCmd, ClusterState, Entry, name_announcement};
+use crate::state::{ClusterCmd, ClusterState, Entry, EntryValue, name_announcement};
 
 /// Calls stop after this many links (loops between hosts with stale views).
 pub const MAX_HOPS: u32 = 8;
@@ -175,6 +175,8 @@ struct LinkSlot {
     conn: Mutex<Option<Client>>,
     /// The connection finished its first full exchange.
     up: AtomicBool,
+    /// The peer named [`ACCOUNTS_CAPABILITY`] in this connection's sync reply.
+    accounts: AtomicBool,
     error: Mutex<Option<String>>,
 }
 
@@ -267,6 +269,9 @@ pub struct Cluster {
     /// Accounts changed here that wait for every member to report
     /// [`ACCOUNTS_CAPABILITY`] before they go into the record.
     unsent_accounts: Mutex<HashSet<String>>,
+    /// Non-owner client tokens wait like accounts: an older member would
+    /// take one for full access.
+    unsent_tokens: AtomicBool,
     sync_timeout: Duration,
     anti_entropy: Duration,
 }
@@ -324,6 +329,7 @@ impl Cluster {
             flood_rx: Mutex::new(Some(flood_rx)),
             reports: Mutex::new(HashMap::new()),
             unsent_accounts: Mutex::default(),
+            unsent_tokens: AtomicBool::new(false),
             sync_timeout,
             anti_entropy,
         }))
@@ -569,25 +575,50 @@ impl Cluster {
     /// Propose every local client token the cluster record lacks, or whose
     /// revocation it lacks. A revoked `link:` token is never proposed: a reset
     /// revokes every member's locally, and only `cluster.remove_host` and a
-    /// join retry revoke one for the cluster, explicitly.
+    /// join retry revoke one for the cluster, explicitly. A live token of an
+    /// account other than the owner waits, and is retried every
+    /// [`ACCOUNT_RETRY`], while a member lacks [`ACCOUNTS_CAPABILITY`]: an
+    /// older build takes any client token for full access.
     pub async fn sync_tokens(&self) -> ApiResult<()> {
         let state = self.log.state();
         if state.cluster().is_none() {
             return Ok(());
         }
         let known = state.tokens();
+        let gate = self.check_accounts_capable();
+        let mut withheld = false;
         for rec in self.ctx.auth.export_clients().await.map_err(internal)? {
             if rec.revoked_at.is_some() && rec.name.starts_with(LINK_TOKEN_PREFIX) {
                 continue;
             }
             match known.get(&rec.id) {
                 Some(k) if k.revoked_at.is_some() || rec.revoked_at.is_none() => {}
+                _ if gate.is_err()
+                    && rec.revoked_at.is_none()
+                    && !is_owner(rec.account_id.as_deref()) =>
+                {
+                    withheld = true;
+                }
                 _ => {
                     self.log.propose(ClusterCmd::PutToken(rec)).await?;
                 }
             }
         }
+        if let (true, Err(why)) = (withheld, gate) {
+            tracing::info!("tokens of accounts besides the owner wait to replicate: {why}");
+        }
+        self.unsent_tokens.store(withheld, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Whether `peer` replicates accounts: it named [`ACCOUNTS_CAPABILITY`]
+    /// in this exchange (`said`), or in its link report.
+    pub(crate) fn has_accounts(&self, peer: &str, said: bool) -> bool {
+        // COMPAT(sync-capabilities): builds from before 2026-12-21 name it only
+        // in their link report; remove the report check after 2027-06-30.
+        said || lock(&self.reports)
+            .get(peer)
+            .is_some_and(|r| r.capabilities.iter().any(|c| c == ACCOUNTS_CAPABILITY))
     }
 
     /// Names of live members, other than this host, that have not reported
@@ -1229,6 +1260,7 @@ impl Cluster {
                 flood,
                 conn: Mutex::new(None),
                 up: AtomicBool::new(false),
+                accounts: AtomicBool::new(false),
                 error: Mutex::new(None),
             });
             links.insert(peer, slot.clone());
@@ -1355,6 +1387,7 @@ impl Cluster {
         }
         // Set before the exchange so floods committed meanwhile queue up.
         slot.set_conn(Some(conn.clone()));
+        slot.accounts.store(false, Ordering::SeqCst);
         let mut since = None;
         match self.push_full(slot, &conn).await {
             Ok(()) => {
@@ -1491,6 +1524,7 @@ impl Cluster {
             flood,
             conn: Mutex::new(None),
             up: AtomicBool::new(false),
+            accounts: AtomicBool::new(false),
             error: Mutex::new(None),
         });
         if let Some(old) = lock(&self.reverse).insert(peer.into(), slot.clone()) {
@@ -1697,6 +1731,12 @@ impl Cluster {
                     while let Ok(more) = flood.try_recv() {
                         entries.extend(more);
                     }
+                    if !self.has_accounts(&slot.peer, slot.accounts.load(Ordering::SeqCst)) {
+                        entries.retain(for_older_build);
+                    }
+                    if entries.is_empty() {
+                        continue;
+                    }
                     let params = json!({"entries": entries, "full": false});
                     self.sync_call(slot, conn, params).await?;
                 }
@@ -1711,12 +1751,27 @@ impl Cluster {
         bounded(&slot.stop, self.sync_timeout, "cluster.sync", call).await
     }
 
-    /// Anti-entropy: send everything, merge what comes back.
+    /// Anti-entropy: send everything, merge what comes back. A peer not yet
+    /// known to replicate accounts gets only [`for_older_build`] entries;
+    /// the rest follow once its reply names [`ACCOUNTS_CAPABILITY`].
     async fn push_full(&self, slot: &LinkSlot, conn: &Client) -> ApiResult<()> {
         let peer = &slot.peer;
-        let entries: Vec<Entry> = self.log.state().entries().cloned().collect();
-        let params = json!({"entries": entries, "full": true});
+        let mut entries: Vec<Entry> = self.log.state().entries().cloned().collect();
+        let mut withheld = Vec::new();
+        if !self.has_accounts(peer, slot.accounts.load(Ordering::SeqCst)) {
+            (entries, withheld) = entries.into_iter().partition(for_older_build);
+        }
+        let params = json!({
+            "entries": entries,
+            "full": true,
+            "capabilities": [ACCOUNTS_CAPABILITY],
+        });
         let res = self.sync_call(slot, conn, params).await?;
+        let said = res
+            .get("capabilities")
+            .and_then(Value::as_array)
+            .is_some_and(|c| c.iter().any(|c| c == ACCOUNTS_CAPABILITY));
+        slot.accounts.store(said, Ordering::SeqCst);
         let back: Vec<Entry> =
             serde_json::from_value(res.get("entries").cloned().unwrap_or(Value::Null))
                 .unwrap_or_default();
@@ -1724,6 +1779,10 @@ impl Cluster {
             .merge_remote(back, Some(peer.to_string()))
             .await
             .map_err(internal)?;
+        if !withheld.is_empty() && self.has_accounts(peer, said) {
+            let params = json!({"entries": withheld, "full": false});
+            self.sync_call(slot, conn, params).await?;
+        }
         Ok(())
     }
 
@@ -1824,6 +1883,11 @@ impl Cluster {
                     let (tokens, accounts) = tokio::select! {
                         _ = cancel.cancelled() => break,
                         _ = retry.tick() => {
+                            if this.unsent_tokens.load(Ordering::SeqCst)
+                                && let Err(e) = this.sync_tokens().await
+                            {
+                                tracing::warn!("token sync: {e}");
+                            }
                             let unsent: Vec<String> =
                                 lock(&this.unsent_accounts).drain().collect();
                             for id in unsent {
@@ -1993,6 +2057,23 @@ async fn dial_link(home: &std::path::Path, address: &str, token: &str) -> ApiRes
             }
         })?;
     Ok(client)
+}
+
+/// Whether an entry may go to a member without [`ACCOUNTS_CAPABILITY`]. Such
+/// a build cannot parse an account, and takes any client token for full
+/// access, so it gets neither an account nor a live token of an account
+/// besides the owner. A revoked token's tombstone still goes.
+pub(crate) fn for_older_build(e: &Entry) -> bool {
+    match &e.value {
+        EntryValue::Account(_) => false,
+        EntryValue::Token { account_id, .. } => e.removed || is_owner(account_id.as_deref()),
+        _ => true,
+    }
+}
+
+/// A token's account is the owner; older builds leave it unset.
+pub(crate) fn is_owner(account: Option<&str>) -> bool {
+    account.is_none_or(|a| a == paseo_core::auth::OWNER_ACCOUNT)
 }
 
 /// Refuses a new account while a live member could not parse its record

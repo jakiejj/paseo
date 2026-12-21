@@ -2718,3 +2718,179 @@ async fn accounts_wait_for_every_member_to_understand_them() -> anyhow::Result<(
     assert_eq!(status, 200, "{body}");
     Ok(())
 }
+
+/// `h`'s cluster record holds a live token named `name`.
+fn record_has_token(h: &Host, name: &str) -> bool {
+    h.cluster().is_ok_and(|c| {
+        c.log
+            .state()
+            .tokens()
+            .values()
+            .any(|t| t.name == name && t.revoked_at.is_none())
+    })
+}
+
+const OLDER: &str = "hst_00000000000000aa";
+
+/// A member that never reports `cluster_accounts`: an older build, which
+/// takes any client token for full access.
+async fn add_older_member(h: &Host) -> anyhow::Result<()> {
+    h.cluster()?
+        .log
+        .propose(ClusterCmd::AddMember {
+            host_id: OLDER.into(),
+            name: "old".into(),
+            address: None,
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_with_accounts_cannot_join_past_an_older_member() -> anyhow::Result<()> {
+    let a = accounts_host("alpha").await?;
+    create(&a).await?;
+    add_older_member(&a).await?;
+    // Standalone, nothing stops it adding accounts.
+    let j = accounts_host("joiner").await?;
+    let viewer = j.ctx.auth.create_account("Viewer", viewer_set()).await?;
+    j.ctx.auth.issue_client_for("viewer-phone", &viewer).await?;
+    let refused = join_with(&j, &invite(&a).await?).await;
+    assert_eq!(code(&refused), "conflict", "{refused:?}");
+    assert!(
+        refused.err().is_some_and(|e| e.message.contains("old")),
+        "the refusal names the member to update"
+    );
+    assert!(j.cluster()?.log.state().cluster().is_none());
+    assert!(!record_has_token(&a, "viewer-phone"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn non_owner_tokens_never_reach_an_older_member() -> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    let viewer = a.ctx.auth.create_account("Viewer", viewer_set()).await?;
+    a.ctx.auth.issue_client_for("viewer-phone", &viewer).await?;
+    eventually("the viewer's token is in the record", || async {
+        record_has_token(&a, "viewer-phone")
+    })
+    .await?;
+    // An older member that got in anyway: admitted on A while the account
+    // was still on its way there.
+    add_older_member(&a).await?;
+    eventually("B sees the older member", || async {
+        b.cluster()
+            .is_ok_and(|c| c.members_without_accounts() == vec!["old".to_string()])
+    })
+    .await?;
+    // What it receives from a member: no accounts, no live non-owner token.
+    let back = a
+        .ctx
+        .call_local(
+            Caller::Peer { host: OLDER.into() },
+            "cluster.sync",
+            json!({"entries": [], "full": true}),
+            None,
+            None,
+        )
+        .await?;
+    let entries: Vec<Entry> = serde_json::from_value(back["entries"].clone())?;
+    let leaked: Vec<&Entry> = entries
+        .iter()
+        .filter(|e| match &e.value {
+            paseo_cluster::state::EntryValue::Account(_) => true,
+            paseo_cluster::state::EntryValue::Token { account_id, .. } => {
+                !e.removed && account_id.as_deref().is_some_and(|a| a != "owner")
+            }
+            _ => false,
+        })
+        .collect();
+    assert!(leaked.is_empty(), "the older member got {leaked:?}");
+    assert!(
+        entries.iter().any(|e| e.key.starts_with("token/")),
+        "owner tokens still reach it"
+    );
+    // A viewer token issued now stays out of the record; an owner token does not.
+    a.ctx
+        .auth
+        .issue_client_for("viewer-tablet", &viewer)
+        .await?;
+    a.ctx.auth.issue_client("owner-cli").await?;
+    a.cluster()?.sync_tokens().await?;
+    assert!(record_has_token(&a, "owner-cli"));
+    assert!(!record_has_token(&a, "viewer-tablet"));
+    // Once the older member is gone, the withheld token replicates.
+    a.cluster()?
+        .log
+        .propose(ClusterCmd::RemoveMember {
+            host_id: OLDER.into(),
+        })
+        .await?;
+    eventually("the withheld token reaches B's record", || async {
+        record_has_token(&b, "viewer-tablet")
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_downgrade_beats_an_earlier_grant_stamped_in_the_future() -> anyhow::Result<()> {
+    let (a, b) = accounts_pair().await?;
+    let operator = a
+        .ctx
+        .auth
+        .create_account("Operator", operator_set())
+        .await?;
+    eventually("the account replicates to B", || {
+        holds(&b, &operator, Some(operator_set()))
+    })
+    .await?;
+    // B's clock runs a day ahead when it writes the account (a relabel).
+    let b_log = &b.cluster()?.log;
+    let state = b_log.state();
+    let mut rec = state
+        .accounts()
+        .get(&operator)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("B's record has the account"))?;
+    rec.label = "Ops".into();
+    let day = 24 * 60 * 60 * 1000;
+    let skewed = ClusterCmd::PutAccount(rec)
+        .into_entry(&state, paseo_core::ids::now_ms() + day, &b.id())
+        .map_err(anyhow::Error::msg)?;
+    b_log.merge_remote(vec![skewed], None).await?;
+    eventually("A has B's write", || async {
+        a.cluster().is_ok_and(|c| {
+            c.log
+                .state()
+                .accounts()
+                .get(&operator)
+                .is_some_and(|r| r.label == "Ops")
+        })
+    })
+    .await?;
+    // A later downgrade on A, with a correct clock.
+    call(
+        &a,
+        "access.account.update",
+        json!({"accountId": operator, "permissions": ["daemon.read", "workspace.read"]}),
+    )
+    .await?;
+    for h in [&a, &b] {
+        eventually("every host holds the downgrade", || {
+            holds(h, &operator, Some(viewer_set()))
+        })
+        .await?;
+        eventually("every record holds the downgrade", || async {
+            h.cluster().is_ok_and(|c| {
+                c.log
+                    .state()
+                    .accounts()
+                    .get(&operator)
+                    .is_some_and(|r| r.permissions == viewer_set())
+            })
+        })
+        .await?;
+    }
+    Ok(())
+}

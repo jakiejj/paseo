@@ -20,6 +20,7 @@ use serde_json::Value;
 use crate::code::{JoinCode, accept_url, advertised, ws_url};
 use crate::runtime::{
     ACCOUNTS_CAPABILITY, Cluster, HostStatus, LinkReport, REVERSE_CAPABILITY, dial,
+    for_older_build, is_owner,
 };
 use crate::state::{ClusterCmd, ClusterState, Entry, LinkInfo, MemberInfo, link_key};
 
@@ -141,6 +142,10 @@ struct AcceptParams {
     /// absent from older builds.
     #[serde(default)]
     capabilities: Vec<String>,
+    /// The joiner holds accounts besides the owner. They and their tokens
+    /// would reach every member, so no member may lack [`ACCOUNTS_CAPABILITY`].
+    #[serde(default)]
+    accounts: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,12 +163,20 @@ struct SyncParams {
     /// Ask for the receiver's full record back (anti-entropy on connect).
     #[serde(default)]
     full: bool,
+    /// The sender's cluster capabilities ([`ACCOUNTS_CAPABILITY`]); absent
+    /// from older builds. Without it, the full record comes back without
+    /// what an older build must not get ([`for_older_build`]).
+    #[serde(default)]
+    capabilities: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Default)]
 struct SyncResult {
     #[serde(default)]
     entries: Vec<Entry>,
+    /// The receiver's cluster capabilities, as in [`SyncParams`].
+    #[serde(default)]
+    capabilities: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -328,11 +341,28 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
             "address {address} is this host's own listener; it cannot be a member's address"
         )));
     }
-    // An older build cannot parse the account entries it would receive.
-    if !state.accounts().is_empty() && !p.capabilities.iter().any(|c| c == ACCOUNTS_CAPABILITY) {
+    // An older build cannot parse an account and takes any client token for
+    // full access. It never receives either (`for_older_build`), so the
+    // checks below refuse joins that could not work, and a join that races
+    // past them (an account arriving meanwhile) still leaks nothing.
+    let joiner_has_accounts = p.capabilities.iter().any(|c| c == ACCOUNTS_CAPABILITY);
+    let record_has_accounts = !state.accounts().is_empty()
+        || state
+            .tokens()
+            .values()
+            .any(|t| t.revoked_at.is_none() && !is_owner(t.account_id.as_deref()));
+    if record_has_accounts && !joiner_has_accounts {
         return Err(ApiError::conflict(format!(
             "host {} runs a build that cannot replicate accounts, and this cluster has accounts \
              besides the owner; update it before it joins",
+            p.name
+        )));
+    }
+    if p.accounts
+        && let Err(why) = c.check_accounts_capable()
+    {
+        return Err(ApiError::conflict(format!(
+            "host {} has accounts besides the owner, and {why}",
             p.name
         )));
     }
@@ -391,7 +421,13 @@ async fn accept(c: &Cluster, p: AcceptParams) -> ApiResult<AcceptResult> {
     Ok(AcceptResult {
         host: c.me().into(),
         token,
-        entries: c.log.state().entries().cloned().collect(),
+        entries: c
+            .log
+            .state()
+            .entries()
+            .filter(|e| joiner_has_accounts || for_older_build(e))
+            .cloned()
+            .collect(),
     })
 }
 
@@ -575,6 +611,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     address: advertised(p.self_address.as_deref(), c.default_address.clone()),
                     version: c.ctx.version.clone(),
                     capabilities: vec![ACCOUNTS_CAPABILITY.into()],
+                    accounts: c.ctx.auth.has_other_accounts().await.map_err(internal)?,
                 };
                 let res = post_accept(&c.ctx.config.home, &address, &accept).await?;
                 let mut incoming = ClusterState::default();
@@ -893,12 +930,22 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
                     .await
                     .map_err(internal)?;
                 c.wake_link(&peer);
+                let said = p.capabilities.iter().any(|c| c == ACCOUNTS_CAPABILITY);
                 let entries = if p.full {
-                    c.log.state().entries().cloned().collect()
+                    let older = !c.has_accounts(&peer, said);
+                    c.log
+                        .state()
+                        .entries()
+                        .filter(|e| !older || for_older_build(e))
+                        .cloned()
+                        .collect()
                 } else {
                     vec![]
                 };
-                Ok(SyncResult { entries })
+                Ok(SyncResult {
+                    entries,
+                    capabilities: vec![ACCOUNTS_CAPABILITY.into()],
+                })
             }
         },
     );

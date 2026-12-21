@@ -1,8 +1,9 @@
 //! The replicated cluster record (D11): a set of independent entries.
 //!
 //! Each entry merges on its own: the newer write wins, ordered by
-//! `(at, origin)`. Removing a member or a token is a permanent tombstone: it
-//! beats any live write, and between two tombstones the newer one wins.
+//! `(at, origin)`, or for an account by `(version, origin)`. Removing a
+//! member, a token or an account is a permanent tombstone: it beats any
+//! live write, and between two tombstones the newer one wins.
 //! Links are plain last-write-wins, so an unlinked pair can be linked again.
 //! That makes merging commutative and idempotent, so hosts can flood entries
 //! in any order and converge.
@@ -64,11 +65,25 @@ pub struct Entry {
     pub origin: String,
     #[serde(default)]
     pub removed: bool,
+    /// An account's write count: one more than the highest the writer had
+    /// seen. Accounts order by it, not by `at`, so a narrowing cannot lose
+    /// to an earlier write stamped by a clock that runs ahead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
 }
 
 impl Entry {
     fn newer_than(&self, other: &Entry) -> bool {
-        (self.at, &self.origin) > (other.at, &other.origin)
+        // COMPAT(account-version): added 2026-12-21, remove after
+        // 2027-06-30. Account entries written before versions have none: any
+        // versioned write supersedes them, and among themselves they keep
+        // `(at, origin)`. A member on that build orders by `at` and drops
+        // `version` when it relays, so update every member.
+        match (self.version.unwrap_or(0), other.version.unwrap_or(0)) {
+            (0, 0) => (self.at, &self.origin) > (other.at, &other.origin),
+            (a, b) if a != b => a > b,
+            _ => (&self.origin, self.at) > (&other.origin, other.at),
+        }
     }
 
     /// Members and tokens stay removed for good; links can come back.
@@ -136,6 +151,7 @@ impl ClusterCmd {
             at,
             origin: origin.to_string(),
             removed,
+            version: None,
         };
         Ok(match self {
             ClusterCmd::Create {
@@ -229,7 +245,12 @@ impl ClusterCmd {
                     );
                 }
                 let removed = r.revoked_at.is_some();
-                entry(account_key(&r.id), EntryValue::Account(r), removed)
+                let key = account_key(&r.id);
+                let seen = state.get(&key).and_then(|e| e.version).unwrap_or(0);
+                Entry {
+                    version: Some(seen + 1),
+                    ..entry(key, EntryValue::Account(r), removed)
+                }
             }
         })
     }
@@ -671,6 +692,65 @@ mod tests {
         // Re-applying is a no-op.
         let e = s.get(&member_key("x")).cloned();
         assert!(e.is_some_and(|e| !s.clone().merge(e)));
+    }
+
+    fn account(permissions: &[paseo_core::Permission]) -> ClusterCmd {
+        ClusterCmd::PutAccount(AccountRecord {
+            id: "acc_1".into(),
+            label: "Ops".into(),
+            service: false,
+            permissions: paseo_core::PermissionSet::of(permissions),
+            created_at: 1,
+            revoked_at: None,
+        })
+    }
+
+    #[test]
+    fn an_account_write_beats_what_its_writer_saw_whatever_the_clocks() {
+        use paseo_core::Permission::{WorkspaceRead, WorkspaceWrite};
+        let day = 86_400_000;
+        let mut s = ClusterState::default();
+        assert!(apply(&mut s, account(&[WorkspaceRead]), 100, "a"));
+        // A grant from a host whose clock runs a day ahead.
+        assert!(apply(
+            &mut s,
+            account(&[WorkspaceRead, WorkspaceWrite]),
+            100 + day,
+            "b"
+        ));
+        // A later downgrade stamped by a correct clock still wins.
+        let downgrade = account(&[WorkspaceRead]).into_entry(&s, 200, "a");
+        let downgrade = downgrade.unwrap_or_else(|e| panic!("{e}"));
+        let mut other_order = ClusterState::default();
+        assert!(other_order.merge(downgrade.clone()));
+        for e in s.entries().cloned().collect::<Vec<_>>() {
+            assert!(!other_order.merge(e), "an older write loses in any order");
+        }
+        assert!(s.merge(downgrade));
+        assert_eq!(s, other_order);
+        let held = s.accounts().get("acc_1").map(|a| a.permissions);
+        assert_eq!(held, Some(paseo_core::PermissionSet::of(&[WorkspaceRead])));
+    }
+
+    #[test]
+    fn unversioned_account_entries_keep_timestamp_order() {
+        use paseo_core::Permission::{WorkspaceRead, WorkspaceWrite};
+        let legacy = |cmd: ClusterCmd, at: i64, origin: &str| Entry {
+            version: None,
+            ..cmd
+                .into_entry(&ClusterState::default(), at, origin)
+                .unwrap_or_else(|e| panic!("{e}"))
+        };
+        let mut s = ClusterState::default();
+        assert!(s.merge(legacy(account(&[WorkspaceRead]), 100, "a")));
+        assert!(s.merge(legacy(account(&[WorkspaceRead, WorkspaceWrite]), 200, "b")));
+        assert!(!s.merge(legacy(account(&[WorkspaceRead]), 150, "c")));
+        // A versioned write supersedes them all.
+        assert!(apply(&mut s, account(&[WorkspaceRead]), 1, "a"));
+        assert_eq!(
+            s.get(&account_key("acc_1")).and_then(|e| e.version),
+            Some(1)
+        );
     }
 
     #[test]
