@@ -1,6 +1,8 @@
 // Records each runtime safety transition for the Rust daemon, which decides from these frames
-// and compares with `expected`. It receives equality-preserving labels for private strings,
-// never SDK messages, commands, descriptions or cron prompts.
+// and compares with `expected`. Inputs and decisions carry equality-preserving labels for private
+// strings, never SDK messages, commands, descriptions or cron prompts. Each frame's `labels`
+// resolves the labels it introduced, so Rust can show a task's real id, description and command;
+// Rust keeps them in memory and never logs them. Cron prompts never get a label.
 import { createHash } from "node:crypto";
 import type { SDKMessage, SessionCronSummary } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
@@ -22,8 +24,12 @@ type Input =
   | { type: "stop"; crons?: { id: string; recurring: boolean }[] }
   | { type: "tools"; tools: Tool[] };
 
-interface Transition {
+export interface Transition {
   input: Input;
+  /** The real value of each label first used since the last frame. */
+  labels?: Record<string, string>;
+  /** When the worker recorded the transition, ms since the epoch: a new task's start time. */
+  at: number;
   expected: {
     canStopRuntime: boolean;
     hasPendingWakeup: boolean;
@@ -36,7 +42,15 @@ const TYPES = new Set(["local_agent", "local_workflow", "local_bash"]);
 
 export class RecordedClaudeRuntimeSafety extends ClaudeRuntimeSafety {
   private readonly labels = new Map<string, string>();
-  constructor(private readonly publish: (transition: Transition) => void) {
+  private fresh: Record<string, string> = {};
+  /**
+   * @param publish receives each transition and, for tests, the real inventory it produced.
+   * @param observeMessage sees every SDK message the session pumps, before it is routed.
+   */
+  constructor(
+    private readonly publish: (transition: Transition, items?: AgentBackgroundWorkInput[]) => void,
+    private readonly observeMessage?: (message: SDKMessage) => void,
+  ) {
     super();
   }
 
@@ -48,6 +62,7 @@ export class RecordedClaudeRuntimeSafety extends ClaudeRuntimeSafety {
     if (!id) {
       id = "v" + (this.labels.size + 1);
       this.labels.set(key, id);
+      this.fresh[id] = value;
     }
     return id;
   }
@@ -135,25 +150,34 @@ export class RecordedClaudeRuntimeSafety extends ClaudeRuntimeSafety {
         : (this.text(item.description) ?? null),
       command: this.text(item.command),
     }));
-    this.publish({
-      input,
-      expected: {
-        canStopRuntime: this.canStopRuntime(),
-        hasPendingWakeup: this.hasPendingWakeup(),
-        inventory,
+    const labels = Object.keys(this.fresh).length ? this.fresh : undefined;
+    this.fresh = {};
+    this.publish(
+      {
+        input,
+        ...(labels ? { labels } : {}),
+        at: Date.now(),
+        expected: {
+          canStopRuntime: this.canStopRuntime(),
+          hasPendingWakeup: this.hasPendingWakeup(),
+          inventory,
+        },
       },
-    });
+      items,
+    );
   }
 
   override reset() {
     super.reset();
     this.labels.clear();
+    this.fresh = {};
     this.record({ type: "reset" });
   }
 
   override retire() {
     super.retire();
     this.labels.clear();
+    this.fresh = {};
     this.record({ type: "retire" });
   }
 
@@ -183,6 +207,7 @@ export class RecordedClaudeRuntimeSafety extends ClaudeRuntimeSafety {
   }
 
   override observe(message: SDKMessage) {
+    this.observeMessage?.(message);
     const items = super.observe(message);
     const input = this.input(message);
     if (input) this.record(input, items);

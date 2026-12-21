@@ -1016,6 +1016,17 @@ export interface DaemonStatus {
   workspaces: number | null;
 }
 
+/** Counts of one Rust decision checked against the TypeScript worker's. */
+export interface DecisionComparison {
+  /** The side whose decision the runtime follows. */
+  authority: RuntimeSafetyAuthority;
+  compared: number;
+  /** Not compared: Rust lacked an input (an unresolved label, an unparseable frame). */
+  invalid: number;
+  matched: number;
+  mismatched: number;
+}
+
 export interface Definition {
   cadence: Cadence;
   expires_at: number | null;
@@ -3132,12 +3143,24 @@ export interface RuntimeSafetyComparison {
   can_stop_mismatches: number;
   /** Frames replayed and compared. */
   compared: number;
+  /**
+   * Whether the session is idle (no prompt, turn, queued message, open permission or running
+   * subagent), derived by Rust, against the worker's `idle`. Compared on each safety probe.
+   */
+  idle: DecisionComparison;
   /** Frames that could not be parsed, so were not compared. */
   invalid: number;
   inventory_mismatches: number;
   matched: number;
   mismatched: number;
   pending_wakeup_mismatches: number;
+  /** Subagent decisions replayed by Rust against the worker's. */
+  subagents: SubagentComparison;
+  /**
+   * Each listed task's real id, description, command and start time, resolved by Rust from
+   * the frames' labels, against the worker's inventory. Compared on each inventory.
+   */
+  task_details: DecisionComparison;
 }
 
 export interface Schedule {
@@ -3430,6 +3453,23 @@ export interface Subagent {
   /** The parent's tool call that launched it. */
   tool_call_id?: string;
   updated_at: number;
+}
+
+/**
+ * Counts of the Rust subagent decisions checked against the TypeScript worker's, one per frame:
+ * child status (declaration and status changes), child history entries, and where a finished
+ * task's completion is delivered (the parent or the subagent that started it). TypeScript
+ * decides; a frame can disagree on more than one kind.
+ */
+export interface SubagentComparison {
+  compared: number;
+  delivery_mismatches: number;
+  history_mismatches: number;
+  /** Frames that could not be parsed, so were not compared. */
+  invalid: number;
+  matched: number;
+  mismatched: number;
+  status_mismatches: number;
 }
 
 /** `agent.subagents` result. */

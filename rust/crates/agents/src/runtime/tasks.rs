@@ -88,6 +88,46 @@ pub struct RuntimeSafetyComparison {
     pub inventory_mismatches: u64,
     /// Frames that could not be parsed, so were not compared.
     pub invalid: u64,
+    /// Each listed task's real id, description, command and start time, resolved by Rust from
+    /// the frames' labels, against the worker's inventory. Compared on each inventory.
+    #[serde(default)]
+    pub task_details: DecisionComparison,
+    /// Whether the session is idle (no prompt, turn, queued message, open permission or running
+    /// subagent), derived by Rust, against the worker's `idle`. Compared on each safety probe.
+    #[serde(default)]
+    pub idle: DecisionComparison,
+    /// Subagent decisions replayed by Rust against the worker's.
+    #[serde(default)]
+    pub subagents: SubagentComparison,
+}
+
+/// Counts of one Rust decision checked against the TypeScript worker's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DecisionComparison {
+    /// The side whose decision the runtime follows.
+    #[serde(default)]
+    pub authority: crate::providers::RuntimeSafetyAuthority,
+    pub compared: u64,
+    pub matched: u64,
+    pub mismatched: u64,
+    /// Not compared: Rust lacked an input (an unresolved label, an unparseable frame).
+    pub invalid: u64,
+}
+
+/// Counts of the Rust subagent decisions checked against the TypeScript worker's, one per frame:
+/// child status (declaration and status changes), child history entries, and where a finished
+/// task's completion is delivered (the parent or the subagent that started it). TypeScript
+/// decides; a frame can disagree on more than one kind.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SubagentComparison {
+    pub compared: u64,
+    pub matched: u64,
+    pub mismatched: u64,
+    pub status_mismatches: u64,
+    pub history_mismatches: u64,
+    pub delivery_mismatches: u64,
+    /// Frames that could not be parsed, so were not compared.
+    pub invalid: u64,
 }
 
 /// A live session's watch. Dropping it stops reporting and clears the agent's task list.
@@ -177,6 +217,7 @@ impl AgentRt {
                 session_id.into(),
                 sink,
                 cfg.claude_runtime_safety,
+                cfg.claude_task_details,
             ));
             return Some(guard(worker.clone(), Some(worker)));
         }

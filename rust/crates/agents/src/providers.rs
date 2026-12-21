@@ -55,6 +55,12 @@ pub struct AgentsConfig {
     /// still compared on every frame. Read when a session opens.
     #[serde(default)]
     pub claude_runtime_safety: RuntimeSafetyAuthority,
+    /// Which side supplies each Claude background task's real id, description, command and
+    /// start time: `rust` (default; resolved from the runtime safety frames, falling back to the
+    /// worker's inventory for a task whose labels are unresolved) or `typescript` (the
+    /// worker's inventory). Applies while Rust decides runtime safety. Read when a session opens.
+    #[serde(default)]
+    pub claude_task_details: RuntimeSafetyAuthority,
     /// How the daemon drives Claude Code: `sdk-worker` (default) or `native`, the
     /// daemon's own client for the `claude` CLI (`crate::claude_native`). A plugin or a
     /// configured `[agents.providers.claude]` command or adapter wins over it.
@@ -904,6 +910,16 @@ mod tests {
             RuntimeSafetyAuthority::Typescript
         );
         assert!(read("[agents]\nclaude_runtime_safety = \"ts\"\n").is_err());
+        let details = |body: &str| -> anyhow::Result<RuntimeSafetyAuthority> {
+            std::fs::write(dir.path().join("config.toml"), body)?;
+            let cfg: AgentsConfig = Config::load(dir.path())?.section("agents")?;
+            Ok(cfg.claude_task_details)
+        };
+        assert_eq!(details("[agents]\n")?, RuntimeSafetyAuthority::Rust);
+        assert_eq!(
+            details("[agents]\nclaude_task_details = \"typescript\"\n")?,
+            RuntimeSafetyAuthority::Typescript
+        );
         Ok(())
     }
 

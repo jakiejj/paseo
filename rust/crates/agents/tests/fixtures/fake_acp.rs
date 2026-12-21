@@ -814,6 +814,30 @@ impl Fake {
                             json!({"sessionUpdate":"paseo_claude_runtime_safety",
                                 "input":input,"expected":expected}),
                         );
+                        // The worker's subagent shadow: the child starts with the active
+                        // inventory and finishes before the next one.
+                        let (child, decided) = if active {
+                            (
+                                json!({"subtype":"task_started","taskId":"t1","toolId":"child",
+                                    "taskType":"local_agent","skipTranscript":false}),
+                                json!([{"kind":"declared","id":"child","toolCallId":"child"}]),
+                            )
+                        } else {
+                            (
+                                json!({"subtype":"task_updated","taskId":"t1","status":"completed"}),
+                                if text.contains("empty") {
+                                    json!([{"kind":"status","id":"child","status":"completed"}])
+                                } else {
+                                    json!([])
+                                },
+                            )
+                        };
+                        update(
+                            &sid,
+                            json!({"sessionUpdate":"paseo_claude_subagents",
+                                "inputs":[{"type":"message","kind":"system","system":child}],
+                                "expected":decided}),
+                        );
                         update(
                             &sid,
                             json!({
@@ -821,7 +845,8 @@ impl Fake {
                                 "tasks":if active {json!([{"id":"wake","kind":"other","canStop":false,"safetyId":"v1"}])} else {json!([])},
                                 "subagents":if active {json!([{"id":"child","status":"running","created_at":1,"updated_at":2}])} else {json!([])},
                                 "canStopRuntime": settled,
-                                "idle": !active
+                                "idle": !active,
+                                "probed": true
                             }),
                         );
                     }

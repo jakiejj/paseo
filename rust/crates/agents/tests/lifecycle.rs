@@ -7506,10 +7506,15 @@ async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
             "step {step}: {tasks}"
         );
         assert_eq!(safety["invalid"], 0, "step {step}: {tasks}");
-        // Every session in this recording asks for approval, so the permission shadow ran.
+        // Every session in this recording asks for approval, so the worker's permission
+        // shadow ran. The native transport has no TypeScript side to compare.
         let shadow = &tasks["permissions"];
         assert!(
-            shadow["compared"].as_u64() > Some(0),
+            if native {
+                shadow["compared"] == 0
+            } else {
+                shadow["compared"].as_u64() > Some(0)
+            },
             "step {step}: {tasks}"
         );
         assert_eq!(
@@ -7697,7 +7702,15 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
                     !summaries.is_empty()
                         && summaries
                             .iter()
-                            .all(|l| !l.contains("compared=0 ") && l.contains(" mismatched=0 ")),
+                            .all(|l| !l.contains(" compared=0 ") && l.contains(" mismatched=0 ")),
+                    "{logs}"
+                );
+                // Rust resolved the scripted shell's real fields and derived idle on
+                // the probes, matching the worker (any disagreement is a WARN above).
+                assert!(
+                    summaries.iter().any(|l| {
+                        !l.contains(" task_details_compared=0 ") && !l.contains(" idle_compared=0 ")
+                    }),
                     "{logs}"
                 );
             }
@@ -7787,6 +7800,22 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
     e.wait(&a.id).await?;
     let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
     assert_eq!(subs, json!({"active":false,"subagents":[]}));
+    // The subagent and idle shadows reached the worker through the daemon's dispatch.
+    let tasks = e.call("agent.tasks", json!({"id":a.id})).await?;
+    let shadow = &tasks["runtime_safety"];
+    assert_eq!(
+        (
+            &shadow["subagents"]["compared"],
+            &shadow["subagents"]["matched"]
+        ),
+        (&json!(3), &json!(3)),
+        "{tasks}"
+    );
+    assert_eq!(
+        (&shadow["idle"]["compared"], &shadow["idle"]["mismatched"]),
+        (&json!(3), &json!(0)),
+        "{tasks}"
+    );
     Ok(())
 }
 

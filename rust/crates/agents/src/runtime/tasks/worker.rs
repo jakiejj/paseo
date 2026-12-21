@@ -1,12 +1,20 @@
-//! The Claude SDK worker sends two streams: runtime safety frames (SDK
-//! messages reduced to opaque labels, each with TypeScript's decision) and
-//! inventory snapshots (real task fields, subagents and whether the session
-//! is idle). With `[agents] claude_runtime_safety = "rust"` the runtime
-//! follows Rust's decision from the frames and takes each task's real fields
-//! from the snapshot by its label. With `typescript` it follows the snapshot.
-//! It also sends permission frames, each decision with its input, which Rust
-//! only compares ([`permissions`]); TypeScript decides permissions.
+//! The Claude SDK worker sends runtime safety frames (SDK messages reduced
+//! to opaque labels, each with TypeScript's decision, and the real value of
+//! each new label) and inventory snapshots (real task fields, subagents and
+//! whether the session is idle). With `[agents] claude_runtime_safety =
+//! "rust"` the runtime follows Rust's decision from the frames. With
+//! `[agents] claude_task_details = "rust"` each task's real fields are
+//! resolved from the frames too, and compared with the snapshot's; with
+//! `typescript` they come from the snapshot by the task's label. With
+//! `claude_runtime_safety = "typescript"` the runtime follows the snapshot.
+//!
+//! Three shadows only count against TypeScript, which decides: permissions,
+//! from the worker's permission frames ([`permissions`]); idleness, from its
+//! activity frames ([`idle`]); and subagent decisions, from its subagent
+//! frames ([`children`]).
 
+mod children;
+mod idle;
 mod permissions;
 mod safety;
 
@@ -27,6 +35,10 @@ struct Snapshot {
     // omit it and the snapshot decides; remove after 2027-03-01.
     #[serde(default)]
     idle: Option<bool>,
+    /// The worker's safety probe sent it, so `idle` describes the session
+    /// rather than a hold until the next probe.
+    #[serde(default)]
+    probed: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -76,10 +88,17 @@ struct Inventory {
     authority: RuntimeSafetyAuthority,
     snapshot: Snapshot,
     decisions: safety::Decisions,
+    details: DecisionComparison,
+    activity: idle::Activity,
+    children: children::Children,
 }
 
+/// Start times from the two sides' clocks differ by the time between the
+/// frame and the snapshot.
+const START_TOLERANCE_MS: i64 = 2_000;
+
 impl Inventory {
-    fn new(authority: RuntimeSafetyAuthority) -> Self {
+    fn new(authority: RuntimeSafetyAuthority, details: RuntimeSafetyAuthority) -> Self {
         Self {
             authority,
             snapshot: Snapshot {
@@ -87,8 +106,80 @@ impl Inventory {
                 subagents: vec![],
                 can_stop_runtime: false,
                 idle: Some(false),
+                probed: false,
             },
             decisions: safety::Decisions::new(authority),
+            details: DecisionComparison {
+                authority: details,
+                ..Default::default()
+            },
+            activity: idle::Activity::new(),
+            children: children::Children::default(),
+        }
+    }
+
+    fn rust_details(&self) -> bool {
+        self.details.authority == RuntimeSafetyAuthority::Rust
+    }
+
+    /// Compares each task's real fields, as Rust resolved them, with the
+    /// snapshot's, and Rust's idle with a probed snapshot's.
+    fn compare_snapshot(&mut self) {
+        if self.snapshot.probed
+            && let Some(idle) = self.snapshot.idle
+        {
+            let running = self.children.running();
+            self.activity.compare(idle, running);
+        }
+        let mut compared = false;
+        let mut agreed = true;
+        for item in self.decisions.inventory() {
+            let Some(real) = self.real(item) else {
+                continue;
+            };
+            compared = true;
+            let Some(d) = self.decisions.detail(item) else {
+                self.details.invalid += 1;
+                continue;
+            };
+            let started = match (d.started_at, real.started_at) {
+                (Some(rust), Some(ts)) => (rust - ts).abs() <= START_TOLERANCE_MS,
+                _ => true,
+            };
+            if d.id != real.id
+                || d.description != real.description
+                || d.command != real.command
+                || !started
+            {
+                agreed = false;
+                // Ids only: descriptions and commands stay out of the log.
+                tracing::warn!(
+                    rust_id = %d.id,
+                    typescript_id = %real.id,
+                    description_differs = d.description != real.description,
+                    command_differs = d.command != real.command,
+                    rust_started_at = ?d.started_at,
+                    typescript_started_at = ?real.started_at,
+                    "Claude task details: Rust and TypeScript disagree"
+                );
+            }
+        }
+        if compared {
+            self.details.compared += 1;
+            if agreed {
+                self.details.matched += 1;
+            } else {
+                self.details.mismatched += 1;
+            }
+        }
+    }
+
+    fn counts(&self) -> RuntimeSafetyComparison {
+        RuntimeSafetyComparison {
+            task_details: self.details.clone(),
+            idle: self.activity.counts(),
+            subagents: self.children.counts(),
+            ..self.decisions.counts()
         }
     }
 
@@ -100,12 +191,14 @@ impl Inventory {
     /// the last snapshot already has every task's fields. Otherwise the
     /// snapshot the worker sends next carries the change.
     fn frame(&mut self, update: &Value) -> Option<Vec<Task>> {
+        if update["input"]["type"] == "reset" {
+            self.activity.process_restarted();
+        }
         let changed = self.decisions.compare(update);
-        let ready = self
-            .decisions
-            .inventory()
-            .iter()
-            .all(|item| self.real(item).is_some());
+        let ready = self.decisions.inventory().iter().all(|item| {
+            self.real(item).is_some()
+                || (self.rust_details() && self.decisions.detail(item).is_some())
+        });
         (changed && ready && self.rust_decides()).then(|| self.tasks())
     }
 
@@ -129,15 +222,24 @@ impl Inventory {
         self.decisions
             .inventory()
             .iter()
-            .map(|item| match self.real(item) {
-                Some(real) => Task {
+            .map(|item| match (self.resolved(item), self.real(item)) {
+                (Some(d), real) => Task {
+                    id: d.id,
+                    kind: item.kind.clone(),
+                    description: d.description,
+                    command: d.command,
+                    started_at: d.started_at.or(real.and_then(|r| r.started_at)),
+                    can_stop: Some(item.can_stop),
+                    ..Task::default()
+                },
+                (None, Some(real)) => Task {
                     kind: item.kind.clone(),
                     can_stop: Some(item.can_stop),
                     ..Task::from(real.clone())
                 },
                 // TypeScript does not list it, so its fields are unknown and
                 // it cannot be stopped from here. It still holds the runtime.
-                None => Task {
+                (None, None) => Task {
                     id: item.id.clone(),
                     kind: item.kind.clone(),
                     can_stop: Some(false),
@@ -145,6 +247,13 @@ impl Inventory {
                 },
             })
             .collect()
+    }
+
+    /// Rust's own fields for the item, when it supplies them.
+    fn resolved(&self, item: &safety::Item) -> Option<safety::Detail> {
+        self.rust_details()
+            .then(|| self.decisions.detail(item))
+            .flatten()
     }
 
     fn busy(&self) -> bool {
@@ -172,13 +281,14 @@ impl Worker {
         session_id: String,
         sink: TaskSink,
         authority: RuntimeSafetyAuthority,
+        details: RuntimeSafetyAuthority,
     ) -> Self {
         Self {
             conn,
             agent_id: agent_id.into(),
             session_id,
             sink,
-            inventory: Mutex::new(Inventory::new(authority)),
+            inventory: Mutex::new(Inventory::new(authority, details)),
             permissions: Mutex::default(),
         }
     }
@@ -188,6 +298,7 @@ impl Worker {
         let tasks = {
             let mut inventory = paseo_core::lock(&self.inventory);
             inventory.snapshot = snapshot;
+            inventory.compare_snapshot();
             inventory.tasks()
         };
         (self.sink)(tasks);
@@ -212,7 +323,7 @@ impl Worker {
     }
 
     pub(super) fn runtime_safety(&self) -> RuntimeSafetyComparison {
-        paseo_core::lock(&self.inventory).decisions.counts()
+        paseo_core::lock(&self.inventory).counts()
     }
 
     pub(super) fn permissions(&self) -> PermissionComparison {
@@ -222,7 +333,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let c = paseo_core::lock(&self.inventory).decisions.counts();
+        let c = paseo_core::lock(&self.inventory).counts();
+        let (d, i, s) = (&c.task_details, &c.idle, &c.subagents);
         tracing::info!(
             agent = %self.agent_id,
             session = %self.session_id,
@@ -234,6 +346,22 @@ impl Drop for Worker {
             pending_wakeup_mismatches = c.pending_wakeup_mismatches,
             inventory_mismatches = c.inventory_mismatches,
             invalid = c.invalid,
+            task_details_authority = ?d.authority,
+            task_details_compared = d.compared,
+            task_details_matched = d.matched,
+            task_details_mismatched = d.mismatched,
+            task_details_invalid = d.invalid,
+            idle_compared = i.compared,
+            idle_matched = i.matched,
+            idle_mismatched = i.mismatched,
+            idle_invalid = i.invalid,
+            subagents_compared = s.compared,
+            subagents_matched = s.matched,
+            subagents_mismatched = s.mismatched,
+            subagents_status_mismatches = s.status_mismatches,
+            subagents_history_mismatches = s.history_mismatches,
+            subagents_delivery_mismatches = s.delivery_mismatches,
+            subagents_invalid = s.invalid,
             "Claude runtime safety summary"
         );
         let p = paseo_core::lock(&self.permissions).counts();
@@ -258,16 +386,24 @@ impl Drop for Worker {
 #[async_trait]
 impl TaskWatch for Worker {
     fn session_update(&self, update: &Value) {
-        if update["sessionUpdate"] == "paseo_claude_permission" {
-            paseo_core::lock(&self.permissions).compare(update);
-            return;
-        }
-        if update["sessionUpdate"] == "paseo_claude_runtime_safety" {
-            let tasks = paseo_core::lock(&self.inventory).frame(update);
-            if let Some(tasks) = tasks {
-                (self.sink)(tasks);
+        match update["sessionUpdate"].as_str() {
+            Some("paseo_claude_permission") => {
+                return paseo_core::lock(&self.permissions).compare(update);
             }
-            return;
+            Some("paseo_claude_runtime_safety") => {
+                let tasks = paseo_core::lock(&self.inventory).frame(update);
+                if let Some(tasks) = tasks {
+                    (self.sink)(tasks);
+                }
+                return;
+            }
+            Some("paseo_claude_activity") => {
+                return paseo_core::lock(&self.inventory).activity.apply(update);
+            }
+            Some("paseo_claude_subagents") => {
+                return paseo_core::lock(&self.inventory).children.compare(update);
+            }
+            _ => {}
         }
         if update["sessionUpdate"] != "paseo_background_tasks" {
             return;
@@ -328,7 +464,7 @@ mod tests {
     }
 
     fn started(authority: RuntimeSafetyAuthority) -> Inventory {
-        let mut inventory = Inventory::new(authority);
+        let mut inventory = Inventory::new(authority, RuntimeSafetyAuthority::Typescript);
         inventory.frame(&frame(json!({"type": "prompt_sent"})));
         inventory.frame(&frame(json!({"type": "tasks", "tasks": [
             {"task_id": "v1", "task_type": "local_bash"}
@@ -407,7 +543,10 @@ mod tests {
 
     #[test]
     fn a_frame_lists_removals_at_once_and_additions_with_the_snapshot() {
-        let mut inventory = Inventory::new(RuntimeSafetyAuthority::Rust);
+        let mut inventory = Inventory::new(
+            RuntimeSafetyAuthority::Rust,
+            RuntimeSafetyAuthority::Typescript,
+        );
         inventory.snapshot = snapshot(json!([]), true, Some(true));
         let tasks =
             json!({"type": "tasks", "tasks": [{"task_id": "v1", "task_type": "local_bash"}]});
@@ -419,12 +558,113 @@ mod tests {
 
     #[test]
     fn a_lost_frame_holds_the_runtime_until_the_worker_resets() {
-        let mut inventory = Inventory::new(RuntimeSafetyAuthority::Rust);
+        let mut inventory = Inventory::new(
+            RuntimeSafetyAuthority::Rust,
+            RuntimeSafetyAuthority::Typescript,
+        );
         inventory.snapshot = snapshot(json!([]), true, Some(true));
         assert!(!inventory.busy());
         inventory.frame(&json!({"sessionUpdate": "paseo_claude_runtime_safety", "input": 1}));
         assert!(inventory.busy());
         inventory.frame(&frame(json!({"type": "reset"})));
         assert!(!inventory.busy());
+    }
+
+    fn labelled(input: Value, at: i64, labels: Value) -> Value {
+        let mut update = frame(input);
+        update["at"] = json!(at);
+        update["labels"] = labels;
+        update
+    }
+
+    #[test]
+    fn rust_resolves_task_details_and_counts_them_against_the_worker() {
+        let mut inventory =
+            Inventory::new(RuntimeSafetyAuthority::Rust, RuntimeSafetyAuthority::Rust);
+        inventory.frame(&frame(json!({"type": "prompt_sent"})));
+        inventory.frame(&labelled(
+            json!({"type": "tools", "tools": [{"name": "Bash", "id": "v2",
+                "input": {"command": "v3", "description": " v4 "}}]}),
+            90,
+            json!({"v2": "toolu_1", "v3": "sleep 9", "v4": "nap"}),
+        ));
+        inventory.frame(&labelled(
+            json!({"type": "started", "taskId": "v1", "toolId": "v2"}),
+            95,
+            json!({"v1": "bash-1"}),
+        ));
+        // No snapshot lists it yet; Rust's labels already name it.
+        let tasks = inventory
+            .frame(&labelled(
+                json!({"type": "tasks", "tasks": [{"task_id": "v1", "task_type": "local_bash"}]}),
+                100,
+                json!({}),
+            ))
+            .expect("Rust lists the task without waiting for the snapshot");
+        let task = &tasks[0];
+        assert_eq!(
+            (
+                task.id.as_str(),
+                task.command.as_deref(),
+                task.description.as_deref(),
+                task.started_at,
+                task.can_stop
+            ),
+            (
+                "bash-1",
+                Some("sleep 9"),
+                Some("nap"),
+                Some(100),
+                Some(true)
+            )
+        );
+        let real = json!([{"id": "bash-1", "safetyId": "v1", "kind": "shell", "command": "sleep 9",
+            "description": "nap", "canStop": true, "startedAt": 101}]);
+        inventory.snapshot = snapshot(real, false, Some(true));
+        inventory.compare_snapshot();
+        let other = json!([{"id": "bash-1", "safetyId": "v1", "kind": "shell", "command": "sleep 1",
+            "description": "nap", "canStop": true, "startedAt": 101}]);
+        inventory.snapshot = snapshot(other, false, Some(true));
+        inventory.compare_snapshot();
+        // TypeScript's fields are not used while Rust supplies them.
+        assert_eq!(inventory.tasks()[0].command.as_deref(), Some("sleep 9"));
+        let c = inventory.counts().task_details;
+        assert_eq!(
+            (c.authority, c.compared, c.matched, c.mismatched),
+            (RuntimeSafetyAuthority::Rust, 2, 1, 1)
+        );
+    }
+
+    #[test]
+    fn idle_is_compared_on_probes_with_rust_subagents() {
+        let mut inventory =
+            Inventory::new(RuntimeSafetyAuthority::Rust, RuntimeSafetyAuthority::Rust);
+        let probe = |inventory: &mut Inventory, idle: bool, probed: bool| {
+            inventory.snapshot = snapshot(json!([]), idle, Some(idle));
+            inventory.snapshot.probed = probed;
+            inventory.compare_snapshot();
+        };
+        probe(&mut inventory, true, true);
+        // A hold is not a probe.
+        probe(&mut inventory, false, false);
+        inventory
+            .children
+            .compare(&json!({"inputs": [{"type": "message", "kind": "system",
+            "system": {"subtype": "task_started", "taskId": "t1", "toolId": "c1",
+            "taskType": "local_agent", "skipTranscript": false}}],
+            "expected": [{"kind": "declared", "id": "c1", "toolCallId": "c1"}]}));
+        // The running child keeps the session busy for Rust; TypeScript agrees.
+        probe(&mut inventory, false, true);
+        inventory
+            .activity
+            .apply(&json!({"input": {"type": "prompt", "active": true}}));
+        probe(&mut inventory, true, true);
+        let c = inventory.counts();
+        assert_eq!(
+            (c.idle.compared, c.idle.matched, c.idle.mismatched),
+            (3, 2, 1)
+        );
+        assert_eq!((c.subagents.compared, c.subagents.matched), (1, 1));
+        assert_eq!(c.idle.authority, RuntimeSafetyAuthority::Typescript);
     }
 }

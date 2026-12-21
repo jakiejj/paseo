@@ -72,6 +72,7 @@ import { CLAUDE_USAGE_SOURCE_ID, readClaudeRateLimitUsage } from "./rate-limit-u
 import {
   ClaudeTaskProtocolSource,
   type ClaudeHookObservationInput,
+  type ClaudeTaskProtocolSourceInput,
 } from "./subagents/live-source.js";
 import { observeReplaySubagents, type ClaudeReplayParentFacts } from "./subagents/replay-source.js";
 import { mapTaskStatus } from "./subagents/task-status.js";
@@ -622,6 +623,11 @@ type ClaudeImportDescriptorResult =
 interface ClaudeWorkerLaunchOptions {
   runtimeSafety?: ClaudeRuntimeSafety;
   permissionShadow?: ClaudePermissionObserver;
+  // FORK(rs-claude-subagents): the worker records subagent decisions for the RS shadow.
+  subagentDecisions?: {
+    source(input: ClaudeTaskProtocolSourceInput): ClaudeTaskProtocolSource;
+    tracker(input: ConstructorParameters<typeof ClaudeSidechainTracker>[0]): ClaudeSidechainTracker;
+  };
   // The worker has no AgentManager catalog. Build a fresh SDK server on
   // every query, including restarts and retries without external MCP.
   createWorkerPaseoServer?: () => McpServer;
@@ -1970,6 +1976,7 @@ export class ClaudeAgentClient implements AgentClient {
       runtimeSettings: this.runtimeSettings,
       runtimeSafety: launchContext?.runtimeSafety,
       permissionShadow: launchContext?.permissionShadow,
+      subagentDecisions: launchContext?.subagentDecisions,
       createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -2008,6 +2015,7 @@ export class ClaudeAgentClient implements AgentClient {
       handle,
       runtimeSafety: launchContext?.runtimeSafety,
       permissionShadow: launchContext?.permissionShadow,
+      subagentDecisions: launchContext?.subagentDecisions,
       createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -2779,10 +2787,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
-  private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
-    getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
-    readWorkflowResult: readClaudeWorkflowResultFile,
-  });
+  private readonly taskProtocolSource: ClaudeTaskProtocolSource;
   /**
    * Subagent tool calls Claude has already answered while the child still runs, with the input
    * they were launched with and the turn that answered them. A background child is answered at
@@ -2796,24 +2801,7 @@ class ClaudeAgentSession implements AgentSession {
       turnId: string | null;
     }
   >();
-  private readonly sidechainTracker = new ClaudeSidechainTracker({
-    getMcpServerNames: () => this.mcpServerNames(),
-    getToolInput: (toolUseId) =>
-      this.toolUseCache.get(toolUseId)?.input ??
-      this.settledSubagentToolCalls.get(toolUseId)?.input ??
-      null,
-    // Releases that predate the task protocol announce nothing, so the tracker keeps deriving
-    // identity and status from frames for them. Detecting the capability beats comparing version
-    // strings: it reacts to what this session actually does.
-    isDescriptorOwnedElsewhere: () => this.taskProtocolSource.isActive,
-    // A background child streams its frames after Claude has already answered the call, so its
-    // card is rebuilt from the settled call: a running one would replace the settled, labeled card.
-    // Late card updates retain the turn that answered the call.
-    needsSyntheticParentToolCard: (toolUseId) =>
-      (this.toolUseCache.has(toolUseId) || this.settledSubagentToolCalls.has(toolUseId)) &&
-      this.taskProtocolSource.needsSyntheticParentToolCard(toolUseId),
-    getSettledParentToolCall: (toolUseId) => this.settledSubagentToolCalls.get(toolUseId)?.item,
-  });
+  private readonly sidechainTracker: ClaudeSidechainTracker;
   private persistedHistory: PersistedTimelineEntry[] = [];
   private persistedProviderSubagentEvents: Extract<
     AgentStreamEvent,
@@ -2871,6 +2859,9 @@ class ClaudeAgentSession implements AgentSession {
     this.config = config;
     this.runtimeSafety = options.runtimeSafety ?? new ClaudeRuntimeSafety();
     this.permissionShadow = options.permissionShadow;
+    const subagents = this.trackSubagents(options.subagentDecisions);
+    this.taskProtocolSource = subagents.source;
+    this.sidechainTracker = subagents.tracker;
     assertClaudeThinkingOptionSupported(config.model, config.thinkingOptionId);
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;
@@ -3641,6 +3632,36 @@ class ClaudeAgentSession implements AgentSession {
       },
     };
     return this.persistence;
+  }
+
+  /** The task protocol source and sidechain tracker, recorded when the worker shadows them. */
+  private trackSubagents(decisions: ClaudeWorkerLaunchOptions["subagentDecisions"]) {
+    const sourceInput: ClaudeTaskProtocolSourceInput = {
+      getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
+      readWorkflowResult: readClaudeWorkflowResultFile,
+    };
+    const trackerInput: ConstructorParameters<typeof ClaudeSidechainTracker>[0] = {
+      getMcpServerNames: () => this.mcpServerNames(),
+      getToolInput: (toolUseId) =>
+        this.toolUseCache.get(toolUseId)?.input ??
+        this.settledSubagentToolCalls.get(toolUseId)?.input ??
+        null,
+      // Releases that predate the task protocol announce nothing, so the tracker keeps deriving
+      // identity and status from frames for them. Detecting the capability beats comparing version
+      // strings: it reacts to what this session actually does.
+      isDescriptorOwnedElsewhere: () => this.taskProtocolSource.isActive,
+      // A background child streams its frames after Claude has already answered the call, so its
+      // card is rebuilt from the settled call: a running one would replace the settled, labeled card.
+      // Late card updates retain the turn that answered the call.
+      needsSyntheticParentToolCard: (toolUseId) =>
+        (this.toolUseCache.has(toolUseId) || this.settledSubagentToolCalls.has(toolUseId)) &&
+        this.taskProtocolSource.needsSyntheticParentToolCard(toolUseId),
+      getSettledParentToolCall: (toolUseId) => this.settledSubagentToolCalls.get(toolUseId)?.item,
+    };
+    return {
+      source: decisions?.source(sourceInput) ?? new ClaudeTaskProtocolSource(sourceInput),
+      tracker: decisions?.tracker(trackerInput) ?? new ClaudeSidechainTracker(trackerInput),
+    };
   }
 
   hasPendingWakeup(): boolean {

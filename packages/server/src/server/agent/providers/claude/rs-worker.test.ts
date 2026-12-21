@@ -403,7 +403,14 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
     const shadow = () =>
       frames.flatMap((frame) => {
         const params = frame.params as
-          | { sessionId: string; update?: { sessionUpdate: string; input: { type: string } } }
+          | {
+              sessionId: string;
+              update?: {
+                sessionUpdate: string;
+                input: { type: string };
+                labels?: Record<string, string>;
+              };
+            }
           | undefined;
         return params?.sessionId === sessionId &&
           params.update?.sessionUpdate === "paseo_claude_runtime_safety"
@@ -437,8 +444,19 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
       input: { type: "stop" },
       expected: { canStopRuntime: false, hasPendingWakeup: true },
     });
-    expect(JSON.stringify(shadow())).not.toContain("private");
-    expect(frames.at(-3)).toMatchObject({
+    // Decisions carry labels only. A label's real value travels beside them for Rust to show,
+    // and a cron's prompt and schedule never leave the worker.
+    expect(JSON.stringify(shadow().map(({ labels: _labels, ...frame }) => frame))).not.toContain(
+      "private",
+    );
+    expect(JSON.stringify(shadow())).not.toMatch(/private-(prompt|schedule)/);
+    // The activity and subagent shadows interleave with the frames below.
+    const visible = frames.filter((frame) => {
+      const kind = (frame.params as { update?: { sessionUpdate?: string } } | undefined)?.update
+        ?.sessionUpdate;
+      return kind !== "paseo_claude_activity" && kind !== "paseo_claude_subagents";
+    });
+    expect(visible.at(-3)).toMatchObject({
       params: {
         sessionId,
         update: { sessionUpdate: "paseo_session_metrics", metrics: expect.any(Array) },
@@ -449,7 +467,8 @@ test.each([undefined, "00000000-0000-4000-8000-000000000002"])(
     const label = (shadow().at(-1) as unknown as { expected: { inventory: { id: string }[] } })
       .expected.inventory[0].id;
     expect(label).toMatch(/^wakeup:v\d+$/);
-    expect(frames.at(-2)).toMatchObject({
+    expect(shadow().at(-1)?.labels).toEqual({ [label.slice("wakeup:".length)]: "private-wake" });
+    expect(visible.at(-2)).toMatchObject({
       params: {
         update: {
           sessionUpdate: "paseo_background_tasks",

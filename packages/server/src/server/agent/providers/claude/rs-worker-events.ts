@@ -40,6 +40,8 @@ export interface WorkerInventory {
   canStopRuntime: boolean;
   /** canStopRuntime without the background-work veto, for a daemon that decides that itself. */
   idle: boolean;
+  /** Set by a safety probe, so `idle` reflects the session; a hold until the next probe is not. */
+  probed: boolean;
 }
 
 type Notify = (method: string, params: Record<string, unknown>) => void;
@@ -121,6 +123,7 @@ export class ClaudeWorkerEvents {
   private turnSequence = 0;
   private canStopRuntime: boolean | undefined;
   private idle: boolean | undefined;
+  private probed = false;
 
   constructor(
     private readonly sessionId: string,
@@ -146,6 +149,7 @@ export class ClaudeWorkerEvents {
     if (this.canStopRuntime === safe && this.idle === idle) return;
     this.canStopRuntime = safe;
     this.idle = idle;
+    this.probed = true;
     this.publishInventory();
   }
 
@@ -153,6 +157,7 @@ export class ClaudeWorkerEvents {
   private hold(): void {
     this.canStopRuntime = false;
     this.idle = false;
+    this.probed = false;
   }
 
   private update(update: object): void {
@@ -173,6 +178,7 @@ export class ClaudeWorkerEvents {
       subagents,
       canStopRuntime: idle && this.canStopRuntime === true && !this.tasks.size,
       idle,
+      probed: this.probed,
     };
   }
 

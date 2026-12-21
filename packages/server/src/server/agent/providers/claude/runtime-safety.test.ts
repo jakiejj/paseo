@@ -114,9 +114,8 @@ test("a withdrawn prompt does not clear a turn the process already announced", (
   expect(runtime.canStopRuntime()).toBe(false);
 });
 
-test("records Claude process shutdown vetoes and inventory transitions for RS parity", async () => {
-  const records: string[] = [];
-  const runtime = new RecordedClaudeRuntimeSafety((record) => records.push(JSON.stringify(record)));
+// One session's SDK transitions, replayed by both recordings below.
+function playRecordedSession(runtime: RecordedClaudeRuntimeSafety) {
   const system = (subtype: string, fields: object) =>
     runtime.observe(message({ type: "system", subtype, ...fields }));
   const tasks = (...items: object[]) => system("background_tasks_changed", { tasks: items });
@@ -208,8 +207,32 @@ test("records Claude process shutdown vetoes and inventory transitions for RS pa
   runtime.notePromptWithdrawn();
   tasks();
   expect(runtime.canStopRuntime()).toBe(true);
+}
+
+test("records Claude process shutdown vetoes and inventory transitions for RS parity", async () => {
+  const records: string[] = [];
+  // Labels carry the private values; this recording keeps only the decisions.
+  playRecordedSession(
+    new RecordedClaudeRuntimeSafety(({ input, expected }) =>
+      records.push(JSON.stringify({ input, expected })),
+    ),
+  );
   expect(records.join("")).not.toContain("private");
   await expect(records.join("\n") + "\n").toMatchFileSnapshot(
     "../../../../../../../rust/crates/agents/tests/fixtures/claude-runtime-safety.jsonl",
+  );
+});
+
+test("records the labels that resolve each task's real fields for RS parity", async () => {
+  const records: string[] = [];
+  playRecordedSession(
+    new RecordedClaudeRuntimeSafety(({ input, labels }, tasks) =>
+      records.push(JSON.stringify({ input, labels, tasks })),
+    ),
+  );
+  // Rust resolves its inventory from these labels and compares it with `tasks`.
+  expect(records.join("")).toContain("private command");
+  await expect(records.join("\n") + "\n").toMatchFileSnapshot(
+    "../../../../../../../rust/crates/agents/tests/fixtures/claude-task-details.jsonl",
   );
 });

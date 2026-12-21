@@ -97,8 +97,10 @@ complete at launch. Strip private messages, paths and identifiers from the input
 Claude's `agent.sub-agent-replay.test.ts` records the parent, child and sidecar together.
 `background-work.test.ts` pairs SDK task inventories with the corresponding transcript rows
 because the readers consume different formats. `runtime-safety.test.ts` records shutdown,
-wakeups and inventory changes from the same observer used in packaged Claude sessions.
-The observer substitutes opaque labels for private values. Preserve equality and event
+wakeups and inventory changes from the same observer used in packaged Claude sessions, and,
+in `claude-task-details.jsonl`, the labels and real inventory Rust resolves them against.
+`rs-subagents.test.ts` records a Claude session's subagent decisions through the worker's
+recorder. The observers substitute opaque labels for private values. Preserve equality and event
 order when extending the recording. CI checks these snapshots and the [Codex recordings](providers.md#paseo-rs-provider-transports) against TS.
 To refresh them after an intentional TS change, run the affected test with `-u`, inspect
 the diff in `rust/crates/agents/tests/fixtures/`, then run
@@ -110,7 +112,7 @@ For a transport change, build the worker with `npm run build:claude-worker -w @g
 at the repo root. From `rust/`, run
 `PASEO_TEST_CLAUDE_WORKER="$PWD/../packages/server/dist/rs-claude-worker.mjs" cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact`.
 The scripted CLI exercises the bundled SDK without a live account. On a live holder,
-enable debug tracing for `paseo_agents::runtime::tasks::worker::safety` to verify comparisons
+enable debug tracing for `paseo_agents::runtime::tasks::worker` to verify comparisons
 are running. Warnings flag invalid frames or disagreements without logging task content.
 
 ## CI

@@ -7,12 +7,14 @@ import { setImmediate as nextTick } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
 import { z } from "zod";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentSession, AgentStreamEvent, McpServerConfig } from "../../agent-sdk-types.js";
 import { claudeModelSupportsFastMode } from "./feature-definitions.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
 import { RecordedClaudeRuntimeSafety } from "./rs-runtime-safety.js";
 import { RecordedClaudePermissions } from "./rs-permission-shadow.js";
+import { ClaudeSubagentRecorder } from "./rs-subagents.js";
 import { createWorkerPaseoServer } from "./rs-worker-mcp.js";
 import { ClaudeWorkerEvents } from "./rs-worker-events.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
@@ -100,6 +102,7 @@ class WorkerSession {
     private readonly send: (message: Frame) => void,
     runtimeSafety: RecordedClaudeRuntimeSafety,
     private readonly permissionShadow: RecordedClaudePermissions,
+    private readonly subagents: ClaudeSubagentRecorder,
   ) {
     this.resumeMetadata = this.currentResumeMetadata();
     this.events = new ClaudeWorkerEvents(
@@ -233,14 +236,43 @@ class WorkerSession {
     });
   }
 
+  /** Session state the Rust daemon derives idle from, compared with the worker's `idle`. */
+  activity(input: Record<string, unknown>) {
+    if (this.closed) return;
+    this.send({
+      method: "session/update",
+      params: { sessionId: this.id, update: { sessionUpdate: "paseo_claude_activity", input } },
+    });
+  }
+
+  /** The SDK messages that open and close turns and queued messages. */
+  observeMessage(message: SDKMessage) {
+    const record = message as unknown as Record<string, unknown>;
+    if (message.type === "result") this.activity({ type: "result" });
+    else if (message.type === "system" && message.subtype === "init")
+      this.activity({ type: "init" });
+    else if (
+      record.type === "command_lifecycle" &&
+      typeof record.command_uuid === "string" &&
+      typeof record.state === "string"
+    )
+      this.activity({ type: "command", id: record.command_uuid, state: record.state });
+  }
+
   private async refreshSafety() {
     const safe = await this.session.canStopRuntime?.().catch(() => false);
     const idle = this.session.isRuntimeIdle?.() === true;
+    // Nothing is mid-route, so every decision for the last message is recorded.
+    if (idle) this.subagents.flush();
     if (!this.closed)
       this.events.setCanStopRuntime(!this.busy && safe === true, !this.busy && idle);
   }
 
   private observe(event: AgentStreamEvent) {
+    if (event.type === "permission_requested")
+      this.activity({ type: "permission", id: event.request.id, open: true });
+    if (event.type === "permission_resolved")
+      this.activity({ type: "permission", id: event.requestId, open: false });
     if (event.type === "permission_requested") {
       const id = event.request.id;
       let shown: ReturnType<typeof permissionRequest> | null = null;
@@ -290,6 +322,7 @@ class WorkerSession {
     const request = this.permissions.get(id);
     if (!request) return;
     this.permissions.delete(id);
+    this.activity({ type: "permission", id, open: false });
     const response = request.answer(result);
     this.permissionShadow.answering(id, result, response);
     await this.session.respondToPermission(id, response);
@@ -299,6 +332,7 @@ class WorkerSession {
     if (this.busy) throw new Error("Claude prompt already active");
     const blocks = prompt.parse(params.prompt);
     this.busy = true;
+    this.activity({ type: "prompt", active: true });
     this.failureCode = undefined;
     this.events.setForeground(true);
     this.events.setCanStopRuntime(false);
@@ -314,6 +348,7 @@ class WorkerSession {
     } finally {
       this.events.setForeground(false);
       this.busy = false;
+      this.activity({ type: "prompt", active: false });
       await nextTick();
       await this.refreshSafety();
     }
@@ -383,6 +418,7 @@ class WorkerSession {
   }
   async close() {
     if (this.closed) return;
+    this.subagents.flush();
     this.closed = true;
     this.unsubscribe();
     this.permissions.clear();
@@ -440,27 +476,26 @@ export class ClaudeWorker {
       const id = resuming ? value.parse(params.sessionId) : randomUUID();
       this.opening = true;
       try {
-        const runtimeSafety = new RecordedClaudeRuntimeSafety(({ input, expected }) => {
-          this.send({
-            method: "session/update",
-            params: {
-              sessionId: id,
-              update: { sessionUpdate: "paseo_claude_runtime_safety", input, expected },
-            },
-          });
-        });
-        const permissionShadow = new RecordedClaudePermissions(({ input, expected }) => {
-          this.send({
-            method: "session/update",
-            params: {
-              sessionId: id,
-              update: { sessionUpdate: "paseo_claude_permission", input, expected },
-            },
-          });
-        });
+        const update = (body: Record<string, unknown>) =>
+          this.send({ method: "session/update", params: { sessionId: id, update: body } });
+        const subagents = new ClaudeSubagentRecorder((frame) =>
+          update({ sessionUpdate: "paseo_claude_subagents", ...frame }),
+        );
+        let worker: WorkerSession | undefined;
+        const runtimeSafety = new RecordedClaudeRuntimeSafety(
+          (transition) => update({ sessionUpdate: "paseo_claude_runtime_safety", ...transition }),
+          (message) => {
+            subagents.message(message);
+            worker?.observeMessage(message);
+          },
+        );
+        const permissionShadow = new RecordedClaudePermissions(({ input, expected }) =>
+          update({ sessionUpdate: "paseo_claude_permission", input, expected }),
+        );
         const context = {
           runtimeSafety,
           permissionShadow,
+          subagentDecisions: subagents,
           createWorkerPaseoServer: servers.paseo ? undefined : builtin,
         };
         const session = resuming
@@ -470,7 +505,14 @@ export class ClaudeWorker {
               context,
             )
           : await this.client.createSession(config, context, { freshSessionId: id });
-        const worker = new WorkerSession(id, session, this.send, runtimeSafety, permissionShadow);
+        worker = new WorkerSession(
+          id,
+          session,
+          this.send,
+          runtimeSafety,
+          permissionShadow,
+          subagents,
+        );
         try {
           if (this.closed) throw new Error("Worker closed");
           const response = await worker.start(resuming);
