@@ -415,6 +415,89 @@ describe("connection", () => {
   });
 });
 
+describe("access accounts", () => {
+  const owner = { id: "owner", service: false, label: "Owner", avatarRevision: null };
+
+  it("maps each access call to the RS method with the TS payload", async () => {
+    daemon.methods.set("access.status.get", () => ({
+      policy: { mode: "protected", relayRequiresAuth: true, updatedAt: "2026-01-01T00:00:00.000Z" },
+      currentAccount: { ...owner, permissions: ["daemon.read"] },
+    }));
+    daemon.methods.set("access.accounts.list", () => ({ accounts: [owner], invitations: [] }));
+    daemon.methods.set("access.account.update", (p) => ({ account: { ...owner, label: p.label } }));
+    daemon.methods.set("access.account.revoke", (p) => ({ accountId: p.accountId, revoked: true }));
+    daemon.methods.set("access.credential.revoke", (p) => ({
+      credentialId: p.credentialId,
+      revoked: true,
+    }));
+    daemon.methods.set("access.session.evict", () => ({ evicted: 1 }));
+    daemon.methods.set("access.account.avatar.set", (p) => ({
+      accountId: p.accountId ?? "owner",
+      avatarRevision: "custom:abc",
+    }));
+    daemon.methods.set("access.account.avatar.get", (p) => ({
+      accountId: p.accountId,
+      avatarRevision: null,
+      avatar: null,
+    }));
+    const c = client();
+    await c.connect();
+
+    const status = await c.getAccessStatus("r1");
+    expect(status).toMatchObject({ requestId: "r1", currentAccount: { id: "owner" } });
+    expect(await c.listAccessAccounts()).toEqual({ accounts: [owner], invitations: [] });
+    const updated = await c.updateAccessAccount({ accountId: "acc_1", label: "Mo" });
+    expect(updated.account.label).toBe("Mo");
+    expect(calls("access.account.update")[0].params).toEqual({ accountId: "acc_1", label: "Mo" });
+    expect(await c.revokeAccessAccount("acc_1")).toMatchObject({
+      accountId: "acc_1",
+      revoked: true,
+    });
+    expect(await c.revokeAccessCredential("tok_1")).toMatchObject({ credentialId: "tok_1" });
+    expect(await c.evictAccessSessions({ sessionId: "7" })).toMatchObject({ evicted: 1 });
+    expect(calls("access.session.evict")[0].params).toEqual({ sessionId: "7" });
+    await c.evictAccessSessions({ accountId: "acc_1" });
+    expect(calls("access.session.evict")[1].params).toEqual({ accountId: "acc_1" });
+    const upload = { type: "upload" as const, data: "AAAA" };
+    expect(await c.setAccessAccountAvatar({ source: upload })).toMatchObject({
+      accountId: "owner",
+      avatarRevision: "custom:abc",
+    });
+    expect(calls("access.account.avatar.set")[0].params).toEqual({ source: upload });
+    expect(await c.getAccessAccountAvatar("acc_1")).toMatchObject({ avatar: null });
+  });
+
+  it("observes the directory: the list, then an access.accounts.changed update", async () => {
+    daemon.topics.set("access.accounts", { snapshot: () => ({ accounts: [owner] }) });
+    const c = client();
+    await c.connect();
+    const heard: unknown[] = [];
+    const updates: Json[] = [];
+    const sub = c.observeAccessAccounts((snapshot) => heard.push(snapshot));
+    sub.subscribe({ snapshot: () => {}, update: (m) => updates.push(m as Json) });
+    await until(() => heard.length === 1);
+    expect(heard[0]).toEqual({ accounts: [owner] });
+    const renamed = { ...owner, label: "Mo" };
+    daemon.publish("access.accounts", {}, { accounts: [renamed] });
+    await until(() => updates.length === 1);
+    expect(updates[0]).toMatchObject({
+      type: "access.accounts.changed",
+      payload: { subscriptionId: "access.accounts", accounts: [renamed] },
+    });
+    expect(heard[1]).toEqual({ accounts: [renamed] });
+    await sub.release();
+  });
+
+  it("reconnects after an eviction (4401), which revokes nothing", async () => {
+    const c = client();
+    await c.connect();
+    daemon.closeClients(4401, "session evicted");
+    await until(() => c.getConnectionState().status !== "connected");
+    await until(() => c.getConnectionState().status === "connected");
+    expect(c.authFailureReason).toBeNull();
+  });
+});
+
 describe("host agent profiles", () => {
   it("lists, saves and applies profiles through the shared client", async () => {
     daemon.methods.set("host.info", () => ({

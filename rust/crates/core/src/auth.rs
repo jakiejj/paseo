@@ -748,6 +748,22 @@ impl Auth {
         Ok(ids.len())
     }
 
+    /// Revoke the token with this id (never one with that name). Returns
+    /// whether one was revoked; live connections on it are cut.
+    pub async fn revoke_id(&self, id: &str) -> anyhow::Result<bool> {
+        let ids = self.revoke_where("id=?1", id).await?;
+        if !ids.is_empty() {
+            self.events.emit(TOKEN_CHANGED, serde_json::Value::Null);
+        }
+        Ok(!ids.is_empty())
+    }
+
+    /// Drop the cached grants of `account_id` after a write to its row
+    /// elsewhere (`paseo_core::access`), so its next call reads them again.
+    pub fn forget_account(&self, account_id: &str) {
+        crate::lock(&self.accounts).remove(account_id);
+    }
+
     /// Delete a short-lived token (one with an expiry; those never replicate,
     /// so no peer holds a row to tombstone). Returns whether one was deleted.
     /// Tokens without an expiry are refused: they replicate and need a revoke.

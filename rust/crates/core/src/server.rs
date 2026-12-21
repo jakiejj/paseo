@@ -65,6 +65,9 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CLOSE_NO_HELLO: u16 = 4001;
 /// Close code when the connection's token is revoked.
 pub const CLOSE_TOKEN_REVOKED: u16 = 4003;
+/// Close code when `access.session.evict` ends the connection. Nothing is
+/// revoked, so the client reconnects.
+pub const CLOSE_EVICTED: u16 = 4401;
 /// Both ends ping this often.
 pub const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// A connection whose socket moved no bytes for this long is dead: nothing
@@ -1076,9 +1079,15 @@ async fn run_connection(
         Err(reason) => return reason,
     };
     // Listed in `daemon.clients` until this connection ends, under the id the welcome named.
-    let _listed = registry
+    let identity = crate::clients::Identity {
+        principal: caller.name(),
+        account_id: caller.account_id(),
+        credential_id: token_id,
+    };
+    let listed = registry
         .zip(session)
-        .map(|(registry, id)| registry.register_as(id, caller.name(), &hello, peer));
+        .map(|(registry, id)| registry.register_as(id, identity, &hello, peer));
+    let evicted = listed.as_ref().map(|l| l.evicted()).unwrap_or_default();
     let compressed = codec.is_some();
     let (out_tx, out_rx) = mpsc::channel::<Out>(1024);
     let writer = tokio::spawn(write_loop(sink, out_rx, codec));
@@ -1096,12 +1105,16 @@ async fn run_connection(
     let conn = ConnHandle::default();
     let mut dec = ChannelCodecs::new(codec.unwrap_or_default());
 
-    let mut was_revoked = false;
+    let mut closing: Option<(u16, &'static str)> = None;
     let reason: String = loop {
         let msg = tokio::select! {
             _ = revoked.cancelled() => {
-                was_revoked = true;
+                closing = Some((CLOSE_TOKEN_REVOKED, "token revoked"));
                 break format!("token revoked (close {CLOSE_TOKEN_REVOKED})");
+            }
+            _ = evicted.cancelled() => {
+                closing = Some((CLOSE_EVICTED, "session evicted"));
+                break format!("session evicted (close {CLOSE_EVICTED})");
             }
             _ = ctx.cancel.cancelled() => break "daemon shutting down".into(),
             _ = progress.stalled(CONN_IDLE) => break "idle timeout".into(),
@@ -1159,15 +1172,13 @@ async fn run_connection(
     // Tear down: end uploads and subscriptions. Calls in flight keep running (see below).
     conn.close_all();
     abort_all(&mut crate::lock(&state).subs);
-    if was_revoked {
-        // The revoking call may be running on this very connection (a join
-        // handshake revokes its invite token): give calls in flight a moment
-        // to answer, then say why the connection closes.
+    if let Some((code, why)) = closing {
+        // The revoking or evicting call may be running on this very
+        // connection (a join handshake revokes its invite token): give calls
+        // in flight a moment to answer, then say why the connection closes.
         calls.close();
         let _ = tokio::time::timeout(REVOKE_GRACE, calls.wait()).await;
-        let _ = out_tx
-            .send(Out::Close(CLOSE_TOKEN_REVOKED, "token revoked"))
-            .await;
+        let _ = out_tx.send(Out::Close(code, why)).await;
     }
     // Calls keep running to completion: their replies have no socket to reach, but their effects
     // still apply, as in the TypeScript daemon. Subscriptions end with the connection (above).

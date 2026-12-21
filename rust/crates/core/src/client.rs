@@ -546,7 +546,10 @@ impl Client {
     /// Wait for a reply unless the connection dies first.
     async fn wait(&self, id: u64, rx: oneshot::Receiver<ServerMsg>) -> ApiResult<ServerMsg> {
         let lost = || ApiError::unavailable("connection closed");
+        // Biased: a reply that arrived before the close frame (a call that
+        // revokes its own token) is the answer, not a lost connection.
         let r = tokio::select! {
+            biased;
             r = rx => r.map_err(|_| lost()),
             _ = self.closed.cancelled() => Err(lost()),
         };

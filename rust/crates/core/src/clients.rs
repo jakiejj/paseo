@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use paseo_protocol::Hello;
 use schemars::JsonSchema;
 use serde::Serialize;
+use tokio_util::sync::CancellationToken;
 
 use crate::Permission;
 use crate::registry::{Empty, MethodOpts, Registry};
@@ -71,6 +72,13 @@ pub struct ClientSession {
     pub session_id: String,
     /// The principal the connection authenticated as (its token name).
     pub principal_id: String,
+    /// The account the connection acts for; absent for agents and peers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// The token the connection authenticated with (`access.credential.revoke` takes it);
+    /// absent on the local socket.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_id: Option<String>,
     /// `client:<principal>:<client id>` when the client sent an id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_key: Option<String>,
@@ -106,6 +114,18 @@ pub struct ClientSession {
 #[derive(Debug, Clone)]
 struct Live {
     session: ClientSession,
+    /// Fires when `access.session.evict` closes this connection.
+    evict: CancellationToken,
+}
+
+/// Who a connection authenticated as, for [`ClientRegistry::register_as`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Identity<'a> {
+    /// The token name.
+    pub principal: &'a str,
+    pub account_id: Option<&'a str>,
+    /// The token id.
+    pub credential_id: Option<&'a str>,
 }
 
 /// The connections open now, by session id. A connection is registered once its hello is in and
@@ -133,6 +153,14 @@ impl Default for ClientRegistry {
 pub struct ConnectionGuard {
     registry: Arc<ClientRegistry>,
     id: u64,
+    evict: CancellationToken,
+}
+
+impl ConnectionGuard {
+    /// Cancelled when the connection is evicted; the server then closes it with 4401.
+    pub fn evicted(&self) -> CancellationToken {
+        self.evict.clone()
+    }
 }
 
 impl Drop for ConnectionGuard {
@@ -158,23 +186,30 @@ impl ClientRegistry {
         hello: &Hello,
         peer: &str,
     ) -> ConnectionGuard {
-        self.register_as(self.allocate(), principal, hello, peer)
+        let identity = Identity {
+            principal,
+            ..Default::default()
+        };
+        self.register_as(self.allocate(), identity, hello, peer)
     }
 
     /// List a connection under the id it was allocated (see [`Self::allocate`]).
     pub fn register_as(
         self: &Arc<Self>,
         id: u64,
-        principal: &str,
+        identity: Identity<'_>,
         hello: &Hello,
         peer: &str,
     ) -> ConnectionGuard {
+        let principal = identity.principal;
         let info = hello.client_info.clone().unwrap_or_default();
         let clean = |v: Option<&str>| v.map(sanitize_display).filter(|s| !s.is_empty());
         let local = peer == "local socket";
         let session = ClientSession {
             session_id: id.to_string(),
             principal_id: principal.to_string(),
+            account_id: identity.account_id.map(String::from),
+            credential_id: identity.credential_id.map(String::from),
             device_key: hello
                 .client_id
                 .as_deref()
@@ -193,14 +228,38 @@ impl ClientRegistry {
             remote_ip: if local { None } else { observed_ip(peer) },
             ip_source: (!local && observed_ip(peer).is_some()).then(|| "direct".into()),
         };
+        let evict = CancellationToken::new();
         if let Ok(mut live) = self.live.lock() {
-            live.insert(id, Live { session });
+            live.insert(
+                id,
+                Live {
+                    session,
+                    evict: evict.clone(),
+                },
+            );
         }
         self.announce();
         ConnectionGuard {
             registry: self.clone(),
             id,
+            evict,
         }
+    }
+
+    /// Close every connection `select` picks with 4401 (`access.session.evict`). Nothing is
+    /// revoked, so the device can connect again. Returns how many were evicted.
+    pub fn evict(&self, select: impl Fn(&ClientSession) -> bool) -> usize {
+        let Ok(live) = self.live.lock() else {
+            return 0;
+        };
+        let mut evicted = 0;
+        for l in live.values() {
+            if select(&l.session) && !l.evict.is_cancelled() {
+                l.evict.cancel();
+                evicted += 1;
+            }
+        }
+        evicted
     }
 
     /// Tell live subscribers the list changed.

@@ -308,6 +308,7 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     let mut reg = ctx.new_registry();
     status::register(&mut reg);
     paseo_core::clients::register_list(&mut reg);
+    paseo_core::access::register(&mut reg);
     ctx.services.put(std::sync::Arc::new(
         paseo_core::clients::ClientRegistry::default(),
     ));

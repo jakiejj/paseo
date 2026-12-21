@@ -5,6 +5,46 @@ import type * as T from "./types";
 
 /** Every call: `client.call(name, params)` resolves to `result`. */
 export interface Methods {
+  /** An account's avatar image */
+  "access.account.avatar.get": {
+    params: T.AccountParams;
+    result: T.AvatarGetResult;
+  };
+  /** Set or clear an account's avatar (your own, or any with access.manage) */
+  "access.account.avatar.set": {
+    params: T.AvatarSetParams;
+    result: T.AvatarSetResult;
+  };
+  /** Revoke an account and its tokens, closing its sessions with 4003 */
+  "access.account.revoke": {
+    params: T.AccountParams;
+    result: T.AccountRevokeResult;
+  };
+  /** Rename an account (your own, or any with access.manage); permissions and metadata need access.manage */
+  "access.account.update": {
+    params: T.AccessAccountUpdateParams;
+    result: T.UpdateResult;
+  };
+  /** Accounts and their devices; permissions, metadata and every account's devices need access.manage */
+  "access.accounts.list": {
+    params: T.Empty;
+    result: T.AccountsSnapshot;
+  };
+  /** Revoke one token (your own, or any with access.manage), closing its sessions with 4003 */
+  "access.credential.revoke": {
+    params: T.CredentialParams;
+    result: T.CredentialRevokeResult;
+  };
+  /** Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect */
+  "access.session.evict": {
+    params: T.EvictParams;
+    result: T.EvictResult;
+  };
+  /** Your account and its permissions, and the access policy */
+  "access.status.get": {
+    params: T.Empty;
+    result: T.StatusResult;
+  };
   /** Archive an agent and its children in the same workspace: stops their processes and revokes their tokens */
   "agent.archive": {
     params: T.IdParams;
@@ -1197,13 +1237,19 @@ export interface Methods {
   };
   /** Change workspace settings (auto_archive_on_merge, favorite) */
   "workspace.update": {
-    params: T.UpdateParams;
+    params: T.WorkspaceUpdateParams;
     result: T.Workspace;
   };
 }
 
 /** Every topic: `client.subscribe(name, params, handlers)`; `snapshot` answers the subscribe, `delta` is each live event. */
 export interface Topics {
+  /** The accounts directory, live: access.accounts.list, then the list after each change */
+  "access.accounts": {
+    params: T.Empty;
+    snapshot: T.AccountsSnapshot;
+    delta: T.AccountsSnapshot;
+  };
   /** A side chat: snapshot = the side chat, delta = its full new state; ends when it is closed */
   "agent.btw": {
     params: T.BtwParams;
@@ -1361,6 +1407,14 @@ export interface MethodMeta {
 }
 
 export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
+  "access.account.avatar.get": { perm: "client", mcp: false, doc: "An account's avatar image" },
+  "access.account.avatar.set": { perm: "client", mcp: false, doc: "Set or clear an account's avatar (your own, or any with access.manage)" },
+  "access.account.revoke": { perm: "client", mcp: false, doc: "Revoke an account and its tokens, closing its sessions with 4003" },
+  "access.account.update": { perm: "client", mcp: false, doc: "Rename an account (your own, or any with access.manage); permissions and metadata need access.manage" },
+  "access.accounts.list": { perm: "client", mcp: false, doc: "Accounts and their devices; permissions, metadata and every account's devices need access.manage" },
+  "access.credential.revoke": { perm: "client", mcp: false, doc: "Revoke one token (your own, or any with access.manage), closing its sessions with 4003" },
+  "access.session.evict": { perm: "client", mcp: false, doc: "Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect" },
+  "access.status.get": { perm: "client", mcp: false, doc: "Your account and its permissions, and the access policy" },
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },
   "agent.btw.close": { perm: "client", mcp: false, doc: "Close a side chat and discard its fork" },
   "agent.btw.list": { perm: "client", mcp: false, doc: "The agent's open side chats, oldest first: how a client finds them again after a reload" },
@@ -1603,6 +1657,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
 };
 
 export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
+  "access.accounts": { perm: "client", mcp: false, doc: "The accounts directory, live: access.accounts.list, then the list after each change" },
   "agent.btw": { perm: "client", mcp: false, doc: "A side chat: snapshot = the side chat, delta = its full new state; ends when it is closed" },
   "agent.queue": { perm: "client", mcp: false, doc: "An agent's queued prompts: snapshot = `agent.queue`, delta = the full new queue" },
   "agent.tasks": { perm: "client", mcp: false, doc: "An agent's background tasks: snapshot = `agent.tasks`, delta = the full new list" },

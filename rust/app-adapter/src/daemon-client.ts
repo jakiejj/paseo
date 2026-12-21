@@ -13,6 +13,20 @@ import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/ag
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  AccessAccountAvatarGetResponse,
+  AccessAccountAvatarSetResponse,
+  AccessAccountEntry,
+  AccessAccountRevokeResponse,
+  AccessAccountsListResponse,
+  AccessAccountUpdateRequest,
+  AccessAccountUpdateResponse,
+  AccessAvatarSource,
+  AccessCredentialRevokeResponse,
+  AccessInvitationSummary,
+  AccessSessionEvictResponse,
+  AccessStatusGetResponse,
+} from "@getpaseo/protocol/access";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
 import type {
   DaemonClientsSnapshot,
@@ -491,6 +505,12 @@ const VOICE_CALL_TIMEOUT_MS = 2 ** 31 - 1;
 const VOICE_UNSUPPORTED = "Voice mode is not supported by this host";
 
 // Provider subagents; see the "provider subagents" section of DaemonClient.
+/** The accounts directory as the old client hands it to listeners. */
+interface AccessAccountsSnapshot {
+  accounts: AccessAccountEntry[];
+  invitations?: AccessInvitationSummary[];
+}
+
 type ProviderSubagentListPayload = Awaited<ReturnType<OldDaemonClient["listProviderSubagents"]>>;
 type ProviderSubagentTimelinePayload = Awaited<
   ReturnType<OldDaemonClient["fetchProviderSubagentTimeline"]>
@@ -2254,6 +2274,126 @@ class AdapterDaemonClient {
       },
     );
     return ctl.subscription;
+  }
+
+  // ---------------------------------------------------------------- access
+  // access.*: the same names minus `.request` and the same payloads, so these only rename the
+  // method and echo the request id (docs/rs-accounts.md, wire mapping). The app reaches them only
+  // behind `server_info.features.daemonAccounts`, which RS does not advertise yet.
+
+  private async access<T extends { requestId: string }>(
+    method: string,
+    params: object,
+    requestId: string | undefined,
+  ): Promise<T> {
+    const result = await this.call<Omit<T, "requestId">>(method, params);
+    return { ...result, requestId: requestId ?? "" } as T;
+  }
+
+  getAccessStatus(requestId?: string): Promise<AccessStatusGetResponse["payload"]> {
+    return this.access("access.status.get", {}, requestId);
+  }
+
+  async listAccessAccounts(_requestId?: string): Promise<AccessAccountsSnapshot> {
+    const result = await this.call<AccessAccountsSnapshot>("access.accounts.list", {});
+    return {
+      accounts: result.accounts,
+      ...(result.invitations !== undefined ? { invitations: result.invitations } : {}),
+    };
+  }
+
+  /**
+   * The accounts directory, live: the daemon's `access.accounts` topic. The snapshot is the
+   * `access.accounts.list` answer and each change an `access.accounts.changed` update, as the old
+   * client's observation delivers them.
+   */
+  observeAccessAccounts(
+    listener?: (snapshot: AccessAccountsSnapshot) => void,
+  ): OwnedSubscription<AccessAccountsListResponse["payload"]> {
+    let handle: { close(): void } | undefined;
+    const ctl = this.own<AccessAccountsListResponse["payload"]>(() => handle?.close());
+    const directory = (value: unknown): AccessAccountsSnapshot => {
+      const v = value as AccessAccountsSnapshot;
+      return {
+        accounts: v.accounts ?? [],
+        ...(v.invitations !== undefined ? { invitations: v.invitations } : {}),
+      };
+    };
+    if (listener) {
+      ctl.subscription.subscribe({
+        snapshot: (snap) => listener(directory(snap)),
+        update: (message) => {
+          if (message.type === "access.accounts.changed") listener(directory(message.payload));
+        },
+      });
+    }
+    handle = this.conn.subscribe(
+      "access.accounts",
+      {},
+      {
+        snapshot: (value) => ctl.snapshot({ requestId: "", ...directory(value) }),
+        delta: (value) =>
+          ctl.update({
+            type: "access.accounts.changed",
+            payload: { subscriptionId: "access.accounts", ...directory(value) },
+          }),
+        closed: (error) => ctl.fail(error),
+      },
+    );
+    return ctl.subscription;
+  }
+
+  updateAccessAccount(
+    patch: Omit<AccessAccountUpdateRequest, "type" | "requestId">,
+    requestId?: string,
+  ): Promise<AccessAccountUpdateResponse["payload"]> {
+    return this.access("access.account.update", patch, requestId);
+  }
+
+  revokeAccessAccount(
+    accountId: string,
+    requestId?: string,
+  ): Promise<AccessAccountRevokeResponse["payload"]> {
+    return this.access("access.account.revoke", { accountId }, requestId);
+  }
+
+  revokeAccessCredential(
+    credentialId: string,
+    requestId?: string,
+  ): Promise<AccessCredentialRevokeResponse["payload"]> {
+    return this.access("access.credential.revoke", { credentialId }, requestId);
+  }
+
+  setAccessAccountAvatar(
+    input: { accountId?: string; source: AccessAvatarSource },
+    requestId?: string,
+  ): Promise<AccessAccountAvatarSetResponse["payload"]> {
+    return this.access(
+      "access.account.avatar.set",
+      {
+        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+        source: input.source,
+      },
+      requestId,
+    );
+  }
+
+  getAccessAccountAvatar(
+    accountId: string,
+    requestId?: string,
+  ): Promise<AccessAccountAvatarGetResponse["payload"]> {
+    return this.access("access.account.avatar.get", { accountId }, requestId);
+  }
+
+  evictAccessSessions(
+    target: { sessionId: string } | { accountId: string },
+    requestId?: string,
+  ): Promise<AccessSessionEvictResponse["payload"]> {
+    return this.access(
+      "access.session.evict",
+      "sessionId" in target ? { sessionId: target.sessionId } : { accountId: target.accountId },
+      requestId,
+    );
   }
 
   // ---------------------------------------------------------------- provider installation
@@ -4075,6 +4215,8 @@ function toDaemonSessionSummary(
     sessionId: s.sessionId,
     ...(s.deviceKey ? { deviceKey: s.deviceKey } : {}),
     principalId: s.principalId,
+    ...(s.accountId ? { accountId: s.accountId } : {}),
+    ...(s.credentialId ? { credentialId: s.credentialId } : {}),
     isCurrentSession: mySession !== undefined && s.sessionId === mySession,
     name: s.name ?? null,
     platform: s.platform ?? null,

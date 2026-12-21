@@ -1853,3 +1853,410 @@ async fn a_connection_gives_its_calls_the_hello_device_as_origin() -> anyhow::Re
     assert_eq!(internal, Value::Null);
     Ok(())
 }
+
+// ---------------------------------------------------------------- access.*
+
+/// A daemon with `access.*` and the connected-clients registry, its home in a temp dir.
+async fn start_access() -> anyhow::Result<(tempfile::TempDir, Ctx, String)> {
+    let dir = tempfile::tempdir()?;
+    let ctx = Ctx::with_db(
+        Config {
+            home: dir.path().into(),
+            ..Config::default()
+        },
+        Db::open_in_memory()?,
+    )?;
+    let mut reg = ctx.new_registry();
+    paseo_core::clients::register_list(&mut reg);
+    paseo_core::access::register(&mut reg);
+    ctx.services
+        .put(Arc::new(paseo_core::clients::ClientRegistry::default()));
+    ctx.install_registry(reg);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{}/ws", listener.local_addr()?);
+    tokio::spawn(paseo_core::server::serve_on(ctx.clone(), listener));
+    Ok((dir, ctx, url))
+}
+
+fn grants(names: &[paseo_core::Permission]) -> paseo_core::PermissionSet {
+    paseo_core::PermissionSet::of(names)
+}
+
+const VIEWER: &[paseo_core::Permission] = &[
+    paseo_core::Permission::DaemonRead,
+    paseo_core::Permission::WorkspaceRead,
+];
+
+/// A client on a new account holding `permissions`: `(account id, token id, client)`.
+async fn account_client(
+    ctx: &Ctx,
+    url: &str,
+    label: &str,
+    permissions: &[paseo_core::Permission],
+) -> anyhow::Result<(String, String, Client)> {
+    let account = ctx.auth.create_account(label, grants(permissions)).await?;
+    let (info, token) = ctx.auth.issue_client_for(label, &account).await?;
+    Ok((account, info.id, Client::connect(url, &token).await?))
+}
+
+fn forbidden(r: paseo_core::ApiResult<Value>) -> anyhow::Result<paseo_core::ApiError> {
+    match r {
+        Err(e) if e.code == code::FORBIDDEN => Ok(e),
+        other => anyhow::bail!("expected forbidden, got {other:?}"),
+    }
+}
+
+fn account_ids(list: &Value) -> Vec<String> {
+    list["accounts"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| e["id"].as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn find<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list["accounts"]
+        .as_array()
+        .and_then(|a| a.iter().find(|e| e["id"] == id))
+        .unwrap_or(&Value::Null)
+}
+
+#[tokio::test]
+async fn the_owner_lists_accounts_and_a_viewer_is_refused_management() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let (viewer_id, _, viewer) = account_client(&ctx, &url, "Viewer", VIEWER).await?;
+    let (other_id, _, _other) = account_client(&ctx, &url, "Other", VIEWER).await?;
+
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(
+        account_ids(&list),
+        ["owner", viewer_id.as_str(), other_id.as_str()]
+    );
+    let seen = find(&list, &viewer_id);
+    assert_eq!(
+        seen["permissions"],
+        json!(["daemon.read", "workspace.read"])
+    );
+    assert_eq!(seen["credentials"][0]["label"], "Viewer");
+    assert_eq!(seen["avatarRevision"], Value::Null);
+    assert_eq!(list["invitations"], json!([]));
+
+    let status = owner.call("access.status.get", json!({}), None).await?;
+    assert_eq!(status["currentAccount"]["id"], "owner");
+    assert_eq!(status["policy"]["mode"], "protected");
+
+    // A viewer sees the directory without grants, and devices only on its own account.
+    let list = viewer.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(find(&list, &viewer_id)["permissions"], Value::Null);
+    assert!(find(&list, &viewer_id)["credentials"].is_array());
+    assert_eq!(find(&list, &other_id)["credentials"], Value::Null);
+    assert_eq!(list.get("invitations"), None);
+
+    let refused = [
+        (
+            "access.account.update",
+            json!({"accountId": other_id, "label": "x"}),
+        ),
+        ("access.account.revoke", json!({"accountId": other_id})),
+        ("access.session.evict", json!({"accountId": other_id})),
+        ("daemon.clients.list", json!({})),
+    ];
+    for (method, params) in refused {
+        let err = forbidden(viewer.call(method, params, None).await)?;
+        assert_eq!(
+            err.data,
+            Some(json!({"permission": "access.manage"})),
+            "{method}"
+        );
+    }
+    // Its own label is self-service; its own permissions are not.
+    viewer
+        .call(
+            "access.account.update",
+            json!({"label": "Mo's viewer"}),
+            None,
+        )
+        .await?;
+    forbidden(
+        viewer
+            .call(
+                "access.account.update",
+                json!({"permissions": ["daemon.read"]}),
+                None,
+            )
+            .await,
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_account_cannot_grant_permissions_it_lacks() -> anyhow::Result<()> {
+    use paseo_core::Permission::*;
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, _, manager) = account_client(
+        &ctx,
+        &url,
+        "Manager",
+        &[AccessManage, DaemonRead, WorkspaceRead],
+    )
+    .await?;
+    let (target, _, _target) = account_client(&ctx, &url, "Target", VIEWER).await?;
+
+    let err = forbidden(
+        manager
+            .call(
+                "access.account.update",
+                json!({"accountId": target, "permissions": ["daemon.manage", "workspace.read"]}),
+                None,
+            )
+            .await,
+    )?;
+    assert_eq!(err.data, Some(json!({"permission": "daemon.manage"})));
+
+    let updated = manager
+        .call(
+            "access.account.update",
+            json!({"accountId": target, "permissions": ["workspace.read"], "label": "Narrowed"}),
+            None,
+        )
+        .await?;
+    assert_eq!(updated["account"]["permissions"], json!(["workspace.read"]));
+    assert_eq!(updated["account"]["label"], "Narrowed");
+    assert_eq!(
+        ctx.auth.account_permissions(&target).await?,
+        Some(grants(&[WorkspaceRead]))
+    );
+
+    // Only the owner touches the owner, and the owner's grants are fixed.
+    forbidden(
+        manager
+            .call(
+                "access.account.update",
+                json!({"accountId": "owner", "label": "x"}),
+                None,
+            )
+            .await,
+    )?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let err = owner
+        .call(
+            "access.account.update",
+            json!({"permissions": ["daemon.read"]}),
+            None,
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the owner's grants changed"))?;
+    assert_eq!(err.code, code::BAD_REQUEST);
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoking_an_account_or_credential_cuts_its_open_session() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+
+    let (doomed, _, session) = account_client(&ctx, &url, "Doomed", VIEWER).await?;
+    let revoked = owner
+        .call("access.account.revoke", json!({"accountId": doomed}), None)
+        .await?;
+    assert_eq!(revoked, json!({"accountId": doomed, "revoked": true}));
+    tokio::time::timeout(Duration::from_secs(5), session.closed()).await?;
+    assert_eq!(
+        session.close_reason().map(|(code, _)| code),
+        Some(paseo_core::server::CLOSE_TOKEN_REVOKED)
+    );
+    let list = owner.call("access.accounts.list", json!({}), None).await?;
+    assert!(!account_ids(&list).contains(&doomed));
+    let err = owner
+        .call("access.account.revoke", json!({"accountId": "owner"}), None)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("the owner was revoked"))?;
+    assert_eq!(err.code, code::BAD_REQUEST);
+
+    // A device revokes its own credential without access.manage, never another's.
+    let (_, phone, viewer) = account_client(&ctx, &url, "Viewer", VIEWER).await?;
+    let owner_credential = ctx
+        .auth
+        .list()
+        .await?
+        .into_iter()
+        .find(|t| t.name == "laptop")
+        .map(|t| t.id)
+        .ok_or_else(|| anyhow::anyhow!("no owner token"))?;
+    forbidden(
+        viewer
+            .call(
+                "access.credential.revoke",
+                json!({"credentialId": owner_credential}),
+                None,
+            )
+            .await,
+    )?;
+    let r = viewer
+        .call(
+            "access.credential.revoke",
+            json!({"credentialId": phone}),
+            None,
+        )
+        .await?;
+    assert_eq!(r["revoked"], true);
+    tokio::time::timeout(Duration::from_secs(5), viewer.closed()).await?;
+    assert_eq!(
+        viewer.close_reason().map(|(code, _)| code),
+        Some(paseo_core::server::CLOSE_TOKEN_REVOKED)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn evicting_closes_with_4401_and_the_device_reconnects() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let account = ctx.auth.create_account("Phone", grants(VIEWER)).await?;
+    let (_, token) = ctx.auth.issue_client_for("phone", &account).await?;
+    let phone = Client::connect(&url, &token).await?;
+
+    let sessions = owner.call("daemon.clients.list", json!({}), None).await?;
+    let listed = sessions["sessions"]
+        .as_array()
+        .and_then(|s| s.iter().find(|s| s["accountId"] == account.as_str()))
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("the phone is not listed with its account"))?;
+    assert!(listed["credentialId"].is_string());
+
+    let r = owner
+        .call("access.session.evict", json!({"accountId": account}), None)
+        .await?;
+    assert_eq!(r, json!({"evicted": 1}));
+    tokio::time::timeout(Duration::from_secs(5), phone.closed()).await?;
+    assert_eq!(
+        phone.close_reason().map(|(code, _)| code),
+        Some(paseo_core::server::CLOSE_EVICTED)
+    );
+    // Nothing was revoked: the same token connects again.
+    let again = Client::connect(&url, &token).await?;
+    again.call("access.status.get", json!({}), None).await?;
+
+    let err = owner
+        .call("access.session.evict", json!({}), None)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("evict without a target"))?;
+    assert_eq!(err.code, code::BAD_REQUEST);
+    Ok(())
+}
+
+fn square_png(side: u32) -> String {
+    use base64::Engine;
+    let mut b = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+    b.extend_from_slice(b"IHDR");
+    b.extend_from_slice(&side.to_be_bytes());
+    b.extend_from_slice(&side.to_be_bytes());
+    b.extend_from_slice(&[8, 6, 0, 0, 0]);
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
+#[tokio::test]
+async fn an_account_sets_its_own_avatar_and_needs_access_manage_for_another() -> anyhow::Result<()>
+{
+    let (_dir, ctx, url) = start_access().await?;
+    let (me, _, viewer) = account_client(&ctx, &url, "Viewer", VIEWER).await?;
+    let (other, _, _other) = account_client(&ctx, &url, "Other", VIEWER).await?;
+    let upload = json!({"type": "upload", "data": square_png(16)});
+
+    let set = viewer
+        .call("access.account.avatar.set", json!({"source": upload}), None)
+        .await?;
+    assert_eq!(set["accountId"], me.as_str());
+    let revision = set["avatarRevision"].clone();
+    assert!(revision.as_str().is_some_and(|r| r.starts_with("custom:")));
+
+    let got = viewer
+        .call("access.account.avatar.get", json!({"accountId": me}), None)
+        .await?;
+    assert_eq!(got["avatarRevision"], revision);
+    assert_eq!(got["avatar"]["mimeType"], "image/png");
+    assert_eq!(got["avatar"]["data"], upload["data"]);
+    let list = viewer.call("access.accounts.list", json!({}), None).await?;
+    assert_eq!(find(&list, &me)["avatarRevision"], revision);
+
+    let err = forbidden(
+        viewer
+            .call(
+                "access.account.avatar.set",
+                json!({"accountId": other, "source": upload}),
+                None,
+            )
+            .await,
+    )?;
+    assert_eq!(err.data, Some(json!({"permission": "access.manage"})));
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    owner
+        .call(
+            "access.account.avatar.set",
+            json!({"accountId": other, "source": upload}),
+            None,
+        )
+        .await?;
+
+    let bad = viewer
+        .call(
+            "access.account.avatar.set",
+            json!({"source": {"type": "upload", "data": "bm90IGFuIGltYWdl"}}),
+            None,
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a non-image was stored"))?;
+    assert_eq!(bad.code, code::BAD_REQUEST);
+    let cleared = viewer
+        .call(
+            "access.account.avatar.set",
+            json!({"source": {"type": "default"}}),
+            None,
+        )
+        .await?;
+    assert_eq!(cleared["avatarRevision"], Value::Null);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_accounts_topic_sends_the_directory_after_each_change() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let mut ws = raw(&url, &owner_token).await?;
+    ws.send(Message::Text(
+        json!({"id": 3, "sub": "access.accounts", "params": {}})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    let first = loop {
+        if let Some(snapshot) = next_msg(&mut ws).await?.snapshot {
+            break snapshot;
+        }
+    };
+    assert_eq!(account_ids(&first), ["owner"]);
+    let owner = Client::connect(&url, &owner_token).await?;
+    owner
+        .call("access.account.update", json!({"label": "Mo"}), None)
+        .await?;
+    let change = loop {
+        if let Some(delta) = next_msg(&mut ws).await?.delta {
+            break delta;
+        }
+    };
+    assert_eq!(find(&change, "owner")["label"], "Mo");
+    Ok(())
+}

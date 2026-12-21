@@ -6,8 +6,58 @@ export interface AbandonParams {
   workspace_id: string;
 }
 
+export interface AccessAccountUpdateParams {
+  /** Default: the caller's own account. */
+  accountId?: string | null;
+  label?: string | null;
+  /** Plugin data: top-level keys replace, null removes. Needs `access.manage`. */
+  metadata?: Record<string, unknown> | null;
+  /** Needs `access.manage` and no more than the caller holds. */
+  permissions?: Permission[] | null;
+}
+
+export interface AccessPolicy {
+  /** Always `protected`: RS requires a token on every connection. */
+  mode: string;
+  relayRequiresAuth: boolean;
+  updatedAt: string;
+}
+
+/**
+ * An account as the directory lists it. Only an account manager receives
+ * `permissions`, `metadata` and `createdAt`; others see `credentials` on
+ * their own account only.
+ */
+export interface AccountEntry {
+  /** Changes whenever the avatar does; null without one. */
+  avatarRevision: string | null;
+  createdAt?: string;
+  credentials?: CredentialSummary[];
+  id: string;
+  label: string;
+  metadata?: Record<string, unknown>;
+  permissions?: Permission[];
+  /** Software rather than a person. */
+  service: boolean;
+}
+
 export interface AccountLabel {
   label?: string;
+}
+
+export interface AccountParams {
+  accountId: string;
+}
+
+export interface AccountRevokeResult {
+  accountId: string;
+  revoked: boolean;
+}
+
+export interface AccountsSnapshot {
+  accounts: AccountEntry[];
+  /** Pending invitations, for an account manager. Empty until RS has invitations. */
+  invitations?: unknown[];
 }
 
 export interface AddParams {
@@ -406,6 +456,40 @@ export interface AutoParams {
   target: PrTarget;
 }
 
+export interface AvatarGetResult {
+  accountId: string;
+  avatar: AvatarPayload | null;
+  avatarRevision: string | null;
+}
+
+export interface AvatarPayload {
+  /** Base64 image bytes. */
+  data: string;
+  mimeType: string;
+}
+
+export interface AvatarSetParams {
+  /** Default: the caller's own account. */
+  accountId?: string | null;
+  source: AvatarSource;
+}
+
+export interface AvatarSetResult {
+  accountId: string;
+  avatarRevision: string | null;
+}
+
+export type AvatarSource =
+  /** Remove the avatar. */
+  | {
+    type: "default";
+  }
+  /** Base64 of a square PNG, JPEG, GIF, WebP or ICO image, at most 512 KiB and 1024 px. */
+  | {
+    data: string;
+    type: "upload";
+  };
+
 /** One background task. */
 export interface BackgroundTask {
   can_stop?: boolean;
@@ -770,12 +854,19 @@ export type CliUpdateState =
 
 /** One connected client, as `daemon.clients.list` lists it. Display strings are cleaned. */
 export interface ClientSession {
+  /** The account the connection acts for; absent for agents and peers. */
+  accountId?: string;
   appKind?: string;
   appVersion?: string;
   browserName?: string;
   clientType?: string;
   /** When the connection completed its hello, unix milliseconds. */
   connectedAtMs: number;
+  /**
+   * The token the connection authenticated with (`access.credential.revoke` takes it);
+   * absent on the local socket.
+   */
+  credentialId?: string;
   /** `client:<principal>:<client id>` when the client sent an id. */
   deviceKey?: string;
   deviceModel?: string;
@@ -955,6 +1046,42 @@ export interface Created {
   /** `forge.status` right after; absent when that read failed. */
   status?: ForgeStatus;
   url: string;
+}
+
+export interface CredentialParams {
+  /** A token id from an account's `credentials`. */
+  credentialId: string;
+}
+
+export interface CredentialRevokeResult {
+  credentialId: string;
+  revoked: boolean;
+}
+
+/**
+ * A client token, in the TS device-credential shape. RS credentials are
+ * bearer tokens: `alg` is always `ed25519` and `publicKeyB64` empty.
+ */
+export interface CredentialSummary {
+  accountId: string;
+  alg: string;
+  clientType: string;
+  createdAt: string;
+  /** The token id. */
+  id: string;
+  /** The token name. */
+  label: string;
+  lastUsedAt: string;
+  publicKeyB64: string;
+  revokedAt: string | null;
+}
+
+export interface CurrentAccount {
+  avatarRevision: string | null;
+  id: string;
+  label: string;
+  permissions: Permission[];
+  service: boolean;
 }
 
 export interface Cursor {
@@ -1244,6 +1371,17 @@ export interface EtSession {
   passkey: string;
   /** The port the embedded ET server listens on. */
   port: number;
+}
+
+/** Exactly one of `sessionId` (from `daemon.clients.list`) or `accountId`. */
+export interface EvictParams {
+  accountId?: string | null;
+  sessionId?: string | null;
+}
+
+export interface EvictResult {
+  /** Connections closed with 4401. */
+  evicted: number;
 }
 
 export interface FetchParams {
@@ -2240,6 +2378,18 @@ export interface PendingPermission {
   title: string;
   tool_call_id?: string;
 }
+
+/** One permission, named on the wire as in the TS daemon (`daemon.read`, ...). */
+export type Permission =
+  | "daemon.read"
+  | "daemon.manage"
+  | "tunnel.manage"
+  | "access.manage"
+  | "workspace.read"
+  | "workspace.write"
+  | "workspace.manage"
+  | "automation.manage"
+  | "hub.execute";
 
 /**
  * Counts of the Rust shadow's permission decisions checked against the TypeScript worker's,
@@ -3450,6 +3600,11 @@ export interface Status {
   source: Source;
 }
 
+export interface StatusResult {
+  currentAccount: CurrentAccount;
+  policy: AccessPolicy;
+}
+
 export interface SteerParams {
   id: string;
   images?: Image[];
@@ -4097,19 +4252,12 @@ export interface Update {
   prompt?: string | null;
 }
 
-export interface UpdateParams {
-  /**
-   * Archive the workspace (and its daemon-made directory) when its pull
-   * request merges; `paseo-forge` watches it.
-   */
-  auto_archive_on_merge?: boolean | null;
-  /** Star or unstar the workspace (shared by every device). */
-  favorite?: boolean | null;
-  id: string;
-}
-
 export interface UpdateProviderCliParams {
   provider: string;
+}
+
+export interface UpdateResult {
+  account: AccountEntry;
 }
 
 export type UpgradeOutcome =
@@ -4515,6 +4663,17 @@ export interface WorkspaceSetup {
   /** `running`, `succeeded` or `failed`. */
   status: SetupState;
   workspace_id: string;
+}
+
+export interface WorkspaceUpdateParams {
+  /**
+   * Archive the workspace (and its daemon-made directory) when its pull
+   * request merges; `paseo-forge` watches it.
+   */
+  auto_archive_on_merge?: boolean | null;
+  /** Star or unstar the workspace (shared by every device). */
+  favorite?: boolean | null;
+  id: string;
 }
 
 export interface WorktreeHooks {
