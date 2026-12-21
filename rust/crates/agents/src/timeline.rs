@@ -1201,6 +1201,49 @@ mod tests {
         assert_ne!(items[0].id, items[1].id);
     }
 
+    /// TS: "reads the newest assistant message across notifications for same message IDs" and
+    /// "keeps an assistant message whole across a plugin row between chunks" (#13453). The
+    /// status and notice updates a provider sends mid-stream add no row here, so the reply
+    /// stays one item.
+    #[test]
+    fn notices_between_chunks_keep_one_assistant_item() {
+        let items = replay(&[
+            chunk("agent_message_chunk", "First half"),
+            json!({"sessionUpdate": "session_info_update", "title": "Working"}),
+            json!({"sessionUpdate": "usage_update", "used": 10, "size": 100}),
+            json!({"sessionUpdate": "paseo_codex_usage", "usage": {}}),
+            json!({"sessionUpdate": "paseo_background_tasks", "tasks": []}),
+            json!({"sessionUpdate": "current_mode_update", "currentModeId": "default"}),
+            json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
+            chunk("agent_message_chunk", " and second half"),
+        ]);
+        assert_eq!(
+            kinds_and_texts(&items),
+            vec![(
+                TimelineKind::AssistantMessage,
+                "First half and second half".into()
+            )]
+        );
+    }
+
+    /// TS: "does not join assistant chunks across a reasoning row".
+    #[test]
+    fn reasoning_between_chunks_splits_the_reply() {
+        let items = replay(&[
+            chunk("agent_message_chunk", "A"),
+            chunk("agent_thought_chunk", "thinking"),
+            chunk("agent_message_chunk", "B"),
+        ]);
+        assert_eq!(
+            kinds_and_texts(&items),
+            vec![
+                (TimelineKind::AssistantMessage, "A".into()),
+                (TimelineKind::Thought, "thinking".into()),
+                (TimelineKind::AssistantMessage, "B".into()),
+            ]
+        );
+    }
+
     #[test]
     fn streams_text_into_one_item_and_coalesces() {
         let mut tl = Timeline::new("agt_1", 0);
