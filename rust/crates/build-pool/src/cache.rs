@@ -57,7 +57,7 @@ fn files(dir: &Path, dirs: &mut Vec<PathBuf>, inputs: &mut Vec<PathBuf>) -> Resu
     Ok(())
 }
 
-async fn clone_tree(src: &Path, dst: &Path, leases: &[Lease]) -> Result<()> {
+pub(crate) async fn clone_tree(src: &Path, dst: &Path, leases: &[Lease]) -> Result<()> {
     ensure!(
         !dst.symlink_metadata().is_ok(),
         "{} already exists",
@@ -211,7 +211,7 @@ fn user_configs(dir: &Path) -> Vec<PathBuf> {
 }
 
 // A read lease protects all directories in a snapshot from generation pruning.
-async fn reader(path: &Path) -> Result<File> {
+pub(crate) async fn reader(path: &Path) -> Result<File> {
     let file = File::options()
         .create(true)
         .truncate(false)

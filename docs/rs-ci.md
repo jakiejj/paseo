@@ -167,14 +167,15 @@ always runs again.
   A writer publishes a completed install atomically. Other jobs receive private
   copy-on-write clones. If cloning fails, the job installs privately.
   See [workspace caches](workspace-caches.md) for interactive checkouts.
-- Keep Cargo targets private to the slot and project. Turbo uses its own cache
+- Keep Cargo targets private to the slot and project. New checkouts start from a
+  [target snapshot](build-cache.md). Turbo uses its own cache
   keys within a project and step directory. Tests that must run every time
   should bypass Turbo's result cache.
 - Declare individual files in `outputs` to publish a result directory on success.
   The caller owns published results. Source and scratch files disappear on exit.
   A killed supervisor leaves the slot unavailable while its process group is
   alive. The next lease clears leftover job files before unpacking a new tree.
-  Only dependency snapshots rotate automatically. Reclaim old results and
+  Only dependency and Rust target snapshots rotate automatically. Reclaim old results and
   compiler caches while idle if the disk floor blocks new jobs.
 
 ## Daemon rollback

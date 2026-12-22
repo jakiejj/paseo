@@ -598,7 +598,8 @@ holder_upgrade_test() { # commit
   [ -d "$dir/src/.git" ] || git clone -q --no-checkout "$REPO" "$dir/src" || { echo "clone failed"; return 1; }
   git -C "$dir/src" fetch -q "$REPO" "$c" 2>/dev/null || git -C "$dir/src" fetch -q origin || { echo "fetch failed"; return 1; }
   git -C "$dir/src" checkout -q --detach "$c" || { echo "checkout failed"; return 1; }
-  bin=$(cd "$dir/src/rust" && CARGO_TARGET_DIR="$dir/target" build_phase nice cargo test -p paseo-daemon --test upgrade \
+  # Provider parity shares this target and builds without a label, so a label here would recompile every crate.
+  bin=$(cd "$dir/src/rust" && unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP && CARGO_TARGET_DIR="$dir/target" build_phase nice cargo test -p paseo-daemon --test upgrade \
     --no-run --message-format=json,json-render-diagnostics 2>>"$LOG" | python3 -I -c '
 import json, sys
 for line in sys.stdin:

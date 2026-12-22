@@ -1,7 +1,10 @@
 //! Local-only build orchestration. No daemon RPC can execute project recipes.
 #![cfg(unix)]
+mod builds;
 mod cache;
+mod cargo;
 mod pool;
+mod seed;
 pub mod shims;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -42,6 +45,11 @@ enum Action {
         recipe: String,
         #[arg(long)]
         revision: Option<String>,
+        /// Build a trunk revision into an empty target and publish it as the
+        /// snapshot new checkouts start from.
+        // A flag, not a recipe field: installed binaries reject unknown fields.
+        #[arg(long)]
+        seed: bool,
     },
     /// Gate a non-interactive build in the caller's checkout (no cleanup).
     Exec {
@@ -289,6 +297,133 @@ fn archive(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Only what is on the trunk may seed other checkouts.
+fn on_trunk(repo: &Path, rev: &str) -> Result<bool> {
+    for remote in ["origin", "fork"] {
+        if output(git(repo)?.args(["remote", "get-url", remote])).is_err() {
+            continue;
+        }
+        let head = format!("refs/remotes/{remote}/HEAD");
+        let trunk = output(git(repo)?.args(["symbolic-ref", "-q", &head]))
+            .unwrap_or_else(|_| format!("refs/remotes/{remote}/main"));
+        return Ok(git(repo)?
+            .args(["merge-base", "--is-ancestor", rev, &trunk])
+            .stderr(Stdio::null())
+            .status()?
+            .success());
+    }
+    Ok(false)
+}
+
+/// The compiler this Cargo command will use, `+toolchain` and overrides included.
+fn rustc(cmd: &Command) -> Result<String> {
+    let mut rustc = Command::new("rustc");
+    if let Some(toolchain) = cmd
+        .get_args()
+        .next()
+        .filter(|a| a.to_str().is_some_and(|a| a.starts_with('+')))
+    {
+        rustc.arg(toolchain);
+    }
+    if let Some(dir) = cmd.get_current_dir() {
+        rustc.current_dir(dir);
+    }
+    for (key, value) in cmd.get_envs() {
+        match value {
+            Some(value) => rustc.env(key, value),
+            None => rustc.env_remove(key),
+        };
+    }
+    output(rustc.arg("-vV"))
+}
+
+/// Deploys and labelled builds never read a snapshot.
+fn may_adopt() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    std::env::var_os("PASEO_BUILD_SEED").is_none_or(|v| v != "0")
+        && std::env::var("PASEO_BUILD_PRIORITY").as_deref() != Ok("deploy")
+        && !set("PASEO_BUILD_REVISION")
+}
+
+async fn adopt(
+    pool: &Pool,
+    project: &str,
+    cmd: &Command,
+    cargo: &cargo::Invocation,
+    leases: &[Lease],
+) -> seed::Adoption {
+    match rustc(cmd) {
+        Ok(rustc) => {
+            let workspace = cargo
+                .workspace
+                .strip_prefix(seed::repository(&cargo.workspace))
+                .unwrap_or(Path::new(""));
+            let base = seed::namespace(pool, project, &rustc, workspace);
+            seed::adopt(&base, cargo, leases).await
+        }
+        Err(e) => {
+            eprintln!("build pool: no target snapshot: {e:#}");
+            seed::Adoption::Failed
+        }
+    }
+}
+
+/// Run one command under its leases and log it. `checkout` is the project of a command in the
+/// caller's own checkout, whose missing target can start from a snapshot.
+async fn run_job(
+    pool: &Pool,
+    project: &str,
+    cmd: Command,
+    leases: &[Lease],
+    wait: Duration,
+    checkout: bool,
+) -> Result<i32> {
+    let cargo = cargo::inspect(&cmd);
+    let new_target = cargo.as_ref().map(|c| c.target.symlink_metadata().is_err());
+    let mut seeded = None;
+    if checkout
+        && new_target == Some(true)
+        && let Some(cargo) = &cargo
+    {
+        seeded = Some(if may_adopt() {
+            match adopt(pool, project, &cmd, cargo, leases).await {
+                seed::Adoption::Hit => "hit",
+                seed::Adoption::Missing => "missing",
+                seed::Adoption::NoCow => "no-cow",
+                seed::Adoption::Failed => "failed",
+                seed::Adoption::Interrupted => return Ok(130),
+            }
+        } else {
+            "off"
+        });
+    }
+    let tool = Path::new(cmd.get_program())
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let since = std::time::SystemTime::now();
+    let started = std::time::Instant::now();
+    let code = run_child(cmd, leases).await?;
+    builds::record(
+        pool,
+        &builds::Job {
+            project,
+            tool: &tool,
+            subcommand: cargo.as_ref().map_or("", |c| c.subcommand.as_str()),
+            wait,
+            run: started.elapsed(),
+            code,
+            units: cargo
+                .as_ref()
+                .and_then(|c| cargo::units(&c.target, &c.members, since)),
+            new_target,
+            seed: seeded,
+        },
+    );
+    Ok(code)
+}
+
 struct JobDir(PathBuf);
 impl Drop for JobDir {
     fn drop(&mut self) {
@@ -370,7 +505,7 @@ fn recipes(pool: &Pool, project: &str, source: Option<&str>) -> Result<(Recipes,
     Ok((serde_json::from_value(section)?, key))
 }
 
-async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32> {
+async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) -> Result<i32> {
     ensure!(
         std::env::var_os("PASEO_BUILD_ACTIVE").is_none(),
         "nested build run would wait on its parent; use one recipe"
@@ -391,6 +526,14 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
     ensure!(
         !recipe.steps.is_empty() && (!recipe.light || recipe.installs.is_empty()),
         "light recipes cannot install; every recipe needs steps"
+    );
+    ensure!(
+        !seed || recipe.outputs.is_empty(),
+        "--seed publishes the target; this recipe publishes outputs"
+    );
+    ensure!(
+        !seed || on_trunk(&repo, &rev)?,
+        "--seed needs a revision on the remote trunk; use --revision"
     );
     let stamp = output(git(&repo)?.env("TZ", "America/Los_Angeles").args([
         "show",
@@ -421,7 +564,7 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
     let started = pool::stamp();
     let jobs = pool.root.join("jobs");
     let receipt = jobs.join(format!("{key}.pass"));
-    let _same = if recipe.share {
+    let _same = if recipe.share && !seed {
         let guard = pool::lock_wait(&jobs.join(&key)).await?;
         if let Ok(v) = fs::read_to_string(&receipt)
             && v.parse::<u128>().is_ok_and(|t| t > started)
@@ -433,7 +576,9 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
     } else {
         None
     };
+    let queued = std::time::Instant::now();
     let leases = pool.acquire(true, !recipe.light).await?;
+    let mut wait = queued.elapsed();
     let slot = &leases.last().context("missing slot")?.path;
     let path = slot.join("job");
     if path.symlink_metadata().is_ok() {
@@ -446,20 +591,26 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
     fs::create_dir(&root)?;
     fs::create_dir(&tmp)?;
     eprintln!("build pool: {name} {rev} in {}", slot.display());
+    // A slot target holds units from older trees, so a snapshot comes from an empty one.
+    let target = if seed {
+        job.0.join("target")
+    } else {
+        slot.join("targets").join(&project)
+    };
     archive(&repo, &rev, &root)?;
-    let target = slot.join("targets").join(&project);
-    for install in recipe.installs {
+    let installs = recipe.installs;
+    for install in &installs {
         let code = install.apply(pool, &leases, &root, &project).await?;
         if code != 0 {
             return Ok(code);
         }
     }
-    for step in recipe.steps {
+    // Built as each step starts: an earlier step may create a later one's folder.
+    let prepare = |step: &Step| -> Result<Command> {
         let mut cmd = project_command(pool, &project, step.cmd.first().context("empty command")?)?;
         cmd.args(&step.cmd[1..]);
         cmd.current_dir(checked(&root, &step.dir)?)
             .env("TMPDIR", &tmp)
-            .env("PASEO_BUILD_STAMP", &stamp)
             .env(
                 "TURBO_CACHE_DIR",
                 pool.root
@@ -467,15 +618,98 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>) -> Result<i32>
                     .join(&project)
                     .join(digest([&step.dir])),
             )
-            .env("PASEO_BUILD_REVISION", &rev[..9])
             .env("CARGO_TARGET_DIR", &target);
+        // Only a published binary shows the label, and a new one recompiles every crate.
+        if recipe.outputs.is_empty() {
+            cmd.env_remove("PASEO_BUILD_REVISION")
+                .env_remove("PASEO_BUILD_STAMP");
+        } else {
+            cmd.env("PASEO_BUILD_REVISION", &rev[..9])
+                .env("PASEO_BUILD_STAMP", &stamp);
+        }
         for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "INIT_CWD"] {
             cmd.env_remove(key);
         }
-        let code = run_child(cmd, &leases).await?;
-        if code != 0 {
-            return Ok(code);
+        Ok(cmd)
+    };
+    // The one Cargo workspace every step builds. Another one can hold packages with equal names, and
+    // a script or an install can read files nobody records, so those get no reuse.
+    let mut cargo = None;
+    if installs.is_empty() {
+        for step in &recipe.steps {
+            let next = prepare(step)
+                .ok()
+                .and_then(|cmd| cargo::inspect(&cmd))
+                .filter(|c| c.target == target);
+            let same = cargo.as_ref().is_none_or(|c: &cargo::Invocation| {
+                next.as_ref().is_some_and(|n| n.workspace == c.workspace)
+            });
+            cargo = next.filter(|_| same);
+            if cargo.is_none() {
+                break;
+            }
         }
+    }
+    let source = root.canonicalize()?;
+    let workspace = cargo.as_ref().and_then(|c| {
+        let path = c.workspace.canonicalize().ok()?;
+        Some(path.strip_prefix(&source).ok()?.to_owned())
+    });
+    ensure!(
+        !seed || workspace.is_some(),
+        "--seed needs a recipe whose steps all build one Cargo workspace"
+    );
+    // Beside the targets it describes, so clearing them clears it too.
+    let list = slot.join("targets").join(format!("{project}.sources"));
+    let mut tree = None;
+    if seed {
+        tree = Some(seed::tree("", &root)?);
+    } else {
+        fs::create_dir_all(slot.join("targets"))?;
+        if let Some(workspace) = &workspace {
+            match seed::restore_times(&list, &workspace.to_string_lossy(), &root) {
+                Ok(t) => tree = Some(t),
+                Err(e) => eprintln!("build pool: rebuilding all workspace crates: {e:#}"),
+            }
+        } else if list.try_exists()? {
+            fs::remove_file(&list)?;
+        }
+    }
+    let toolchains = if seed {
+        recipe
+            .steps
+            .iter()
+            .map(|s| rustc(&prepare(s)?))
+            .collect::<Result<Vec<_>>>()?
+    } else {
+        vec![]
+    };
+    ensure!(
+        toolchains.windows(2).all(|w| w[0] == w[1]),
+        "--seed needs one toolchain"
+    );
+    let mut code = 0;
+    for step in &recipe.steps {
+        code = run_job(pool, &project, prepare(step)?, &leases, wait, false).await?;
+        wait = Duration::ZERO;
+        if code != 0 {
+            break;
+        }
+    }
+    if !seed
+        && let Some(tree) = tree.take()
+        && let Err(e) = seed::remember(&list, tree, &root)
+    {
+        eprintln!("build pool: the next job rebuilds all workspace crates: {e:#}");
+    }
+    if code != 0 {
+        return Ok(code);
+    }
+    if let (Some(tree), Some(cargo), Some(workspace), Some(rustc)) =
+        (tree, cargo, workspace, toolchains.first())
+    {
+        let base = seed::namespace(pool, &project, rustc, &workspace);
+        seed::publish(pool, &base, &root, &tree, &cargo).await?;
     }
     if !recipe.outputs.is_empty() {
         let out = pool.root.join("results");
@@ -520,13 +754,16 @@ pub async fn run(args: &Args) -> Result<i32> {
         Action::Run {
             recipe: name,
             revision,
-        } => return recipe(&pool, name, revision.as_deref()).await,
+            seed,
+        } => return recipe(&pool, name, revision.as_deref(), *seed).await,
         Action::Exec { cmd } => {
             if inherited(&pool)? {
                 use std::os::unix::process::CommandExt;
                 return Err(command(cmd)?.exec().into());
             }
+            let queued = std::time::Instant::now();
             let leases = pool.acquire(false, true).await?;
+            let wait = queued.elapsed();
             let child = if let Some(project) = local_project(&pool) {
                 let mut c =
                     project_command(&pool, &project, cmd.first().context("empty command")?)?;
@@ -535,7 +772,8 @@ pub async fn run(args: &Args) -> Result<i32> {
             } else {
                 command(cmd)?
             };
-            return run_child(child, &leases).await;
+            let project = root().and_then(|r| project_key(&r)).unwrap_or_default();
+            return run_job(&pool, &project, child, &leases, wait, true).await;
         }
     }
     Ok(0)
