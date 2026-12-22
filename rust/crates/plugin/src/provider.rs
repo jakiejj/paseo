@@ -282,6 +282,12 @@ pub trait ProviderPlugin: Send + Sync {
         false
     }
 
+    /// The adapter sets a model even when neither it nor the saved catalog has a model list. By
+    /// default no model is set then, and the session keeps the adapter's own.
+    fn sets_model_without_list(&self) -> bool {
+        false
+    }
+
     /// The kind of an advertised slash command; `None` leaves it to the daemon.
     fn command_kind(&self, name: &str) -> Option<CommandKind> {
         let _ = name;

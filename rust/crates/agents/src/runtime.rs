@@ -3493,10 +3493,10 @@ impl AgentRt {
         }
         let requested_model = model_with_effort.as_deref().or(agent.model.as_deref());
         let listed = |want: &str| models.iter().any(|m| m.id == want);
-        let runs_unlisted = self
-            .providers
-            .plugin(&agent.provider)
-            .is_some_and(|p| p.runs_unlisted_models());
+        let plugin = self.providers.plugin(&agent.provider);
+        let runs_unlisted = plugin.as_ref().is_some_and(|p| p.runs_unlisted_models());
+        let sets_unchecked =
+            models.is_empty() && plugin.is_some_and(|p| p.sets_model_without_list());
         if let Some(want) = requested_model
             && cur_model.as_deref() != Some(want)
             && !models.is_empty()
@@ -3514,7 +3514,7 @@ impl AgentRt {
             )));
         } else if let Some(want) = requested_model
             && cur_model.as_deref() != Some(want)
-            && (runs_unlisted || listed(want))
+            && (runs_unlisted || sets_unchecked || listed(want))
         {
             match set_value(conn, &session_id, model_cfg.as_deref(), "model", want).await {
                 Ok(r) => {
@@ -3615,7 +3615,7 @@ impl AgentRt {
         if !modes.is_empty() {
             capabilities.push("set_mode".to_string());
         }
-        if !models.is_empty() {
+        if !models.is_empty() || sets_unchecked {
             capabilities.push("set_model".to_string());
         }
         if crate::acp::steering_supported(&init) {

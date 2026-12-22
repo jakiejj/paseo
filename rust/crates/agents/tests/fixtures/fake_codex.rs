@@ -42,7 +42,8 @@
 //! file in the working directory, one Codex last ran in Plan mode on
 //! `gpt-big` at `high` effort. A `thread-name` file names the thread (its
 //! contents as written); a `no-history` file empties its turns. `model/list` pages
-//! two models over two pages. Every message received is appended to
+//! two models over two pages, and fails while a `no-models` file is in the working
+//! directory. Every message received is appended to
 //! `$FAKE_CODEX_LOG` when set.
 
 use std::collections::VecDeque;
@@ -486,6 +487,9 @@ impl Fake {
                     {"name":"Plan","mode":"plan","model":null,"reasoning_effort":null},
                     {"name":"Default","mode":"default","model":null,"reasoning_effort":null}
                 ]}),
+            ),
+            Some("model/list") if std::path::Path::new("no-models").exists() => send(
+                &json!({"id": id, "error": {"code": -32603, "message": "model list unavailable"}}),
             ),
             Some("model/list") => {
                 if p["cursor"].is_null() {

@@ -246,6 +246,11 @@ impl ProviderPlugin for Codex {
         }
     }
 
+    /// TS `buildTurnStartParams` sends the agent's model whether or not `model/list` worked.
+    fn sets_model_without_list(&self) -> bool {
+        self.native
+    }
+
     /// The `codex` that codex-acp runs; the native adapter launches it directly.
     fn catalog_files(&self, launch: &ProviderLaunch) -> Vec<PathBuf> {
         if self.native {

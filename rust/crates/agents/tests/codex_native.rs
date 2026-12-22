@@ -496,6 +496,59 @@ async fn creating_with_an_unoffered_codex_model_does_not_run_the_prompt() -> any
     Ok(())
 }
 
+/// Without a model list there is nothing to check a model against. TS sends Codex the agent's
+/// model on every turn, so it must not run on the default: at create, on resume and after
+/// `agent.set_model`.
+#[tokio::test]
+async fn a_codex_model_runs_when_codex_cannot_list_its_models() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::write(e.dir.path().join("repo/no-models"), "")?;
+    let last_turn_model = || {
+        let turn = e
+            .log()
+            .into_iter()
+            .rfind(|m| m["method"] == "turn/start")
+            .expect("a turn");
+        turn["params"]["model"].clone()
+    };
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "codex", "model": "gpt-custom", "prompt": "hello"}),
+        )
+        .await?,
+    )?;
+    let done = e.wait(&a.id).await?;
+    assert_eq!(
+        done.status,
+        AgentStatus::Idle,
+        "{:#?}",
+        e.items(&a.id).await?
+    );
+    assert_eq!(done.model.as_deref(), Some("gpt-custom"));
+    assert_eq!(last_turn_model(), "gpt-custom");
+
+    e.call("agent.session.reload", json!({"id": a.id})).await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+        .await?;
+    let resumed = e.wait(&a.id).await?;
+    assert_eq!(resumed.status, AgentStatus::Idle);
+    assert_eq!(resumed.model.as_deref(), Some("gpt-custom"));
+    assert_eq!(last_turn_model(), "gpt-custom");
+
+    e.call(
+        "agent.set_model",
+        json!({"id": a.id, "model": "gpt-custom-2"}),
+    )
+    .await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "once more"}))
+        .await?;
+    let switched = e.wait(&a.id).await?;
+    assert_eq!(switched.model.as_deref(), Some("gpt-custom-2"));
+    assert_eq!(last_turn_model(), "gpt-custom-2");
+    Ok(())
+}
+
 #[tokio::test]
 async fn bare_and_bracketed_codex_models_start_without_fallback() -> anyhow::Result<()> {
     for (input, expected_model, expected_effort) in [
