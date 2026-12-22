@@ -4975,13 +4975,30 @@ impl AgentRt {
         if st.deleted {
             return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
         }
-        crate::subscriptions::detach(&self.ctx, &st.agent.id).await?;
-        self.update(st, |a| {
-            a.parent = None;
-            a.open_tabs.clear();
-        })
-        .await;
-        Ok(st.agent.clone())
+        if st.agent.parent.is_none() {
+            return Ok(st.agent.clone());
+        }
+        // Persist the edge removal and the parent change together. A
+        // restarted daemon must never see the two sides disagree.
+        let mut detached = st.agent.clone();
+        detached.parent = None;
+        detached.open_tabs.clear();
+        detached.updated_at = now_ms();
+        let row = AgentDirectoryRow::live(st, detached.clone());
+        let auto_title = st.auto_title;
+        self.ctx
+            .changes
+            .write(move |tx| {
+                crate::subscriptions::detach(tx, &row.agent.id)?;
+                store::save_agent(tx, &row.agent, auto_title)?;
+                tx.upsert(AGENTS_TOPIC, &row)?;
+                Ok(())
+            })
+            .await
+            .map_err(internal)?;
+        st.agent = detached.clone();
+        self.watch.send_replace(detached.clone());
+        Ok(detached)
     }
 
     // The displayed Codex task list contains only the root's terminals.

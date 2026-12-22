@@ -417,7 +417,8 @@ async fn a_subscription_survives_a_restart() -> anyhow::Result<()> {
 async fn a_busy_subscriber_gets_a_queued_notice_and_create_retry_respects_unsubscribe()
 -> anyhow::Result<()> {
     let e = env().await?;
-    let parent = e.create(Some("hang")).await?;
+    // The fake checks the entire envelope for "hang", including the sender's title.
+    let parent = create(&e, &phone(), json!({"title":"Lead","prompt":"hang"})).await?;
     let me = as_agent(&e.ctx, &parent);
     let params = json!({"title":"Worker","prompt":"first","op":"spawn"});
     let child = create(&e, &me, params.clone()).await?;
@@ -607,6 +608,43 @@ async fn direct_report_suppresses_only_the_matching_finish() -> anyhow::Result<(
     prompt(&e, &child.id, "next").await?;
     e.wait(&child.id).await?;
     assert_eq!(wait_notices(&e.ctx, &parent.id, 1).await?.len(), 1);
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn detach_drops_only_parent_bound_subscriptions() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = e.create(None).await?;
+    let peer = e.create(None).await?;
+    let child = create(&e, &as_agent(&e.ctx, &parent), json!({})).await?;
+    assert_eq!(
+        subscribe(&e, &parent, &child).await?["bound_to_parent"],
+        true
+    );
+    subscribe(&e, &peer, &child).await?;
+    e.call(
+        "agent.tab.set",
+        json!({"id":child.id,"client":"phone","open":true}),
+    )
+    .await?;
+    let detached: Agent =
+        serde_json::from_value(e.call("agent.detach", json!({"id":child.id})).await?)?;
+    assert!(detached.parent.is_none());
+    assert!(detached.open_tabs.is_empty());
+    let mine = call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, &parent),
+        "agent.subscription.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(mine, json!([]));
+    prompt(&e, &child.id, "next").await?;
+    e.wait(&child.id).await?;
+    assert_eq!(wait_notices(&e.ctx, &peer.id, 1).await?.len(), 1);
+    assert!(notices(&e.ctx, &parent.id).await?.is_empty());
     e.ctx.cancel.cancel();
     paseo_agents::shutdown(&e.ctx).await;
     Ok(())

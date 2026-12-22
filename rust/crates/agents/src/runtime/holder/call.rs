@@ -52,6 +52,7 @@ const READS: &[&str] = &[
 /// once a stop begins, like `agent.prompt` and `agent.create`.
 const DRAIN_OPEN: &[&str] = &[
     "agent.cancel",
+    "agent.detach",
     "agent.queue.remove",
     "agent.reaction.add",
     "agent.rename",

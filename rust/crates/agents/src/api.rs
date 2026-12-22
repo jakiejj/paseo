@@ -171,7 +171,7 @@ pub(crate) struct CreateParams {
     #[serde(default)]
     options: SessionOptions,
     /// Parent agent, `<host>/<agent id>` (a bare id means this host). Agents
-    /// creating children always get themselves.
+    /// creating attached children always get themselves.
     #[serde(default)]
     parent: Option<String>,
     /// Idempotency key: a retried create with the same `op` returns the
@@ -1965,6 +1965,20 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 let archived = a.archive_workspace(&p.workspace_id).await?;
                 Ok::<_, ApiError>(serde_json::json!({ "archived": archived }))
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        "agent.detach",
+        MethodOpts::client("Detach an agent from its parent and clear its open-tab marks and parent-bound subscription")
+            .permission(Permission::WorkspaceWrite),
+        move |req, p: IdParams| {
+            let a = a.clone();
+            async move {
+                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                a.detach(&p.id).await
             }
         },
     );

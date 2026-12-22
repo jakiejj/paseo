@@ -183,18 +183,12 @@ pub(crate) async fn is_subscribed(ctx: &Ctx, subscriber: &str, target: &str) -> 
         .any(|r| r.subscriber == subscriber))
 }
 
-pub(crate) async fn detach(ctx: &Ctx, target: &str) -> ApiResult<()> {
-    let target = target.to_owned();
-    ctx.db
-        .call(move |c| {
-            c.execute(
-                "DELETE FROM agent_subscriptions WHERE target=?1 AND bound_to_parent=1",
-                [target],
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(internal)
+pub(crate) fn detach(c: &Connection, target: &str) -> anyhow::Result<()> {
+    c.execute(
+        "DELETE FROM agent_subscriptions WHERE target=?1 AND bound_to_parent=1",
+        [target],
+    )?;
+    Ok(())
 }
 
 async fn unsubscribe(ctx: &Ctx, subscriber: &str, target: &str) -> ApiResult<bool> {
@@ -667,7 +661,7 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
 }
 
 /// Deliver the subscriptions marked pending whose target has settled now.
-async fn recheck(agents: &Agents, ctx: &Ctx) {
+pub(crate) async fn recheck(agents: &Agents, ctx: &Ctx) {
     let Ok(rows) = pending_rows(ctx).await else {
         return;
     };

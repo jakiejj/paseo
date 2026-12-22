@@ -544,6 +544,16 @@ impl Agents {
         crate::commands::of_provider(&self.ctx, provider, cwd).await
     }
 
+    pub(crate) async fn detach(&self, id: &str) -> ApiResult<Agent> {
+        let rt = self.runtime(id).await?;
+        let detached = {
+            let mut st = rt.st.lock().await;
+            rt.detach_locked(&mut st).await?
+        };
+        crate::subscriptions::recheck(self, &self.ctx).await;
+        Ok(detached)
+    }
+
     pub(crate) async fn set_open_tab(
         &self,
         id: &str,
