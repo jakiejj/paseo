@@ -4481,6 +4481,18 @@ impl AgentRt {
             || st.provider_turn.is_some()
             || !st.queue.is_empty()
             || !st.perm_items.is_empty();
+        // Keep only message identifiers. Never notify until clearing the
+        // persisted queue succeeds, or the message could still be delivered.
+        let dropped = st
+            .queue
+            .iter()
+            .flat_map(|q| std::iter::once(q.as_ref()).chain(&q.batch))
+            .filter_map(|q| {
+                let source = q.p.source.as_ref()?;
+                (source.host == self.ctx.host_id && source.notice.is_none())
+                    .then(|| (source.agent_id.clone(), q.id.clone()))
+            })
+            .collect();
         self.clear_queue(&mut st).await?;
         st.epoch += 1;
         st.cancelled = true;
@@ -4511,7 +4523,7 @@ impl AgentRt {
                 .flatten();
             let was_active =
                 was_active || crate::subscriptions::awaiting_children(&self.ctx, &agent.id).await;
-            crate::subscriptions::archived(agents, agent.clone(), was_active, actor).await;
+            crate::subscriptions::archived(agents, agent.clone(), was_active, actor, dropped).await;
         }
         Ok(agent)
     }

@@ -781,6 +781,7 @@ pub(crate) async fn archived(
     agent: Agent,
     was_active: bool,
     actor: Option<String>,
+    dropped: Vec<(String, String)>,
 ) {
     let ctx = agents.ctx.clone();
     let me = agent_ref(&ctx.host_id, &agent.id);
@@ -797,9 +798,38 @@ pub(crate) async fn archived(
     for r in &outgoing {
         remove(&ctx, &r.id).await;
     }
+    let mut senders = BTreeSet::new();
+    let title = title_of(&agent);
+    let label = if title == agent.id {
+        agent.id.clone()
+    } else {
+        format!("{} ({title})", agent.id)
+    };
+    for (sender, message) in dropped {
+        let subscriber = agent_ref(&ctx.host_id, &sender);
+        if actor.as_ref() == Some(&subscriber) {
+            continue;
+        }
+        senders.insert(subscriber);
+        let text = format!(
+            "Agent {label} was archived before your queued message ({message}) was delivered.\n\nServer: {}",
+            ctx.host_id
+        );
+        let from = NoticeFrom {
+            agent_id: agent.id.clone(),
+            title: title.clone(),
+            event: Reason::Archived.event().to_owned(),
+        };
+        let op = format!("undelivered:{}:{message}", agent.id);
+        if let Err(Undelivered::Failed(e)) =
+            notify(&agents, &ctx.host_id, &sender, text, from, op).await
+        {
+            tracing::warn!(%message, "queued message receipt failed: {}", e.message);
+        }
+    }
     for r in &incoming {
         remove(&ctx, &r.id).await;
-        if !was_active || actor.as_deref() == Some(r.subscriber.as_str()) {
+        if !was_active || actor.as_ref() == Some(&r.subscriber) || senders.contains(&r.subscriber) {
             continue;
         }
         let notice = Notice {

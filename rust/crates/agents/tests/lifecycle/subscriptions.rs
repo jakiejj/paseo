@@ -264,7 +264,7 @@ async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()
     let e = env().await?;
     let root = create(&e, &phone(), json!({})).await?;
     let lead = create(&e, &as_agent(&e.ctx, &root), json!({})).await?;
-    let child = create(&e, &as_agent(&e.ctx, &lead), json!({})).await?;
+    let child = create(&e, &as_agent(&e.ctx, &lead), json!({"title":"Worker"})).await?;
 
     prompt(&e, &child.id, "slow").await?;
     prompt(&e, &lead.id, "plan").await?;
@@ -518,6 +518,54 @@ async fn a_tool_only_turn_never_repeats_an_old_reply() -> anyhow::Result<()> {
             child.id, e.ctx.host_id
         )
     );
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+/// TS #13284: local senders get a receipt even without a subscription.
+/// A subscribed sender gets only the receipt, never a second closed notice.
+#[tokio::test]
+async fn archive_reports_dropped_messages_once_to_each_local_sender() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = e.create(None).await?;
+    let peer = e.create(None).await?;
+    let child = create(
+        &e,
+        &as_agent(&e.ctx, &parent),
+        json!({"title":"Worker", "prompt":"hang"}),
+    )
+    .await?;
+    let mut receipts = Vec::new();
+    for sender in [&parent, &peer] {
+        let sent = call_as(
+            &e.ctx,
+            &as_agent(&e.ctx, sender),
+            "agent.prompt",
+            json!({"id":child.id, "text":"follow up"}),
+        )
+        .await?;
+        assert_eq!(sent["queued"], true);
+        assert_eq!(sent["subscribed"], sender.id == parent.id);
+        receipts.push((
+            &sender.id,
+            sent["prompt"].as_str().unwrap_or_default().to_owned(),
+        ));
+    }
+    e.call("agent.archive", json!({"id":child.id})).await?;
+    for (sender, message) in receipts {
+        assert_eq!(
+            wait_notices(&e.ctx, sender, 1).await?,
+            vec![(
+                "closed".to_owned(),
+                agent_ref(&e.ctx, &child),
+                format!(
+                    "Agent {} (Worker) was archived before your queued message ({message}) was delivered.\n\nServer: {}",
+                    child.id, e.ctx.host_id
+                )
+            )]
+        );
+    }
     e.ctx.cancel.cancel();
     paseo_agents::shutdown(&e.ctx).await;
     Ok(())
