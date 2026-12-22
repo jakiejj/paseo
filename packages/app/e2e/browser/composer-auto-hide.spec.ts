@@ -5,9 +5,9 @@ import {
   readScrollMetrics,
   scrollChatAwayFromBottom,
 } from "../support/helpers/agent-bottom-anchor";
+import { openAgentChat } from "../support/helpers/mock-agent";
 import {
   expectTimelinePromptVisible,
-  openAgentTimeline,
   seedLongMockAgentTimeline,
 } from "../support/helpers/timeline-pagination";
 
@@ -94,7 +94,7 @@ test("a phone chat slides its composer away while reading back and returns it fr
 
   try {
     await page.setViewportSize(PHONE);
-    await openAgentTimeline(page, chat);
+    await openAgentChat(page, chat);
     await expectTimelinePromptVisible(page, chat.newestPrompt);
     await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
 
@@ -176,7 +176,7 @@ test.describe("on a touch screen", () => {
 
     try {
       await page.setViewportSize(PHONE_SIDEWAYS);
-      await openAgentTimeline(page, chat);
+      await openAgentChat(page, chat);
       await expectTimelinePromptVisible(page, chat.newestPrompt);
       await expect(page.getByTestId("scroll-to-bottom-button")).toHaveCount(0);
       await expectComposerShown(page);
@@ -219,7 +219,7 @@ test.describe("on a touch screen", () => {
 
     try {
       await page.setViewportSize(PHONE);
-      await openAgentTimeline(page, chat);
+      await openAgentChat(page, chat);
       await expectTimelinePromptVisible(page, chat.newestPrompt);
       await attachPhotoAndBlur(page);
       await expectComposerShown(page);
@@ -266,7 +266,7 @@ test.describe("on a touch screen", () => {
 
     try {
       await page.setViewportSize(TABLET_SIDEWAYS);
-      await openAgentTimeline(page, chat);
+      await openAgentChat(page, chat);
       await expectTimelinePromptVisible(page, chat.newestPrompt);
       const composerTop = await readComposerTop(page);
 
@@ -288,7 +288,7 @@ test("a desktop chat keeps its composer and attached photo in place", async ({
 
   try {
     await page.setViewportSize(DESKTOP);
-    await openAgentTimeline(page, chat);
+    await openAgentChat(page, chat);
     await expectTimelinePromptVisible(page, chat.newestPrompt);
     await attachPhotoAndBlur(page);
     await expectTrayInsideComposer(page);

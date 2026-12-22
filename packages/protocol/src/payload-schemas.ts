@@ -666,6 +666,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerInstallation: z.boolean().optional(),
         // COMPAT(pluginAuthentication): added in v0.21.4, remove gate after 2027-06-15.
         pluginAuthentication: z.boolean().optional(),
+        // COMPAT(providerInstances): added in v0.23.0, remove gate after 2027-06-22.
+        providerInstances: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -1120,6 +1122,9 @@ export const UsageReportSchema = z.discriminatedUnion("status", [
  * poll or observation. Absent means "automatic".
  */
 export const UsageRefreshSchema = z.enum(["automatic", "manual"]);
+/** A configured provider, as usage reports name the logins it runs on. */
+const ProviderInstanceRefSchema = z.object({ id: z.string(), label: z.string() });
+export type ProviderInstanceRef = z.infer<typeof ProviderInstanceRefSchema>;
 
 /**
  * A report's latest outcome. `not_fetched` is a manual source the user has not refreshed since the
@@ -1139,6 +1144,8 @@ export const UsageReportEntrySchema = z.object({
   icon: z.string().optional(),
   /** Host hint for whether this report starts shown until the user overrides it. Absent means true. */
   defaultEnabled: z.boolean().optional(),
+  /** Providers running on this account. Absent from older hosts and for logins no provider owns. */
+  providerInstances: z.array(ProviderInstanceRefSchema).optional(),
   /** Absent means "automatic". */
   refresh: UsageRefreshSchema.optional(),
   report: UsageEntryReportSchema,

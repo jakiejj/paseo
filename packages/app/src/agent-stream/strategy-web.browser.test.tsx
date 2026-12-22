@@ -3,7 +3,7 @@ import type { TopicHandlers } from "@/subscriptions/source";
 import { createStoreTimelineOwner } from "@/timeline/store-timeline-owner.rust";
 import { useSessionStore } from "@/stores/session-store";
 import { RUST_TIMELINE_EPOCH } from "@/view-models/timeline";
-import React, { act } from "react";
+import React, { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
@@ -139,6 +139,8 @@ interface MountTimelineOptions {
   onReadingPositionChange?: StreamRenderInput["onReadingPositionChange"];
   listEmptyComponent?: StreamRenderInput["listEmptyComponent"];
   pluginFooters?: StreamRenderInput["pluginFooters"];
+  bottomOverlayInset?: number;
+  liveAuxiliary?: ReactNode;
 }
 
 function mountTimeline(
@@ -154,6 +156,8 @@ function mountTimeline(
     onReadingPositionChange,
     listEmptyComponent = null,
     pluginFooters,
+    bottomOverlayInset,
+    liveAuxiliary = null,
   }: MountTimelineOptions = {},
 ) {
   host.style.height = `${viewportHeight}px`;
@@ -172,10 +176,11 @@ function mountTimeline(
       renderHistoryVirtualizedRow: renderer,
       renderHistoryMountedRow: renderer,
       renderLiveHeadRow: renderer,
-      renderLiveAuxiliary: () => null,
+      renderLiveAuxiliary: () => liveAuxiliary,
     },
     listEmptyComponent,
     pluginFooters,
+    bottomOverlayInset,
     viewportRef,
     routeBottomAnchorRequest: null,
     isAuthoritativeHistoryReady: true,
@@ -230,6 +235,11 @@ function mountTimeline(
       rowElement(id).getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top,
     rowBottom: (id: string) =>
       rowElement(id).getBoundingClientRect().bottom - scrollContainer.getBoundingClientRect().top,
+    liveFooterClearance: () => {
+      const footer = host.querySelector('[data-testid="live-footer"]');
+      if (!footer) return null;
+      return scrollContainer.getBoundingClientRect().bottom - footer.getBoundingClientRect().bottom;
+    },
     scrollTo: (top: number) => {
       scrollContainer.scrollTop = top;
     },
@@ -399,6 +409,33 @@ describe("web disclosure hold", () => {
     await timeline.settle();
     expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
   });
+});
+
+const OVERLAY_INSET = 32;
+// The scroll content's own bottom padding, which the clearance adds to.
+const CONTENT_PADDING = 16;
+const CLEARANCE = CONTENT_PADDING + OVERLAY_INSET;
+const LIVE_FOOTER_STYLE = { height: 24 };
+
+describe("web bottom overlay clearance", () => {
+  it.each([
+    { turn: "idle", liveAuxiliary: null, belowLastRow: CLEARANCE, belowFooter: null },
+    {
+      turn: "running",
+      liveAuxiliary: <div data-testid="live-footer" style={LIVE_FOOTER_STYLE} />,
+      belowLastRow: CLEARANCE + LIVE_FOOTER_STYLE.height,
+      belowFooter: CLEARANCE,
+    },
+  ])(
+    "keeps the overlay clearance under the last content of an $turn chat",
+    async ({ liveAuxiliary, belowLastRow, belowFooter }) => {
+      const rows = [row(0), row(1), row(2), row(3)];
+      const timeline = mountTimeline(rows, { bottomOverlayInset: OVERLAY_INSET, liveAuxiliary });
+
+      await expect.poll(() => VIEWPORT_HEIGHT - timeline.rowBottom("message-3")).toBe(belowLastRow);
+      expect(timeline.liveFooterClearance()).toBe(belowFooter);
+    },
+  );
 });
 
 describe("web history start", () => {

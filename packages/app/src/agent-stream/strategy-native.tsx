@@ -208,6 +208,7 @@ function NativeStreamViewport(
     scrollEnabled,
     listStyle,
     baseListContentContainerStyle,
+    bottomOverlayInset = 0,
     strategy,
     afterPaint,
   } = props;
@@ -580,8 +581,11 @@ function NativeStreamViewport(
   // No keyboard inset: one committed after the keyboard settles moves every row when the end pin is
   // not holding the offset (docs/agent-stream-disclosure.md).
   const listContentContainerStyle = useMemo(
-    () => [baseListContentContainerStyle, { paddingTop: topOverlayInset }],
-    [baseListContentContainerStyle, topOverlayInset],
+    () => [
+      baseListContentContainerStyle,
+      { paddingTop: topOverlayInset, paddingBottom: bottomOverlayInset },
+    ],
+    [baseListContentContainerStyle, bottomOverlayInset, topOverlayInset],
   );
 
   useEffect(() => {

@@ -7184,6 +7184,7 @@ export const ProviderUsageListResponseMessageSchema = z.object({
 });
 
 export type UsageRefresh = z.infer<typeof UsageRefreshSchema>;
+export type { ProviderInstanceRef } from "./payload-schemas.js";
 export type UsageReportChangedStatusPayload = z.infer<typeof UsageReportChangedStatusPayloadSchema>;
 export const UsageFeaturesRecordResponseMessageSchema = z.object({
   type: z.literal("usage.features.record.response"),

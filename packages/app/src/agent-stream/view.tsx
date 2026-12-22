@@ -177,15 +177,9 @@ import { useInstalledPlugins } from "@/plugins/registry";
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
-  bottomOverlayInset: number;
   composerTail: ReactNode;
 }): ReactNode {
-  if (
-    !input.pendingPermissions &&
-    !input.turnFooter &&
-    input.bottomOverlayInset === 0 &&
-    !input.composerTail
-  ) {
+  if (!input.pendingPermissions && !input.turnFooter && !input.composerTail) {
     return null;
   }
   return (
@@ -196,17 +190,17 @@ function renderLiveAuxiliaryNode(input: {
           <View style={stylesheet.listHeaderContent}>{input.pendingPermissions}</View>
         </View>
       ) : null}
-      {input.bottomOverlayInset > 0 ? (
-        <BottomOverlayInset height={input.bottomOverlayInset} />
-      ) : null}
       {input.composerTail}
     </>
   );
 }
 
-function BottomOverlayInset({ height }: { height: number }) {
-  const style = useMemo(() => ({ height }), [height]);
-  return <View style={style} />;
+/** The space a turn footer already leaves under itself when it is the last thing in the chat. */
+function turnFooterTailSpacing(input: {
+  pendingPermissions: ReactNode;
+  turnFooter: ReactNode;
+}): number {
+  return input.turnFooter && !input.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
 }
 
 function renderPendingPermissionsNode(input: {
@@ -1455,25 +1449,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         ) : null,
       [readOnly, insideChatFooter, hasChatFooterItems, agentId, resolvedServerId],
     );
-    const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
-      const existingTailSpacing =
-        auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
-      const bottomOverlayInset = resolveBottomOverlayTailInset({
-        requiredTailClearance: bottomOverlayTailClearance,
-        existingTailSpacing,
-      });
-      return renderLiveAuxiliaryNode({
-        pendingPermissions: auxiliary.pendingPermissions,
-        turnFooter: auxiliary.turnFooter,
-        bottomOverlayInset,
-        composerTail: hasComposerAutoHide ? <ComposerAutoHideTail /> : null,
-      });
-    }, [
-      auxiliary.pendingPermissions,
-      auxiliary.turnFooter,
-      bottomOverlayTailClearance,
-      hasComposerAutoHide,
-    ]);
+    const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(
+      () =>
+        renderLiveAuxiliaryNode({
+          pendingPermissions: auxiliary.pendingPermissions,
+          turnFooter: auxiliary.turnFooter,
+          composerTail: hasComposerAutoHide ? <ComposerAutoHideTail /> : null,
+        }),
+      [auxiliary.pendingPermissions, auxiliary.turnFooter, hasComposerAutoHide],
+    );
+    // Padding under the content, not a footer row: an idle chat then has no footer to lay out.
+    const bottomOverlayInset = resolveBottomOverlayTailInset({
+      requiredTailClearance: bottomOverlayTailClearance,
+      existingTailSpacing: turnFooterTailSpacing(auxiliary),
+    });
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1655,6 +1644,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                       contentMaxWidth,
                       outlineInset,
+                      bottomOverlayInset,
                     })}
                   </UserMessageExpansionContext.Provider>
                 </ToolCallExpansionContext.Provider>
