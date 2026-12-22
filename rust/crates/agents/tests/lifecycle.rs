@@ -4275,6 +4275,81 @@ async fn unknown_model_is_reported() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Claude runs models its list leaves out, such as an older one (TS passes any id to the SDK): at
+/// create, on resume and after a provider switch. One the adapter refuses is an error.
+#[tokio::test]
+async fn claude_runs_a_model_it_does_not_list() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    write_config(home)?;
+    let cfg = home.join("config.toml");
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    let toml = std::fs::read_to_string(&cfg)?;
+    std::fs::write(
+        &cfg,
+        format!(
+            "{toml}\n[agents.providers.claude]\ncommand = {bin:?}\nenv = {{ FAKE_ACP_LOG = {:?}, FAKE_ACP_REJECT_MODEL = \"bogus\", CLAUDE_CONFIG_DIR = {:?} }}\n",
+            home.join("acp.log").to_string_lossy(),
+            home.join("claude").to_string_lossy(),
+        ),
+    )?;
+    let ctx = boot(home, Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let sets = || {
+        e.log()
+            .iter()
+            .filter(|m| m["method"] == "session/set_model" && m["params"]["modelId"] == "old-model")
+            .count()
+    };
+    let create = async |provider: &str, model: Option<&str>| -> anyhow::Result<Agent> {
+        let a: Agent = serde_json::from_value(
+            e.call(
+                "agent.create",
+                json!({"workspace_id": WS, "provider": provider, "model": model, "prompt": "hi"}),
+            )
+            .await?,
+        )?;
+        e.wait(&a.id).await
+    };
+
+    let a = create("claude", Some("old-model")).await?;
+    assert_eq!(a.status, AgentStatus::Idle, "{:#?}", e.items(&a.id).await?);
+    assert_eq!(a.model.as_deref(), Some("old-model"));
+    assert_eq!(sets(), 1);
+
+    e.call("agent.session.reload", json!({"id": a.id})).await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+        .await?;
+    let resumed = e.wait(&a.id).await?;
+    assert_eq!(resumed.status, AgentStatus::Idle);
+    assert_eq!(resumed.model.as_deref(), Some("old-model"));
+    assert_eq!(sets(), 2);
+
+    let b = create("fake", None).await?;
+    e.call(
+        "agent.provider.switch",
+        json!({"id": b.id, "provider": "claude", "model": "old-model", "prompt": "go on"}),
+    )
+    .await?;
+    let switched = e.wait(&b.id).await?;
+    assert_eq!(switched.status, AgentStatus::Idle);
+    assert_eq!(switched.model.as_deref(), Some("old-model"));
+    assert_eq!(sets(), 3);
+
+    let refused = create("claude", Some("bogus")).await?;
+    assert_eq!(refused.status, AgentStatus::Error);
+    let items = e.items(&refused.id).await?;
+    assert!(
+        items.iter().any(|i| i.kind == TimelineKind::Error
+            && i.data.to_string().contains("bogus")
+            && i.data.to_string().contains("no such model here")),
+        "{items:#?}"
+    );
+    assert!(!e.log().iter().any(|m| m["method"] == "session/prompt"
+        && m["params"]["sessionId"] == json!(refused.session_id)));
+    Ok(())
+}
+
 /// claude-agent-acp reports models only as a `model` config option.
 #[tokio::test]
 async fn models_from_config_options() -> anyhow::Result<()> {

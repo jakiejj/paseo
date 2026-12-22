@@ -114,6 +114,11 @@ impl ProviderPlugin for Claude {
         }
     }
 
+    /// The model list is what this account's Claude Code offers now; the SDK takes any id.
+    fn runs_unlisted_models(&self) -> bool {
+        true
+    }
+
     /// The `claude` the adapter runs, and the user settings, which can set the models.
     fn catalog_files(&self, launch: &ProviderLaunch) -> Vec<PathBuf> {
         let settings = crate::sessions::Claude

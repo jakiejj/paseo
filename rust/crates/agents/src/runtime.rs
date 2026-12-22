@@ -3305,10 +3305,16 @@ impl AgentRt {
             wanted.remove("thought_level");
         }
         let requested_model = model_with_effort.as_deref().or(agent.model.as_deref());
+        let listed = |want: &str| models.iter().any(|m| m.id == want);
+        let runs_unlisted = self
+            .providers
+            .plugin(&agent.provider)
+            .is_some_and(|p| p.runs_unlisted_models());
         if let Some(want) = requested_model
             && cur_model.as_deref() != Some(want)
             && !models.is_empty()
-            && !models.iter().any(|m| m.id == want)
+            && !runs_unlisted
+            && !listed(want)
         {
             let offered = models
                 .iter()
@@ -3321,12 +3327,19 @@ impl AgentRt {
             )));
         } else if let Some(want) = requested_model
             && cur_model.as_deref() != Some(want)
-            && models.iter().any(|m| m.id == want)
+            && (runs_unlisted || listed(want))
         {
             match set_value(conn, &session_id, model_cfg.as_deref(), "model", want).await {
                 Ok(r) => {
                     cur_model = Some(want.to_owned());
                     after_set(&mut opts, &r, model_cfg.as_deref(), want);
+                }
+                // As for a model that is not offered: never run on the default instead.
+                Err(e) if !listed(want) => {
+                    return Err(ApiError::bad_request(format!(
+                        "Provider {} cannot run model {want}: {e}",
+                        agent.provider
+                    )));
                 }
                 Err(e) => {
                     self.system(&format!("Could not set model {want}: {e}"))
@@ -6615,6 +6628,8 @@ async fn probe_session(
     }
     let handshake = tokio::time::timeout(PROBE_TIMEOUT, async {
         conn.request("initialize", initialize_params()).await?;
+        // The Claude worker takes a `session/new` without `_meta.paseo` for a catalog probe, which
+        // waits for model discovery (`isCatalogProbe` in rs-worker.ts). Send none here.
         let mut resp = conn
             .request(
                 "session/new",

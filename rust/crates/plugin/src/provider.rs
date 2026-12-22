@@ -273,6 +273,13 @@ pub trait ProviderPlugin: Send + Sync {
         false
     }
 
+    /// The adapter also runs models its list leaves out, such as an older or custom one. The
+    /// daemon then passes the agent's model on as it is, and an adapter's refusal fails the
+    /// session start. By default a model that is not listed fails it.
+    fn runs_unlisted_models(&self) -> bool {
+        false
+    }
+
     /// The kind of an advertised slash command; `None` leaves it to the daemon.
     fn command_kind(&self, name: &str) -> Option<CommandKind> {
         let _ = name;

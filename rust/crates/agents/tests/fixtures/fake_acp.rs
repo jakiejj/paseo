@@ -68,6 +68,7 @@
 //! adds the mode as a `mode` select too (like claude-agent-acp); set to `only`,
 //! the session has no other mode list, as the native Codex adapter reports it.
 //! `$FAKE_ACP_M2_EFFORT` gives model `m2` the efforts `medium` and `max`.
+//! `session/set_model` fails for the model `$FAKE_ACP_REJECT_MODEL`.
 //! `session/set_mode` fails while the file `$FAKE_ACP_FAIL_SET_MODE` exists.
 //! `$FAKE_ACP_PERMISSION_ON_SET_MODE` makes `session/set_mode` send a
 //! `session/request_permission` 300ms before its reply, without awaiting it.
@@ -1035,6 +1036,13 @@ impl Fake {
                         json!({"sessionUpdate": "current_mode_update", "currentModeId": p["modeId"]}),
                     );
                     reply(&id, json!({}));
+                }
+                "session/set_model"
+                    if std::env::var("FAKE_ACP_REJECT_MODEL")
+                        .is_ok_and(|model| p["modelId"] == model.as_str()) =>
+                {
+                    send(&json!({"jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32602, "message": "no such model here"}}));
                 }
                 "session/set_model" if !config_models() => reply(&id, json!({})),
                 "session/set_config_option"
