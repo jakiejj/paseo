@@ -10,6 +10,7 @@
 //! Uploads without a workspace (attachments) are staged under
 //! `$PASEO_RS_HOME/uploads/<upload id>/<file name>` and removed after a day.
 
+mod search_fs;
 mod suggest;
 
 use std::collections::HashMap;
