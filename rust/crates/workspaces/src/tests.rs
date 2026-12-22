@@ -3218,3 +3218,73 @@ async fn background_workspaces_are_listed_only_on_request() -> anyhow::Result<()
     assert!(ids(&all).contains(&fg_id), "{all}");
     Ok(())
 }
+
+#[tokio::test]
+async fn project_icon_skips_rejected_candidates() -> anyhow::Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    let (id, _) = e.open().await?;
+    let lookup = async || {
+        let result = e.call("project.icon", json!({"id":id})).await?;
+        ApiResult::Ok(result["icon"].clone())
+    };
+    assert_eq!(lookup().await?, Value::Null);
+    write(&e.repo.join("assets/favicon.svg"), &"x".repeat(32769));
+    write(&e.repo.join("logo.svg"), "<svg/>");
+    assert_eq!(
+        lookup().await?,
+        json!({"mime_type":"image/svg+xml","data":STANDARD.encode("<svg/>")})
+    );
+
+    write(&e.repo.join("apps/web/public/icon.svg"), "package");
+    assert_eq!(lookup().await?["data"], STANDARD.encode("package"));
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x10\0\0\0\x20".to_vec();
+    std::fs::write(e.repo.join("assets/favicon.png"), &png)?;
+    write(&e.repo.join("assets/logo.svg"), "fallback");
+    assert_eq!(lookup().await?["data"], STANDARD.encode("fallback"));
+    png[23] = 16;
+    std::fs::write(e.repo.join("assets/favicon-16.png"), &png)?;
+    assert_eq!(
+        lookup().await?,
+        json!({"mime_type":"image/png","data":STANDARD.encode(&png)})
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_icon_respects_file_boundaries() -> anyhow::Result<()> {
+    use std::os::unix::fs::symlink;
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    let (id, _) = e.open().await?;
+    write(&e.ctx.config.home.join("favicon.svg"), "private");
+    symlink(&e.ctx.config.home, e.repo.join("public"))?;
+    symlink(
+        e.ctx.config.home.join("favicon.svg"),
+        e.repo.join("favicon.svg"),
+    )?;
+    std::fs::create_dir(e.repo.join("icon.svg"))?;
+    assert_eq!(
+        e.call("project.icon", json!({"id":id})).await?,
+        json!({"icon":null})
+    );
+    write(&e.repo.join("src/image.svg"), "<svg/>");
+    symlink("src/image.svg", e.repo.join("logo.svg"))?;
+    assert_eq!(
+        e.call("project.icon", json!({"id":id})).await?["icon"]["mime_type"],
+        "image/svg+xml"
+    );
+    Ok(())
+}

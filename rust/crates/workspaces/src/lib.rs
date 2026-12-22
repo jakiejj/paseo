@@ -11,6 +11,7 @@ mod git;
 mod local;
 mod nested;
 pub mod populate;
+mod project_icon;
 #[path = "project_config.rs"]
 mod project_settings;
 mod reconcile;
@@ -2182,6 +2183,20 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 }
                 None => store::projects(&req.ctx).await,
             }
+        },
+    );
+    reg.method(
+        "project.icon",
+        MethodOpts::client("Look up the automatic icon for an open project")
+            .permission(Permission::WorkspaceRead),
+        |req, p: IdParams| async move {
+            let project = store::project(&req.ctx, &p.id).await?;
+            tokio::task::spawn_blocking(move || {
+                project_icon::find(&req.ctx, Path::new(&project.path))
+            })
+            .await
+            .map(|icon| project_icon::ProjectIconResult { icon })
+            .map_err(internal)
         },
     );
     reg.method(
