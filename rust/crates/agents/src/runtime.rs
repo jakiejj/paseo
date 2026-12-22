@@ -887,6 +887,8 @@ struct State {
     /// Answers the permission requests and questions it covers before anyone
     /// is asked (`agent.create`'s `tool_policy`, see [`crate::tool_policy`]).
     tool_policy: Option<ToolPolicy>,
+    /// Subscribers sent a direct report since this turn's last tool started.
+    reported_to: BTreeSet<String>,
 }
 
 struct AgentRt {
@@ -1040,6 +1042,7 @@ impl AgentRt {
                 tool_policy: None,
                 voice_instructions: None,
                 turn_notices: None,
+                reported_to: BTreeSet::new(),
             }),
             perms: Mutex::new(HashMap::new()),
             live_tx: broadcast::channel(256).0,
@@ -1249,6 +1252,15 @@ impl AgentRt {
         let mut durable = vec![];
         let mut live = vec![];
         for e in effects {
+            // An update to a tool already running at report time does not
+            // count as new work (TS ReportTracker).
+            if !st.reported_to.is_empty()
+                && e.item.kind == TimelineKind::ToolCall
+                && !st.logged.contains_key(&e.item.id)
+                && !crate::subscriptions::is_send_tool(&e.item.data)
+            {
+                st.reported_to.clear();
+            }
             if e.persist {
                 st.rev += 1;
                 durable.push(TimelineItem {
@@ -1358,6 +1370,7 @@ impl AgentRt {
                 task: task.to_string(),
                 conn: conn.clone(),
             });
+            st.reported_to.clear();
             st.turn_notices = None;
             // Text from before the turn is not part of it.
             let effects = st.tl.finish_open();
@@ -2464,6 +2477,7 @@ impl AgentRt {
         st.promoted = None;
         st.turn += 1;
         st.last_active = Instant::now();
+        st.reported_to.clear();
         st.turn_notices = match st.inflight.as_deref() {
             Some(q) => turn_notices(std::iter::once(&q.p).chain(q.batch.iter().map(|b| &b.p))),
             None => turn_notices(std::iter::once(p)),
@@ -4478,6 +4492,7 @@ impl AgentRt {
             agent: st.agent.clone(),
             busy: st.busy || st.provider_turn.is_some(),
             turn_notices: st.turn_notices.clone(),
+            reported_to: st.reported_to.clone(),
             queued,
             permissions: !st.perm_items.is_empty(),
         }
@@ -5363,6 +5378,7 @@ pub(crate) struct Work {
     pub busy: bool,
     /// See [`State::turn_notices`]: of the running turn, or the last one when idle.
     pub turn_notices: Option<BTreeSet<String>>,
+    pub reported_to: BTreeSet<String>,
     /// Each queued prompt's notice source; `None` for a real prompt.
     pub queued: Vec<Option<String>>,
     /// A permission request waits for an answer.

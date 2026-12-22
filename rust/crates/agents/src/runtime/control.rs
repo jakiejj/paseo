@@ -339,7 +339,7 @@ impl Agents {
     ) -> ApiResult<PromptResult> {
         let rt = self.runtime(id).await?;
         let Some(key) = op.map(str::trim).filter(|op| !op.is_empty()) else {
-            return rt.prompt_with_op(prompt, None).await;
+            return self.admit_message(&rt, prompt, None).await;
         };
         // One op-keyed prompt per agent at a time: a concurrent retry waits
         // here, then finds the first attempt's receipt.
@@ -361,7 +361,31 @@ impl Agents {
             }
             return Ok(receipt.result);
         }
-        rt.prompt_with_op(prompt, Some(&op)).await
+        self.admit_message(&rt, prompt, Some(&op)).await
+    }
+
+    // Only newly admitted messages count. An op retry in a later turn
+    // must not suppress that turn's report.
+    async fn admit_message(
+        &self,
+        rt: &Arc<AgentRt>,
+        prompt: Prompt,
+        op: Option<&PromptOp<'_>>,
+    ) -> ApiResult<PromptResult> {
+        let sender = prompt
+            .source
+            .as_ref()
+            .filter(|s| s.host == self.ctx.host_id && s.notice.is_none())
+            .and_then(|s| paseo_core::lock(&self.map).get(&s.agent_id).cloned());
+        let receipt = rt.prompt_with_op(prompt, op).await?;
+        if let Some(sender) = sender {
+            let mut st = sender.st.lock().await;
+            if st.busy || st.provider_turn.is_some() {
+                st.reported_to
+                    .insert(agent_ref(&self.ctx.host_id, &rt.agent().id));
+            }
+        }
+        Ok(receipt)
     }
 
     pub(crate) async fn cancel(&self, id: &str, actor: &str) -> ApiResult<Agent> {

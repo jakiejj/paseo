@@ -591,6 +591,18 @@ fn title_of(a: &Agent) -> String {
     }
 }
 
+pub(crate) fn is_send_tool(data: &Value) -> bool {
+    let name = data["tool_name"]
+        .as_str()
+        .or_else(|| data["title"].as_str())
+        .unwrap_or("");
+    matches!(
+        name,
+        "agent_prompt" | "paseo_agent_prompt" | "mcp_paseo_agent_prompt"
+    ) || name.ends_with("__agent_prompt")
+        || name.ends_with(".agent_prompt")
+}
+
 /// Report `r`'s target if it settled since the last report.
 async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
     let Ok(w) = agents.work(&r.target).await else {
@@ -627,11 +639,12 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
         }
         return;
     }
-    // A turn of nothing but this subscriber's own notices: not reported back.
-    if turn
-        .notices
-        .as_ref()
-        .is_some_and(|n| n.len() == 1 && n.contains(&r.subscriber))
+    // A direct report or a turn of only the subscriber's own notices.
+    if w.reported_to.contains(&r.subscriber)
+        || turn
+            .notices
+            .as_ref()
+            .is_some_and(|n| n.len() == 1 && n.contains(&r.subscriber))
     {
         update(ctx, &r.id, Some(token), false).await;
         return;

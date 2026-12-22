@@ -570,3 +570,44 @@ async fn archive_reports_dropped_messages_once_to_each_local_sender() -> anyhow:
     paseo_agents::shutdown(&e.ctx).await;
     Ok(())
 }
+
+/// A final direct message replaces the finish notice for that recipient
+/// only, and does not unsubscribe it from the next turn.
+#[tokio::test]
+async fn direct_report_suppresses_only_the_matching_finish() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    super::write_config_with(dir.path(), ", FAKE_ACP_STEERING = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let parent = e.create(None).await?;
+    let peer = e.create(None).await?;
+    let child = create(
+        &e,
+        &as_agent(&e.ctx, &parent),
+        json!({"title":"Worker","prompt":"hang"}),
+    )
+    .await?;
+    subscribe(&e, &peer, &child).await?;
+    super::until("worker started", || {
+        e.log().iter().any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+    call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, &child),
+        "agent.prompt",
+        json!({"id":parent.id,"text":"here is my answer"}),
+    )
+    .await?;
+    e.call("agent.steer", json!({"id":child.id,"text":"finish"}))
+        .await?;
+    e.wait(&child.id).await?;
+    wait_notices(&e.ctx, &peer.id, 1).await?;
+    assert!(notices(&e.ctx, &parent.id).await?.is_empty());
+    prompt(&e, &child.id, "next").await?;
+    e.wait(&child.id).await?;
+    assert_eq!(wait_notices(&e.ctx, &parent.id, 1).await?.len(), 1);
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
