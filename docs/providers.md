@@ -106,6 +106,18 @@ external ACP adapter in a packaged build. A running holder keeps its existing tr
 until it can stop safely. See [build and install](../rust/README.md#build-and-install)
 for packaging and explicit overrides.
 
+### Paseo RS saved model lists
+
+RS saves each provider's catalog and probes again at daemon startup and when the provider's CLI or
+settings change. A plugin names those files in `ProviderPlugin::catalog_files`; the runtime has no
+per-provider cases. Name the vendor CLI, not Paseo's worker or an ACP shim, because the shim stays
+the same file when the CLI is upgraded. A failed probe keeps the saved list. A CLI behind a wrapper
+script that does not change waits for the next daemon start.
+
+The Claude worker discovers models live only for a catalog probe, which is a `session/new` without
+`_meta.paseo`. Agent sessions read the list the last probe wrote, so opening one starts no second
+`claude` process.
+
 ### Provider comparison inventory
 
 A recording compares the Rust decision with the TypeScript output after the same input.
