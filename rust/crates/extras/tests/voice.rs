@@ -43,11 +43,16 @@ async fn mock() -> anyhow::Result<(String, Hits)> {
             paseo_core::lock(&h).push(Hit {
                 path: path.clone(),
                 headers,
-                body,
+                body: body.clone(),
             });
             if path.ends_with("/audio/transcriptions") {
                 json!({"text": " hello world "}).to_string().into_bytes()
             } else if path.ends_with("/audio/speech") {
+                if serde_json::from_slice::<Value>(&body).unwrap_or_default()["input"]
+                    == "Fail synthesis."
+                {
+                    return Vec::new();
+                }
                 TTS_BYTES.to_vec()
             } else {
                 b"{}".to_vec()
@@ -428,19 +433,37 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
         "{prompt}"
     );
 
-    // The agent answers with speak: one audio_output per sentence, each waiting for its ack.
+    // The agent answers with speak: two groups may queue before the first playback confirmation.
     let c = ctx.clone();
     let speak = tokio::spawn(async move {
         c.call(
             &agent_caller(),
             None,
             "voice.speak",
-            json!({"text": "First sentence. Second one."}),
+            json!({"text": "First sentence. Second one. Third one."}),
         )
         .await
     });
-    for _ in 0..2 {
-        let out = next_event(&mut rx, "audio_output").await?;
+    let first = next_event(&mut rx, "audio_output").await?;
+    let second = next_event(&mut rx, "audio_output").await?;
+    assert_ne!(first["groupId"], second["groupId"]);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(150),
+            next_event(&mut rx, "audio_output")
+        )
+        .await
+        .is_err()
+    );
+    client
+        .call(
+            "voice.played",
+            json!({"session": session, "id": first["id"]}),
+            None,
+        )
+        .await?;
+    let third = next_event(&mut rx, "audio_output").await?;
+    for out in [second, third] {
         assert_eq!(out["isVoiceMode"], true);
         assert_eq!(out["isLastChunk"], true);
         assert_eq!(out["format"], "pcm");
@@ -465,15 +488,43 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
     } else {
         next_event(&mut rx, "activity_log").await?
     };
-    assert_eq!(said["content"], "First sentence. Second one.");
+    assert_eq!(said["content"], "First sentence. Second one. Third one.");
     let tts: Vec<Value> = paseo_core::lock(&hits)
         .iter()
         .filter(|h| h.path == "/v1/audio/speech")
         .map(|h| serde_json::from_slice(&h.body).unwrap_or_default())
         .collect();
-    assert_eq!(tts.len(), 2);
+    assert_eq!(tts.len(), 3);
     assert_eq!(tts[0]["input"], "First sentence.");
     assert_eq!(tts[0]["voice"], "nova");
+
+    // The failure of a later sentence must not end speak while earlier audio plays.
+    let c = ctx.clone();
+    let speak = tokio::spawn(async move {
+        c.call(
+            &agent_caller(),
+            None,
+            "voice.speak",
+            json!({"text": "Still playing. Fail synthesis."}),
+        )
+        .await
+    });
+    let out = next_event(&mut rx, "audio_output").await?;
+    let error = next_event(&mut rx, "activity_log").await?;
+    assert_eq!(error["type"], "error");
+    assert!(!speak.is_finished());
+    client
+        .call(
+            "voice.played",
+            json!({"session": session, "id": out["id"]}),
+            None,
+        )
+        .await?;
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), speak)
+            .await??
+            .is_err()
+    );
 
     // Barge-in: speech while the agent talks stops playback and cancels its turn.
     paseo_core::lock(&agent).status = "running".into();
@@ -483,10 +534,11 @@ async fn voice_mode_over_websocket() -> anyhow::Result<()> {
             &agent_caller(),
             None,
             "voice.speak",
-            json!({"text": "A long answer."}),
+            json!({"text": "A long answer. Still speaking. Never sent."}),
         )
         .await
     });
+    next_event(&mut rx, "audio_output").await?;
     next_event(&mut rx, "audio_output").await?;
     upload(&client, channel, &tone(1200, 0.3)).await?;
     assert_eq!(

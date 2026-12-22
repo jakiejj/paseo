@@ -15,7 +15,7 @@
 //! `started` (`{session, channel, agentId}`, first), `voice_input_state`, `transcription_result`,
 //! `audio_output` and `activity_log`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -45,6 +45,8 @@ use settings::Settings;
 const DEFAULT_MIME: &str = "audio/pcm;rate=16000;bits=16";
 /// Segments synthesized ahead of the one playing (`TTS_PREFETCH_SEGMENTS`).
 const PREFETCH: usize = 2;
+/// The app queues voice groups in order, so the next sentence can cross the relay early.
+const MAX_UNCONFIRMED: usize = 2;
 /// How long a finished utterance waits for its transcript (`VOICE_FINAL_TRANSCRIPT_TIMEOUT_MS`).
 const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Late `voice.played` for these is expected, not unknown (`CLOSED_AUDIO_ID_TTL_MS`).
@@ -190,6 +192,24 @@ struct Session {
     playbacks: Mutex<HashMap<String, oneshot::Sender<()>>>,
     closed_audio: Mutex<HashMap<String, Instant>>,
     prompted: AtomicBool,
+}
+
+/// Remove this call's outstanding confirmations even if its future is dropped mid-synthesis.
+struct PendingPlayback<'a> {
+    session: &'a Session,
+    id: String,
+    played: oneshot::Receiver<()>,
+}
+
+impl Drop for PendingPlayback<'_> {
+    fn drop(&mut self) {
+        if paseo_core::lock(&self.session.playbacks)
+            .remove(&self.id)
+            .is_some()
+        {
+            self.session.remember_closed(std::mem::take(&mut self.id));
+        }
+    }
 }
 
 impl Session {
@@ -493,7 +513,21 @@ impl Session {
             }
         };
         schedule(&mut inflight, &mut queue);
+        let mut pending = VecDeque::<PendingPlayback<'_>>::new();
+        let mut failure = None;
         loop {
+            // Drain in send order, including when a later synthesis failed.
+            if (pending.len() >= MAX_UNCONFIRMED || inflight.is_empty())
+                && let Some(mut oldest) = pending.pop_front()
+            {
+                tokio::select! {
+                    biased;
+                    _ = self.stop.cancelled() => return Err(closed()),
+                    _ = abort.cancelled() => return Ok(()),
+                    r = &mut oldest.played => r.map_err(|_| closed())?,
+                }
+                continue;
+            }
             let next = tokio::select! {
                 biased;
                 _ = self.stop.cancelled() => return Err(closed()),
@@ -527,12 +561,19 @@ impl Session {
                 Err(e) => {
                     self.emit("activity_log", activity("error", &format!("{e:#}"), None))
                         .await;
-                    return Err(ApiError::unavailable(format!("{e:#}")));
+                    failure = Some(ApiError::unavailable(format!("{e:#}")));
+                    inflight.clear();
+                    continue;
                 }
             };
             let audio_id = paseo_core::ids::new_id("aud");
             let (tx, rx) = oneshot::channel();
             paseo_core::lock(&self.playbacks).insert(audio_id.clone(), tx);
+            pending.push_back(PendingPlayback {
+                session: self,
+                id: audio_id.clone(),
+                played: rx,
+            });
             self.emit(
                 "audio_output",
                 json!({
@@ -546,21 +587,9 @@ impl Session {
                 }),
             )
             .await;
-            tokio::select! {
-                biased;
-                _ = self.stop.cancelled() => return Err(closed()),
-                _ = abort.cancelled() => {
-                    if paseo_core::lock(&self.playbacks).remove(&audio_id).is_some() {
-                        self.remember_closed(audio_id);
-                    }
-                    return Ok(());
-                }
-                r = rx => {
-                    if r.is_err() {
-                        return Err(closed());
-                    }
-                }
-            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
         }
         self.emit("activity_log", activity("assistant", text, None))
             .await;

@@ -104,7 +104,8 @@ impl paseo_plugin::TextToSpeech for FakeLocalVoice {
         "local"
     }
 
-    async fn synthesize(&self, _text: &str) -> anyhow::Result<paseo_plugin::SpeechAudio> {
+    async fn synthesize(&self, text: &str) -> anyhow::Result<paseo_plugin::SpeechAudio> {
+        anyhow::ensure!(text != "Fail synthesis.", "Local synthesis failed");
         Ok(paseo_plugin::SpeechAudio {
             bytes: LOCAL_AUDIO.to_vec(),
             format: "pcm;rate=16000".into(),
