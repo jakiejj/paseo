@@ -728,9 +728,8 @@ async fn terminal_input_decodes_escapes() -> anyhow::Result<()> {
 /// call that asked for progress gets an SSE stream with `notifications/progress` well inside
 /// a 60 s timeout that resets on progress, then its result. Without a progress token the
 /// reply stays plain JSON.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<()> {
-    const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
     let s = start_with(|reg| {
         reg.method(
             "test.slow",
@@ -747,20 +746,20 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
     let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
     let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
         "params": {"name": "test_slow", "arguments": {}, "_meta": {"progressToken": "tok"}}});
-    let mut resp = tokio::time::timeout(CLIENT_TIMEOUT, s.post(&agent, call))
-        .await
-        .map_err(|_| anyhow::anyhow!("no response within the client's tool timeout"))??;
+    // The stream opens at once, not when the tool is done.
+    let mut resp =
+        tokio::time::timeout(std::time::Duration::from_secs(60), s.post(&agent, call)).await??;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers()["content-type"].to_str()?,
         "text/event-stream"
     );
+    // Skip the tool's 150 s. A paused clock also jumps while a real socket is busy, so
+    // nothing here may wait with a timeout; the number of updates shows their interval.
+    tokio::time::pause();
     let mut buf = String::new();
     let mut messages: Vec<Value> = Vec::new();
-    while let Some(chunk) = tokio::time::timeout(CLIENT_TIMEOUT, resp.chunk())
-        .await
-        .map_err(|_| anyhow::anyhow!("silent for the client's tool timeout"))??
-    {
+    while let Some(chunk) = resp.chunk().await? {
         buf.push_str(std::str::from_utf8(&chunk)?);
         while let Some(end) = buf.find("\n\n") {
             let event: String = buf.drain(..end + 2).collect();
@@ -785,6 +784,25 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
                 "params": {"progressToken": "tok", "progress": n + 1}})
         );
     }
+
+    tokio::time::resume();
+
+    // A client that does not accept a stream gets JSON, token or not.
+    let plain = s
+        .http
+        .post(&s.url)
+        .bearer_auth(&agent)
+        .json(&json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {"name": "test_echo", "arguments": {"text": "hi"},
+                "_meta": {"progressToken": "tok"}}}))
+        .send()
+        .await?;
+    assert_eq!(
+        plain.headers()["content-type"].to_str()?,
+        "application/json"
+    );
+    let r: Value = plain.json().await?;
+    assert_eq!(r["result"]["structuredContent"]["text"], "hi", "{r}");
 
     // No progress token: one JSON reply, as before.
     let r = s

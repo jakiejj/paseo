@@ -148,6 +148,19 @@ test("keeps built-in SDK tools on old Claude during resume for RS parity", async
       method === "tools/list"
         ? { tools: [{ name: "agent_list", inputSchema: { type: "object", properties: {} } }] }
         : { content: [{ type: "text", text: "ok" }], structuredContent: { count: 1 } };
+    const progressToken = params._meta?.progressToken;
+    if (progressToken !== undefined && req.headers.accept?.includes("text/event-stream")) {
+      // The daemon streams a call that asked for progress. Split a line across writes.
+      const note = { method: "notifications/progress", params: { progressToken, progress: 1 } };
+      const events = [
+        { jsonrpc: "2.0", ...note },
+        { jsonrpc: "2.0", id, result },
+      ].map((event) => `data: ${JSON.stringify(event)}\n\n`);
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(events[0] + events[1].slice(0, 20));
+      setTimeout(() => res.end(events[1].slice(20)), 20);
+      return;
+    }
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ jsonrpc: "2.0", id, result }));
   });
@@ -178,6 +191,12 @@ test("keeps built-in SDK tools on old Claude during resume for RS parity", async
     ["tools/list", "example", expect.anything()],
     ["tools/call", "example", expect.objectContaining({ name: "agent_list", arguments: {} })],
   ]);
+  // Claude asks for progress on every call.
+  const onprogress = vi.fn();
+  expect(
+    await client.callTool({ name: "agent_list", arguments: {} }, undefined, { onprogress }),
+  ).toMatchObject({ structuredContent: { count: 1 } });
+  expect(onprogress).toHaveBeenCalledWith(expect.objectContaining({ progress: 1 }));
   const close = vi.spyOn(native.instance, "close");
   await finish();
   await worker.close();
