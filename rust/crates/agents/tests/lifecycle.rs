@@ -4599,6 +4599,8 @@ async fn provider_list_shows_an_agent_the_models_of_its_workspace() -> anyhow::R
             agent_id: id.clone(),
             workspace_id: (*ws).into(),
             host: e.ctx.host_id.clone(),
+            account_id: None,
+            grants: None,
         };
         let list = e
             .ctx

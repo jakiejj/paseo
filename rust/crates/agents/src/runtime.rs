@@ -3126,10 +3126,13 @@ impl AgentRt {
         let mut new_params = json!({"cwd": cwd, "mcpServers": mcp});
         // Only the daemon's own endpoint belongs in the SDK. A project may
         // supply its own server named "paseo", which remains an external MCP.
-        if conn.sdk_worker && http && inject_paseo && !pc.mcp.contains_key("paseo") {
-            if let Some(index) = mcp.iter().position(|server| server["name"] == "paseo") {
-                new_params["mcpServers"][index]["paseoBuiltin"] = json!(true);
-            }
+        if conn.sdk_worker
+            && http
+            && inject_paseo
+            && !pc.mcp.contains_key("paseo")
+            && let Some(index) = mcp.iter().position(|server| server["name"] == "paseo")
+        {
+            new_params["mcpServers"][index]["paseoBuiltin"] = json!(true);
         }
         if let Some(meta) = self
             .providers

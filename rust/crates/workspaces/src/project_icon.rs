@@ -227,7 +227,9 @@ fn ico_png(data: &[u8]) -> Option<&[u8]> {
         return None;
     }
     data.get(6..)?
-        .chunks_exact(16)
+        .as_chunks::<16>()
+        .0
+        .iter()
         .take(le16(data, 4)? as usize)
         .filter_map(|entry| {
             let offset = le32(entry, 12)? as usize;
