@@ -6340,16 +6340,37 @@ fn model_meta(resp: &Value) -> HashMap<String, Value> {
 }
 
 /// A model's thinking levels (as the TS daemon's `deriveACPModelThinking`):
-/// its own `_meta.reasoningEfforts` when it has them, none when it says it
+/// its own `_meta.reasoningEfforts` or `_meta.thinking_levels`, none when it says it
 /// has none, else the session's `thought_level` choices.
 fn model_thinking(meta: &Value, is_default: bool, session: &[Choice]) -> Vec<Choice> {
     let session_default = session.iter().find(|c| c.is_default).map(|c| c.id.clone());
     if meta["supportsReasoningEffort"] == false {
         return vec![];
     }
-    let Some(efforts) = meta["reasoningEfforts"].as_array() else {
-        return session.to_vec();
+    // Mistral Vibe lists a model's level ids as plain `_meta.thinking_levels` strings.
+    let explicit = meta["reasoningEfforts"].as_array();
+    let levels: Vec<Value>;
+    let efforts = match explicit {
+        Some(efforts) => efforts,
+        None => match meta["thinking_levels"].as_array() {
+            Some(list)
+                if list
+                    .iter()
+                    .all(|l| l.as_str().is_some_and(|l| !l.is_empty())) =>
+            {
+                levels = list
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(|l| json!({"id": l, "label": capitalize(l)}))
+                    .collect();
+                &levels
+            }
+            _ => return session.to_vec(),
+        },
     };
+    if efforts.is_empty() {
+        return vec![];
+    }
     let ids: Vec<Option<&str>> = efforts
         .iter()
         .map(|e| e["value"].as_str().or_else(|| e["id"].as_str()))
@@ -6365,9 +6386,12 @@ fn model_thinking(meta: &Value, is_default: bool, session: &[Choice]) -> Vec<Cho
         .find(|(e, _)| e["default"] == true)
         .map(|(_, id)| id.to_string());
     let default = [
-        session_default.filter(|_| is_default),
+        session_default.clone().filter(|_| is_default),
         meta["reasoningEffort"].as_str().map(String::from),
         marked,
+        // Vibe lists only level ids, so a model without a default keeps the
+        // level the agent is currently on, when it offers that level.
+        session_default.filter(|_| explicit.is_none()),
     ]
     .into_iter()
     .flatten()
@@ -6383,6 +6407,13 @@ fn model_thinking(meta: &Value, is_default: bool, session: &[Choice]) -> Vec<Cho
             ..Default::default()
         })
         .collect()
+}
+
+fn capitalize(value: &str) -> String {
+    let mut chars = value.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 fn initialize_params() -> Value {
@@ -6911,6 +6942,83 @@ mod tests {
         );
         assert!(r.models[1].thinking_options.is_empty());
         assert_eq!(r.models[2].thinking_options[0].id, "x");
+    }
+
+    fn thinking_by_model(r: &Reported) -> Vec<(String, Vec<String>, Option<String>)> {
+        r.models
+            .iter()
+            .map(|m| {
+                let ids = m.thinking_options.iter().map(|c| c.id.clone()).collect();
+                (m.id.clone(), ids, m.default_thinking_option_id.clone())
+            })
+            .collect()
+    }
+
+    // Wire shape of Mistral Vibe 3.2: no `models` state, one `model` select
+    // whose options carry `_meta.thinking_levels` (string ids), and one
+    // `thought_level` select for the active model.
+    #[test]
+    fn each_model_gets_its_own_thinking_levels_from_model_option_thinking_levels() {
+        let vibe = json!({
+            "configOptions": [
+                {"id": "model", "name": "Model", "category": "model", "type": "select",
+                 "currentValue": "subq", "options": [
+                    {"value": "subq", "name": "SubQ", "_meta": {"thinking_levels": ["low", "high", "max"]}},
+                    {"value": "ember", "name": "Ember", "_meta": {"thinking_levels":
+                        ["minimal", "low", "medium", "high", "xhigh", "max"]}},
+                    {"value": "flash", "name": "Flash", "_meta": {"thinking_levels": ["off", "high"]}}]},
+                {"id": "thinking", "name": "Thinking", "category": "thought_level", "type": "select",
+                 "currentValue": "high", "options": [
+                    {"value": "low", "name": "Low"}, {"value": "high", "name": "High"},
+                    {"value": "max", "name": "Max"}]}]
+        });
+        let r = reported(&vibe, false);
+        let strs = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let high = Some("high".to_string());
+        assert_eq!(
+            thinking_by_model(&r),
+            [
+                ("subq".into(), strs(&["low", "high", "max"]), high.clone()),
+                (
+                    "ember".into(),
+                    strs(&["minimal", "low", "medium", "high", "xhigh", "max"]),
+                    high.clone()
+                ),
+                ("flash".into(), strs(&["off", "high"]), high),
+            ]
+        );
+        assert_eq!(r.models[2].thinking_options[0].name, "Off");
+    }
+
+    #[test]
+    fn non_active_model_with_reasoning_efforts_naming_no_default_has_none() {
+        let reply = json!({
+            "models": {"currentModelId": "active", "availableModels": [
+                {"modelId": "active", "name": "Active"},
+                {"modelId": "other", "name": "Other", "_meta": {"reasoningEfforts":
+                    [{"id": "low", "label": "Low"}, {"id": "high", "label": "High"}]}}]},
+            "configOptions": [{"id": "t", "category": "thought_level", "type": "select",
+                "currentValue": "high", "options": [{"value": "low", "name": "Low"},
+                                                    {"value": "high", "name": "High"}]}]
+        });
+        let r = reported(&reply, false);
+        assert_eq!(r.models[1].thinking_options.len(), 2);
+        assert_eq!(r.models[1].default_thinking_option_id, None);
+    }
+
+    #[test]
+    fn thinking_levels_model_never_defaults_to_a_level_it_does_not_list() {
+        let reply = json!({
+            "models": {"currentModelId": "active", "availableModels": [
+                {"modelId": "active", "name": "Active"},
+                {"modelId": "flash", "name": "Flash", "_meta": {"thinking_levels": ["off", "high"]}}]},
+            "configOptions": [{"id": "t", "category": "thought_level", "type": "select",
+                "currentValue": "max", "options": [{"value": "low", "name": "Low"},
+                    {"value": "high", "name": "High"}, {"value": "max", "name": "Max"}]}]
+        });
+        let r = reported(&reply, false);
+        assert_eq!(r.models[1].thinking_options.len(), 2);
+        assert_eq!(r.models[1].default_thinking_option_id, None);
     }
 
     #[test]
