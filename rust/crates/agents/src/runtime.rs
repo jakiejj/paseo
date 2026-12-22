@@ -530,6 +530,18 @@ struct Queued {
 }
 
 impl Queued {
+    fn new(p: Prompt) -> Self {
+        Self {
+            id: new_id("prm"),
+            created_at: now_ms(),
+            steer: false,
+            admitted: false,
+            held: false,
+            batch: Vec::new(),
+            p,
+        }
+    }
+
     fn editable(&self) -> bool {
         self.p.source.is_none()
             && self.p.origin.as_ref().is_none_or(|o| o.kind == "device")
@@ -1502,15 +1514,7 @@ impl AgentRt {
             return Err(ApiError::conflict("agent is archived"));
         }
         self.resume_holder_queue(&mut st).await;
-        let q = Queued {
-            id: new_id("prm"),
-            created_at: now_ms(),
-            steer: false,
-            admitted: false,
-            held: false,
-            batch: Vec::new(),
-            p,
-        };
+        let q = Queued::new(p);
         let id = q.id.clone();
         // A new queued delivery unlocks older messages in order. A person's
         // direct prompt runs alone first (see admit).
@@ -2877,7 +2881,7 @@ impl AgentRt {
             && let Some(text) = res["codexProposal"].as_str()
         {
             let request = crate::codex::plans::request(text);
-            if !self.policy_dismisses_plan(&request).await {
+            if !self.policy_answers_plan(&request, text).await {
                 self.open_permission(
                     &request,
                     Some(json!({"async":true,"codex_plan":true})),
@@ -3729,37 +3733,61 @@ impl AgentRt {
         }
         self.settle_permissions(&mut st).await;
         if implement && let Some(text) = item.data["input"]["plan"].as_str() {
-            let prompt = Prompt {
-                text: crate::codex::plans::follow_up(text),
-                uploaded_images: Vec::new(),
-                images: Vec::new(),
-                sender: by.to_owned(),
-                source: None,
-                switch: None,
-                origin: None,
-            };
+            let prompt = Self::plan_prompt(text, by);
             self.prompt_locked(st, prompt, None).await?;
         }
         Ok(item)
     }
 
-    /// A tool policy that refuses unmatched requests dismisses a proposed
-    /// plan unasked: the plan shows, not approved, and no card opens.
-    async fn policy_dismisses_plan(&self, request: &Value) -> bool {
+    fn plan_prompt(text: &str, by: &str) -> Prompt {
+        Prompt {
+            text: crate::codex::plans::follow_up(text),
+            uploaded_images: Vec::new(),
+            images: Vec::new(),
+            sender: by.to_owned(),
+            source: None,
+            switch: None,
+            origin: None,
+        }
+    }
+
+    /// A plan arrives at the end of a running turn. Queue an approved plan's
+    /// implementation for the next turn, as a person's Implement reply would.
+    async fn policy_answers_plan(&self, request: &Value, text: &str) -> bool {
         let mut st = self.st.lock().await;
-        let refused = tool_policy::answer(
-            st.tool_policy.as_ref(),
-            &self.requested(&st, &request["toolCall"]),
-        );
-        if !matches!(refused, Some(tool_policy::Answer::Deny(_))) || st.agent.archived {
+        if st.agent.archived || st.cancelled {
             return false;
         }
         let tool = &request["toolCall"];
+        let Some(answer) = tool_policy::answer(st.tool_policy.as_ref(), &self.requested(&st, tool))
+        else {
+            return false;
+        };
+        let approved = answer == tool_policy::Answer::Allow;
+        if approved {
+            drop(st);
+            if let Err(error) = self.set_option("plan_mode", "false").await {
+                tracing::warn!(%error, "could not apply plan approval");
+                return false;
+            }
+            st = self.st.lock().await;
+            if st.agent.archived || st.cancelled {
+                return false;
+            }
+            let mut queue = st.queue.clone();
+            queue.push_back(Arc::new(Queued::new(Self::plan_prompt(
+                text,
+                "tool_policy",
+            ))));
+            if let Err(error) = self.replace_queue(&mut st, queue, None).await {
+                tracing::warn!(%error, "could not queue plan implementation");
+                return false;
+            }
+        }
         let now = Instant::now();
         let mut effects = st.tl.apply(tool, now);
-        effects.extend(st.tl.apply(&json!({"sessionUpdate":"tool_call_update","toolCallId":tool["toolCallId"],"status":"completed","rawOutput":{"approved":false}}), now));
+        effects.extend(Self::settle_plan(&mut st, &tool["toolCallId"], approved));
         self.apply(&mut st, effects).await;
-        tracing::info!(agent = %st.agent.id, "dismissed plan from tool policy");
         true
     }
 
@@ -3767,8 +3795,15 @@ impl AgentRt {
         if item.data["codex_plan"] != true {
             return vec![];
         }
-        let approved = item.data["answer"] == "implement";
-        st.tl.apply(&json!({"sessionUpdate":"tool_call_update","toolCallId":item.data["tool_call_id"],"status":"completed","rawOutput":{"approved":approved}}),Instant::now())
+        Self::settle_plan(
+            st,
+            &item.data["tool_call_id"],
+            item.data["answer"] == "implement",
+        )
+    }
+
+    fn settle_plan(st: &mut State, id: &Value, approved: bool) -> Vec<Effect> {
+        st.tl.apply(&json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed","rawOutput":{"approved":approved}}),Instant::now())
     }
 
     async fn ask_permission(&self, params: Value) -> Result<Value, RpcError> {

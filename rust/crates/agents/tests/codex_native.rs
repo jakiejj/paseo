@@ -1511,6 +1511,45 @@ async fn a_steer_with_a_skill_mention_waits_for_the_next_turn() -> anyhow::Resul
 }
 
 #[tokio::test]
+async fn tool_policy_answers_plan_proposals_without_a_permission_card() -> anyhow::Result<()> {
+    for approved in [false, true] {
+        let e = env().await?;
+        let grants = if approved {
+            json!([{"kind":"tool","name":"CodexPlanApproval"}])
+        } else {
+            json!([])
+        };
+        let params = json!({
+            "workspace_id":WS, "provider":"codex", "prompt":"replay:modern",
+            "options":{"plan_mode":"true"},
+            "tool_policy":{"preapproved":grants,"unmatched":"deny"}
+        });
+        let a: Agent = serde_json::from_value(e.call("agent.create", params).await?)?;
+        assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+        let items = e.items(&a.id).await?;
+        assert!(of_kind(&items, TimelineKind::Permission).is_empty());
+        let plan = of_kind(&items, TimelineKind::ToolCall)
+            .into_iter()
+            .find(|item| item.data["detail"]["type"] == "plan")
+            .expect("plan");
+        assert_eq!(plan.data["output"]["approved"], approved);
+        let log = e.log();
+        let turns = sent(&log, "turn/start");
+        assert_eq!(turns.len(), 1 + usize::from(approved));
+        if approved {
+            assert_eq!(turns[1]["params"]["collaborationMode"]["mode"], "default");
+            assert!(
+                turns[1]["params"]["input"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Check changes")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn codex_provider_parity_plan_compaction() -> anyhow::Result<()> {
     for line in include_str!("fixtures/codex-plan-compaction.jsonl").lines() {
         let case: Value = serde_json::from_str(line)?;
