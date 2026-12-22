@@ -60,6 +60,8 @@
 //! `$FAKE_ACP_STATUS_AFTER_LOAD` sends a `session_info_update` every 50ms after
 //! the `session/load` reply until the client sends anything.
 //! `$FAKE_ACP_NO_HTTP_MCP` leaves `mcpCapabilities.http` out of `initialize`.
+//! `$FAKE_ACP_CWD_MODELS` names the second model `model-for-<folder>`, after
+//! the last component of the `session/new` cwd.
 //! `$FAKE_ACP_CONFIG_MODELS` reports models only as a `configOptions` select
 //! (like claude-agent-acp), adds a `thought_level` select `effort`, and
 //! handles `session/set_config_option` for both. `$FAKE_ACP_MODE_OPTION`
@@ -715,6 +717,14 @@ impl Fake {
                         == json!([{"type":"command_lifecycle"}]);
                     self.sessions += 1;
                     let mut r = self.session();
+                    if std::env::var_os("FAKE_ACP_CWD_MODELS").is_some() {
+                        let dir = p["cwd"]
+                            .as_str()
+                            .and_then(|c| std::path::Path::new(c).file_name()?.to_str())
+                            .unwrap_or_default();
+                        r["models"]["availableModels"][1]["modelId"] =
+                            json!(format!("model-for-{dir}"));
+                    }
                     if std::env::var_os("FAKE_ACP_WORKER").is_some() {
                         r["_meta"]["paseo"]["inventory"] = json!({"sessionUpdate":"paseo_background_tasks","tasks":[],"subagents":[],"canStopRuntime":true});
                     }

@@ -657,6 +657,22 @@ async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
     })
 }
 
+/// The folder a calling agent on this host works in; `None` for any other caller.
+async fn caller_cwd(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<std::path::PathBuf> {
+    let Caller::Agent { agent_id, host, .. } = caller else {
+        return None;
+    };
+    if host != &ctx.host_id {
+        return None;
+    }
+    let me = agents.get(agent_id).await.ok()?;
+    let cwd = match me.cwd {
+        Some(cwd) => cwd,
+        None => ctx.workspace(&me.workspace_id).await.ok()?.path,
+    };
+    Some(cwd.into())
+}
+
 /// The calling agent's provider and mode, on whichever host it lives.
 async fn caller_mode(
     ctx: &Ctx,
@@ -1285,11 +1301,16 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         MethodOpts::agent("Agent providers with availability and last-seen models and modes")
             .permission(Permission::DaemonRead)
             .mcp(),
-        move |_req, p: ProviderListParams| {
+        move |req, p: ProviderListParams| {
             let a = a.clone();
             async move {
                 let probe = p.probe.unwrap_or(true).then_some(PROBE_WAIT);
-                ApiResult::<Vec<ProviderInfo>>::Ok(a.provider_catalog(probe).await)
+                // An agent sees the models of its own workspace (TS `list_models`).
+                let list = match caller_cwd(&req.ctx, &a, &req.caller).await {
+                    Some(cwd) => a.workspace_catalog(cwd, probe).await,
+                    None => a.provider_catalog(probe).await,
+                };
+                ApiResult::<Vec<ProviderInfo>>::Ok(list)
             }
         },
     );

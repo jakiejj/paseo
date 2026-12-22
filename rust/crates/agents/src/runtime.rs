@@ -4983,6 +4983,7 @@ const DRAIN_UPGRADE: u8 = 1;
 const DRAIN_HOLDER: u8 = 2;
 
 type CatalogProbe = Shared<BoxFuture<'static, Result<(), String>>>;
+type WorkspaceProbe = Shared<BoxFuture<'static, Result<Catalog, String>>>;
 
 /// In-process interface for the agent runtime. The host authorizes requests
 /// before invoking operations on this owner.
@@ -5001,6 +5002,9 @@ pub struct Agents {
     shut_down: tokio::sync::OnceCell<()>,
     /// Catalog probes started this run, by provider (see [`Agents::probe_catalogs`]).
     probes: Mutex<HashMap<String, CatalogProbe>>,
+    /// Catalogs probed in a workspace this run, by provider and folder (see
+    /// [`Agents::workspace_catalog`]).
+    workspace_probes: Mutex<HashMap<(String, PathBuf), WorkspaceProbe>>,
     /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
     probe_stop: CancellationToken,
     /// Provider CLI `--version` reads, by provider (see [`Agents::inspect_provider_cli`]).
@@ -5045,6 +5049,7 @@ impl Agents {
             operations: Default::default(),
             shut_down: Default::default(),
             probes: Default::default(),
+            workspace_probes: Default::default(),
             probe_stop: CancellationToken::new(),
             installations: control::CliInspections::default(),
         })
@@ -5154,7 +5159,7 @@ impl Agents {
         let stop = self.probe_stop.clone();
         // Dropping a client read must not skip process and transcript cleanup.
         let response = tokio::spawn(async move {
-            probe_session(&ctx, &providers, &id, &launch, stop, Some(draft)).await
+            probe_session(&ctx, &providers, &id, &launch, stop, Some(draft), None).await
         })
         .await
         .map_err(internal)?
@@ -5188,6 +5193,8 @@ impl Agents {
 
     pub(crate) async fn refresh_catalog(&self, id: String) -> ApiResult<()> {
         let launch = self.providers.resolve_checked(&id).await?;
+        paseo_core::lock(&self.workspace_probes)
+            .retain(|(provider, _), probe| provider != &id || probe.peek().is_none());
         let probe = {
             let mut probes = paseo_core::lock(&self.probes);
             if self.probe_stop.is_cancelled() {
@@ -5711,9 +5718,18 @@ impl Agents {
             .get_or_init(|| async {
                 self.probe_stop.cancel();
                 let probes: Vec<_> = paseo_core::lock(&self.probes).values().cloned().collect();
+                let workspace: Vec<_> = paseo_core::lock(&self.workspace_probes)
+                    .values()
+                    .cloned()
+                    .collect();
                 let all = self.all();
                 let agents = futures::future::join_all(all.iter().map(|rt| rt.stop_process()));
-                futures::future::join(agents, futures::future::join_all(probes)).await;
+                futures::future::join3(
+                    agents,
+                    futures::future::join_all(probes),
+                    futures::future::join_all(workspace),
+                )
+                .await;
             })
             .await;
     }
@@ -6040,7 +6056,7 @@ async fn probe(
     stop: CancellationToken,
 ) -> Result<(), String> {
     let started = Instant::now();
-    let resp = probe_session(&ctx, &providers, &id, &launch, stop, None).await?;
+    let resp = probe_session(&ctx, &providers, &id, &launch, stop, None, None).await?;
     let per_model = providers
         .plugin(&id)
         .is_some_and(|p| p.thinking_per_model());
@@ -6061,8 +6077,31 @@ async fn probe(
         .map_err(|error| error.to_string())
 }
 
+/// One workspace catalog probe; see [`Agents::workspace_catalog`]. Its
+/// models are not remembered as the provider's own.
+async fn probe_workspace(
+    ctx: Ctx,
+    providers: Arc<Providers>,
+    id: String,
+    launch: Launch,
+    stop: CancellationToken,
+    cwd: PathBuf,
+) -> Result<Catalog, String> {
+    let resp = probe_session(&ctx, &providers, &id, &launch, stop, None, Some(&cwd)).await?;
+    let per_model = providers
+        .plugin(&id)
+        .is_some_and(|p| p.thinking_per_model());
+    let r = reported(&resp, per_model);
+    Ok(Catalog {
+        models: r.models,
+        modes: r.modes,
+    })
+}
+
 /// Draft probes must never change the provider's cached defaults or use a
-/// running agent's selections. Both probes use a temporary cwd without MCP.
+/// running agent's selections. Global and draft probes use a temporary cwd.
+/// A workspace probe opens its session in `cwd`, so the provider reads that
+/// project's settings. No probe receives MCP servers.
 async fn probe_session(
     ctx: &Ctx,
     providers: &Providers,
@@ -6070,13 +6109,21 @@ async fn probe_session(
     launch: &Launch,
     stop: CancellationToken,
     draft: Option<crate::api::DraftControlsParams>,
+    cwd: Option<&Path>,
 ) -> Result<Value, String> {
-    let dir = tempfile::Builder::new()
-        .prefix("paseo-probe-")
-        .tempdir()
-        .map_err(|error| error.to_string())?;
-    let conn = Conn::spawn(launch, dir.path(), Arc::new(ProbeHandler))
-        .map_err(|error| error.to_string())?;
+    let temp;
+    let dir: &Path = match cwd {
+        Some(cwd) => cwd,
+        None => {
+            temp = tempfile::Builder::new()
+                .prefix("paseo-probe-")
+                .tempdir()
+                .map_err(|error| error.to_string())?;
+            temp.path()
+        }
+    };
+    let conn =
+        Conn::spawn(launch, dir, Arc::new(ProbeHandler)).map_err(|error| error.to_string())?;
     if let Some(pid) = conn.pid() {
         procs::record(ctx, pid, &format!("probe:{id}")).await;
     }
@@ -6085,7 +6132,7 @@ async fn probe_session(
         let mut resp = conn
             .request(
                 "session/new",
-                json!({"cwd": dir.path().to_string_lossy(), "mcpServers": []}),
+                json!({"cwd": dir.to_string_lossy(), "mcpServers": []}),
             )
             .await?;
         if let Some(draft) = draft {
@@ -6127,8 +6174,12 @@ async fn probe_session(
         procs::stop_group(pid, PROBE_GRACE).await;
         procs::forget(ctx, pid).await;
     }
-    if let Some((transcripts, state)) = providers.transcripts_in(id, &launch.env) {
-        transcripts.discard_unused(&state, dir.path());
+    // A provider may delete the entire project transcript directory when
+    // discarding a temporary session. Never run that cleanup in a workspace.
+    if cwd.is_none()
+        && let Some((transcripts, state)) = providers.transcripts_in(id, &launch.env)
+    {
+        transcripts.discard_unused(&state, dir);
     }
     let resp = match res {
         None => return Err("catalog probe cancelled".into()),

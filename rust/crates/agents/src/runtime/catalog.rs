@@ -13,6 +13,85 @@ impl Agents {
         self.providers.list().await
     }
 
+    /// The catalog as an agent working in `cwd` sees it (TS `listModels({cwd})`):
+    /// each provider's models from a session opened in that folder, which reads
+    /// its project settings; the host-wide catalog's where no such probe has
+    /// answered. `probe`: start the missing probes and wait for them that long.
+    pub(crate) async fn workspace_catalog(
+        &self,
+        cwd: PathBuf,
+        probe: Option<Duration>,
+    ) -> Vec<ProviderInfo> {
+        if let Some(wait) = probe {
+            let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
+            let pending = if cfg.probe.unwrap_or(true) {
+                self.start_workspace_probes(&cwd).await
+            } else {
+                vec![]
+            };
+            let workspace = tokio::time::timeout(wait, futures::future::join_all(pending));
+            let _ = futures::future::join(self.probe_catalogs(wait), workspace).await;
+        }
+        let mut list = self.providers.list().await;
+        let probes = paseo_core::lock(&self.workspace_probes);
+        for info in &mut list {
+            if let Some(Ok(cat)) = probes
+                .get(&(info.id.clone(), cwd.clone()))
+                .and_then(|p| p.peek())
+            {
+                info.models = cat.models.clone();
+            }
+        }
+        list
+    }
+
+    /// A probe in `cwd` for every enabled provider that can run, reusing one
+    /// that answered or still runs. A failed probe is tried again.
+    async fn start_workspace_probes(&self, cwd: &Path) -> Vec<WorkspaceProbe> {
+        let mut pending = vec![];
+        for id in self.providers.ids() {
+            if !self.providers.enabled(&id) {
+                continue;
+            }
+            let key = (id.clone(), cwd.to_path_buf());
+            let reusable = |p: &WorkspaceProbe| !matches!(p.peek(), Some(Err(_)));
+            if let Some(p) = paseo_core::lock(&self.workspace_probes)
+                .get(&key)
+                .filter(|p| reusable(p))
+            {
+                pending.push(p.clone());
+                continue;
+            }
+            let Ok(launch) = self.providers.resolve_checked(&id).await else {
+                continue;
+            };
+            let mut probes = paseo_core::lock(&self.workspace_probes);
+            if self.probe_stop.is_cancelled() {
+                break;
+            }
+            if let Some(p) = probes.get(&key).filter(|p| reusable(p)) {
+                pending.push(p.clone());
+                continue;
+            }
+            let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
+            let (stop, dir) = (self.probe_stop.clone(), cwd.to_path_buf());
+            let task = tokio::spawn(async move {
+                let result = probe_workspace(ctx, providers, id.clone(), launch, stop, dir).await;
+                if let Err(error) = &result {
+                    tracing::warn!("probing provider {id} in a workspace: {error}");
+                }
+                result
+            });
+            let probe = async move { task.await.map_err(|error| error.to_string())? }
+                .boxed()
+                .shared();
+            tokio::spawn(probe.clone());
+            probes.insert(key, probe.clone());
+            pending.push(probe);
+        }
+        pending
+    }
+
     /// The host resolves the directory inside the workspace before this check.
     pub(crate) async fn verify_session(
         &self,

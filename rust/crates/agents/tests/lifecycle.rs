@@ -4160,6 +4160,122 @@ async fn provider_list_probes_uncached_catalogs() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn workspace_probe_preserves_existing_project_transcripts() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    let state = home.join("claude");
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents]\nprobe = true\n[agents.providers.claude]\ncommand = {bin:?}\nenv = {{ CLAUDE_CONFIG_DIR = {state:?}, FAKE_ACP_CWD_MODELS = '1' }}\n[agents.providers.codex]\ncommand = 'paseo-no-such-adapter'\n"
+        ),
+    )?;
+    let folder: String = repo
+        .canonicalize()?
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let project = state.join("projects").join(folder);
+    std::fs::create_dir_all(&project)?;
+    let existing = project.join("earlier.jsonl");
+    std::fs::write(&existing, "earlier session")?;
+    let ctx = boot(home, Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let agent: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "claude"}),
+        )
+        .await?,
+    )?;
+    let list = e
+        .ctx
+        .call_local(
+            agent_caller(&e, &agent.id),
+            "provider.list",
+            json!({}),
+            None,
+            None,
+        )
+        .await?;
+    let claude = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == "claude")
+        .expect("Claude provider");
+    assert_eq!(claude["models"][1]["id"], "model-for-repo");
+    assert_eq!(std::fs::read_to_string(existing)?, "earlier session");
+    Ok(())
+}
+
+/// TS `list_models uses the caller's workspace and keeps top-level discovery
+/// global` (#13728): an agent's `provider.list` reads the catalog of a session
+/// opened in its own folder; a client's stays host-wide.
+#[tokio::test]
+async fn provider_list_shows_an_agent_the_models_of_its_workspace() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_probe_config(dir.path(), r#", FAKE_ACP_CWD_MODELS = "1""#)?;
+    std::fs::create_dir_all(dir.path().join("repo4"))?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let mut ids = vec![];
+    for ws in [WS, "wks_4"] {
+        let a: Agent = serde_json::from_value(
+            e.call(
+                "agent.create",
+                json!({"workspace_id": ws, "provider": "fake"}),
+            )
+            .await?,
+        )?;
+        ids.push((ws, a.id));
+    }
+    let model_ids = |list: Value| -> Vec<String> {
+        fake_provider(&list)["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["id"].as_str().map(String::from))
+            .collect()
+    };
+    for ((ws, id), folder) in ids.iter().zip(["repo", "repo4"]) {
+        let caller = Caller::Agent {
+            name: "x".into(),
+            agent_id: id.clone(),
+            workspace_id: (*ws).into(),
+            host: e.ctx.host_id.clone(),
+        };
+        let list = e
+            .ctx
+            .call_local(caller, "provider.list", json!({}), None, None)
+            .await?;
+        assert_eq!(
+            model_ids(list),
+            ["m1".to_string(), format!("model-for-{folder}")]
+        );
+    }
+    let global = model_ids(e.call("provider.list", json!({})).await?);
+    assert_eq!(global.len(), 2, "{global:?}");
+    assert!(
+        global[1].starts_with("model-for-paseo-probe-"),
+        "{global:?}"
+    );
+    // The workspace probes became no agents.
+    assert_eq!(
+        e.call("agent.list", json!({}))
+            .await?
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn draft_controls_follow_model_and_launch_without_changing_defaults() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     write_config_with(
