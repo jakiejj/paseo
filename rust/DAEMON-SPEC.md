@@ -295,13 +295,12 @@ Fill this in. The IDs refer to the sections below. "later" in the DROP column me
 - **Behavior:**
   - `send_agent_message` has three modes: queue, steer and interrupt. Queued messages flush after a 2s quiet window, capped at 10s.
   - `wait_for_finish` blocks until the agent is idle.
-  - Finish subscriptions survive restarts in `finish-subscriptions.json`.
+  - Agent subscriptions survive restarts in SQLite (`agent_subscriptions`; TS migrated them from `finish-subscriptions.json`).
   - Agent-to-agent messages are wrapped in a `<paseo-system>` envelope.
 - **WS messages:** `send_agent_message`, `send_agent_message_request`/`_response`, `wait_for_finish_request`/`_response`.
-- **Built:** each `agent.prompt` is its own turn, queued while one runs (`{queued, position}`); agent-to-agent prompts keep the `<paseo-system>` envelope. After v1:
+- **Built:** each `agent.prompt` is its own turn, queued while one runs (`{queued, position}`); agent-to-agent prompts keep the `<paseo-system>` envelope. Durable agent subscriptions replace finish subscriptions as TS #13335 did: `agent.subscription.add/remove/list`, and `agent.create`'s `subscribe` (default on for an agent's attached child) and `detached`. Notices (`finished` once the target settles, `errored`, `was canceled`, `needs permission`, `was archived`) go into the subscriber's queue as `kind="agent-notification"` prompts; subscriptions live in SQLite on the target's host and a durable event listener delivers them across restarts. API.md "Agent subscriptions" has the rules. Differences from TS: a target awaits only the agents it subscribes to on its own host; notices always queue instead of steering; `send_agent_prompt` reports no subscription status; there is no `waitingOn` count on the agent; and a child that already replied with an agent message still sends its `finished` notice. After v1:
   - the 2s/10s merge window, which belongs to Paseo's agent-to-agent message delivery, not to prompts a person sends;
-  - interrupt mode, because `agent.cancel` then `agent.prompt` does the same;
-  - persisted finish subscriptions, because callers block on `agent.wait` and wait again after a restart.
+  - interrupt mode, because `agent.cancel` then `agent.prompt` does the same.
 
 ### 2.4 Permissions and live config
 

@@ -156,6 +156,7 @@ impl AgentRt {
             queue.insert(at, Arc::new(q));
             self.replace_queue(&mut st, queue, None).await?;
             return Ok(PromptResult {
+                subscribed: None,
                 prompt: id,
                 queued: true,
                 position: at + 1,
@@ -166,6 +167,7 @@ impl AgentRt {
         st.busy = true;
         self.start_turn(&mut st, p).await;
         Ok(PromptResult {
+            subscribed: None,
             prompt: id,
             queued: false,
             position: 0,
@@ -207,6 +209,12 @@ impl AgentRt {
         }
         let mut st = self.st.lock().await;
         for row in std::iter::once(q).chain(&q.batch) {
+            match (row.p.notice_from(), st.turn_notices.as_mut()) {
+                (Some(from), Some(notices)) => {
+                    notices.insert(from);
+                }
+                _ => st.turn_notices = None,
+            }
             let mut data = row.p.user_data(live.images);
             data["steered"] = json!(true);
             if let Some(id) = res["steerId"].as_str() {

@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 #[cfg(unix)]
 #[path = "lifecycle/holder_process.rs"]
 mod holder_process;
+#[path = "lifecycle/subscriptions.rs"]
+mod subscriptions;
 
 const WS: &str = "wks_1";
 

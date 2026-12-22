@@ -4,7 +4,7 @@
 //! Lock rule: never hold `st` across an ACP request. The adapter's reader task
 //! needs `st` to handle the notifications that precede every response.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
@@ -205,9 +205,23 @@ pub struct Source {
     pub host: String,
     pub agent_id: String,
     pub title: Option<String>,
+    /// Set on an agent subscription's notice about this agent
+    /// (`crate::subscriptions`): `finished`, `errored`, `permission-required`
+    /// or `closed`. The envelope is then `kind="agent-notification"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 impl Prompt {
+    /// The agent ref (`<host>/<id>`) this prompt is a subscription notice
+    /// from, or `None` for any other prompt (real work).
+    pub(crate) fn notice_from(&self) -> Option<String> {
+        self.source
+            .as_ref()
+            .filter(|s| s.notice.is_some())
+            .map(|s| agent_ref(&s.host, &s.agent_id))
+    }
+
     /// The origin its `user_message` records: the sending agent, else [`Prompt::origin`].
     pub(crate) fn recorded_origin(&self) -> Option<paseo_core::origin::MessageOrigin> {
         match &self.source {
@@ -269,6 +283,12 @@ impl Prompt {
         let mut data = json!({"text": self.text, "sender": self.sender});
         if let Some(src) = &self.source {
             data["from_agent"] = json!(agent_ref(&src.host, &src.agent_id));
+            if let Some(event) = &src.notice {
+                data["notice"] = json!(event);
+                if let Some(title) = src.title.as_deref().filter(|t| !t.is_empty()) {
+                    data["from_title"] = json!(title);
+                }
+            }
         }
         if let Some(origin) = self.recorded_origin() {
             data["origin"] = json!(origin);
@@ -312,6 +332,12 @@ impl Prompt {
     }
 }
 
+/// The agents whose subscription notices alone make up a turn of `rows`;
+/// `None` when any row is a real prompt.
+fn turn_notices<'a>(rows: impl Iterator<Item = &'a Prompt>) -> Option<BTreeSet<String>> {
+    rows.map(Prompt::notice_from).collect()
+}
+
 /// A `<paseo-system kind="agent-instructions">` prompt block.
 /// A permission's tool call (or the `tool_call` update before it) is for
 /// Paseo's `speak` tool, which voice mode approves: over MCP, as a native
@@ -352,6 +378,7 @@ fn escape_xml(s: &str) -> String {
 }
 
 /// Agent-to-agent message envelope, the same shape Paseo's daemon uses.
+/// A subscription notice is `kind="agent-notification"` with its `event`.
 pub fn envelope(src: &Source, text: &str) -> String {
     let title = src
         .title
@@ -359,8 +386,15 @@ pub fn envelope(src: &Source, text: &str) -> String {
         .filter(|t| !t.is_empty())
         .map(|t| format!(" source-agent-title=\"{}\"", escape_xml(t)))
         .unwrap_or_default();
+    let (kind, event) = match &src.notice {
+        Some(event) => (
+            "agent-notification",
+            format!(" event=\"{}\"", escape_xml(event)),
+        ),
+        None => ("agent-message", String::new()),
+    };
     format!(
-        "<paseo-system version=\"1\" kind=\"agent-message\" source-agent-id=\"{}\" message-id=\"{}\" source-server-id=\"{}\"{title}>\n{}\n</paseo-system>",
+        "<paseo-system version=\"1\" kind=\"{kind}\" source-agent-id=\"{}\" message-id=\"{}\" source-server-id=\"{}\"{title}{event}>\n{}\n</paseo-system>",
         escape_xml(&src.agent_id),
         new_id("msg"),
         escape_xml(&src.host),
@@ -390,6 +424,9 @@ pub struct ReactionResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PromptResult {
+    /// Whether the agent caller is subscribed to this target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscribed: Option<bool>,
     /// The prompt's id: address it in `agent.queue.promote` / `agent.queue.remove`
     /// while it waits.
     #[serde(default)]
@@ -832,6 +869,10 @@ struct State {
     /// Voice mode's instructions for the next prompt, sent ahead of it once
     /// (TS puts them in the system prompt; ACP has none).
     voice_instructions: Option<String>,
+    /// The agents whose subscription notices alone make up the current (or,
+    /// while idle, the last) turn; `None` when a real prompt is in it, or a
+    /// provider started it. TS `wasTurnTriggeredOnlyByNotificationFrom`.
+    turn_notices: Option<BTreeSet<String>>,
 }
 
 struct AgentRt {
@@ -983,6 +1024,7 @@ impl AgentRt {
                 deferred_reply_done: false,
                 voice_mode: false,
                 voice_instructions: None,
+                turn_notices: None,
             }),
             perms: Mutex::new(HashMap::new()),
             live_tx: broadcast::channel(256).0,
@@ -1301,6 +1343,7 @@ impl AgentRt {
                 task: task.to_string(),
                 conn: conn.clone(),
             });
+            st.turn_notices = None;
             // Text from before the turn is not part of it.
             let effects = st.tl.finish_open();
             self.apply(st, effects).await;
@@ -1447,6 +1490,7 @@ impl AgentRt {
             let mut queue = st.queue.clone();
             queue.push_back(Arc::new(q));
             let result = PromptResult {
+                subscribed: None,
                 prompt: id,
                 queued: true,
                 position: queue.iter().filter(|q| !q.admitted).count(),
@@ -1461,6 +1505,7 @@ impl AgentRt {
             return Ok(result);
         }
         let result = PromptResult {
+            subscribed: None,
             prompt: id,
             queued: false,
             position: 0,
@@ -1635,6 +1680,7 @@ impl AgentRt {
                 }),
             );
             let result = PromptResult {
+                subscribed: None,
                 prompt: id,
                 queued: true,
                 position: queue.iter().take(at + 1).filter(|q| !q.admitted).count(),
@@ -1683,6 +1729,7 @@ impl AgentRt {
                 let turn = st.turn;
                 tokio::spawn(async move { me.turn_loop(p, turn).await });
                 Some(PromptResult {
+                    subscribed: None,
                     prompt: id,
                     queued: false,
                     position: 0,
@@ -2402,6 +2449,10 @@ impl AgentRt {
         st.promoted = None;
         st.turn += 1;
         st.last_active = Instant::now();
+        st.turn_notices = match st.inflight.as_deref() {
+            Some(q) => turn_notices(std::iter::once(&q.p).chain(q.batch.iter().map(|b| &b.p))),
+            None => turn_notices(std::iter::once(p)),
+        };
         if let Some(q) = st.inflight.clone() {
             // Recovery can replay an admitted batch after some of its
             // user messages were written. De-duplicate each id separately.
@@ -4267,7 +4318,30 @@ impl AgentRt {
         self.archive_locked(self.st.lock().await).await
     }
 
+    /// What agent subscriptions read of this agent's work.
+    async fn work(&self) -> Work {
+        let st = self.st.lock().await;
+        let queued = st
+            .queue
+            .iter()
+            .flat_map(|q| std::iter::once(&q.p).chain(q.batch.iter().map(|b| &b.p)))
+            .map(Prompt::notice_from)
+            .collect();
+        Work {
+            agent: st.agent.clone(),
+            busy: st.busy || st.provider_turn.is_some(),
+            turn_notices: st.turn_notices.clone(),
+            queued,
+            permissions: !st.perm_items.is_empty(),
+        }
+    }
+
     async fn archive_locked(&self, mut st: tokio::sync::MutexGuard<'_, State>) -> ApiResult<Agent> {
+        // TS `onAgentClosed`'s `wasActive`: a turn, queued prompts or a permission.
+        let was_active = st.busy
+            || st.provider_turn.is_some()
+            || !st.queue.is_empty()
+            || !st.perm_items.is_empty();
         self.clear_queue(&mut st).await?;
         st.epoch += 1;
         st.cancelled = true;
@@ -4291,6 +4365,13 @@ impl AgentRt {
             .await
             .map_err(internal)?;
         attention::clear_for_agent(&self.ctx, &agent.id, None).await;
+        if let Some(agents) = self.ctx.services.get::<Agents>() {
+            let actor = crate::subscriptions::ARCHIVED_BY
+                .try_with(Clone::clone)
+                .ok()
+                .flatten();
+            crate::subscriptions::archived(agents, agent.clone(), was_active, actor).await;
+        }
         Ok(agent)
     }
 
@@ -4709,6 +4790,7 @@ impl AgentRt {
         if st.deleted {
             return Err(ApiError::not_found(format!("no agent {}", st.agent.id)));
         }
+        crate::subscriptions::detach(&self.ctx, &st.agent.id).await?;
         self.update(st, |a| {
             a.parent = None;
             a.open_tabs.clear();
@@ -5077,7 +5159,7 @@ type WorkspaceProbe = Shared<BoxFuture<'static, Result<Catalog, String>>>;
 const ACCOUNT_CHANGED_BY: &str = "account revoked";
 
 pub struct Agents {
-    ctx: Ctx,
+    pub(crate) ctx: Ctx,
     pub(crate) providers: Arc<Providers>,
     map: Mutex<HashMap<String, Arc<AgentRt>>>,
     load_lock: tokio::sync::Mutex<()>,
@@ -5097,6 +5179,19 @@ pub struct Agents {
     pub(crate) installations: control::CliInspections,
 }
 
+/// An agent's work as agent subscriptions read it ([`crate::subscriptions`]).
+pub(crate) struct Work {
+    pub agent: Agent,
+    /// A turn runs (one the daemon sent, or one the provider started).
+    pub busy: bool,
+    /// See [`State::turn_notices`]: of the running turn, or the last one when idle.
+    pub turn_notices: Option<BTreeSet<String>>,
+    /// Each queued prompt's notice source; `None` for a real prompt.
+    pub queued: Vec<Option<String>>,
+    /// A permission request waits for an answer.
+    pub permissions: bool,
+}
+
 pub struct NewAgent {
     pub workspace_id: String,
     pub provider: String,
@@ -5111,6 +5206,7 @@ pub struct NewAgent {
     pub options: store::Options,
     /// `agent.create`'s idempotency key, stored with the new agent.
     pub create_op: Option<String>,
+    pub subscriber: Option<String>,
     pub system_prompt: Option<String>,
     /// A background agent (see [`is_background`]). Fixed at creation.
     pub background: bool,
@@ -5148,6 +5244,7 @@ impl Agents {
         }
         self.recover().await?;
         crate::external_sessions::spawn(self.ctx.clone(), self.clone());
+        crate::subscriptions::start(self.clone());
 
         let probing = self.clone();
         tokio::spawn(async move { probing.probe_catalogs(Duration::ZERO).await });
@@ -5466,6 +5563,7 @@ impl Agents {
             n.create_op,
             n.system_prompt,
             n.account,
+            n.subscriber,
         )
         .await
         {
@@ -5688,6 +5786,7 @@ impl Agents {
         paseo_core::lock(&self.map).remove(&id);
         let _ = self.ctx.auth.revoke_agent(&id).await;
         attention::clear_for_agent(&self.ctx, &id, None).await;
+        crate::subscriptions::forget(&self.ctx, &id).await;
         self.ctx
             .changes
             .write(move |tx| {
@@ -5878,6 +5977,10 @@ impl Agents {
             agent: rt.agent(),
             restored_agents: children,
         })
+    }
+
+    pub(crate) async fn work(&self, id: &str) -> ApiResult<Work> {
+        Ok(self.runtime(id).await?.work().await)
     }
 
     /// Archive an agent and, recursively, its live children on this host in
@@ -6322,11 +6425,16 @@ async fn insert_agent(
     create_op: Option<String>,
     system_prompt: Option<String>,
     account: Option<String>,
+    subscriber: Option<String>,
 ) -> anyhow::Result<()> {
     let a = a.clone();
     ctx.changes
         .write(move |tx| {
             store::save_agent(tx, &a, auto_title)?;
+            // A create-op retry must never recreate a removed subscription.
+            if let Some(me) = subscriber {
+                crate::subscriptions::insert(tx, &me, &a.id, a.parent.is_some())?;
+            }
             if let Some(account) = &account {
                 tx.execute(
                     "UPDATE agents SET account_id=?2 WHERE id=?1",

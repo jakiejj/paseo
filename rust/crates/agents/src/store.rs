@@ -15,7 +15,7 @@ use serde_json::Value;
 /// This crate's tables (W2): `agents`, `timeline_items`, `prompt_ops`,
 /// `timeline_fts`, `provider_profiles`, `external_sessions`, `agent_seeds`,
 /// `agent_processes`, `npx_bins`, `provider_cache`, `agent_commands`,
-/// `daemon_preferences`. Append steps; never edit
+/// `daemon_preferences`, `agent_subscriptions`. Append steps; never edit
 /// a released one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "agents",
@@ -31,6 +31,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         resume_metadata,
         crate::profiles::init_preferences,
         agent_accounts,
+        crate::subscriptions::init_schema,
     ],
 };
 

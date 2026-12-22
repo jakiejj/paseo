@@ -189,6 +189,15 @@ pub(crate) struct CreateParams {
     /// shown otherwise. Pass `false` when the user asked you to create this agent.
     #[serde(default)]
     hidden: Option<bool>,
+    /// No parent: the new agent is not your child (you cannot cancel or archive it, and archiving
+    /// you leaves it running). Default false.
+    #[serde(default)]
+    detached: Option<bool>,
+    /// Subscribe to the new agent (`agent.subscription.add`): you get a notice in your queue when
+    /// it finishes, errors, is cancelled, needs a permission or is archived while working.
+    /// Default true for an agent creating an attached child, false otherwise.
+    #[serde(default)]
+    subscribe: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -539,7 +548,11 @@ pub(crate) async fn prompt_as(
         switch: None,
         origin: paseo_core::origin::current(),
     };
-    agents.prompt(id, prompt, op.as_deref()).await
+    let mut receipt = agents.prompt(id, prompt, op.as_deref()).await?;
+    if let Some(me) = caller.agent_ref() {
+        receipt.subscribed = Some(crate::subscriptions::is_subscribed(ctx, &me, id).await?);
+    }
+    Ok(receipt)
 }
 
 /// `agent.create` after the caller's workspace check
@@ -586,7 +599,13 @@ pub(crate) async fn create_as(
     // Never inherited: an agent's own children are hidden unless it says otherwise.
     let hidden = p.hidden.unwrap_or(caller.is_agent());
     let mode = child_mode(ctx, agents, caller, &p.provider, p.mode).await?;
+    let detached = p.detached.unwrap_or(false);
+    // TS create_agent: `subscribe` defaults to `!detached` for an agent caller.
+    let subscriber = caller
+        .agent_ref()
+        .filter(|_| p.subscribe.unwrap_or(!detached));
     let parent = match caller.agent_ref() {
+        _ if detached => None,
         Some(me) => Some(me),
         None => p.parent.map(|p| {
             if p.contains('/') {
@@ -631,6 +650,7 @@ pub(crate) async fn create_as(
                 cwd: None,
                 options: p.options,
                 system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
+                subscriber,
                 create_op: p.op,
                 background,
                 hidden,
@@ -656,6 +676,7 @@ async fn source(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<Source> {
         host: host.clone(),
         agent_id: agent_id.clone(),
         title,
+        notice: None,
     })
 }
 
@@ -1372,7 +1393,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.prompt",
-        MethodOpts::agent("Send a prompt; queued while a turn runs")
+        MethodOpts::agent("Send a prompt, queued while a turn runs. Does not change subscriptions. When subscribed, end your turn to receive the finish report. Otherwise use agent_subscription_add for future reports")
             .permission(Permission::WorkspaceWrite)
             .mcp(),
         move |req, p: PromptParams| {
@@ -1706,7 +1727,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 scoped(&req.ctx, &a, &req.caller, &p.id).await?;
                 check_descendant(&req.ctx, &req.caller, &p.id).await?;
-                a.archive(&p.id).await
+                crate::subscriptions::ARCHIVED_BY
+                    .scope(req.caller.agent_ref(), a.archive(&p.id))
+                    .await
             }
         },
     );
@@ -1964,6 +1987,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     cwd: subfolder,
                     options: Default::default(),
                     system_prompt: None,
+                    subscriber: None,
                     create_op: None,
                     background: false,
                     hidden: false,

@@ -37,6 +37,7 @@ const READS: &[&str] = &[
     "agent.sessions.recent",
     "agent.subagent.timeline",
     "agent.subagents",
+    "agent.subscription.list",
     "agent.tasks",
     "agent.timeline.get",
     "agent.timeline.page",
@@ -55,6 +56,7 @@ const DRAIN_OPEN: &[&str] = &[
     "agent.reaction.add",
     "agent.rename",
     "agent.tab.set",
+    "agent.subscription.remove",
     "agent.task.stop",
 ];
 

@@ -34,7 +34,8 @@ Restoring operations, abandoning them, and adding or forgetting workspaces belon
 ## Agents
 
 - `provider_list` — the providers on a host with their ids, availability, models and modes. Call it to pick `provider` and `model` for `agent_create`.
-- `agent_create` — `{provider, workspace_id?, prompt?, model?, title?}`. On this host, omit `workspace_id` to share your workspace. On another host, pass a workspace ID from that host. You become the new agent's parent, so its workspace joins your scope. Give it a short `title` and a self-contained `prompt`: it starts with no context.
+- `agent_create` — `{provider, workspace_id?, prompt?, model?, title?, detached?, subscribe?}`. On this host, omit `workspace_id` to share your workspace. On another host, pass a workspace ID from that host. You become the new agent's parent, so its workspace joins your scope; `detached: true` makes an independent agent with no parent. You are subscribed to it unless you pass `subscribe: false` (or create it detached). Give it a short `title` and a self-contained `prompt`: it starts with no context.
+- `agent_subscription_add` / `agent_subscription_remove` — `{id}` subscribe to an agent's updates, or stop. `agent_subscription_list` lists yours. A subscription lasts across turns and restarts until you remove it or either agent is archived.
 - `agent_prompt` — `{id, text}` sends a follow-up; it queues while a turn runs.
 - `agent_wait` — `{id, timeout_ms?}` blocks until the agent is idle (default 10 minutes). Wait again on timeout; do not send hurry-up prompts.
 - `agent_timeline_get` — `{id, limit?}` reads its latest output. The last assistant item is its answer.
@@ -42,7 +43,7 @@ Restoring operations, abandoning them, and adding or forgetting workspaces belon
 - `agent_permissions` — `{id?}` permission requests an agent is blocked on. The user answers them in the Paseo app. `agent_permission_respond` (`{id, request_id, option_id}`) answers one only when the user has granted you that agent; otherwise it is refused. You cannot grant yourself. To ask for a grant, give the user your agent id, the target agent ids and this command to run in their own terminal: `paseo call permission.grant.create '{"agent":"<your id>","targets":["<id or host/id>"]}'`. The grant ends when you are archived.
 - `agent_list`, `agent_cancel`, `agent_rename` (`{id, title}`), `agent_archive` — archive agents when their work is done. `agent_delete` removes an archived agent and its timeline.
 
-You may read and prompt any agent on any host in the cluster, and add any agent to a thread. You may cancel, rename, archive and delete only agents you started (and theirs). Messages you send arrive wrapped in a `<paseo-system kind="agent-message">` envelope naming you as the source. Agents you start report by finishing their turn, so read their answer with `agent_wait` then `agent_timeline_get`.
+You may read and prompt any agent on any host in the cluster, and add any agent to a thread. You may cancel, rename, archive and delete only agents you started (and theirs). Messages you send arrive wrapped in a `<paseo-system kind="agent-message">` envelope naming you as the source. Agents you subscribe to report into your queue: a `<paseo-system kind="agent-notification">` message says when one finished (once nothing it waits on still runs, with its last reply), errored, was cancelled, needs a permission, or was archived while working. Do not poll subscribed agents: end your turn and the notice wakes you. For an agent you do not subscribe to, use `agent_wait` then `agent_timeline_get`.
 
 ## Terminals and scripts
 

@@ -1,0 +1,461 @@
+//! Agent subscriptions (TS agent-subscriptions.test.ts and
+//! agent-subscriptions/integration.test.ts, #13335): notices about another
+//! agent's turns reach the subscriber through its prompt queue.
+
+use std::time::Duration;
+
+use paseo_core::db::Db;
+use paseo_core::{Caller, Ctx};
+use paseo_protocol::types::{Agent, TimelineItem, TimelineKind};
+use serde_json::{Value, json};
+
+use super::{Env, WS, as_agent, boot, call_as, env, phone, read_log, write_config};
+
+/// The notices in `id`'s timeline, oldest first: `(event, from_agent, text)`.
+async fn notices(ctx: &Ctx, id: &str) -> anyhow::Result<Vec<(String, String, String)>> {
+    let items: Vec<TimelineItem> = serde_json::from_value(
+        call_as(ctx, &phone(), "agent.timeline.get", json!({"id": id})).await?,
+    )?;
+    Ok(items
+        .into_iter()
+        .filter(|i| i.kind == TimelineKind::UserMessage)
+        .filter_map(|i| {
+            Some((
+                i.data["notice"].as_str()?.to_owned(),
+                i.data["from_agent"].as_str()?.to_owned(),
+                i.data["text"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
+/// Until the subscription listener has handled every event so far and
+/// `id` has `n` notices; then a quiet moment for any that should not come.
+async fn wait_notices(
+    ctx: &Ctx,
+    id: &str,
+    n: usize,
+) -> anyhow::Result<Vec<(String, String, String)>> {
+    for _ in 0..400 {
+        paseo_core::agent_api::settled(ctx, paseo_agents::SUBSCRIPTIONS_LISTENER).await?;
+        let got = notices(ctx, id).await?;
+        if got.len() >= n {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            paseo_core::agent_api::settled(ctx, paseo_agents::SUBSCRIPTIONS_LISTENER).await?;
+            return notices(ctx, id).await;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("timed out waiting for {n} notices on {id}")
+}
+
+async fn create(e: &Env, by: &Caller, params: Value) -> anyhow::Result<Agent> {
+    let mut p = json!({"workspace_id": WS, "provider": "fake"});
+    if let (Some(p), Some(extra)) = (p.as_object_mut(), params.as_object()) {
+        p.extend(extra.clone());
+    }
+    Ok(serde_json::from_value(
+        call_as(&e.ctx, by, "agent.create", p).await?,
+    )?)
+}
+
+async fn wait(e: &Env, id: &str) -> anyhow::Result<Agent> {
+    Ok(serde_json::from_value(
+        call_as(
+            &e.ctx,
+            &phone(),
+            "agent.wait",
+            json!({"id": id, "timeout_ms": 10_000}),
+        )
+        .await?,
+    )?)
+}
+
+async fn prompt(e: &Env, id: &str, text: &str) -> anyhow::Result<()> {
+    call_as(
+        &e.ctx,
+        &phone(),
+        "agent.prompt",
+        json!({"id": id, "text": text}),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn subscribe(e: &Env, who: &Agent, target: &Agent) -> anyhow::Result<Value> {
+    Ok(call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, who),
+        "agent.subscription.add",
+        json!({"id": target.id}),
+    )
+    .await?)
+}
+
+fn agent_ref(ctx: &Ctx, a: &Agent) -> String {
+    format!("{}/{}", ctx.host_id, a.id)
+}
+
+/// create_agent subscribes an agent caller by default; the parent hears its
+/// child finish with the child's reply, in a notification envelope.
+#[tokio::test]
+async fn a_child_created_by_an_agent_reports_its_finish_to_the_parent() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = create(&e, &phone(), json!({})).await?;
+    let child = create(
+        &e,
+        &as_agent(&e.ctx, &parent),
+        json!({"prompt": "build it", "title": "Builder"}),
+    )
+    .await?;
+    assert_eq!(child.parent, Some(agent_ref(&e.ctx, &parent)));
+    wait(&e, &child.id).await?;
+
+    let got = wait_notices(&e.ctx, &parent.id, 1).await?;
+    assert_eq!(got.len(), 1, "{got:?}");
+    let (event, from, text) = &got[0];
+    assert_eq!(event, "finished");
+    assert_eq!(from, &agent_ref(&e.ctx, &child));
+    assert_eq!(
+        text,
+        &format!(
+            "Agent {} (Builder) finished.\n\nServer: {}\n\n<agent-response>\nDone.\n</agent-response>",
+            child.id, e.ctx.host_id
+        )
+    );
+    // The adapter gets it as a notification from the child.
+    wait(&e, &parent.id).await?;
+    let sent = read_log(e.dir.path())
+        .into_iter()
+        .filter(|m| m["method"] == "session/prompt")
+        .map(|m| {
+            m["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .find(|t| t.contains("kind=\"agent-notification\""))
+        .expect("the parent's adapter got the notice");
+    assert!(
+        sent.contains(&format!("source-agent-id=\"{}\"", child.id)),
+        "{sent}"
+    );
+    assert!(sent.contains("event=\"finished\""), "{sent}");
+
+    let list = call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, &parent),
+        "agent.subscription.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    assert_eq!(list[0]["agent"], json!(child.id));
+    assert_eq!(list[0]["bound_to_parent"], json!(true));
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+/// `detached` makes no parent and no subscription unless asked; `subscribe:
+/// false` keeps an attached child silent.
+#[tokio::test]
+async fn detached_and_unsubscribed_children_send_no_notice() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = create(&e, &phone(), json!({})).await?;
+    let me = as_agent(&e.ctx, &parent);
+    let detached = create(&e, &me, json!({"prompt": "one", "detached": true})).await?;
+    assert_eq!(detached.parent, None);
+    let quiet = create(&e, &me, json!({"prompt": "two", "subscribe": false})).await?;
+    assert_eq!(quiet.parent, Some(agent_ref(&e.ctx, &parent)));
+    let peer = create(
+        &e,
+        &me,
+        json!({"prompt": "three", "detached": true, "subscribe": true}),
+    )
+    .await?;
+    for a in [&detached, &quiet, &peer] {
+        wait(&e, &a.id).await?;
+    }
+    let got = wait_notices(&e.ctx, &parent.id, 1).await?;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].1, agent_ref(&e.ctx, &peer));
+    let list = call_as(&e.ctx, &me, "agent.subscription.list", json!({})).await?;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    assert_eq!(list[0]["bound_to_parent"], json!(false));
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+/// subscribe_agent / unsubscribe_agent / list_agent_subscriptions: an agent
+/// subscribes to a peer, hears its next turn, and stops hearing after
+/// unsubscribing. Only agents subscribe, never to themselves.
+#[tokio::test]
+async fn an_agent_subscribes_to_and_unsubscribes_from_a_peer() -> anyhow::Result<()> {
+    let e = env().await?;
+    let watcher = create(&e, &phone(), json!({})).await?;
+    let worker = create(&e, &phone(), json!({"prompt": "earlier"})).await?;
+    wait(&e, &worker.id).await?;
+
+    let added = subscribe(&e, &watcher, &worker).await?;
+    assert_eq!(added["agent"], json!(worker.id));
+    assert_eq!(added["bound_to_parent"], json!(false));
+    // Subscribing again keeps the one subscription.
+    subscribe(&e, &watcher, &worker).await?;
+    // The turn before the subscription is not reported.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(notices(&e.ctx, &watcher.id).await?.is_empty());
+
+    prompt(&e, &worker.id, "now").await?;
+    wait(&e, &worker.id).await?;
+    let got = wait_notices(&e.ctx, &watcher.id, 1).await?;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].2.contains("<agent-response>\nDone.\n"), "{got:?}");
+
+    let me = as_agent(&e.ctx, &watcher);
+    let removed = call_as(
+        &e.ctx,
+        &me,
+        "agent.subscription.remove",
+        json!({"id": worker.id}),
+    )
+    .await?;
+    assert_eq!(removed, json!({"removed": true}));
+    let again = call_as(
+        &e.ctx,
+        &me,
+        "agent.subscription.remove",
+        json!({"id": worker.id}),
+    )
+    .await?;
+    assert_eq!(again, json!({"removed": false}));
+    wait(&e, &watcher.id).await?;
+    prompt(&e, &worker.id, "later").await?;
+    wait(&e, &worker.id).await?;
+    assert_eq!(wait_notices(&e.ctx, &watcher.id, 1).await?.len(), 1);
+
+    let to_self = call_as(
+        &e.ctx,
+        &me,
+        "agent.subscription.add",
+        json!({"id": watcher.id}),
+    )
+    .await;
+    assert_eq!(to_self.err().map(|e| e.code), Some("bad_request".into()));
+    let by_client = call_as(
+        &e.ctx,
+        &phone(),
+        "agent.subscription.add",
+        json!({"id": worker.id}),
+    )
+    .await;
+    assert_eq!(by_client.err().map(|e| e.code), Some("bad_request".into()));
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+/// #13128 / waitingOn: a lead that ends its turn while a child it subscribes
+/// to still runs has not settled. Its own subscriber hears once, after the
+/// lead handled the child's notice.
+#[tokio::test]
+async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()> {
+    let e = env().await?;
+    let root = create(&e, &phone(), json!({})).await?;
+    let lead = create(&e, &as_agent(&e.ctx, &root), json!({})).await?;
+    let child = create(&e, &as_agent(&e.ctx, &lead), json!({})).await?;
+
+    prompt(&e, &child.id, "slow").await?;
+    prompt(&e, &lead.id, "plan").await?;
+    // The lead's own turn ends first: the root hears nothing yet.
+    wait(&e, &lead.id).await?;
+    paseo_core::agent_api::settled(&e.ctx, paseo_agents::SUBSCRIPTIONS_LISTENER).await?;
+    assert!(notices(&e.ctx, &root.id).await?.is_empty());
+
+    wait(&e, &child.id).await?;
+    let to_lead = wait_notices(&e.ctx, &lead.id, 1).await?;
+    assert_eq!(to_lead.len(), 1, "{to_lead:?}");
+    let to_root = wait_notices(&e.ctx, &root.id, 1).await?;
+    assert_eq!(to_root.len(), 1, "{to_root:?}");
+    assert_eq!(to_root[0].1, agent_ref(&e.ctx, &lead));
+    // The lead's last turn answered the child's notice.
+    assert!(
+        to_root[0].2.contains("<agent-response>\nDone."),
+        "{to_root:?}"
+    );
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+/// Archive rules (TS `onAgentClosed`): a working target archived by someone
+/// else sends `closed`; the subscriber's own archive and an idle target's
+/// archive are silent. Either way the subscription ends.
+#[tokio::test]
+async fn archiving_a_working_target_tells_its_other_subscribers() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = create(&e, &phone(), json!({})).await?;
+    let watcher = create(&e, &phone(), json!({})).await?;
+    let me = as_agent(&e.ctx, &parent);
+
+    let busy = create(&e, &me, json!({"prompt": "hang", "title": "Busy"})).await?;
+    subscribe(&e, &watcher, &busy).await?;
+    call_as(&e.ctx, &me, "agent.archive", json!({"id": busy.id})).await?;
+    let got = wait_notices(&e.ctx, &watcher.id, 1).await?;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "closed");
+    assert_eq!(
+        got[0].2,
+        format!(
+            "Agent {} (Busy) was archived.\n\nServer: {}\n\nYour subscription to this agent has been removed.",
+            busy.id, e.ctx.host_id
+        )
+    );
+    // The parent archived it itself: no notice to it.
+    assert!(notices(&e.ctx, &parent.id).await?.is_empty());
+
+    let idle = create(&e, &me, json!({"prompt": "done soon"})).await?;
+    wait(&e, &idle.id).await?;
+    wait_notices(&e.ctx, &parent.id, 1).await?;
+    wait(&e, &parent.id).await?;
+    subscribe(&e, &watcher, &idle).await?;
+    call_as(&e.ctx, &phone(), "agent.archive", json!({"id": idle.id})).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(notices(&e.ctx, &watcher.id).await?.len(), 1);
+    let list = call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, &watcher),
+        "agent.subscription.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(list, json!([]));
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+/// A permission request reaches the subscriber with its request id.
+#[tokio::test]
+async fn a_permission_request_is_reported_to_subscribers() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = create(&e, &phone(), json!({})).await?;
+    let child = create(
+        &e,
+        &as_agent(&e.ctx, &parent),
+        json!({"prompt": "needs permission","title":"Worker"}),
+    )
+    .await?;
+    let got = wait_notices(&e.ctx, &parent.id, 1).await?;
+    assert_eq!(got[0].0, "permission-required", "{got:?}");
+    let pending = call_as(
+        &e.ctx,
+        &phone(),
+        "agent.permissions",
+        json!({"id": child.id}),
+    )
+    .await?;
+    let request_id = pending[0]["request_id"].as_str().unwrap_or_default();
+    assert!(
+        got[0]
+            .2
+            .contains(&format!("\"request_id\": \"{request_id}\"")),
+        "{got:?}"
+    );
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+/// Subscriptions are durable (SQLite): after a restart the subscriber still
+/// hears its target's next turn.
+#[tokio::test]
+async fn a_subscription_survives_a_restart() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let db_path = dir.path().join("paseo.db");
+    let ctx1 = boot(dir.path(), Db::open(&db_path)?).await?;
+    let e1 = Env {
+        dir,
+        ctx: ctx1.clone(),
+    };
+    let watcher = create(&e1, &phone(), json!({})).await?;
+    let worker = create(&e1, &phone(), json!({})).await?;
+    subscribe(&e1, &watcher, &worker).await?;
+    prompt(&e1, &worker.id, "before restart").await?;
+    wait(&e1, &worker.id).await?;
+    wait_notices(&ctx1, &watcher.id, 1).await?;
+    wait(&e1, &watcher.id).await?;
+    ctx1.cancel.cancel();
+    paseo_agents::shutdown(&ctx1).await;
+    drop(ctx1);
+    drop(e1.ctx);
+
+    let ctx2 = boot(e1.dir.path(), Db::open(&db_path)?).await?;
+    let e = Env {
+        dir: e1.dir,
+        ctx: ctx2,
+    };
+    assert_eq!(wait_notices(&e.ctx, &watcher.id, 1).await?.len(), 1);
+    prompt(&e, &worker.id, "after restart").await?;
+    wait(&e, &worker.id).await?;
+    let got = wait_notices(&e.ctx, &watcher.id, 2).await?;
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[1].2.contains("Done."), "{got:?}");
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_subscriber_gets_a_queued_notice_and_create_retry_respects_unsubscribe()
+-> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = e.create(Some("hang")).await?;
+    let me = as_agent(&e.ctx, &parent);
+    let params = json!({"title":"Worker","prompt":"first","op":"spawn"});
+    let child = create(&e, &me, params.clone()).await?;
+    e.wait(&child.id).await?;
+    let queue = async {
+        loop {
+            let q = e.call("agent.queue", json!({"id":parent.id})).await?;
+            if q[0]["from_agent"] == agent_ref(&e.ctx, &child) {
+                return anyhow::Ok(q);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let queued = tokio::time::timeout(Duration::from_secs(5), queue).await??;
+    assert_eq!(queued.as_array().map(Vec::len), Some(1));
+    assert!(notices(&e.ctx, &parent.id).await?.is_empty());
+    e.call(
+        "agent.queue.promote",
+        json!({"id":parent.id,"prompt":queued[0]["id"],"behavior":"interrupt"}),
+    )
+    .await?;
+    wait_notices(&e.ctx, &parent.id, 1).await?;
+    call_as(
+        &e.ctx,
+        &me,
+        "agent.subscription.remove",
+        json!({"id":child.id}),
+    )
+    .await?;
+    assert_eq!(create(&e, &me, params).await?.id, child.id);
+    assert_eq!(
+        call_as(&e.ctx, &me, "agent.subscription.list", json!({})).await?,
+        json!([])
+    );
+    let receipt = call_as(
+        &e.ctx,
+        &me,
+        "agent.prompt",
+        json!({"id":child.id,"text":"again"}),
+    )
+    .await?;
+    assert_eq!(receipt["subscribed"], false);
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}

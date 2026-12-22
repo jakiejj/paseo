@@ -522,6 +522,38 @@ function userMessageRow(
   };
 }
 
+/** TS `NOTIFICATION_TOOL_NAMES` (agent-messages/envelope.ts): each notice event is its own tool. */
+const NOTICE_TOOL_NAMES: Record<string, string> = {
+  finished: "agent_finished",
+  errored: "agent_errored",
+  "permission-required": "agent_needs_permission",
+  closed: "agent_closed",
+};
+
+/**
+ * `data.notice`: an agent subscription's notice about `data.from_agent` (rust/API.md, "Agent
+ * subscriptions"). The TS daemon projects these as completed plain-text tool calls, and so does
+ * this.
+ */
+function noticeEvent(item: WireTimelineItem): AgentTimelineItem | null {
+  const name = NOTICE_TOOL_NAMES[str(item.data.notice) ?? ""];
+  if (!name) return null;
+  const sender = promptSender(item.data);
+  return {
+    type: "tool_call",
+    callId: `paseo-agent-message:${item.id}`,
+    name,
+    status: "completed",
+    error: null,
+    detail: {
+      type: "plain_text",
+      label: str(item.data.from_title) ?? sender?.id,
+      text: textOf(item),
+      icon: "bot",
+    },
+  } as AgentTimelineItem;
+}
+
 export function toStreamItems(
   item: WireTimelineItem,
   provider: AgentProvider,
@@ -530,8 +562,11 @@ export function toStreamItems(
   const timelineCursor = { epoch: RUST_TIMELINE_EPOCH, seq: item.index, anchorSeq: item.index };
   const timestamp = new Date(item.created_at);
   switch (item.kind) {
-    case "user_message":
+    case "user_message": {
+      const notified = noticeEvent(item);
+      if (notified) return reducedRows(item, notified, provider);
       return [userMessageRow(item, options, timelineCursor, timestamp)];
+    }
     case "assistant_message": {
       const row: AssistantMessageItem = {
         kind: "assistant_message",

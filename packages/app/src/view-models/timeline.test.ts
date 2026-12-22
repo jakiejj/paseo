@@ -238,6 +238,38 @@ describe("timeline view model", () => {
     expect(fromUser).not.toHaveProperty("sender");
   });
 
+  it("shows an agent subscription's notice as the TS daemon's notification tool call", () => {
+    const [finished] = toStreamItems(
+      item(0, "user_message", {
+        text: "Agent agt_2 (Builder) finished.",
+        sender: "Builder",
+        from_agent: "h1/agt_2",
+        from_title: "Builder",
+        notice: "finished",
+      }),
+      "claude",
+    );
+    const [closed] = toStreamItems(
+      item(1, "user_message", { text: "gone", from_agent: "h1/agt_3", notice: "closed" }),
+      "claude",
+    );
+
+    expect(finished).toMatchObject({
+      kind: "tool_call",
+      payload: {
+        data: {
+          name: "agent_finished",
+          status: "completed",
+          detail: { type: "plain_text", label: "Builder", text: "Agent agt_2 (Builder) finished." },
+        },
+      },
+    });
+    expect(closed).toMatchObject({
+      kind: "tool_call",
+      payload: { data: { name: "agent_closed", detail: { label: "agt_3", text: "gone" } } },
+    });
+  });
+
   it("stamps a prompt with the account its origin names", () => {
     const [owner] = toStreamItems(
       item(0, "user_message", { text: "hi", origin: { kind: "device", account_id: "owner" } }),

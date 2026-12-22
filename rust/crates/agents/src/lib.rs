@@ -28,6 +28,7 @@ mod seed;
 mod sessions;
 mod store;
 mod subagents;
+mod subscriptions;
 mod timeline;
 
 use std::sync::Arc;
@@ -48,6 +49,8 @@ pub use crate::runtime::{Agents, PROVIDER_UNAVAILABLE, PromoteResult, PromptResu
 pub use crate::store::MIGRATIONS;
 /// The storage cutover's copy into the agent session holder's store.
 pub use crate::store::cutover;
+/// The agent subscriptions' event listener (`agent_api::settled` waits on it).
+pub use crate::subscriptions::LISTENER as SUBSCRIPTIONS_LISTENER;
 
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let agents = Arc::new(Agents::new(ctx.clone())?);
@@ -63,6 +66,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         .add(Arc::new(lineage::AgentScope { ctx: ctx.clone() }));
     seed::register(reg, agents.clone());
     btw::register(reg, agents.clone());
+    subscriptions::register(reg, agents.clone());
     api::register(reg, agents);
     Ok(())
 }

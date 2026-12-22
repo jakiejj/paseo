@@ -70,6 +70,10 @@ pub(super) async fn project_config(ctx: &Ctx, workspace_id: &str) -> ApiResult<P
 /// lineage and mode checks read as the daemon. Return only the checked fields.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Route {
+    Notice {
+        host: String,
+        params: Value,
+    },
     Parent {
         host: String,
         id: String,
@@ -107,6 +111,10 @@ impl Route {
     pub(super) async fn local(self, ctx: &Ctx) -> ApiResult<Value> {
         use paseo_core::Caller;
         match self {
+            Self::Notice { host, params } => {
+                ctx.call(&Caller::Internal, Some(&host), "agent.notice", params)
+                    .await
+            }
             Self::Parent { host, id } => {
                 let agent = ctx
                     .call(

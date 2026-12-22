@@ -14,6 +14,7 @@ pub const COPIED_TABLES: &[&str] = &[
     "agents",
     "timeline_items",
     "prompt_ops",
+    "agent_subscriptions",
     "timeline_retirements",
     "external_sessions",
     "agent_seeds",
