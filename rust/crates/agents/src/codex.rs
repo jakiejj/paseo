@@ -11,6 +11,7 @@
 mod compaction;
 pub(crate) mod items;
 pub(crate) mod plans;
+pub(crate) mod release;
 mod skills;
 mod terminals;
 

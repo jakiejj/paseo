@@ -2257,6 +2257,7 @@ dependencies = [
  "paseo-plugins",
  "paseo-protocol",
  "paseo-skills",
+ "percent-encoding",
  "rand 0.9.5",
  "reqwest",
  "rusqlite",

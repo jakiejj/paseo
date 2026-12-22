@@ -19,6 +19,7 @@ bytes.workspace = true
 dirs.workspace = true
 futures.workspace = true
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+percent-encoding = "2"
 reqwest.workspace = true
 rusqlite.workspace = true
 schemars.workspace = true

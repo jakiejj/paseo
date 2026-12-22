@@ -57,28 +57,41 @@ fn compare(installed: &str, latest: &str) -> CliUpdateCheck {
     }
 }
 
-async fn release_url(provider: &str, executable: &Path) -> (String, Option<&'static str>) {
+async fn cask_url(executable: &Path) -> Option<String> {
     let resolved = tokio::fs::canonicalize(executable)
         .await
         .unwrap_or_else(|_| executable.to_owned());
     if let Some((_, tail)) = resolved.to_string_lossy().split_once("/Caskroom/")
         && let Some((cask, _)) = tail.split_once('/')
-    {
-        if cask
+        && cask
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_.@+".contains(c))
-        {
-            return (
-                format!("https://formulae.brew.sh/api/cask/{cask}.json"),
-                Some("version"),
-            );
-        }
+    {
+        return Some(format!("https://formulae.brew.sh/api/cask/{cask}.json"));
+    }
+    None
+}
+
+async fn latest_release(provider: &str, executable: &Path) -> anyhow::Result<String> {
+    let client = reqwest::Client::builder()
+        .user_agent("paseo")
+        .timeout(CHECK_TIMEOUT)
+        .build()?;
+    if let Some(url) = cask_url(executable).await {
+        let data: Value = client
+            .get(&url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        return data["version"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("{url} has no version"));
     }
     if provider == "codex" {
-        return (
-            "https://api.github.com/repos/openai/codex/releases/latest".into(),
-            Some("tag_name"),
-        );
+        return crate::codex::release::latest(&client).await;
     }
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -94,33 +107,9 @@ async fn release_url(provider: &str, executable: &Path) -> (String, Option<&'sta
             _ => "latest",
         };
     }
-    (
-        format!("https://downloads.claude.ai/claude-code-releases/{channel}"),
-        None,
-    )
-}
-
-async fn latest_release(provider: &str, executable: &Path) -> anyhow::Result<String> {
-    let (url, field) = release_url(provider, executable).await;
-    let response = reqwest::Client::builder()
-        .user_agent("paseo")
-        .timeout(CHECK_TIMEOUT)
-        .build()?
-        .get(&url)
-        .send()
-        .await?
-        .error_for_status()?;
-    let Some(field) = field else {
-        return Ok(response.text().await?.trim().into());
-    };
-    let data: Value = response.json().await?;
-    let version = data[field]
-        .as_str()
-        .ok_or_else(|| anyhow::anyhow!("{url} has no {field}"))?;
-    Ok(version
-        .strip_prefix("rust-v")
-        .unwrap_or(version)
-        .to_string())
+    let url = format!("https://downloads.claude.ai/claude-code-releases/{channel}");
+    let response = client.get(url).send().await?.error_for_status()?;
+    Ok(response.text().await?.trim().into())
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -495,10 +484,10 @@ mod tests {
             CliUpdateCheck::Available { .. }
         ));
         assert_eq!(
-            release_url("codex", Path::new("/opt/Caskroom/codex/1/codex"))
+            cask_url(Path::new("/opt/Caskroom/codex/1/codex"))
                 .await
-                .0,
-            "https://formulae.brew.sh/api/cask/codex.json"
+                .as_deref(),
+            Some("https://formulae.brew.sh/api/cask/codex.json")
         );
     }
 
