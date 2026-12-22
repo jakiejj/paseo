@@ -10,6 +10,17 @@ pub(super) struct Clock {
 }
 
 impl Clock {
+    fn after_probe<T>(&mut self, outcome: Result<T, Block>) -> Option<T> {
+        match outcome {
+            Ok(value) => Some(value),
+            Err(Block::Veto) => {
+                self.protected = true;
+                None
+            }
+            Err(Block::Failure(_)) => None,
+        }
+    }
+
     fn ready(&mut self, now: Instant, last_active: Instant, period: Duration) -> bool {
         if self.protected {
             self.since = Some(now);
@@ -46,6 +57,70 @@ impl AgentRt {
             })
             && (force || (st.queue.is_empty() && self.tasks_tx.borrow().is_empty()))
     }
+}
+
+/// Why a runtime cannot be released this sweep (TS `ProbeBlock`).
+#[derive(Clone, Debug, PartialEq)]
+enum Block {
+    /// The runtime is in use or its provider said no: the family's idle
+    /// period starts over.
+    Veto,
+    /// Safety could not be established. Skip this sweep and keep the idle
+    /// clock, so a later successful sweep releases an already idle runtime.
+    Failure(String),
+}
+
+/// One sweep's blocks by runtime. A runtime checked in one family keeps its
+/// veto or failure in the later families of the same sweep, as TS does, so
+/// a child that failed under its parent is not released as its own root.
+#[derive(Default)]
+struct SweepBlocks(HashMap<usize, Block>);
+
+impl SweepBlocks {
+    async fn check<C>(
+        &mut self,
+        key: usize,
+        agent: &str,
+        probe: impl Future<Output = Result<C, Block>>,
+    ) -> Result<C, Block> {
+        if let Some(block) = self.0.get(&key) {
+            return Err(block.clone());
+        }
+        let result = tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .unwrap_or_else(|_| {
+                Err(Block::Failure(format!(
+                    "Runtime safety probe timed out for {agent}"
+                )))
+            });
+        if let Err(block) = &result {
+            if let Block::Failure(error) = block {
+                tracing::warn!(agent, %error, "Idle runtime cleanup failed");
+            }
+            self.0.insert(key, block.clone());
+        }
+        result
+    }
+}
+
+/// TS `checkProviders` over a family. A failure keeps checking, because a
+/// later descendant may still veto and restart the family idle hour.
+async fn check_family<T, C>(
+    family: Vec<T>,
+    mut probe: impl AsyncFnMut(T) -> Result<C, Block>,
+) -> Result<Vec<C>, Block> {
+    let mut checked = Vec::with_capacity(family.len());
+    let mut failure = None;
+    for member in family {
+        match probe(member).await {
+            Ok(candidate) => checked.push(candidate),
+            Err(Block::Veto) => return Err(Block::Veto),
+            Err(Block::Failure(error)) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(checked), |error| Err(Block::Failure(error)))
 }
 
 struct Candidate {
@@ -127,26 +202,27 @@ impl Agents {
         Some(family)
     }
 
-    async fn probe_idle(&self, rt: Arc<AgentRt>, force: bool) -> Option<Candidate> {
+    async fn probe_idle(&self, rt: Arc<AgentRt>, force: bool) -> Result<Candidate, Block> {
         let (conn, native, last_active) = {
-            let st = rt.st.try_lock().ok()?;
+            let st = rt.st.try_lock().map_err(|_| Block::Veto)?;
             if !rt.eligible(&st, force) {
-                return None;
+                return Err(Block::Veto);
             }
-            let live = st.live.as_ref()?;
+            let live = st.live.as_ref().ok_or(Block::Veto)?;
             (live.conn.clone(), live.native_codex, st.last_active)
         };
         // Never hold the agent state lock across provider calls.
         if self.subagents_running(&rt).await {
-            return None;
+            return Err(Block::Veto);
         }
-        if !force
-            && native
-            && conn.request(crate::codex::CAN_STOP, json!({})).await.ok() != Some(Value::Bool(true))
-        {
-            return None;
+        if !force && native {
+            match conn.request(crate::codex::CAN_STOP, json!({})).await {
+                Ok(Value::Bool(true)) => {}
+                Ok(_) => return Err(Block::Veto),
+                Err(error) => return Err(Block::Failure(error.to_string())),
+            }
         }
-        Some(Candidate {
+        Ok(Candidate {
             rt,
             conn,
             last_active,
@@ -159,23 +235,28 @@ impl Agents {
         settings: &IdleCleanup,
         dormant: &HashMap<String, Option<String>>,
         period: Duration,
+        blocks: &mut SweepBlocks,
     ) -> Option<Arc<Conn>> {
         let family = self.family(root, &paseo_core::lock(&self.map), dormant)?;
         let now = Instant::now();
         let mode = usize::from(settings.force);
-        let mut checked = Vec::with_capacity(family.len());
-        for rt in family {
-            let probe = self.probe_idle(rt, settings.force);
-            let Ok(Some(candidate)) = tokio::time::timeout(Duration::from_secs(10), probe).await
-            else {
-                paseo_core::lock(&root.idle_clocks)[mode].protected = true;
+        let checked = check_family(family, async |rt: Arc<AgentRt>| {
+            let key = Arc::as_ptr(&rt) as usize;
+            let id = rt.watch.borrow().id.clone();
+            blocks
+                .check(key, &id, self.probe_idle(rt, settings.force))
+                .await
+        })
+        .await;
+        let checked = {
+            let mut clocks = paseo_core::lock(&root.idle_clocks);
+            let clock = &mut clocks[mode];
+            let checked = clock.after_probe(checked)?;
+            if !clock.ready(now, checked[0].last_active, period) {
                 return None;
-            };
-            checked.push(candidate);
-        }
-        if !paseo_core::lock(&root.idle_clocks)[mode].ready(now, checked[0].last_active, period) {
-            return None;
-        }
+            }
+            checked
+        };
         if load(&self.ctx).await.ok().as_ref() != Some(settings) || self.ctx.cancel.is_cancelled() {
             return None;
         }
@@ -225,6 +306,7 @@ impl Agents {
         }
         let period = self.idle_stop();
         let mut released = Vec::new();
+        let mut blocks = SweepBlocks::default();
         let agents = self.all();
         if !agents.iter().any(|rt| rt.adapter_running()) {
             return;
@@ -237,7 +319,9 @@ impl Agents {
                 return;
             }
             if rt.adapter_running()
-                && let Some(conn) = self.release_idle(&rt, &settings, &dormant, period).await
+                && let Some(conn) = self
+                    .release_idle(&rt, &settings, &dormant, period, &mut blocks)
+                    .await
             {
                 released.push(conn);
             }
@@ -258,13 +342,149 @@ impl Agents {
     }
 }
 
-#[test]
-fn provider_veto_starts_a_fresh_idle_period_only_in_normal_mode() {
-    let mut clocks = [Clock::default(), Clock::default()];
-    let start = Instant::now();
-    let hour = Duration::from_secs(3600);
-    clocks[0].protected = true;
-    assert!(!clocks[0].ready(start + hour, start, hour));
-    assert!(clocks[1].ready(start + hour, start, hour));
-    assert!(clocks[0].ready(start + hour * 2, start, hour));
+/// Each second represents one minute in TS idle-runtime-cleanup.test.ts.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PERIOD: Duration = Duration::from_secs(60);
+
+    struct Scenario {
+        clock: Clock,
+        start: Instant,
+    }
+
+    impl Scenario {
+        fn new() -> Self {
+            Self {
+                clock: Clock::default(),
+                start: Instant::now(),
+            }
+        }
+
+        /// One sweep at minute `at`: release when the check passes and the
+        /// idle period has run, as `release_idle` does.
+        fn sweep(&mut self, at: u64, outcome: Result<(), Block>) -> bool {
+            self.clock.after_probe(outcome).is_some()
+                && self
+                    .clock
+                    .ready(self.start + Duration::from_secs(at), self.start, PERIOD)
+        }
+    }
+
+    fn failed() -> Result<(), Block> {
+        Err(Block::Failure("Probe failed".into()))
+    }
+
+    #[test]
+    fn a_provider_veto_retains_the_runtime_until_a_fresh_idle_hour_passes() {
+        let mut s = Scenario::new();
+        assert!(!s.sweep(61, Err(Block::Veto)));
+        assert!(!s.sweep(119, Err(Block::Veto)));
+        assert!(!s.sweep(120, Ok(())));
+        assert!(!s.sweep(179, Ok(())));
+        assert!(s.sweep(180, Ok(())));
+    }
+
+    #[test]
+    fn repeated_provider_errors_retry_without_postponing_an_already_idle_runtime() {
+        let mut s = Scenario::new();
+        assert!(!s.sweep(61, failed()));
+        assert!(!s.sweep(119, failed()));
+        assert!(s.sweep(120, Ok(())));
+    }
+
+    #[test]
+    fn a_failed_probe_does_not_clear_a_genuine_vetos_idle_clock() {
+        let mut s = Scenario::new();
+        assert!(!s.sweep(61, Err(Block::Veto)));
+        assert!(!s.sweep(62, failed()));
+        assert!(!s.sweep(63, Ok(())));
+        assert!(!s.sweep(122, Ok(())));
+        assert!(s.sweep(123, Ok(())));
+    }
+
+    #[test]
+    fn a_failed_probe_does_not_bypass_the_original_idle_hour() {
+        let mut s = Scenario::new();
+        assert!(!s.sweep(1, failed()));
+        assert!(!s.sweep(59, Ok(())));
+        assert!(s.sweep(60, Ok(())));
+    }
+
+    #[test]
+    fn provider_veto_starts_a_fresh_idle_period_only_in_normal_mode() {
+        let mut clocks = [Clock::default(), Clock::default()];
+        let start = Instant::now();
+        let hour = Duration::from_secs(3600);
+        clocks[0].protected = true;
+        assert!(!clocks[0].ready(start + hour, start, hour));
+        assert!(clocks[1].ready(start + hour, start, hour));
+        assert!(clocks[0].ready(start + hour * 2, start, hour));
+    }
+
+    #[tokio::test]
+    async fn a_child_veto_restarts_the_family_idle_hour_after_an_earlier_failure() {
+        let mut sweep = SweepBlocks::default();
+        let verdict = check_family(vec![1, 2], async |key| {
+            sweep
+                .check(key, "agent", async {
+                    if key == 1 { failed() } else { Err(Block::Veto) }
+                })
+                .await
+        })
+        .await;
+        let mut parent = Scenario::new();
+        let mut child = Scenario::new();
+        assert!(!parent.sweep(61, verdict.map(|_| ())));
+        assert!(!child.sweep(61, sweep.check(2, "child", async { Ok(()) }).await));
+        for runtime in [&mut parent, &mut child] {
+            assert!(!runtime.sweep(62, Ok(())));
+            assert!(!runtime.sweep(121, Ok(())));
+            assert!(runtime.sweep(122, Ok(())));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_childs_failed_probe_retains_its_family_only_until_safety_is_established() {
+        let mut sweep = SweepBlocks::default();
+        let verdict = check_family(vec![1, 2], async |key| {
+            sweep
+                .check(key, "agent", async {
+                    if key == 1 { Ok(()) } else { failed() }
+                })
+                .await
+        })
+        .await;
+        let mut parent = Scenario::new();
+        let mut child = Scenario::new();
+        assert!(!parent.sweep(61, verdict.map(|_| ())));
+        assert!(!child.sweep(61, sweep.check(2, "child", async { Ok(()) }).await));
+        let mut next = SweepBlocks::default();
+        let retry = check_family(vec![1, 2], async |key| {
+            next.check(key, "agent", async { Ok(()) }).await
+        })
+        .await;
+        assert!(parent.sweep(62, retry.map(|_| ())));
+        assert!(child.sweep(62, next.check(2, "child", async { Ok(()) }).await));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_timeout_is_a_failure_until_a_fresh_probe_succeeds() {
+        let mut sweep = SweepBlocks::default();
+        let hung = sweep
+            .check(1, "agent", std::future::pending::<Result<(), Block>>())
+            .await;
+        assert_eq!(
+            hung,
+            Err(Block::Failure(
+                "Runtime safety probe timed out for agent".into()
+            ))
+        );
+        let mut runtime = Scenario::new();
+        assert!(!runtime.sweep(61, hung));
+        assert!(!runtime.sweep(62, failed()));
+        let mut next = SweepBlocks::default();
+        assert!(runtime.sweep(63, next.check(1, "agent", async { Ok(()) }).await));
+    }
 }

@@ -262,25 +262,26 @@ impl Inner {
             .await;
     }
 
+    /// TS `canStopRuntime`: `false` while the session is in use; an error
+    /// when safety could not be established (a failed or malformed probe).
     async fn can_stop(&self) -> Result<bool, RpcError> {
-        let app = self.app()?;
+        let (Ok(app), Ok(root)) = (self.app(), self.thread()) else {
+            return Ok(false);
+        };
         if app.has_pending_requests()
             || self.st().turn.is_some()
             || !paseo_core::lock(&self.pending_approvals).is_empty()
         {
             return Ok(false);
         }
-        let root = self.thread()?;
+        let malformed = |method: &str| RpcError::internal(format!("malformed {method} response"));
         let loaded = app.request("thread/loaded/list", json!({})).await?;
-        let Some(threads) = loaded["data"].as_array() else {
-            return Ok(false);
-        };
+        let threads = loaded["data"]
+            .as_array()
+            .and_then(|data| data.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| malformed("thread/loaded/list"))?;
         let mut seen = HashSet::new();
-        for thread in std::iter::once(Some(root.as_str())).chain(threads.iter().map(Value::as_str))
-        {
-            let Some(thread) = thread else {
-                return Ok(false);
-            };
+        for thread in std::iter::once(root.as_str()).chain(threads) {
             if !seen.insert(thread) {
                 continue;
             }
@@ -290,9 +291,14 @@ impl Inner {
                     json!({"threadId": thread}),
                 )
                 .await?;
-            if !page["data"].as_array().is_some_and(Vec::is_empty)
-                || page.get("nextCursor") != Some(&Value::Null)
-            {
+            let (Some(data), Some(cursor)) = (page["data"].as_array(), page.get("nextCursor"))
+            else {
+                return Err(malformed("thread/backgroundTerminals/list"));
+            };
+            if !cursor.is_null() && !cursor.is_string() {
+                return Err(malformed("thread/backgroundTerminals/list"));
+            }
+            if !data.is_empty() || !cursor.is_null() {
                 return Ok(false);
             }
         }
@@ -443,10 +449,12 @@ impl Handler for AcpSide {
             "session/set_model" => i.set("model", params["modelId"].as_str().unwrap_or_default()),
             m if m == STEER_METHOD => i.steer(&params).await,
             FORCE_CANCEL_METHOD => i.force_cancel().await,
-            CAN_STOP => Ok(json!(matches!(
-                tokio::time::timeout(Duration::from_secs(10), i.can_stop()).await,
-                Ok(Ok(true))
-            ))),
+            // A failure is not a veto: the idle sweep retries without
+            // restarting the idle period.
+            CAN_STOP => match tokio::time::timeout(Duration::from_secs(10), i.can_stop()).await {
+                Ok(result) => result.map(Value::Bool),
+                Err(_) => Err(RpcError::internal("Runtime safety probe timed out")),
+            },
             m if m == TASKS_METHOD => i.tasks().await,
             m if m == TASK_STOP_METHOD => {
                 i.stop_task(params["taskId"].as_str().unwrap_or_default())

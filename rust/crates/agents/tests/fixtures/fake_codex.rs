@@ -31,6 +31,9 @@
 //! - anything else: reasoning, a streamed `echo: <text>`, a `ls` command
 //!   with output, a file change and a plan
 //!
+//! With a `probe-fails` file in the working directory, `thread/loaded/list`
+//! fails, so the runtime safety probe errors.
+//!
 //! `thread/resume` returns a thread with one past turn; with a `plan-thread`
 //! file in the working directory, one Codex last ran in Plan mode on
 //! `gpt-big` at `high` effort. `model/list` pages
@@ -554,6 +557,9 @@ impl Fake {
                     {"name": "retired", "path": "/skills/retired/SKILL.md", "enabled": false},
                 ]}]}),
             ),
+            Some("thread/loaded/list") if std::path::Path::new("probe-fails").exists() => {
+                send(&json!({"id": id, "error": {"code": -32000, "message": "probe failed"}}));
+            }
             Some("thread/loaded/list") => reply(&id, json!({"data": [self.thread()]})),
             Some("thread/backgroundTerminals/list") => {
                 reply(&id, json!({"data": self.background, "nextCursor": null}));

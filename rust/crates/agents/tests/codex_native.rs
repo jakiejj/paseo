@@ -985,6 +985,48 @@ async fn idle_stop_spares_an_adapter_with_background_tasks() -> anyhow::Result<(
     Ok(())
 }
 
+/// TS idle-runtime-cleanup "repeated provider errors retry without postponing an already idle
+/// runtime": a failed safety probe skips the sweep but keeps the idle clock, so the first
+/// sweep whose probe succeeds stops the adapter without waiting a fresh idle period.
+#[tokio::test]
+async fn idle_stop_retries_a_failed_probe_without_restarting_the_idle_period() -> anyhow::Result<()>
+{
+    let e = env_with("idle_stop_secs = 1\n").await?;
+    let procs = || -> i64 {
+        e.ctx
+            .db
+            .with(|c| Ok(c.query_row("SELECT count(*) FROM agent_processes", [], |r| r.get(0))?))
+            .unwrap_or(-1)
+    };
+    let agents = e
+        .ctx
+        .services
+        .get::<paseo_agents::Agents>()
+        .expect("agents installed");
+    let a = e.create("hello").await?;
+    e.wait(&a.id).await?;
+    let flag = e.dir.path().join("repo/probe-fails");
+    std::fs::write(&flag, "")?;
+    // The daemon also sweeps every half second; each of those probes fails too.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    agents.stop_idle().await;
+    assert_eq!(procs(), 1, "an adapter whose probe failed was stopped");
+    std::fs::remove_file(&flag)?;
+    // A failure that restarted the idle period would hold the adapter for
+    // another second after the first successful probe.
+    let removed = std::time::Instant::now();
+    while procs() != 0 && removed.elapsed() < Duration::from_millis(900) {
+        agents.stop_idle().await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        procs(),
+        0,
+        "a failed probe restarted the idle period of an already idle adapter"
+    );
+    Ok(())
+}
+
 /// Like TS's `backgroundWork.count` on the agent: the record carries how many background tasks
 /// run, so clients can count them without listing them.
 #[tokio::test]
