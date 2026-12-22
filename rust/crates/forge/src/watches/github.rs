@@ -735,21 +735,21 @@ mod tests {
     #[tokio::test]
     async fn edited_comments_carry_their_revision_and_paging_stops_at_known_ones()
     -> anyhow::Result<()> {
-        let comment = |id: &str, updated: &str, edited: Option<&str>| {
+        let comment = |id: &str, created: &str, updated: &str, edited: Option<&str>| {
             json!({"id": id, "url": format!("https://github.com/o/r/pull/4#issuecomment-{id}"),
-                   "createdAt": "2026-11-27T09:00:00Z", "updatedAt": updated,
+                   "createdAt": created, "updatedAt": updated,
                    "lastEditedAt": edited})
         };
         let gh = Arc::new(Scripted::default());
         lock(&gh.answers).push(pr_body(json!({
             "comments": {"pageInfo": {"hasNextPage": true, "endCursor": "C1"}, "nodes": [
-                comment("old", "2026-11-27T09:00:00Z", None),
-                comment("summary", "2026-11-27T11:00:00Z", Some("2026-11-27T11:00:00Z")),
+                comment("old", "2026-11-27T09:00:00Z", "2026-11-27T09:00:00Z", None),
+                comment("summary", "2026-11-27T09:00:00Z", "2026-11-27T11:00:00Z", Some("2026-11-27T11:00:00Z")),
             ]},
         })));
         lock(&gh.answers).push(json!({"data": {"repository": {"pullRequest": {
             "comments": {"pageInfo": {"hasNextPage": true, "endCursor": "C2"}, "nodes": [
-                comment("ancient", "2026-11-27T08:00:00Z", None),
+                comment("ancient", "2026-11-27T08:00:00Z", "2026-11-27T08:00:00Z", None),
             ]},
         }}}}));
         let s = GitHubSource::new(gh.clone());
