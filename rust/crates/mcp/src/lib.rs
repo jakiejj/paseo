@@ -3,7 +3,7 @@
 //! (agent or client). Method names: API.md.
 //!
 //! Streamable HTTP transport. Replies are JSON, except a `tools/call` that carries
-//! `_meta.progressToken`: it gets an SSE stream with `notifications/progress` every
+//! `_meta.progressToken` from a client that accepts `text/event-stream`: it gets an SSE stream with `notifications/progress` every
 //! 10 seconds until the result, so a slow tool such as `speak` outlasts the
 //! client's tool timeout (60 s in Claude Code and Pi, reset on progress). The server is stateless:
 //! it hands out an `Mcp-Session-Id` on `initialize` so clients that expect one
@@ -116,7 +116,9 @@ async fn handle_post(
             ((!out.is_empty()).then_some(Value::Array(out)), init)
         }
         m => {
-            if let Some(token) = progress_token(&m) {
+            if accepts_stream(&headers)
+                && let Some(token) = progress_token(&m)
+            {
                 return progress_stream(ctx, caller, m, token);
             }
             let init = is_initialize(&m);
@@ -128,6 +130,16 @@ async fn handle_post(
         // Only notifications or client responses: nothing to say.
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// Whether the client named `text/event-stream` in `Accept`. MCP clients must; a
+/// forwarder that sends `*/*` reads the reply as JSON.
+fn accepts_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.to_ascii_lowercase().contains("text/event-stream"))
 }
 
 /// The progress token of a `tools/call` request that asked for progress.

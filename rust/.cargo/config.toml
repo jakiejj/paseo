@@ -1,0 +1,3 @@
+# Tests run in a normal shell's environment even when an agent starts them.
+[target.'cfg(unix)']
+runner = "scripts/test-env.sh"

@@ -1,3 +1,4 @@
+import { getShortcutOs } from "@/utils/shortcut-platform";
 import { createElement as h } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { flushSync } from "react-dom";
@@ -1340,6 +1341,26 @@ describe("quoted reply dictation in the browser", () => {
     await expect.element(mic).toBeVisible();
     await expect.element(mic).toBeDisabled();
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
+    expect(onQuote).not.toHaveBeenCalled();
+  });
+
+  it("drafts an emoji without reacting on Mod-click", async () => {
+    const onQuote = vi.fn();
+    const onReact = vi.fn();
+    selectWords(onQuote, onReact);
+    const modifier = getShortcutOs() === "mac" ? "Meta" : "Control";
+    await page.getByRole("button", { name: "🤔" }).click({ modifiers: [modifier] });
+    expect(onQuote).toHaveBeenCalledExactlyOnceWith("Select these words", "🤔", "composer");
+    expect(onReact).not.toHaveBeenCalled();
+    await expect.element(page.getByTestId("assistant-selection-bar")).not.toBeInTheDocument();
+  });
+
+  it("reacts immediately on a plain emoji click", async () => {
+    const onQuote = vi.fn();
+    const onReact = vi.fn();
+    selectWords(onQuote, onReact);
+    await page.getByRole("button", { name: "🤔" }).click();
+    expect(onReact).toHaveBeenCalledExactlyOnceWith("m1", "🤔", "Select these words", 0);
     expect(onQuote).not.toHaveBeenCalled();
   });
 

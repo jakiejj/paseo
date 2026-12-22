@@ -20,6 +20,7 @@ import {
 } from "./actions";
 import {
   reduceQuoteDraft,
+  type QuoteEmojiAction,
   type QuoteReplySendAction,
   type QuoteSelection,
   type SubmitQuoteReply,
@@ -252,15 +253,17 @@ export function AssistantSelectionCopySurface({
     hideBar();
   }, [bar, hideBar, openQuote]);
   const reactToSelection = useCallback(
-    (emoji: string, sendAction?: QuoteReplySendAction) => {
+    (emoji: string, sendAction?: QuoteEmojiAction) => {
       if (!bar || !onReact) return;
       reactedSelectionRef.current = bar.selection;
       const { messageId, markdown, occurrence } = bar.selection;
       hideBar();
-      if (sendAction === "alternate") onReact(messageId, emoji, markdown, occurrence, sendAction);
+      if (sendAction === "composer") void onQuote?.(markdown, emoji, "composer");
+      else if (sendAction === "alternate")
+        onReact(messageId, emoji, markdown, occurrence, sendAction);
       else onReact(messageId, emoji, markdown, occurrence);
     },
-    [bar, hideBar, onReact],
+    [bar, hideBar, onQuote, onReact],
   );
 
   // Closing the draft (a tap outside it, the list starting to scroll) takes the bar too: the bar

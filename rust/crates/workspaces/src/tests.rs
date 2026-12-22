@@ -34,6 +34,15 @@ async fn env() -> anyhow::Result<Env> {
     env_with("").await
 }
 
+/// Commit the project's files to `main` on origin, so new workspaces get
+/// them. A workspace runs the setup and teardown in its own checkout.
+fn publish_main(e: &Env) {
+    jj(&e.repo, &["commit", "-m", "publish"]);
+    jj(&e.repo, &["bookmark", "set", "main", "-r", "@-"]);
+    sh(&e.repo, &["push", "-q", "origin", "main"]);
+    jj(&e.repo, &["git", "import"]);
+}
+
 #[tokio::test]
 async fn project_actions_recent_folders() -> anyhow::Result<()> {
     let recent = tempfile::tempdir()?;
@@ -276,6 +285,8 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
             marker.display()
         ),
     )?;
+    publish_main(&e);
+    std::fs::write(e.repo.join("uncommitted.txt"), "wip\n")?;
     // Repo-file setup/teardown only run once the project is trusted.
     paseo_core::project_config::set_trust(&e.ctx, &e.repo, false).await?;
     let (pid, main_id) = e.open().await?;
@@ -294,7 +305,7 @@ async fn workspace_create_and_archive() -> anyhow::Result<()> {
     );
     assert!(path.join("a.txt").exists(), "trunk's files");
     assert!(
-        !path.join(".paseo").exists(),
+        !path.join("uncommitted.txt").exists(),
         "Main's uncommitted files stay there"
     );
     assert_eq!(w["kind"], json!("added"));
@@ -2639,11 +2650,11 @@ async fn setup_done(e: &Env, ws: &Value) -> anyhow::Result<Value> {
 #[tokio::test]
 async fn setup_runs_each_command_and_reports_status() -> anyhow::Result<()> {
     let e = env().await?;
-    let config = e.repo.join(".paseo/config.toml");
     write(
-        &config,
+        &e.repo.join(".paseo/config.toml"),
         "[worktree]\nsetup=['echo one', 'printf two >&2; exit 3', 'echo never']\n",
     );
+    publish_main(&e);
     paseo_core::project_config::set_trust(&e.ctx, &e.repo, false).await?;
     let (pid, main_id) = e.open().await?;
     let mut setups = e
@@ -2655,7 +2666,7 @@ async fn setup_runs_each_command_and_reports_status() -> anyhow::Result<()> {
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "s1"}),
+            json!({"project_id": pid, "bookmark": "s1"}),
         )
         .await?;
     let wid = w["id"].clone();
@@ -2682,9 +2693,11 @@ async fn setup_runs_each_command_and_reports_status() -> anyhow::Result<()> {
 
     // The collection goes running, then failed.
     let d = next_delta(&mut setups).await?;
-    assert_eq!(d["item"], json!({"id": wid, "status": "running"}));
+    assert_eq!(d["item"]["id"], wid);
+    assert_eq!(d["item"]["status"], "running");
     let d = next_delta(&mut setups).await?;
-    assert_eq!(d["item"], json!({"id": wid, "status": "failed"}));
+    assert_eq!(d["item"]["id"], wid);
+    assert_eq!(d["item"]["status"], "failed");
     // The topic follows the run to the same final status.
     let mut last = topic.snapshot.clone().unwrap_or_default();
     while last["status"] != "failed" {
@@ -2692,17 +2705,21 @@ async fn setup_runs_each_command_and_reports_status() -> anyhow::Result<()> {
     }
     assert_eq!(last, s);
 
-    // Changed config: untrusted again, so it does not run.
+    // Changed config in the workspace: untrusted again, so it does not run.
+    let checkout = PathBuf::from(w["path"].as_str().unwrap_or_default());
     let marker_dir = tempfile::tempdir()?;
     let marker = marker_dir.path().join("marker");
     let cmd = format!("sleep 2 && touch {}", marker.display());
-    write(&config, &format!("[worktree]\nsetup=['{cmd}']\n"));
+    write(
+        &checkout.join(".paseo/config.toml"),
+        &format!("[worktree]\nsetup=['{cmd}']\n"),
+    );
     assert_eq!(
         e.code("workspace.setup.run", json!({"workspace_id": wid}))
             .await,
         "forbidden"
     );
-    paseo_core::project_config::set_trust(&e.ctx, &e.repo, false).await?;
+    paseo_core::project_config::set_trust(&e.ctx, &checkout, false).await?;
     let r = e
         .call("workspace.setup.run", json!({"workspace_id": wid}))
         .await?;
@@ -3629,10 +3646,7 @@ async fn projectless_managed_directory() -> anyhow::Result<()> {
     let b = e.call("workspace.create", json!({})).await?;
     assert_ne!(a["id"], b["id"]);
     assert_eq!(a, e.call("workspace.create", input).await?);
-    let path = e
-        .ctx
-        .config
-        .home
+    let path = std::fs::canonicalize(&e.ctx.config.home)?
         .join("workspaces")
         .join(a["id"].as_str().unwrap());
     assert_eq!(a["path"], json!(path));

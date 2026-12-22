@@ -69,7 +69,9 @@ async fn run(inproc: &Path, front: &Path) -> anyhow::Result<()> {
     )?;
     let mut child = run_daemon(inproc, "inproc", &[])?;
     let client = unix_client(inproc, &mut child).await?;
-    let expected = names(&client).await?;
+    let mut expected = names(&client).await?;
+    // Only a daemon with a holder can report on it and restart it.
+    expected.extend(["daemon.holder.restart", "daemon.holder.status"].map(String::from));
     usage_reports(&client).await?;
     client.shutdown().await;
     stop(inproc, child).await?;

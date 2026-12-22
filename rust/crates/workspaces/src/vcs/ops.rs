@@ -841,7 +841,15 @@ impl OpsWatchers {
             None => {
                 let cancel = ctx.cancel.child_token();
                 m.insert(project_id.into(), (1, cancel.clone()));
-                tokio::spawn(watch_ops(ctx.clone(), project_id.into(), ws, cancel));
+                // jj records times in whole milliseconds.
+                let started = now_ms();
+                tokio::spawn(watch_ops(
+                    ctx.clone(),
+                    project_id.into(),
+                    ws,
+                    started,
+                    cancel,
+                ));
             }
         }
         OpsGuard {
@@ -860,9 +868,11 @@ async fn watch_ops(
     ctx: Ctx,
     project_id: String,
     ws: paseo_jj::Workspace,
+    started: i64,
     cancel: CancellationToken,
 ) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let wake = tx.clone();
     let mut watcher =
         match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if res.is_ok() {
@@ -878,11 +888,19 @@ async fn watch_ops(
     if let Err(e) = watcher.watch(&heads, RecursiveMode::NonRecursive) {
         return tracing::warn!("jj.ops watch {}: {e}", heads.display());
     }
-    // Operations already published; a subscriber's snapshot holds the rest.
+    // Operations from before the first subscription are in its snapshot. Newer
+    // ones may have missed both the snapshot and the watch, so they go through
+    // a first pass; an upsert the snapshot already holds changes nothing.
     let mut seen: HashSet<String> = match read_ops(&ws, None, OPS_READ).await {
-        Ok(ops) => ops.into_iter().map(|o| o.id).collect(),
+        Ok(ops) => ops
+            .into_iter()
+            .filter(|o| o.at < started)
+            .map(|o| o.id)
+            .collect(),
         Err(_) => HashSet::new(),
     };
+    let _ = wake.send(());
+    drop(wake);
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return,

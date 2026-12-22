@@ -841,6 +841,8 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
     )?;
     common::git(&repo, &["add", "."])?;
     common::git(&repo, &["commit", "-qm", "paseo config"])?;
+    // New workspaces start from `trunk()`, which is `main` on origin.
+    common::git(&repo, &["push", "-q", "origin", "main"])?;
     let opened = client
         .call("project.open", json!({ "path": repo }), None)
         .await?;
