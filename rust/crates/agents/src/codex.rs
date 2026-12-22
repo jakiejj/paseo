@@ -598,6 +598,9 @@ impl Inner {
         let resp = self.app()?.request("thread/resume", p).await?;
         self.adopt(&resp);
         self.restore(&resp);
+        if let Some(name) = resp["thread"]["name"].as_str() {
+            self.update(json!({"sessionUpdate": "session_info_update", "title": name})).await;
+        }
         for (item, in_flight) in items::history(&resp["thread"]) {
             for u in items::replay(item, in_flight) {
                 self.update(u).await;

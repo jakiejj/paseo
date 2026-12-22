@@ -1087,6 +1087,78 @@ async fn a_failed_turn_is_an_error() -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn import_thread(name: Option<&str>, history: bool) -> anyhow::Result<(Env, Agent)> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path();
+    let repo = home.join("repo");
+    std::fs::create_dir_all(&repo)?;
+    if let Some(name) = name {
+        std::fs::write(repo.join("thread-name"), name)?;
+    }
+    if !history {
+        std::fs::write(repo.join("no-history"), "")?;
+    }
+    let codex_home = home.join("codex-home");
+    let day = codex_home.join("sessions/2026/12/19");
+    std::fs::create_dir_all(&day)?;
+    let meta = json!({"type": "session_meta",
+        "payload": {"id": "thread-named", "cwd": std::fs::canonicalize(&repo)?}});
+    std::fs::write(
+        day.join("rollout-2026-12-19T00-00-00-thread-named.jsonl"),
+        format!("{meta}\n"),
+    )?;
+    std::fs::write(
+        home.join("config.toml"),
+        format!(
+            "[agents]\nprobe = false\n[agents.providers.codex]\nenv = {{ CODEX_PATH = {:?}, CODEX_HOME = {:?}, FAKE_CODEX_LOG = {:?} }}\n[agents.providers.fake]\ncommand = {:?}\nname = \"Fake\"\n",
+            env!("CARGO_BIN_EXE_paseo-fake-codex"),
+            codex_home.to_string_lossy(),
+            home.join("codex.log").to_string_lossy(),
+            env!("CARGO_BIN_EXE_paseo-fake-acp"),
+        ),
+    )?;
+    let e = boot(dir, Db::open_in_memory()?).await?;
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.import",
+            json!({"provider": "codex", "session_id": "thread-named", "workspace_id": WS}),
+        )
+        .await?,
+    )?;
+    Ok((e, a))
+}
+
+/// TS codex-app-server-agent "imports the native Codex thread name" and agent-manager
+/// "imports a Codex thread title and retains local renames on reload": the thread's
+/// trimmed name wins over its first prompt; a blank or missing name falls back to it.
+#[tokio::test]
+async fn import_keeps_the_codex_thread_name() -> anyhow::Result<()> {
+    let cases = [
+        (Some("Named Codex thread"), true, "Named Codex thread"),
+        (
+            Some("  升级多智能体协作配置  "),
+            true,
+            "升级多智能体协作配置",
+        ),
+        (None, true, "earlier"),
+        (Some("   "), true, "earlier"),
+        (Some("Empty history"), false, "Empty history"),
+    ];
+    for (name, history, expected) in cases {
+        let (e, a) = import_thread(name, history).await?;
+        assert_eq!(a.title, expected, "{name:?}");
+        e.call(
+            "agent.rename",
+            json!({"id": a.id, "title": "Renamed in Paseo"}),
+        )
+        .await?;
+        e.call("agent.session.reload", json!({"id": a.id})).await?;
+        let after: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+        assert_eq!(after.title, "Renamed in Paseo", "{name:?}");
+    }
+    Ok(())
+}
+
 /// TS codex-custom-provider-import e2e: "import preserves the Codex thread model, reasoning
 /// effort, and Plan mode".
 #[tokio::test]

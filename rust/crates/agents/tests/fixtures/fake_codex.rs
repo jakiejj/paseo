@@ -36,7 +36,8 @@
 //!
 //! `thread/resume` returns a thread with one past turn; with a `plan-thread`
 //! file in the working directory, one Codex last ran in Plan mode on
-//! `gpt-big` at `high` effort. `model/list` pages
+//! `gpt-big` at `high` effort. A `thread-name` file names the thread (its
+//! contents as written); a `no-history` file empties its turns. `model/list` pages
 //! two models over two pages. Every message received is appended to
 //! `$FAKE_CODEX_LOG` when set.
 
@@ -536,13 +537,17 @@ impl Fake {
             }
             Some("thread/resume") => {
                 self.thread = p["threadId"].as_str().map(String::from);
-                reply(
-                    &id,
-                    json!({"thread": {"id": p["threadId"], "turns": [{"id": "old", "status": "completed", "items": [
+                let mut resp = json!({"thread": {"id": p["threadId"], "turns": [{"id": "old", "status": "completed", "items": [
                     {"type": "userMessage", "id": "u-old", "content": [{"type": "text", "text": "earlier"}]},
                     {"type": "agentMessage", "id": "m-old", "text": "earlier reply"},
-                ]}]}, "model": "gpt-fake", "reasoningEffort": "low"}),
-                );
+                ]}]}, "model": "gpt-fake", "reasoningEffort": "low"});
+                if let Ok(name) = std::fs::read_to_string("thread-name") {
+                    resp["thread"]["name"] = json!(name);
+                }
+                if std::path::Path::new("no-history").exists() {
+                    resp["thread"]["turns"] = json!([]);
+                }
+                reply(&id, resp);
             }
             Some("turn/start") => self.turn(&id, p),
             Some("turn/steer") => {
