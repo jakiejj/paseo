@@ -1015,11 +1015,15 @@ impl Inner {
         let res = match (turn["status"].as_str(), t.prompt) {
             (Some("interrupted"), _) => Ok(json!({"stopReason": "cancelled"})),
             (Some("failed"), _) => Err(failed_turn(&turn["error"], t.error)),
-            (_, PromptOutcome::Rejected(reason)) => Err(RpcError::internal(if reason.is_empty() {
-                DEFAULT_HOOK_REJECTION.to_owned()
-            } else {
-                reason
-            })),
+            (_, PromptOutcome::Rejected(reason)) => {
+                let mut error = RpcError::internal(if reason.is_empty() {
+                    DEFAULT_HOOK_REJECTION.to_owned()
+                } else {
+                    reason
+                });
+                error.data = Some(json!({"errorKind": "prompt_rejected"}));
+                Err(error)
+            }
             (Some("completed"), _) if !t.cancel && self.st().modes.enabled => {
                 Ok(json!({"stopReason":"end_turn","codexProposal":t.proposal}))
             }

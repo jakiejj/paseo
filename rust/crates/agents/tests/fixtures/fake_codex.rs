@@ -9,7 +9,7 @@
 //! - contains "question": asks `item/tool/requestUserInput` (one question
 //!   with options and "other", one free text), then says
 //!   `answers: <json>`
-//! - contains "hang": runs until `turn/interrupt` (status `interrupted`) or
+//! - contains the word "hang": runs until `turn/interrupt` (status `interrupted`) or
 //!   a `turn/steer` whose text contains "finish"; every steer is echoed as
 //!   `steered: <text>`. Like codex-rs, `turn/interrupt` is answered when the
 //!   turn aborts, and an empty `turnId` means the active turn. Variants:
@@ -308,7 +308,7 @@ impl Fake {
                 ]}),
             );
             self.message(&turn, "m-q", &format!("answers: {}", r["answers"]), false);
-        } else if text.contains("hang") {
+        } else if text.split_whitespace().any(|word| word == "hang") {
             let mut n = 0;
             let mut interrupts = 0;
             // `turn/started` still to come.

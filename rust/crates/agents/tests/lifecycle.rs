@@ -4959,9 +4959,19 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
         account_id: None,
         grants: None,
     };
+    // Known agents are readable across workspaces. Discovery remains scoped.
+    e.ctx
+        .call_local(other.clone(), "agent.get", json!({"id": a.id}), None, None)
+        .await?;
     let r = e
         .ctx
-        .call_local(other.clone(), "agent.get", json!({"id": a.id}), None, None)
+        .call_local(
+            other.clone(),
+            "agent.list",
+            json!({"workspace_id": WS}),
+            None,
+            None,
+        )
         .await;
     assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
     let listed = e
@@ -10111,6 +10121,8 @@ async fn cold_plugin_session_listing_retries_status_and_stops_on_shutdown() -> a
     let dir = antigravity_home("")?;
     let gate = Arc::new(Gated::default());
     let (ctx, _) = boot_with(dir.path(), Db::open_in_memory()?, vec![gate.clone()]).await?;
+    // Enabling providers checks status before the first session listing.
+    gate.checks.store(0, Ordering::SeqCst);
     let caller = phone();
     let list = || {
         call_as(

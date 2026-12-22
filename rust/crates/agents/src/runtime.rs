@@ -80,6 +80,14 @@ pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
 /// `data.provider_unavailable`. That one is the provider's state, not a
 /// fault here, so it is not logged as an internal error.
 fn provider_error(e: RpcError) -> ApiError {
+    // Hook feedback is already addressed to the user. The RPC wrapper
+    // would append the transport code and the raw error data.
+    if e.data
+        .as_ref()
+        .is_some_and(|d| d["errorKind"] == "prompt_rejected")
+    {
+        return ApiError::internal(e.message);
+    }
     let Some(kind) = e.unavailable() else {
         return internal(e);
     };
