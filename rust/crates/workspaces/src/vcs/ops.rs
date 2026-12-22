@@ -264,6 +264,9 @@ async fn labels(
 ) -> ApiResult<HashMap<String, Label>> {
     let mut by_op: HashMap<String, Label> = HashMap::new();
     for l in query(ctx, "project_id=?1", project_id.into()).await? {
+        if project_id.is_empty() && prefer != Some(l.workspace_id.as_str()) {
+            continue;
+        }
         let keep = match by_op.get(&l.op_id) {
             None => true,
             Some(_) => prefer == Some(l.workspace_id.as_str()),

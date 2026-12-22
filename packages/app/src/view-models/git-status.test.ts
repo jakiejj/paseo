@@ -134,3 +134,13 @@ describe("toCheckoutStatus", () => {
     });
   });
 });
+
+it("shows the observed branch of a managed Git checkout without a jj status", () => {
+  const managed = { ...main, project_id: "", local_checkout: { branch: "main" } };
+  expect(toCheckoutStatus(managed.path, null, managed, undefined)).toMatchObject({
+    isGit: true,
+    repoRoot: managed.path,
+    isPaseoOwnedWorktree: false,
+    currentBranch: "main",
+  });
+});

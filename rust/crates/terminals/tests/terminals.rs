@@ -33,6 +33,7 @@ impl WorkspaceService for FakeWorkspaces {
             populate: None,
             caches: Vec::new(),
             archived: id == "wks_archived",
+            local_checkout: None,
             created_by_daemon: false,
             created_at: 0,
             auto_archive_on_merge: false,

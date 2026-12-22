@@ -23,6 +23,25 @@ export function toCheckoutStatus(
   workspace: WireWorkspace | undefined,
   project: WireProject | undefined,
 ): CheckoutStatus {
+  if (!status && workspace?.local_checkout) {
+    return {
+      cwd,
+      requestId: "",
+      error: null,
+      isGit: true,
+      isPaseoOwnedWorktree: false,
+      repoRoot: workspace.path,
+      mainRepoRoot: null,
+      currentBranch: workspace.local_checkout.branch ?? null,
+      isDirty: false,
+      baseRef: null,
+      aheadBehind: null,
+      aheadOfOrigin: null,
+      behindOfOrigin: null,
+      hasRemote: false,
+      remoteUrl: null,
+    };
+  }
   if (!status) {
     return {
       cwd,

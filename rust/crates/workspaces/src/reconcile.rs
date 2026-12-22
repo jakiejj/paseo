@@ -31,6 +31,7 @@ enum Gone {
 /// Reconcile now and every five minutes until the daemon stops. Call it once
 /// the agents are up: archiving a workspace takes its agents and terminals down.
 pub fn start(ctx: &Ctx) {
+    crate::managed_watch::start(ctx);
     let ctx = ctx.clone();
     tokio::spawn(async move {
         loop {
@@ -47,6 +48,17 @@ pub fn start(ctx: &Ctx) {
 
 /// One reconciliation over every project.
 pub(crate) async fn pass(ctx: &Ctx) -> ApiResult<()> {
+    if ctx.config.home.join("workspaces").is_dir() {
+        for w in crate::managed_watch::active(ctx).await? {
+            match tokio::fs::metadata(&w.path).await {
+                Ok(meta) if meta.is_dir() => {
+                    crate::managed_watch::refresh(ctx, std::slice::from_ref(&w)).await
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
+                _ => archive_gone(ctx, &w, Gone::Directory).await?,
+            }
+        }
+    }
     for project in store::projects(ctx).await? {
         // An unmounted or offline root proves nothing about its workspaces.
         if !Path::new(&project.path).is_dir() {

@@ -74,6 +74,7 @@ export const wireWorkspace = parses<Workspace>()(
   z.object({
     id: z.string(),
     project_id: z.string(),
+    local_checkout: z.object({ branch: z.string().nullish() }).optional(),
     /** `main` (the project root, jj's `default` workspace) or `added` (a jj workspace Paseo added). */
     // COMPAT(jj-workspace): added 2026-12-04, remove `worktree` once docs/jj.md chunk 3 lands.
     kind: z.enum(["main", "added", "worktree"]),

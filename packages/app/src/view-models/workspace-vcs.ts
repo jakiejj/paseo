@@ -17,7 +17,7 @@ export function isAddedWorkspace(workspace: Pick<WireWorkspace, "kind">): boolea
 
 /** What the app shows where it showed a branch: the workspace's bookmark. */
 export function workspaceBookmark(workspace: WireWorkspace): string | null {
-  return workspace.bookmark ?? workspace.branch ?? null;
+  return workspace.bookmark ?? workspace.local_checkout?.branch ?? workspace.branch ?? null;
 }
 
 /** Whether the workspace is in a repo; without its project, whether it names a bookmark. */
@@ -25,5 +25,7 @@ export function isVcsWorkspace(
   workspace: WireWorkspace,
   project: WireProject | undefined,
 ): boolean {
-  return project ? isVcsProject(project) : workspaceBookmark(workspace) !== null;
+  return project
+    ? isVcsProject(project)
+    : !!workspace.local_checkout || !!workspace.jj || workspaceBookmark(workspace) !== null;
 }

@@ -84,6 +84,7 @@ impl Names {
         let all = store::workspaces(ctx, Some(w.project_id.clone()), Some(false)).await?;
         Ok(Names(
             all.iter()
+                .filter(|peer| !w.project_id.is_empty() || peer.path == w.path)
                 .filter_map(|x| Some((x.jj.as_ref()?.name.clone(), x.id.clone())))
                 .collect(),
         ))

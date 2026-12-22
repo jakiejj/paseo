@@ -2102,6 +2102,11 @@ export interface ListResult {
   invitations: InvitationSummary[];
 }
 
+export interface LocalCheckout {
+  /** Absent on a detached HEAD. */
+  branch?: string | null;
+}
+
 export interface LocalParams {
   op?: string | null;
   path: string;
@@ -4652,6 +4657,8 @@ export interface Workspace {
    * `workspace.open` (at most once a minute per workspace); omitted until the first open.
    */
   last_opened_at?: number;
+  /** A Git checkout observed inside a managed directory, independent of project membership. */
+  local_checkout?: LocalCheckout;
   /**
    * Who created the workspace: the client device (`kind: device`) or the agent
    * (`kind: agent`, `source_id: <host>/<agent id>`). Absent when nobody is known, such as

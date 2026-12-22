@@ -82,6 +82,7 @@ pub(super) async fn create(ctx: &Ctx, caller: &Caller, input: Directory) -> ApiR
         populate: None,
         caches: Vec::new(),
         archived: false,
+        local_checkout: None,
         created_by_daemon: owned,
         created_at: now_ms(),
         auto_archive_on_merge: false,

@@ -78,6 +78,7 @@ export interface Project {
 export interface Workspace {
   id: string;
   project_id: string;
+  local_checkout?: { branch?: string | null };
   /** `main` (jj's `default` workspace at the project root) or `added`. */
   kind: "main" | "added";
   path: string;

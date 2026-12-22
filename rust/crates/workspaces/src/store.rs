@@ -37,6 +37,8 @@ pub static MIGRATIONS: Migrations = Migrations {
         add_background,
         // 9: hidden workspaces, kept out of the app's sidebar until opened.
         add_hidden,
+        // 10: Git placement for a managed directory, including a detached HEAD.
+        add_local_checkout,
     ],
 };
 
@@ -113,6 +115,11 @@ fn add_background(c: &Connection) -> anyhow::Result<()> {
 
 fn add_custom_name(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE projects ADD COLUMN custom_name TEXT;")?;
+    Ok(())
+}
+
+fn add_local_checkout(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE workspaces ADD COLUMN local_checkout TEXT")?;
     Ok(())
 }
 
@@ -194,7 +201,7 @@ fn jj(c: &Connection) -> anyhow::Result<()> {
 
 const PROJECT_COLS: &str =
     "id, path, COALESCE(custom_name, name), jj_colocated, created_at, remote, custom_name";
-const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by, background, hidden";
+const WS_COLS: &str = "id, project_id, kind, path, title, bookmark, archived, created_by_daemon, created_at, jj_name, jj_colocated, populate, auto_archive_on_merge, favorite, last_opened_at, archived_at, origin, created_by, background, hidden, local_checkout";
 
 fn project_row(r: &Row) -> rusqlite::Result<Project> {
     let remote: Option<String> = r.get(5)?;
@@ -231,6 +238,11 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
         title: r.get(4)?,
         bookmark: r.get(5)?,
         archived: r.get(6)?,
+        local_checkout: r.get::<_, Option<String>>(20)?.map(|branch| {
+            paseo_protocol::types::LocalCheckout {
+                branch: (!branch.is_empty()).then_some(branch),
+            }
+        }),
         created_by_daemon: r.get(7)?,
         created_at: r.get(8)?,
         jj: r
@@ -403,6 +415,7 @@ pub async fn insert_project(
         populate: None,
         caches: Vec::new(),
         archived: false,
+        local_checkout: None,
         created_by_daemon: false,
         created_at: now,
         auto_archive_on_merge: false,
@@ -553,6 +566,10 @@ pub async fn insert_workspace(ctx: &Ctx, w: &Workspace, x: Insert) -> ApiResult<
 /// slow writer (autoname waiting on an LLM, the status watcher) never puts
 /// back fields someone else changed meanwhile.
 pub enum WsField {
+    ManagedCheckout {
+        checkout: Option<paseo_protocol::types::LocalCheckout>,
+        jj: Option<WorkspaceJjInfo>,
+    },
     /// A title someone chose; autoname never replaces it.
     Title(String),
     /// Autoname's title: set only while the title is still the placeholder
@@ -591,6 +608,16 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
         .changes
         .write(move |tx| {
             let n = match &field {
+                WsField::ManagedCheckout{checkout,jj} => {
+                    // NULL is no repository. The empty string denotes a detached HEAD.
+                    let branch = checkout.as_ref().map(|c|c.branch.as_deref().unwrap_or_default());
+                    let name = jj.as_ref().map(|j|&j.name);
+                    let colocated = jj.as_ref().is_some_and(|j|j.colocated);
+                    tx.execute("UPDATE workspaces SET local_checkout=?2,jj_name=?3,jj_colocated=?4
+                      WHERE id=?1 AND archived=0 AND project_id='' AND
+                        (local_checkout IS NOT ?2 OR jj_name IS NOT ?3 OR jj_colocated<>?4)",
+                      params![id,branch,name,colocated])?
+                }
                 WsField::Title(t) => tx.execute(
                     "UPDATE workspaces SET title=?2, title_auto=0 WHERE id=?1 AND (title<>?2 OR title_auto=1)",
                     params![id, t],
@@ -854,6 +881,7 @@ mod migration_tests {
         add_archive_record(&c)?;
         add_background(&c)?;
         add_hidden(&c)?;
+        add_local_checkout(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         Ok(())
     }
@@ -913,6 +941,7 @@ mod migration_tests {
         add_hidden(&c)?;
         add_hidden(&c)?;
         assert_eq!(columns(&c)?.iter().filter(|n| *n == "hidden").count(), 1);
+        add_local_checkout(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
         // Existing rows read as shown in the sidebar.
         c.execute_batch(
@@ -951,6 +980,7 @@ mod tests {
         add_custom_name(&c)?;
         add_background(&c)?;
         add_hidden(&c)?;
+        add_local_checkout(&c)?;
         let p = c.query_row(
             &format!("SELECT {PROJECT_COLS} FROM projects"),
             [],

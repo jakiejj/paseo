@@ -111,6 +111,7 @@ async fn add_workspace(
         populate: None,
         caches: Vec::new(),
         archived: false,
+        local_checkout: None,
         created_by_daemon: true,
         created_at: paseo_core::ids::now_ms(),
         auto_archive_on_merge: false,

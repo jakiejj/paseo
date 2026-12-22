@@ -341,12 +341,12 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
 /** A jj repo; without the project, a workspace with a bookmark. */
 function inRepo(ws: Workspace, project: Project | undefined): boolean {
   if (project) return project.jj !== undefined;
-  return workspaceBookmark(ws) !== null;
+  return !!ws.local_checkout || !!ws.jj || workspaceBookmark(ws) !== null;
 }
 
 /** Where the app showed a branch: the workspace's bookmark. */
 function workspaceBookmark(ws: Workspace): string | null {
-  return ws.bookmark ?? null;
+  return ws.bookmark ?? ws.local_checkout?.branch ?? null;
 }
 
 export function toPlacement(

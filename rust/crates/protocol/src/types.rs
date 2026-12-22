@@ -85,8 +85,17 @@ pub struct WorkspaceJjInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct LocalCheckout {
+    /// Absent on a detached HEAD.
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct Workspace {
     pub id: String,
+    /// A Git checkout observed inside a managed directory, independent of project membership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_checkout: Option<LocalCheckout>,
     pub project_id: String,
     pub kind: WorkspaceKind,
     pub path: String,

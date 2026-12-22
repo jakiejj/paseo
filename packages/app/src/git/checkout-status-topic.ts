@@ -85,7 +85,10 @@ export function watchCheckoutStatus(
     }
     const owner = projects.get(workspace.project_id);
     let status: WorkspaceJj | null = null;
-    if (isVcsProject(owner)) {
+    if (!workspace.project_id && !workspace.jj) {
+      held?.release();
+      held = null;
+    } else if (isVcsProject(owner)) {
       const state = subscriptions.read(host, jjStatusTopic, holdStatus(workspace));
       if (!isNotRepo(state)) {
         status = valueOf(state);

@@ -3748,3 +3748,72 @@ async fn projectless_rolls_back_failed_insert() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn projectless_observes_init_without_registering_project() -> anyhow::Result<()> {
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    reconcile::start(&e.ctx);
+    let w = e
+        .call("workspace.create", json!({"isolation":"managed"}))
+        .await?;
+    let root = Path::new(w["path"].as_str().unwrap());
+    let mut sub = e
+        .ctx
+        .subscribe_local(client(), "workspaces", Value::Null, None)
+        .await?;
+    sh(root, &["init", "-q", "-b", "main"]);
+    let item = next_delta(&mut sub).await?["item"].clone();
+    assert_eq!(item["id"], w["id"]);
+    assert_eq!(item["project_id"], "");
+    assert_eq!(item["local_checkout"]["branch"], "main");
+    assert_eq!(e.call("project.list", json!({})).await?, json!([]));
+    let id = json!({"id":w["id"]});
+    e.call("workspace.archive", id.clone()).await?;
+    sh(root, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+    reconcile::pass(&e.ctx).await?;
+    assert_eq!(
+        e.call("workspace.get", id.clone()).await?["local_checkout"]["branch"],
+        "main"
+    );
+    e.call("workspace.unarchive", id.clone()).await?;
+    reconcile::pass(&e.ctx).await?;
+    assert_eq!(
+        e.call("workspace.get", id).await?["local_checkout"]["branch"],
+        "topic"
+    );
+    e.ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn projectless_reconciles_only_its_own_checkout() -> anyhow::Result<()> {
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    let w = e.call("workspace.create", json!({})).await?;
+    let root = Path::new(w["path"].as_str().unwrap());
+    sh(root.parent().unwrap(), &["init", "-q", "-b", "outside"]);
+    let id = json!({"id":w["id"]});
+    reconcile::pass(&e.ctx).await?;
+    assert_eq!(e.call("workspace.get", id.clone()).await?, w);
+    jj(root, &["git", "init", "--colocate"]);
+    reconcile::pass(&e.ctx).await?;
+    let updated = e.call("workspace.get", id.clone()).await?;
+    assert_eq!(updated["jj"]["name"], "default");
+    assert_eq!(updated["project_id"], "");
+    assert_eq!(e.call("project.list", json!({})).await?, json!([]));
+    std::fs::rename(root, root.with_extension("gone"))?;
+    reconcile::pass(&e.ctx).await?;
+    assert_eq!(e.call("workspace.get", id).await?["archived"], true);
+    Ok(())
+}

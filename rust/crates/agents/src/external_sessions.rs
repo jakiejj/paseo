@@ -707,6 +707,7 @@ mod tests {
                 populate: None,
                 caches: Vec::new(),
                 archived: false,
+                local_checkout: None,
                 created_by_daemon: false,
                 created_at: 0,
                 auto_archive_on_merge: false,

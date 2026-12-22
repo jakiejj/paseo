@@ -106,6 +106,7 @@ pub(super) async fn create(ctx: &Ctx, p: LocalParams) -> ApiResult<Workspace> {
         populate: None,
         caches: Vec::new(),
         archived: false,
+        local_checkout: None,
         created_by_daemon: !main && shared.is_some_and(|w| w.created_by_daemon),
         created_at: now_ms(),
         auto_archive_on_merge: false,

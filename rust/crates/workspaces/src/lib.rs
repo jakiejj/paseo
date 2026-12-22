@@ -11,6 +11,7 @@ mod files;
 mod git;
 mod local;
 mod managed;
+mod managed_watch;
 mod nested;
 pub mod populate;
 mod project_icon;
@@ -716,6 +717,7 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
         populate: None,
         caches: Vec::new(),
         archived: false,
+        local_checkout: None,
         created_by_daemon: false,
         created_at: now_ms(),
         auto_archive_on_merge: false,
@@ -1165,6 +1167,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         populate: Some(populate),
         caches,
         archived: false,
+        local_checkout: None,
         created_by_daemon: true,
         created_at: now_ms(),
         auto_archive_on_merge: false,
