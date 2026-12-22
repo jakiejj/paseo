@@ -125,16 +125,6 @@ impl Agents {
         {
             return Err(ApiError::bad_request(format!("unknown provider {id}")));
         }
-        let wanted: Vec<_> = self
-            .providers
-            .ids()
-            .into_iter()
-            .filter(|id| provider.as_ref().is_none_or(|p| p == id))
-            .filter_map(|id| {
-                let (transcripts, dir) = self.providers.transcripts(&id)?;
-                Some((id, transcripts, dir))
-            })
-            .collect();
         // Hidden: sessions an agent here already resumes.
         let adopted: std::collections::HashSet<(String, String)> = self
             .list(None, None)
@@ -142,25 +132,48 @@ impl Agents {
             .into_iter()
             .filter_map(|ag| Some((ag.provider, ag.session_id?)))
             .collect();
-        let mut found = tokio::task::spawn_blocking(move || {
-            let mut all = vec![];
-            for (id, transcripts, dir) in wanted {
-                all.extend(
+        let scan = limit.saturating_add(adopted.len());
+        let wanted = self
+            .providers
+            .ids()
+            .into_iter()
+            .filter(|id| provider.as_ref().is_none_or(|p| p == id));
+        let results = futures::future::join_all(wanted.map(|id| {
+            let cwd = cwd.clone();
+            async move {
+                if self
+                    .providers
+                    .plugin(&id)
+                    .is_some_and(|p| p.list_sessions_via_acp())
+                {
+                    return self.plugin_sessions(id, cwd, scan).await;
+                }
+                let Some((transcripts, dir)) = self.providers.transcripts(&id) else {
+                    return Ok(vec![]);
+                };
+                tokio::task::spawn_blocking(move || {
                     transcripts
-                        .list(
-                            &dir,
-                            std::path::Path::new(&cwd),
-                            limit.saturating_add(adopted.len()),
-                        )
+                        .list(&dir, Path::new(&cwd), scan)
                         .into_iter()
                         .map(|s| ProviderSession::new(&id, s))
-                        .filter(|s| !adopted.contains(&(s.provider.clone(), s.session_id.clone()))),
-                );
+                        .collect()
+                })
+                .await
+                .map_err(internal)
             }
-            all
-        })
-        .await
-        .map_err(internal)?;
+        }))
+        .await;
+        let mut found = Vec::new();
+        for result in results {
+            match result {
+                Ok(rows) => found
+                    .extend(rows.into_iter().filter(|s| {
+                        !adopted.contains(&(s.provider.clone(), s.session_id.clone()))
+                    })),
+                Err(error) if provider.is_some() => return Err(error),
+                Err(error) => tracing::warn!("listing provider sessions: {error}"),
+            }
+        }
         found.sort_by_key(|s| std::cmp::Reverse(s.last_activity_at));
         found.truncate(limit);
         Ok(found)
@@ -247,4 +260,183 @@ impl Agents {
             session_id,
         }))
     }
+}
+
+// A listing starts a disposable ACP runtime, never a throwaway session. Share
+// concurrent requests, but allow a later request to see newly saved sessions.
+type ListingKey = (String, String, usize);
+type Listing = Shared<BoxFuture<'static, ApiResult<Vec<ProviderSession>>>>;
+
+#[derive(Default)]
+pub(super) struct Listings {
+    pub(super) pending: Mutex<HashMap<ListingKey, Listing>>,
+    unsupported: Mutex<HashMap<String, Weak<dyn paseo_plugin::ProviderPlugin>>>,
+}
+
+impl Agents {
+    async fn plugin_sessions(
+        &self,
+        id: String,
+        cwd: String,
+        limit: usize,
+    ) -> ApiResult<Vec<ProviderSession>> {
+        let key = (id.clone(), cwd.clone(), limit);
+        let listings = self.listings.clone();
+        let request = {
+            let mut pending = paseo_core::lock(&listings.pending);
+            pending
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let (ctx, providers, stop, listings) = (
+                        self.ctx.clone(),
+                        self.providers.clone(),
+                        self.probe_stop.clone(),
+                        listings.clone(),
+                    );
+                    let task = tokio::spawn(async move {
+                        let rows = listings
+                            .fetch(&ctx, &providers, &stop, &id, &cwd, limit)
+                            .await;
+                        paseo_core::lock(&listings.pending).remove(&key);
+                        rows
+                    });
+                    async move { task.await.map_err(internal)? }
+                        .boxed()
+                        .shared()
+                })
+                .clone()
+        };
+        request.await
+    }
+}
+
+impl Listings {
+    async fn fetch(
+        &self,
+        ctx: &Ctx,
+        providers: &Providers,
+        stop: &CancellationToken,
+        id: &str,
+        cwd: &str,
+        limit: usize,
+    ) -> ApiResult<Vec<ProviderSession>> {
+        let Some(plugin) = providers.plugin(id) else {
+            return Ok(vec![]);
+        };
+        if paseo_core::lock(&self.unsupported)
+            .get(id)
+            .is_some_and(|p| p.ptr_eq(&Arc::downgrade(&plugin)))
+        {
+            return Ok(vec![]);
+        }
+        let launch = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Err(ApiError::unavailable("provider closed")),
+            _ = ctx.cancel.cancelled() => return Err(ApiError::unavailable("provider closed")),
+            result = tokio::time::timeout(PROBE_TIMEOUT,providers.resolve_checked(id)) => match result.map_err(|_|ApiError::unavailable("provider status timed out"))? {
+                Ok(launch) => launch,
+                Err(_) => return Ok(vec![]),
+            }
+        };
+        let dir = tempfile::tempdir().map_err(internal)?;
+        let conn = Conn::spawn(&launch, dir.path(), Arc::new(ProbeHandler)).map_err(internal)?;
+        if let Some(pid) = conn.pid() {
+            procs::record(ctx, pid, &format!("sessions:{id}")).await;
+        }
+        let scan = async {
+            let started = tokio::time::Instant::now();
+            let hello = conn
+                .request("initialize", initialize_params())
+                .await
+                .map_err(provider_error)?;
+            if !hello["agentCapabilities"]["sessionCapabilities"]["list"].is_object() {
+                paseo_core::lock(&self.unsupported).insert(id.into(), Arc::downgrade(&plugin));
+                return Ok(vec![]);
+            }
+            list_pages(&conn, id, cwd, limit, started).await
+        };
+        let result = tokio::select! {
+            _ = stop.cancelled() => Err(ApiError::unavailable("provider closed")),
+            _ = ctx.cancel.cancelled() => Err(ApiError::unavailable("provider closed")),
+            result = tokio::time::timeout(PROBE_TIMEOUT,scan) => result.unwrap_or_else(|_| Err(ApiError::unavailable("session listing timed out"))),
+        };
+        conn.kill().await;
+        if let Some(pid) = conn.pid() {
+            procs::stop_group(pid, PROBE_GRACE).await;
+            procs::forget(ctx, pid).await;
+        }
+        result
+    }
+}
+
+async fn list_pages(
+    conn: &Conn,
+    id: &str,
+    cwd: &str,
+    limit: usize,
+    started: tokio::time::Instant,
+) -> ApiResult<Vec<ProviderSession>> {
+    const SCAN_LIMIT: usize = 500;
+    let mut params = json!({"cwd":cwd});
+    let mut found = Vec::new();
+    let mut scanned = 0;
+    for _ in 0..SCAN_LIMIT {
+        let request = conn.request("session/list", params.clone());
+        // ACP does not order pages by recency. Spend up to two seconds
+        // from the start on extra pages once the requested count is met.
+        let page = if found.len() >= limit {
+            let deadline = started + Duration::from_secs(2);
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            let Ok(Ok(page)) = tokio::time::timeout_at(deadline, request).await else {
+                break;
+            };
+            page
+        } else {
+            request.await.map_err(provider_error)?
+        };
+        let sessions = page["sessions"]
+            .as_array()
+            .ok_or_else(|| ApiError::internal("invalid session/list response"))?;
+        for row in sessions.iter().take(SCAN_LIMIT - scanned) {
+            scanned += 1;
+            let (Some(sid), Some(path)) = (row["sessionId"].as_str(), row["cwd"].as_str()) else {
+                continue;
+            };
+            if sid.is_empty() || path.is_empty() {
+                continue;
+            }
+            found.push(ProviderSession {
+                provider: id.into(),
+                session_id: sid.into(),
+                cwd: path.into(),
+                title: row["title"].as_str().map(str::to_owned),
+                first_prompt: None,
+                last_prompt: None,
+                last_activity_at: row["updatedAt"]
+                    .as_str()
+                    .and_then(subagents::parse_iso)
+                    .unwrap_or_default(),
+            });
+        }
+        let Some(next) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
+            break;
+        };
+        if scanned == SCAN_LIMIT || params["cursor"] == next {
+            break;
+        }
+        params["cursor"] = json!(next);
+    }
+    // Some adapters ignore cwd. Filter off the async thread because resolving
+    // symlinks can touch a network filesystem.
+    let cwd = cwd.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let dir = crate::sessions::canonical(Path::new(&cwd));
+        found
+            .retain(|row| row.cwd == cwd || crate::sessions::canonical(Path::new(&row.cwd)) == dir);
+        found
+    })
+    .await
+    .map_err(internal)
 }

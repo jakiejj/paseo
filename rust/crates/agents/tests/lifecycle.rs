@@ -9931,3 +9931,122 @@ async fn background_agents_are_listed_only_on_request() -> anyhow::Result<()> {
     e.wait(&visible.id).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn cold_plugin_session_listing() -> anyhow::Result<()> {
+    let log = tempfile::NamedTempFile::new()?;
+    let dir = antigravity_home(&format!(
+        "FAKE_ACP_LIST = '1', FAKE_ACP_LOG = {:?}",
+        log.path()
+    ))?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let caller = phone();
+    let list = || {
+        call_as(
+            &ctx,
+            &caller,
+            "agent.sessions.list",
+            json!({"workspace_id": WS,"limit":1,"provider":"antigravity"}),
+        )
+    };
+    let (first, second) = tokio::join!(list(), list());
+    let rows = first?;
+    assert_eq!(rows, second?);
+    assert_eq!(
+        rows,
+        json!([{"provider":"antigravity","session_id":"agy-saved","cwd":dir.path().join("repo").canonicalize()?,"title":"Latest","last_activity_at":2000}])
+    );
+    let lines = std::fs::read_to_string(log.path())?;
+    assert_eq!(lines.matches("\"initialize\"").count(), 1);
+    assert!(!lines.contains("session/new"));
+    import_antigravity(&ctx).await?;
+    assert_eq!(list().await?[0]["session_id"], "old");
+    Ok(())
+}
+
+#[tokio::test]
+async fn cold_plugin_session_listing_checks_capabilities_and_status() -> anyhow::Result<()> {
+    for (env, connects) in [("", true), ("FAKE_ACP_VERSION = '1.5.0',", false)] {
+        let log = tempfile::NamedTempFile::new()?;
+        let dir = antigravity_home(&format!("{env} FAKE_ACP_LOG = {:?}", log.path()))?;
+        let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+        for _ in 0..2 {
+            let rows = call_as(
+                &ctx,
+                &phone(),
+                "agent.sessions.list",
+                json!({"workspace_id": WS, "provider":"antigravity"}),
+            )
+            .await?;
+            assert_eq!(rows, json!([]));
+        }
+        let lines = std::fs::read_to_string(log.path())?;
+        assert_eq!(
+            lines.matches("\"initialize\"").count(),
+            usize::from(connects)
+        );
+        assert!(!lines.contains("session/list"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cold_plugin_session_listing_retries_status_and_stops_on_shutdown() -> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Gated {
+        checks: AtomicUsize,
+        started: tokio::sync::Notify,
+    }
+    #[async_trait]
+    impl paseo_plugin::ProviderPlugin for Gated {
+        fn id(&self) -> &str {
+            "gated"
+        }
+        fn name(&self) -> &str {
+            "Gated"
+        }
+        fn launches(&self) -> Vec<paseo_plugin::ProviderLaunch> {
+            let mut launch =
+                paseo_plugin::ProviderLaunch::new(env!("CARGO_BIN_EXE_paseo-fake-acp"), &[]);
+            launch.env.insert("FAKE_ACP_LIST".into(), "1".into());
+            vec![launch]
+        }
+        async fn status(
+            &self,
+            _: Option<&paseo_plugin::ProviderLaunch>,
+        ) -> paseo_plugin::ProviderStatus {
+            let check = self.checks.fetch_add(1, Ordering::SeqCst);
+            if check >= 2 {
+                self.started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            paseo_plugin::ProviderStatus {
+                available: check == 1,
+                diagnostic: None,
+            }
+        }
+    }
+    let dir = antigravity_home("")?;
+    let gate = Arc::new(Gated::default());
+    let (ctx, _) = boot_with(dir.path(), Db::open_in_memory()?, vec![gate.clone()]).await?;
+    let caller = phone();
+    let list = || {
+        call_as(
+            &ctx,
+            &caller,
+            "agent.sessions.list",
+            json!({"provider":"gated","workspace_id":WS}),
+        )
+    };
+    assert_eq!(list().await?, json!([]));
+    assert_eq!(list().await?[0]["session_id"], "agy-saved");
+    let stop = async {
+        gate.started.notified().await;
+        paseo_agents::shutdown(&ctx).await;
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(list(), stop) }).await?;
+    assert!(result.is_err());
+    Ok(())
+}

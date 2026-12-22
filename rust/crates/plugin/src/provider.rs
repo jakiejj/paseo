@@ -325,6 +325,12 @@ pub trait ProviderPlugin: Send + Sync {
         None
     }
 
+    /// Probe ACP session/list on demand. Providers that list local transcripts already
+    /// have a session inventory and need no adapter process.
+    fn list_sessions_via_acp(&self) -> bool {
+        self.transcripts().is_none()
+    }
+
     /// The transcripts this provider's CLI writes; none by default.
     fn transcripts(&self) -> Option<Arc<dyn crate::Transcripts>> {
         None

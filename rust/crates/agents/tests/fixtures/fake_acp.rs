@@ -692,6 +692,9 @@ impl Fake {
                             "http": std::env::var_os("FAKE_ACP_NO_HTTP_MCP").is_none(),
                         },
                     }});
+                    if std::env::var_os("FAKE_ACP_LIST").is_some() {
+                        r["agentCapabilities"]["sessionCapabilities"]["list"] = json!({});
+                    }
                     if std::env::var_os("FAKE_ACP_WORKER").is_some() {
                         r["_meta"]["paseo"]["claudeSdkWorker"] = json!(1);
                     }
@@ -703,6 +706,14 @@ impl Fake {
                             json!({"version":1, "capabilities":["asyncTasks"]});
                     }
                     reply(&id, r)
+                }
+                "session/list" => {
+                    let result = if p["cursor"] == "more" {
+                        json!({"sessions":[{"sessionId":"agy-saved","cwd":p["cwd"],"title":"Latest","updatedAt":"1970-01-01T00:00:02Z"}]})
+                    } else {
+                        json!({"sessions":[{"sessionId":"foreign","cwd":"/elsewhere"},{"sessionId":"old","cwd":p["cwd"],"updatedAt":"1970-01-01T00:00:01Z"}],"nextCursor":"more"})
+                    };
+                    reply(&id, result)
                 }
                 "_session/async_task/stop" => {
                     let sid = p["sessionId"].as_str().unwrap_or_default();

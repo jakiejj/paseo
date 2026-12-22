@@ -5302,6 +5302,7 @@ pub struct Agents {
     /// Catalogs probed in a workspace this run, by provider and folder (see
     /// [`Agents::workspace_catalog`]).
     workspace_probes: Mutex<HashMap<(String, PathBuf), WorkspaceProbe>>,
+    listings: Arc<catalog::Listings>,
     /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
     probe_stop: CancellationToken,
     /// Provider CLI `--version` reads, by provider (see [`Agents::inspect_provider_cli`]).
@@ -5363,6 +5364,7 @@ impl Agents {
             shut_down: Default::default(),
             probes: Default::default(),
             workspace_probes: Default::default(),
+            listings: Default::default(),
             probe_stop: CancellationToken::new(),
             installations: control::CliInspections::default(),
         })
@@ -6047,6 +6049,11 @@ impl Agents {
                     .values()
                     .cloned()
                     .collect();
+                let listings: Vec<_> = paseo_core::lock(&self.listings.pending)
+                    .values()
+                    .cloned()
+                    .collect();
+                futures::future::join_all(listings).await;
                 let all = self.all();
                 let agents = futures::future::join_all(all.iter().map(|rt| rt.stop_process()));
                 futures::future::join3(
