@@ -1413,28 +1413,33 @@ pub fn compact_report(entry: &ReportEntry) -> Value {
             out.insert("windows".into(), compact_windows(&a.windows));
         }
         if !a.balances.is_empty() {
-            out.insert("balances".into(), without_key(json!(a.balances), "tone"));
+            out.insert(
+                "balances".into(),
+                without_keys(json!(a.balances), &["short_label", "tone"]),
+            );
         }
         if !a.details.is_empty() {
-            out.insert("details".into(), without_key(json!(a.details), "tone"));
+            out.insert("details".into(), without_keys(json!(a.details), &["tone"]));
         }
     }
     Value::Object(out)
 }
 
+/// Report fields serialize in snake_case, so the keys dropped here are snake_case too.
 fn compact_windows(windows: &[UsageWindow]) -> Value {
-    let mut value = json!(windows);
-    for window in value.as_array_mut().into_iter().flatten() {
-        for key in ["shortLabel", "summary", "durationSeconds", "tone"] {
-            window.as_object_mut().map(|o| o.remove(key));
-        }
-    }
-    value
+    without_keys(
+        json!(windows),
+        &["short_label", "summary", "duration_seconds", "tone"],
+    )
 }
 
-fn without_key(mut value: Value, key: &str) -> Value {
+fn without_keys(mut value: Value, keys: &[&str]) -> Value {
     for item in value.as_array_mut().into_iter().flatten() {
-        item.as_object_mut().map(|o| o.remove(key));
+        if let Some(object) = item.as_object_mut() {
+            for key in keys {
+                object.remove(*key);
+            }
+        }
     }
     value
 }
@@ -1465,6 +1470,7 @@ impl ProfileUsage for EngineProfileUsage {
 #[cfg(test)]
 mod compact_tests {
     use super::*;
+    use paseo_plugin::usage::{AvailableReport, BalanceUnit, Tone, UsageBalance};
 
     #[test]
     fn compact_report_keeps_the_fields_clients_show() {
@@ -1494,5 +1500,56 @@ mod compact_tests {
         assert_eq!(c["account"], "work");
         assert_eq!(c["successfulAt"], "2026-12-06T00:00:01.000Z");
         assert!(c.get("windows").is_none(), "no reading, no windows");
+    }
+
+    #[test]
+    fn compact_report_drops_short_labels_and_tones() {
+        let entry = ReportEntry {
+            id: "codex-usage:work".into(),
+            source_id: "codex-usage".into(),
+            source_label: "Codex".into(),
+            icon: None,
+            account: AccountLabel { label: None },
+            fetched_at: "2026-12-06T00:00:00.000Z".into(),
+            successful_at: Some("2026-12-06T00:00:00.000Z".into()),
+            default_enabled: None,
+            refresh: Refresh::Automatic,
+            report: UsageReport::Available(AvailableReport {
+                windows: vec![UsageWindow {
+                    id: "weekly".into(),
+                    label: "Weekly".into(),
+                    short_label: Some("wk".into()),
+                    summary: true,
+                    used_pct: Some(11.0),
+                    duration_seconds: Some(604_800),
+                    tone: Some(Tone::Ok),
+                    ..UsageWindow::default()
+                }],
+                balances: vec![UsageBalance {
+                    id: "credits".into(),
+                    label: "Credits".into(),
+                    short_label: Some("cr".into()),
+                    used: None,
+                    remaining: Some(420.0),
+                    limit: None,
+                    unit: BalanceUnit::Credits,
+                    resets_at: None,
+                    tone: Some(Tone::Ok),
+                }],
+                ..AvailableReport::default()
+            }),
+            last_successful: None,
+            refresh_deferred: None,
+            login_errors: vec![],
+        };
+        let c = compact_report(&entry);
+        assert_eq!(
+            c["windows"],
+            json!([{ "id": "weekly", "label": "Weekly", "used_pct": 11.0 }])
+        );
+        assert_eq!(
+            c["balances"],
+            json!([{ "id": "credits", "label": "Credits", "remaining": 420.0, "unit": "credits" }])
+        );
     }
 }

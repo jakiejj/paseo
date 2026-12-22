@@ -827,6 +827,7 @@ async fn claude_reports_usd_extra_usage_with_and_without_windows() {
         let balance = &report.balances[0];
         assert_eq!(balance.id, "extra_usage_monthly");
         assert_eq!(balance.label, "Extra usage");
+        assert_eq!(balance.short_label.as_deref(), Some("extra"));
         assert_eq!(balance.used, Some(12.5));
         assert_eq!(balance.remaining, Some(37.5));
         assert_eq!(balance.limit, Some(50.0));

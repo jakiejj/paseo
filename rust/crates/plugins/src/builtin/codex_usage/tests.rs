@@ -309,6 +309,7 @@ async fn codex_coerces_credit_balance_and_marks_a_96_percent_window_dangerous() 
         )
     );
     assert_eq!((balance.used, balance.limit), (None, None));
+    assert_eq!(balance.short_label.as_deref(), Some("cr"));
 }
 
 #[tokio::test]
@@ -319,6 +320,56 @@ async fn codex_positive_credit_balance_is_ok() {
     // A credits object without a balance is no balance.
     let report = fetch_body(json!({ "credits": {} })).await;
     assert!(report.balances.is_empty());
+}
+
+#[tokio::test]
+async fn codex_reports_spend_alongside_prepaid_credits() {
+    for (unit, id, expected) in [
+        (" Credit ", "individual_limit_credits", BalanceUnit::Credits),
+        ("credits", "individual_limit_credits", BalanceUnit::Credits),
+        ("USD", "individual_limit_usd", BalanceUnit::Usd),
+    ] {
+        let report = fetch_body(json!({
+            "credits": {"balance": 420},
+            "spend_control": {"individual_limit": {
+                "unit":unit, "used":"260", "limit":250, "used_percent":100, "reset_at":1795996800
+            }}
+        }))
+        .await;
+        assert_eq!(report.balances.len(), 2);
+        assert_eq!(report.balances[0].short_label.as_deref(), Some("cr"));
+        let spend = &report.balances[1];
+        assert_eq!((spend.id.as_str(), spend.unit), (id, expected));
+        assert_eq!(spend.short_label.as_deref(), Some("spend"));
+        assert_eq!(
+            (spend.used, spend.limit, spend.remaining),
+            (Some(260.0), Some(250.0), Some(0.0))
+        );
+        assert_eq!(spend.tone, Some(Tone::Danger));
+        assert!(spend.resets_at.is_none());
+        assert!(report.windows[0].resets_at.is_some());
+    }
+}
+
+#[tokio::test]
+async fn codex_spend_ignores_unknown_units_and_unreadable_amounts() {
+    for limit in [
+        json!({"unit":"other", "used":2}),
+        json!({"unit":true, "used":1}),
+        json!({"unit":"usd", "used":null, "remaining":" ", "limit":"unknown"}),
+    ] {
+        let report = fetch_body(json!({"spend_control":{"individual_limit":limit}})).await;
+        assert!(report.balances.is_empty());
+    }
+    let report = fetch_body(json!({"spend_control":{"individual_limit":{
+        "unit":"credit","used":"2500","limit":"unlimited","remaining":4
+    }}}))
+    .await;
+    let spend = &report.balances[0];
+    assert_eq!(
+        (spend.used, spend.limit, spend.remaining),
+        (Some(2500.0), None, Some(4.0))
+    );
 }
 
 #[tokio::test]

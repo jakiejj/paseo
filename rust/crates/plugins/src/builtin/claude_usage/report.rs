@@ -370,6 +370,7 @@ fn extra_usage_balances(extra: Option<&ExtraUsage>) -> Vec<UsageBalance> {
     vec![UsageBalance {
         id: "extra_usage_monthly".into(),
         label: "Extra usage".into(),
+        short_label: Some("extra".into()),
         used,
         remaining,
         limit,

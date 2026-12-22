@@ -75,6 +75,7 @@ struct AdditionalLimit {
 }
 
 struct IndividualLimit {
+    balance: Option<UsageBalance>,
     used_percent: Option<f64>,
     remaining_percent: Option<f64>,
     reset_at: Option<f64>,
@@ -147,6 +148,7 @@ fn parse_response(value: &Value) -> Result<Response, String> {
                 Some(limit) => {
                     let path = "response.spend_control.individual_limit";
                     Some(IndividualLimit {
+                        balance: spend_balance(limit),
                         used_percent: nullish_number(limit, "used_percent", path)?,
                         remaining_percent: nullish_number(limit, "remaining_percent", path)?,
                         reset_at: nullish_number(limit, "reset_at", path)?,
@@ -310,6 +312,55 @@ fn usage_windows(
         .collect()
 }
 
+/// Absolute spend can be present without a percentage. Keep malformed extras out of the
+/// balance without losing the vendor's windows.
+fn spend_balance(obj: &Obj) -> Option<UsageBalance> {
+    let (id, label, unit) = match obj
+        .get("unit")?
+        .as_str()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "credit" | "credits" => (
+            "individual_limit_credits",
+            "Spend credits",
+            BalanceUnit::Credits,
+        ),
+        "usd" => ("individual_limit_usd", "Spend limit", BalanceUnit::Usd),
+        _ => return None,
+    };
+    let amount = |key: &str| {
+        let value = obj.get(key)?;
+        if !value.is_number() && !value.as_str().is_some_and(|s| !s.trim().is_empty()) {
+            return None;
+        }
+        let n = to_number(value);
+        n.is_finite().then_some(n)
+    };
+    let used = amount("used");
+    let limit = amount("limit");
+    let remaining = amount("remaining").or_else(|| Some((limit? - used?).max(0.0)));
+    if used.is_none() && remaining.is_none() && limit.is_none() {
+        return None;
+    }
+    let pct = used
+        .zip(limit)
+        .filter(|(_, cap)| *cap > 0.0)
+        .map(|(u, cap)| u / cap * 100.0);
+    Some(UsageBalance {
+        id: id.into(),
+        label: label.into(),
+        short_label: Some("spend".into()),
+        used,
+        remaining,
+        limit,
+        unit,
+        resets_at: None,
+        tone: Some(tone_from_used_pct(pct)),
+    })
+}
+
 fn individual_window(limit: &IndividualLimit) -> Result<Option<UsageWindow>, String> {
     let Some(used) = limit
         .used_percent
@@ -375,6 +426,7 @@ pub fn map_usage(body: &str) -> Result<UsageReport, String> {
         .map(|balance| UsageBalance {
             id: "credits".into(),
             label: "Credits".into(),
+            short_label: Some("cr".into()),
             used: None,
             remaining: Some(balance),
             limit: None,
@@ -383,6 +435,7 @@ pub fn map_usage(body: &str) -> Result<UsageReport, String> {
             tone: Some(balance_tone_from_remaining(balance)),
         })
         .into_iter()
+        .chain(usage.individual_limit.and_then(|l| l.balance))
         .collect();
     Ok(UsageReport::Available(AvailableReport {
         plan_label: usage.plan_type,

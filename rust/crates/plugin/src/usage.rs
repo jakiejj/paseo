@@ -53,6 +53,10 @@ pub enum BalanceUnit {
 pub struct UsageBalance {
     pub id: String,
     pub label: String,
+    /// A few characters naming the balance where space is tight, e.g. "cr" or "extra". An empty
+    /// string shows the amount alone; leaving it out shows `label`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
