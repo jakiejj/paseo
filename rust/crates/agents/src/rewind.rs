@@ -13,9 +13,55 @@ use std::path::Path;
 use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use paseo_plugin::{RewindFork, SessionRewind};
+use paseo_protocol::types::{TimelineItem, TimelineKind};
 use serde_json::{Value, json};
 
 use crate::acp::{Conn, RpcError};
+
+/// One prompt as the provider got it: the `user_message` rows of a group sent together
+/// (`data.batch`), or a single row. As TS agent-timeline.ts `providerGroups`.
+#[derive(Debug)]
+pub(crate) struct ProviderPrompt<'a>(Vec<&'a TimelineItem>);
+
+/// The provider prompts behind a timeline's rows, in order. A row without `data.batch`, as every
+/// row was before groups were recorded, is a prompt of its own.
+pub(crate) fn provider_prompts(items: &[TimelineItem]) -> Vec<ProviderPrompt<'_>> {
+    let mut prompts: Vec<ProviderPrompt> = Vec::new();
+    for row in items.iter().filter(|i| i.kind == TimelineKind::UserMessage) {
+        let batch = row.data["batch"].as_str();
+        match prompts.last_mut() {
+            Some(p) if batch.is_some() && p.0[0].data["batch"].as_str() == batch => p.0.push(row),
+            _ => prompts.push(ProviderPrompt(vec![row])),
+        }
+    }
+    prompts
+}
+
+/// `rev`, or just before the group it cuts through.
+pub(crate) fn whole_prompt_cut(prompts: &[ProviderPrompt], rev: u64) -> u64 {
+    prompts
+        .iter()
+        .find(|p| p.first_rev() <= rev && p.0.iter().any(|r| r.rev.unwrap_or_default() > rev))
+        .map_or(rev, |p| p.first_rev().saturating_sub(1))
+}
+
+impl ProviderPrompt<'_> {
+    pub(crate) fn first_rev(&self) -> u64 {
+        self.0[0].rev.unwrap_or_default()
+    }
+
+    /// The text the provider's history holds, joined as `Prompt::blocks` sends a group: one block
+    /// of paragraphs, or with images a text block per message, which history readers join by line.
+    pub(crate) fn text(&self) -> String {
+        let images = self.0.iter().any(|r| r.data["images"].is_number());
+        let texts: Vec<&str> = self
+            .0
+            .iter()
+            .map(|r| r.data["text"].as_str().unwrap_or_default())
+            .collect();
+        texts.join(if images { "\n" } else { "\n\n" })
+    }
+}
 
 /// The text of a prompt line of a Claude transcript: a user message with text, not a tool result
 /// and not a sub-agent's.
@@ -227,6 +273,40 @@ mod tests {
         json!({"type": kind, "uuid": uuid, "parentUuid": parent, "sessionId": "old",
                "message": {"role": kind, "content": content}})
         .to_string()
+    }
+
+    fn row(rev: u64, data: Value) -> TimelineItem {
+        serde_json::from_value(
+            json!({"id": format!("i{rev}"), "agent_id": "a", "index": rev,
+            "kind": "user_message", "data": data, "done": true, "created_at": 1, "rev": rev}),
+        )
+        .expect("a timeline item")
+    }
+
+    #[test]
+    fn a_group_is_one_prompt_and_old_rows_are_one_each() {
+        let items = [
+            row(1, json!({"text": "old"})),
+            row(2, json!({"text": "old"})),
+            row(4, json!({"text": "a", "batch": "p1"})),
+            row(5, json!({"text": "b", "batch": "p1"})),
+            row(7, json!({"text": "c", "batch": "p2"})),
+            row(8, json!({"text": "d", "batch": "p2", "images": 1})),
+        ];
+        let prompts = provider_prompts(&items);
+        let seen: Vec<_> = prompts.iter().map(|p| (p.first_rev(), p.text())).collect();
+        assert_eq!(
+            seen,
+            [
+                (1, "old".into()),
+                (2, "old".into()),
+                (4, "a\n\nb".into()),
+                (7, "c\nd".into())
+            ]
+        );
+        for (rev, cut) in [(1, 1), (3, 3), (4, 3), (5, 5), (6, 6), (7, 6), (9, 9)] {
+            assert_eq!(whole_prompt_cut(&prompts, rev), cut, "rev {rev}");
+        }
     }
 
     #[test]

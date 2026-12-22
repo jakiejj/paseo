@@ -905,6 +905,9 @@ async fn rewind_with_files_restores_the_last_turn_checkpoint_first() -> anyhow::
 /// Records the forks it is asked for; fails them while `fail` is set.
 #[derive(Default)]
 struct NativeDouble {
+    /// Check each fork against the prompts the adapter in this home received, as the built-in
+    /// providers check theirs.
+    history: std::sync::Mutex<Option<PathBuf>>,
     forks: std::sync::Mutex<Vec<paseo_plugin::RewindFork>>,
     fail: std::sync::atomic::AtomicBool,
 }
@@ -915,6 +918,19 @@ impl paseo_plugin::SessionRewind for NativeDouble {
         paseo_core::lock(&self.forks).push(fork.clone());
         if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
             anyhow::bail!("the provider cannot fork this session");
+        }
+        if let Some(home) = &*paseo_core::lock(&self.history) {
+            let sent: Vec<Value> = read_log(home)
+                .into_iter()
+                .filter(|m| m["method"] == "session/prompt" || m["method"] == "_session/steering")
+                .map(|m| m["params"]["prompt"][0]["text"].clone())
+                .collect();
+            anyhow::ensure!(
+                sent.get(fork.ordinal) == Some(&json!(fork.prompt)),
+                "prompt {} is not {:?}: {sent:?}",
+                fork.ordinal,
+                fork.prompt
+            );
         }
         Ok("forked-1".into())
     }
@@ -1113,5 +1129,148 @@ async fn a_provider_that_cannot_fork_rewinds_through_the_transcript_seed() -> an
             .any(|i| i.data.to_string().contains("second ask")),
         "{items:#?}"
     );
+    Ok(())
+}
+
+fn user_texts(items: &[TimelineItem]) -> Vec<&str> {
+    items
+        .iter()
+        .filter(|i| i.kind == TimelineKind::UserMessage)
+        .filter_map(|i| i.data["text"].as_str())
+        .collect()
+}
+
+/// An agent on the native double whose running `first` turn has `queued` waiting behind it, then
+/// sent with Send now on the last one: one provider prompt, one timeline row each.
+async fn sent_together(
+    first: &str,
+    queued: &[&str],
+    env: &str,
+) -> anyhow::Result<(Env, Arc<NativeDouble>, Agent)> {
+    let double = Arc::new(NativeDouble::default());
+    let e = env_plugins(
+        "",
+        env,
+        vec![Arc::new(NativeProvider(double.clone()))],
+        |_| {},
+    )
+    .await?;
+    *paseo_core::lock(&double.history) = Some(e.dir.path().to_path_buf());
+    let a = e.create(first).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while e.prompts().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let mut last = Value::Null;
+    for text in queued {
+        last = e
+            .call("agent.prompt", json!({"id": a.id, "text": text}))
+            .await?["prompt"]
+            .clone();
+    }
+    e.call("agent.queue.promote", json!({"id": a.id, "prompt": last}))
+        .await?;
+    e.wait(&a.id).await?;
+    Ok((e, double, a))
+}
+
+/// TS "keeps all rows and the reply of a retained provider batch and judges it once".
+#[tokio::test]
+async fn native_rewind_counts_messages_sent_together_as_one_prompt() -> anyhow::Result<()> {
+    let (e, double, a) = sent_together("hang before", &["a", "b"], "").await?;
+    e.prompt(&a.id, "after").await?;
+    e.prompt(&a.id, "later").await?;
+    let items = e.items(&a.id).await?;
+    assert_eq!(
+        user_texts(&items),
+        ["hang before", "a", "b", "after", "later"]
+    );
+    let replies = |items: &[TimelineItem], upto: u64| {
+        items
+            .iter()
+            .filter(|i| i.kind == TimelineKind::AssistantMessage && i.rev <= Some(upto))
+            .map(|i| i.id.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // The turn after the group: the whole group and its reply stay.
+    let kept = rev_of_turn_end(&items, 1);
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": kept}))
+        .await?;
+    assert_eq!(res["agent"]["session_id"], "forked-1", "{res}");
+    let fork = paseo_core::lock(&double.forks).last().cloned();
+    let fork = fork.ok_or_else(|| anyhow::anyhow!("no fork"))?;
+    assert_eq!((fork.ordinal, fork.prompt.as_str()), (2, "after"));
+    let left = e.items(&a.id).await?;
+    assert_eq!(user_texts(&left), ["hang before", "a", "b"]);
+    assert_eq!(replies(&left, u64::MAX), replies(&items, kept));
+    assert!(
+        replies(&items, kept).len() > replies(&items, rev_of_turn_end(&items, 0)).len(),
+        "the group's reply"
+    );
+
+    // A cut inside the group: the provider holds one prompt, so the whole group goes.
+    let row_a = left
+        .iter()
+        .find(|i| i.data["text"] == "a")
+        .and_then(|i| i.rev)
+        .unwrap_or_default();
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": row_a}))
+        .await?;
+    assert_eq!(res["agent"]["session_id"], "forked-1", "{res}");
+    let fork = paseo_core::lock(&double.forks).last().cloned();
+    let fork = fork.ok_or_else(|| anyhow::anyhow!("no fork"))?;
+    assert_eq!((fork.ordinal, fork.prompt.as_str()), (1, "a\n\nb"));
+    let left = e.items(&a.id).await?;
+    assert_eq!(user_texts(&left), ["hang before"]);
+    let marker = &left[left.len() - 1].data["rewind"];
+    assert_eq!(marker["native"], true);
+    assert_eq!(marker["to_rev"], row_a - 1, "the cut that was made");
+    Ok(())
+}
+
+/// Counting the group's rows would name the next prompt with the same text, and the fork would
+/// keep the turn the user rewound.
+#[tokio::test]
+async fn native_rewind_after_a_group_of_repeated_text_forks_at_the_right_prompt()
+-> anyhow::Result<()> {
+    let (e, double, a) = sent_together("hang", &["again", "again"], "").await?;
+    e.prompt(&a.id, "again").await?;
+    e.prompt(&a.id, "again").await?;
+    let kept = rev_of_turn_end(&e.items(&a.id).await?, 1);
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": kept}))
+        .await?;
+    let fork = paseo_core::lock(&double.forks).last().cloned();
+    let fork = fork.ok_or_else(|| anyhow::anyhow!("no fork"))?;
+    assert_eq!((fork.ordinal, fork.prompt.as_str()), (2, "again"));
+    assert_eq!(res["agent"]["session_id"], "forked-1", "{res}");
+    assert_eq!(
+        user_texts(&e.items(&a.id).await?),
+        ["hang", "again", "again"]
+    );
+    Ok(())
+}
+
+/// Send now steers the group into the running turn as one provider message.
+#[tokio::test]
+async fn native_rewind_counts_messages_steered_together_as_one_prompt() -> anyhow::Result<()> {
+    let steering = ", FAKE_ACP_STEERING = \"1\"";
+    let (e, double, a) = sent_together("hang", &["a", "please finish"], steering).await?;
+    e.prompt(&a.id, "after").await?;
+    let items = e.items(&a.id).await?;
+    assert_eq!(user_texts(&items), ["hang", "a", "please finish", "after"]);
+    let kept = rev_of_turn_end(&items, 0);
+    let res = e
+        .call("agent.rewind", json!({"id": a.id, "rev": kept}))
+        .await?;
+    let fork = paseo_core::lock(&double.forks).last().cloned();
+    let fork = fork.ok_or_else(|| anyhow::anyhow!("no fork"))?;
+    assert_eq!((fork.ordinal, fork.prompt.as_str()), (2, "after"));
+    assert_eq!(res["agent"]["session_id"], "forked-1", "{res}");
     Ok(())
 }

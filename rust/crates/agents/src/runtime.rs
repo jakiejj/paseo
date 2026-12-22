@@ -577,6 +577,12 @@ impl Queued {
         Ok(first)
     }
 
+    /// The id its rows share on the timeline (`data.batch`) when several messages go out as one
+    /// provider prompt, so a rewind counts them once ([`crate::rewind::provider_prompts`]).
+    fn batch_id(&self) -> Option<&str> {
+        (!self.batch.is_empty()).then_some(self.id.as_str())
+    }
+
     fn thread_post(&self) -> Option<&str> {
         let thread = self.p.sender.strip_prefix("thread:")?;
         // Older saved thread posts carry only the sender label.
@@ -1977,7 +1983,8 @@ impl AgentRt {
     /// `agent.rewind`: the rows above `rev` leave the conversation (they stay
     /// stored), and the provider session ends. The next prompt starts a fresh
     /// session on the transcript that is left (seed.rs). Same agent, same id.
-    /// Refused while a turn runs: the caller stops it first.
+    /// Refused while a turn runs: the caller stops it first. A `rev` inside a group of messages
+    /// sent together moves back to before the group: the provider holds it as one prompt.
     pub async fn rewind(self: &Arc<Self>, rev: u64, files: bool) -> ApiResult<Rewound> {
         let agent = {
             let mut st = self.st.lock().await;
@@ -2005,6 +2012,9 @@ impl AgentRt {
         rev: u64,
         files: bool,
     ) -> ApiResult<Rewound> {
+        let items = store::items(&self.ctx, &agent.id, Page::After(None, None)).await?;
+        let prompts = crate::rewind::provider_prompts(&items);
+        let rev = crate::rewind::whole_prompt_cut(&prompts, rev);
         // Checked before the files move: a refused rewind leaves them as they were.
         if !store::kept_at_or_before(&self.ctx, &agent.id, rev).await? {
             return Err(ApiError::bad_request(format!(
@@ -2029,7 +2039,7 @@ impl AgentRt {
         };
         // The provider forks before the rewound prompt when it can; otherwise the transcript
         // that is left seeds the next session.
-        let native = self.native_fork(agent, rev).await?;
+        let native = self.native_fork(agent, &prompts, rev).await?;
         let retired = store::retire_after(&self.ctx, &agent.id, rev).await?;
         let seed = match &native {
             Some(_) => None,
@@ -2085,7 +2095,12 @@ impl AgentRt {
 
     /// The provider's session forked just before the prompt rewound to, when the provider
     /// forks natively and the rewind can name that prompt. `None` otherwise (seed fallback).
-    async fn native_fork(&self, agent: &Agent, rev: u64) -> ApiResult<Option<String>> {
+    async fn native_fork(
+        &self,
+        agent: &Agent,
+        prompts: &[crate::rewind::ProviderPrompt<'_>],
+        rev: u64,
+    ) -> ApiResult<Option<String>> {
         let Some(session) = agent.session_id.clone() else {
             return Ok(None);
         };
@@ -2099,18 +2114,10 @@ impl AgentRt {
         if crate::seed::pending(&self.ctx, &agent.id).await {
             return Ok(None); // a transcript seeded this session; the provider does not have it
         }
-        let items = store::items(&self.ctx, &agent.id, Page::After(None, None)).await?;
-        let ordinal = items
-            .iter()
-            .filter(|i| i.kind == TimelineKind::UserMessage && i.rev.unwrap_or_default() <= rev)
-            .count();
-        let Some(prompt) = items
-            .iter()
-            .find(|i| i.kind == TimelineKind::UserMessage && i.rev.unwrap_or_default() > rev)
-            .map(|i| i.data["text"].as_str().unwrap_or_default().to_string())
-        else {
+        let Some(ordinal) = prompts.iter().position(|p| p.first_rev() > rev) else {
             return Ok(None);
         };
+        let prompt = prompts[ordinal].text();
         let ws = self.ctx.workspace(&agent.workspace_id).await?;
         let state_dir = self
             .providers
@@ -2512,6 +2519,9 @@ impl AgentRt {
                 {
                     let mut data = row.p.user_data(true);
                     data["prompt"] = json!(row.id);
+                    if let Some(batch) = q.batch_id() {
+                        data["batch"] = json!(batch);
+                    }
                     self.push(st, TimelineKind::UserMessage, data).await;
                 }
             }

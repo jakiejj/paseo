@@ -221,6 +221,9 @@ impl AgentRt {
                 data["steer_id"] = json!(id);
             }
             data["prompt"] = json!(row.id);
+            if let Some(batch) = q.batch_id() {
+                data["batch"] = json!(batch);
+            }
             self.push(&mut st, TimelineKind::UserMessage, data).await;
         }
         if images_dropped {
