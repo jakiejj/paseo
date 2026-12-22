@@ -3288,3 +3288,76 @@ async fn project_icon_respects_file_boundaries() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// TS `workspace-directory.test.ts` / `mcp-server.test.ts`: `workspace.list` with `query`,
+/// `cwd` and `limit` returns a bounded, ranked page with the full count, and `workspace.inspect`
+/// without an id is the calling agent's own workspace (`inspect_workspace`).
+#[tokio::test]
+async fn workspace_list_queries_and_pages_and_get_defaults_to_the_callers_workspace()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let e = env_with(&format!(
+        "[workspaces]\nworktree_root = '{}'\n",
+        root.path().display()
+    ))
+    .await?;
+    let (pid, main_id) = e.open().await?;
+    for bookmark in ["auth-fix", "docs-update"] {
+        e.call(
+            "workspace.create",
+            json!({"project_id": pid, "bookmark": bookmark}),
+        )
+        .await?;
+    }
+    // Without the new params: every workspace, as a list.
+    let all = e.call("workspace.list", json!({})).await?;
+    assert_eq!(all.as_array().map(Vec::len), Some(3), "{all}");
+    let page = e.call("workspace.list", json!({"limit": 2})).await?;
+    assert_eq!(
+        page["workspaces"].as_array().map(Vec::len),
+        Some(2),
+        "{page}"
+    );
+    assert_eq!(
+        (page["total_count"].clone(), page["has_more"].clone()),
+        (json!(3), json!(true))
+    );
+    let found = e
+        .call("workspace.list", json!({"query": "auth", "limit": 20}))
+        .await?;
+    assert_eq!(found["total_count"], 1, "{found}");
+    assert_eq!(found["workspaces"][0]["bookmark"], "auth-fix");
+    let none = e
+        .call(
+            "workspace.list",
+            json!({"query": "zzz-nothing", "limit": 20}),
+        )
+        .await?;
+    assert_eq!(
+        (none["total_count"].clone(), none["has_more"].clone()),
+        (json!(0), json!(false))
+    );
+    let main_path = all
+        .as_array()
+        .and_then(|l| l.iter().find(|w| w["id"] == main_id.as_str()))
+        .map(|w| w["path"].as_str().unwrap_or_default().to_string())
+        .unwrap_or_default();
+    let under_main = e.call("workspace.list", json!({"cwd": main_path})).await?;
+    assert_eq!(under_main.as_array().map(Vec::len), Some(1), "{under_main}");
+
+    let agent = Caller::Agent {
+        name: "a".into(),
+        agent_id: "agt_1".into(),
+        workspace_id: main_id.clone(),
+        host: e.ctx.host_id.clone(),
+    };
+    let own = e
+        .ctx
+        .call_local(agent, "workspace.inspect", json!({}), None, None)
+        .await?;
+    assert_eq!(own["workspaceId"], main_id.as_str());
+    assert_eq!(own["status"], "done");
+    let err = e.call("workspace.inspect", json!({})).await.err();
+    assert_eq!(err.map(|e| e.code), Some("bad_request".into()));
+    Ok(())
+}

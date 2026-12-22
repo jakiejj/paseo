@@ -169,6 +169,7 @@ mod tests {
             model: None,
             mode: None,
             parent: None,
+            labels: Default::default(),
             open_tabs: vec![],
             capabilities: vec![],
             session_id: None,

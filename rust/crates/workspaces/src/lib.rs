@@ -161,9 +161,120 @@ pub struct ListParams {
     /// `false` (default) lists active workspaces, `true` archived ones.
     #[serde(default)]
     pub archived: Option<bool>,
-    /// Include background workspaces. Omitted, they are left out.
+    /// Include background workspaces. Omitted, they are left out, except one whose id `query`
+    /// names exactly.
     #[serde(default)]
     pub include_background: Option<bool>,
+    /// Search ranked across the title, bookmark, project name and id, directory and workspace
+    /// id: every word must appear in some field. Best matches first, then the most recent.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Only workspaces in this directory or below it (a leading `~` is expanded).
+    #[serde(default)]
+    pub cwd: Option<String>,
+    /// Return a page of at most this many (1 to 100), most recent first, as
+    /// `{workspaces, total_count, has_more}`. Omitted: every match, as a list. The MCP tool
+    /// `list_workspaces` always pages, 20 by default.
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `workspace.list`: every match, or a page when `limit` is given.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum WorkspaceList {
+    All(Vec<Workspace>),
+    Page(WorkspacePage),
+}
+
+/// A bounded `workspace.list` result.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct WorkspacePage {
+    pub workspaces: Vec<WorkspaceEntry>,
+    /// How many workspaces matched in all.
+    pub total_count: usize,
+    /// More matched than `workspaces` holds.
+    pub has_more: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct WorkspaceEntry {
+    #[serde(flatten)]
+    workspace: Workspace,
+    project: String,
+}
+
+/// Filter, rank and bound `workspaces` as `workspace.list` asks (TS `queryWorkspaces`).
+pub(crate) fn query_workspaces(
+    workspaces: Vec<Workspace>,
+    projects: &[Project],
+    p: &ListParams,
+) -> WorkspaceList {
+    use paseo_core::discovery::{
+        clamp_limit, compare_ranked, matches_cwd, text_fields_match_class,
+    };
+    let query = p.query.as_deref().map(str::trim).unwrap_or_default();
+    let mut matched: Vec<(Workspace, Option<paseo_core::discovery::MatchClass>)> = workspaces
+        .into_iter()
+        .filter(|w| !w.background || p.include_background == Some(true) || query == w.id)
+        .filter(|w| matches_cwd(p.cwd.as_deref(), &w.path))
+        .filter_map(|w| {
+            if query.is_empty() {
+                return Some((w, None));
+            }
+            let project = projects.iter().find(|pr| pr.id == w.project_id);
+            let fields = [
+                w.title.as_str(),
+                w.bookmark.as_deref().unwrap_or_default(),
+                project.map_or("", |pr| pr.name.as_str()),
+                w.project_id.as_str(),
+                w.path.as_str(),
+                w.id.as_str(),
+            ];
+            text_fields_match_class(query, &fields).map(|class| (w, Some(class)))
+        })
+        .collect();
+    let Some(limit) = p.limit else {
+        if !query.is_empty() {
+            matched.sort_by(|(a, ca), (b, cb)| {
+                compare_ranked((*ca, recency(a), &a.id), (*cb, recency(b), &b.id))
+            });
+        }
+        return WorkspaceList::All(matched.into_iter().map(|(w, _)| w).collect());
+    };
+    matched.sort_by(|(a, ca), (b, cb)| {
+        compare_ranked((*ca, recency(a), &a.id), (*cb, recency(b), &b.id))
+    });
+    let total_count = matched.len();
+    let limit = clamp_limit(limit);
+    WorkspaceList::Page(WorkspacePage {
+        workspaces: matched
+            .into_iter()
+            .take(limit)
+            .map(|(workspace, _)| {
+                let project = projects
+                    .iter()
+                    .find(|pr| pr.id == workspace.project_id)
+                    .map(|pr| pr.name.clone())
+                    .unwrap_or_default();
+                WorkspaceEntry { workspace, project }
+            })
+            .collect(),
+        total_count,
+        has_more: total_count > limit,
+    })
+}
+
+/// When a workspace was last used: opened by a client, else created.
+fn recency(w: &Workspace) -> i64 {
+    w.last_opened_at.unwrap_or_default().max(w.created_at)
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct InspectParams {
+    /// The workspace. Omitted by an agent on this host: its own workspace.
+    #[serde(default)]
+    pub workspace_id: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -2263,22 +2374,74 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             .permission(Permission::WorkspaceRead)
             .mcp(),
         |req, p: ListParams| async move {
-            let mut out =
-                store::workspaces(&req.ctx, p.project_id, Some(p.archived.unwrap_or(false)))
-                    .await?;
-            if p.include_background != Some(true) {
-                out.retain(|w| !w.background);
-            }
+            let mut out = store::workspaces(
+                &req.ctx,
+                p.project_id.clone(),
+                Some(p.archived.unwrap_or(false)),
+            )
+            .await?;
             req.ctx
                 .retain_in_scope(&req.caller, &mut out, |w| &w.id)
                 .await;
-            Ok(out)
+            let projects =
+                if p.limit.is_some() || p.query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+                    store::projects(&req.ctx).await?
+                } else {
+                    vec![]
+                };
+            Ok(query_workspaces(out, &projects, &p))
         },
     );
     reg.method(
         "workspace.get",
         MethodOpts::agent("Get a workspace").permission(Permission::WorkspaceRead),
         |req, p: IdParams| async move { ws_for(&req.ctx, &req.caller, &p.id).await },
+    );
+    reg.method(
+        "workspace.inspect",
+        MethodOpts::agent(
+            "One workspace in full: title, kind, path, bookmark, jj state, flags and timestamps. Omit workspaceId to inspect your own workspace",
+        )
+        .permission(Permission::WorkspaceRead)
+        .mcp(),
+        |req, p: InspectParams| async move {
+            let id = match (p.workspace_id, &req.caller) {
+                (Some(id), _) => id,
+                (None, Caller::Agent { host, workspace_id, .. }) if host == &req.ctx.host_id => {
+                    workspace_id.clone()
+                }
+                _ => return Err(ApiError::bad_request("workspace_id is required")),
+            };
+            let w = ws_for(&req.ctx, &req.caller, &id).await?;
+            if w.archived {
+                return Err(ApiError::not_found("workspace is archived"));
+            }
+            let project = store::project(&req.ctx, &w.project_id).await?;
+            let agents = workspace_agents(&req.ctx, &id).await;
+            let status = agents.iter().filter(|a| !a.archived).map(|a| match a.status.as_str() {
+                "blocked" => (0, "needs_input"),
+                "error" => (1, "failed"),
+                "running" | "starting" => (2, "running"),
+                _ => (3, "done"),
+            }).min().map_or("done", |(_,status)| status);
+            use paseo_core::discovery::timestamp;
+            let activity = agents.iter().map(|a| a.updated_at).max();
+            let prompt = agents.iter().filter_map(|a| a.last_user_message_at).max();
+            Ok(json!({
+                "workspaceId": w.id, "projectId": w.project_id, "project": project.name,
+                "name": w.title, "title": w.title, "cwd": w.path, "branch": w.bookmark,
+                "kind": match w.kind {
+                    WorkspaceKind::Added => "worktree",
+                    WorkspaceKind::Main if w.jj.is_some() => "local_checkout",
+                    WorkspaceKind::Main => "directory",
+                },
+                "isolation": if w.kind == WorkspaceKind::Added {"worktree"} else {"local"},
+                "background": w.background, "status":status, "activityAt":activity.and_then(timestamp),
+                "lastUserMessageAt":prompt.and_then(timestamp),"createdAt":timestamp(w.created_at),
+                "updatedAt":timestamp(activity.unwrap_or_default().max(recency(&w))),
+                "metadata": {}, "labels": [], "baseBranch": null,
+            }))
+        },
     );
     let c = cfg.clone();
     reg.method(

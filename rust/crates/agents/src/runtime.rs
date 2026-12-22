@@ -5353,6 +5353,7 @@ pub(crate) struct Work {
 }
 
 pub struct NewAgent {
+    pub labels: BTreeMap<String, String>,
     pub workspace_id: String,
     pub provider: String,
     pub title: Option<String>,
@@ -5690,6 +5691,7 @@ impl Agents {
             model: n.model,
             mode: n.mode,
             parent: n.parent,
+            labels: n.labels,
             open_tabs: vec![],
             capabilities: vec!["rewind".into()],
             session_id: n.session_id,
@@ -7317,6 +7319,7 @@ mod tests {
         let providers = Arc::new(Providers::load(&ctx)?);
         let agent = Agent {
             id: "agt_1".into(),
+            labels: Default::default(),
             workspace_id: "wks_1".into(),
             provider: "fake".into(),
             title: "t".into(),

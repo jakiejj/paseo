@@ -240,6 +240,9 @@ pub struct AgentUsage {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct Agent {
+    /// Exact key/value pairs for discovery.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub labels: std::collections::BTreeMap<String, String>,
     pub id: String,
     pub workspace_id: String,
     /// Provider id (`claude`, `codex`, or a configured ACP agent).

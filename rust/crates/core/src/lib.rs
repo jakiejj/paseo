@@ -14,6 +14,7 @@ pub mod clients;
 pub mod config;
 pub mod ctx;
 pub mod db;
+pub mod discovery;
 pub mod events;
 pub mod fsutil;
 pub mod grants;

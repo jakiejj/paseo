@@ -252,6 +252,12 @@ fn tool_name(method: &str) -> String {
     if method == "change_request.unsubscribe" {
         return "unsubscribe_change_request".into();
     }
+    match method {
+        "agent.list" => return "list_agents".into(),
+        "workspace.list" => return "list_workspaces".into(),
+        "workspace.inspect" => return "inspect_workspace".into(),
+        _ => {}
+    }
     if method == "profiles.list" {
         return "list_profiles".into();
     }
@@ -271,12 +277,36 @@ fn list_tools(ctx: &Ctx, caller: &Caller) -> Vec<Value> {
         .methods
         .values()
         .filter(|m| m.opts.mcp && permitted(caller, m.opts.perm))
-        .map(|m| {
-            json!({
-                "name": tool_name(&m.name),
-                "description": m.opts.doc,
-                "inputSchema": tool_schema(&m.params_schema),
-            })
+        .flat_map(|m| {
+            let name = tool_name(&m.name);
+            let schema = tool_schema(&m.params_schema);
+            let mut tools = vec![];
+            if let Some(alias) = legacy_list_name(&m.name) {
+                tools.push(json!({"name":alias,"description":m.opts.doc,"inputSchema":schema}));
+            }
+            let mut input = schema;
+            if matches!(
+                name.as_str(),
+                "list_agents" | "list_workspaces" | "inspect_workspace"
+            ) && let Some(props) = input["properties"].as_object_mut()
+            {
+                rename_fields(props, DISCOVERY_KEYS);
+                props.remove("archived");
+                if name == "list_agents" {
+                    props.insert(
+                        "includeArchived".into(),
+                        json!({"type":"boolean","default":false}),
+                    );
+                }
+                if name != "inspect_workspace" {
+                    props.insert(
+                        "limit".into(),
+                        json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
+                    );
+                }
+            }
+            tools.push(json!({"name": name,"description":m.opts.doc,"inputSchema":input}));
+            tools
         })
         .collect()
 }
@@ -348,7 +378,9 @@ async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (
         .registry()
         .methods
         .values()
-        .find(|m| m.opts.mcp && tool_name(&m.name) == name)
+        .find(|m| {
+            m.opts.mcp && (tool_name(&m.name) == name || legacy_list_name(&m.name) == Some(name))
+        })
         .map(|m| {
             (
                 m.name.clone(),
@@ -368,6 +400,12 @@ async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (
     if method == "agent.wait" {
         cap_wait(&mut args);
     }
+    if matches!(
+        name,
+        "list_agents" | "list_workspaces" | "inspect_workspace"
+    ) {
+        discovery_args(name, &mut args)?;
+    }
     if method == "terminal.input"
         && let Some(Value::String(data)) = args.get_mut("data")
     {
@@ -375,7 +413,10 @@ async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (
     }
     Ok(
         match ctx.call(caller, host.as_deref(), &method, args).await {
-            Ok(v) => {
+            Ok(mut v) => {
+                if matches!(name, "list_agents" | "list_workspaces") {
+                    compact_page(name, &mut v);
+                }
                 let text = serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string());
                 let mut r = json!({"content": [{"type": "text", "text": text}], "isError": false});
                 if v.is_object() {
@@ -432,6 +473,152 @@ fn decode_terminal_escapes(s: &str) -> String {
     out
 }
 
+// Old MCP clients expect the unpaged RPC array from these names.
+fn legacy_list_name(method: &str) -> Option<&'static str> {
+    match method {
+        "agent.list" => Some("agent_list"),
+        "workspace.list" => Some("workspace_list"),
+        _ => None,
+    }
+}
+
+const DISCOVERY_KEYS: &[(&str, &str)] = &[
+    ("workspace_id", "workspaceId"),
+    ("project_id", "projectId"),
+    ("include_background", "includeBackground"),
+];
+
+fn rename_fields(map: &mut Map<String, Value>, keys: &[(&str, &str)]) {
+    for &(from, to) in keys {
+        if let Some(value) = map.remove(from) {
+            map.insert(to.to_owned(), value);
+        }
+    }
+}
+
+fn discovery_args(name: &str, args: &mut Value) -> Result<(), (i64, String)> {
+    use paseo_core::discovery::{DEFAULT_LIMIT, MAX_LIMIT};
+    if args.is_null() {
+        *args = json!({});
+    }
+    let m = args
+        .as_object_mut()
+        .ok_or_else(|| (INVALID_PARAMS, "expected arguments object".into()))?;
+    for &(to, from) in DISCOVERY_KEYS {
+        if let Some(value) = m.remove(from) {
+            m.insert(to.into(), value);
+        }
+    }
+    if name == "inspect_workspace" {
+        return Ok(());
+    }
+    if name == "list_agents" {
+        let include = m.remove("includeArchived").unwrap_or(json!(false));
+        let include = include
+            .as_bool()
+            .ok_or_else(|| (INVALID_PARAMS, "includeArchived must be boolean".into()))?;
+        if include {
+            m.remove("archived");
+        } else {
+            m.insert("archived".into(), json!(false));
+        }
+    }
+    let limit = m.entry("limit").or_insert(json!(DEFAULT_LIMIT));
+    if !limit
+        .as_u64()
+        .is_some_and(|n| (1..=MAX_LIMIT as u64).contains(&n))
+    {
+        return Err((INVALID_PARAMS, "limit must be between 1 and 100".into()));
+    }
+    Ok(())
+}
+
+fn compact_page(name: &str, result: &mut Value) {
+    let Some(page) = result.as_object_mut() else {
+        return;
+    };
+    rename_fields(
+        page,
+        &[("total_count", "totalCount"), ("has_more", "hasMore")],
+    );
+    let agents = name == "list_agents";
+    let key = if agents { "agents" } else { "workspaces" };
+    let Some(rows) = page.get_mut(key).and_then(Value::as_array_mut) else {
+        return;
+    };
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        for key in ["updated_at", "last_opened_at", "created_at"] {
+            if let Some(ms) = row.get(key).and_then(Value::as_i64) {
+                row.insert(key.into(), json!(paseo_core::discovery::timestamp(ms)));
+            }
+        }
+        if agents {
+            row.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "id" | "workspace_id"
+                        | "title"
+                        | "status"
+                        | "provider"
+                        | "cwd"
+                        | "updated_at"
+                        | "background"
+                        | "labels"
+                        | "archived"
+                )
+            });
+            rename_fields(
+                row,
+                &[
+                    ("id", "agentId"),
+                    ("workspace_id", "workspaceId"),
+                    ("updated_at", "updatedAt"),
+                ],
+            );
+            if row.get("status").and_then(Value::as_str) == Some("blocked") {
+                row.insert("requiresAttention".into(), json!(true));
+            }
+            if row.remove("archived") == Some(json!(true)) {
+                row.insert(
+                    "archivedAt".into(),
+                    row.get("updatedAt").cloned().unwrap_or_default(),
+                );
+            }
+        } else {
+            let added = row.get("kind") == Some(&json!("added"));
+            row.retain(|k, _| {
+                matches!(
+                    k.as_str(),
+                    "id" | "project_id"
+                        | "title"
+                        | "path"
+                        | "bookmark"
+                        | "background"
+                        | "created_at"
+                        | "last_opened_at"
+                        | "project"
+                )
+            });
+            rename_fields(
+                row,
+                &[
+                    ("id", "workspaceId"),
+                    ("project_id", "projectId"),
+                    ("title", "name"),
+                    ("path", "cwd"),
+                    ("bookmark", "branch"),
+                    ("created_at", "updatedAt"),
+                    ("last_opened_at", "updatedAt"),
+                ],
+            );
+            row.insert(
+                "isolation".into(),
+                json!(if added { "worktree" } else { "local" }),
+            );
+        }
+    }
+}
+
 /// Clamp `timeout_ms` to [`MAX_WAIT_MS`], filling it in when missing so the
 /// cap holds whatever the daemon's default. A non-number is left for the
 /// method to reject.
@@ -453,7 +640,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn discovery_tools_page_by_default() {
+        let mut args = Value::Null;
+        discovery_args("list_agents", &mut args).unwrap();
+        assert_eq!(args, json!({"limit":20,"archived":false}));
+        let mut args =
+            json!({"workspaceId":"w","includeArchived":true,"labels":{"role":"lead"},"limit":100});
+        discovery_args("list_agents", &mut args).unwrap();
+        assert_eq!(
+            args,
+            json!({"workspace_id":"w","labels":{"role":"lead"},"limit":100})
+        );
+        for limit in [json!(0), json!(101), json!("x")] {
+            assert!(discovery_args("list_workspaces", &mut json!({"limit":limit})).is_err());
+        }
+        let mut page = json!({"agents":[{"id":"a","status":"blocked","session_id":"private"}],"total_count":25,"has_more":true});
+        compact_page("list_agents", &mut page);
+        assert_eq!(
+            page,
+            json!({"agents":[{"agentId":"a","status":"blocked","requiresAttention":true}],"totalCount":25,"hasMore":true})
+        );
+    }
+
+    #[test]
     fn tool_names() {
+        assert_eq!(tool_name("agent.list"), "list_agents");
+        assert_eq!(tool_name("workspace.list"), "list_workspaces");
+        assert_eq!(tool_name("workspace.inspect"), "inspect_workspace");
         assert_eq!(tool_name("agent.get"), "agent_get");
         assert_eq!(tool_name("profiles.list"), "list_profiles");
         assert_eq!(tool_name("agent.origin"), "message_origin");

@@ -1,6 +1,6 @@
 //! Registered methods and topics (API.md, "agents").
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +8,7 @@ use paseo_core::Permission;
 use paseo_core::agent_api::AgentApi;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, Empty, MethodOpts, Registry, internal};
 use paseo_plugin::usage::{ProfileTarget, ProfileUsage, ProfileUsageReport};
-use paseo_protocol::types::{Agent, TimelineItem};
+use paseo_protocol::types::{Agent, AgentStatus, Project, TimelineItem, Workspace};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -146,6 +146,8 @@ struct RefreshProviderCatalogParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct CreateParams {
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
     /// Omit to share the calling agent's workspace on this host. Required otherwise.
     workspace_id: Option<String>,
     provider: String,
@@ -216,8 +218,11 @@ struct HiddenParams {
     hidden: bool,
 }
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Default, Deserialize, JsonSchema)]
 struct ListParams {
+    /// Match every supplied key and value exactly.
+    #[serde(default)]
+    labels: BTreeMap<String, String>,
     #[serde(default)]
     workspace_id: Option<String>,
     #[serde(default)]
@@ -225,6 +230,189 @@ struct ListParams {
     /// Include background agents and agents in background workspaces. Omitted, they are left out.
     #[serde(default)]
     include_background: Option<bool>,
+    /// Search ranked across the title, id, directory, workspace title and bookmark, project
+    /// name, provider and model: every word must appear in some field. Best matches first,
+    /// then the most recent.
+    #[serde(default)]
+    query: Option<String>,
+    /// Only agents running in this directory or below it (a leading `~` is expanded).
+    #[serde(default)]
+    cwd: Option<String>,
+    /// Only agents in one of these statuses.
+    #[serde(default)]
+    statuses: Option<Vec<AgentStatus>>,
+    /// Return a page of at most this many (1 to 100) as `{agents, total_count, has_more}`:
+    /// without `query`, agents waiting on a permission first, then running, then the most
+    /// recent. Omitted: every match, as a list. The MCP tool `list_agents` always pages, 20 by
+    /// default.
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// `agent.list`: every match, or a page when `limit` is given.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+enum AgentList {
+    All(Vec<Agent>),
+    Page(AgentPage),
+}
+
+/// A bounded `agent.list` result.
+#[derive(Debug, Serialize, JsonSchema)]
+struct AgentPage {
+    agents: Vec<Agent>,
+    /// How many agents matched in all.
+    total_count: usize,
+    /// More matched than `agents` holds.
+    has_more: bool,
+}
+
+/// When an agent was last active (TS `resolveAgentListActivityTime`).
+fn agent_recency(a: &Agent) -> i64 {
+    a.updated_at
+        .max(a.last_user_message_at.unwrap_or_default())
+        .max(a.created_at)
+}
+
+/// TS `compareAgentListItems`: an agent waiting on the user first, then by status, then the
+/// most recent.
+fn attention_rank(status: AgentStatus) -> u8 {
+    match status {
+        AgentStatus::Blocked => 0,
+        AgentStatus::Running => 1,
+        AgentStatus::Starting => 2,
+        AgentStatus::Idle => 3,
+        AgentStatus::Error => 4,
+        AgentStatus::Closed => 5,
+    }
+}
+
+/// Filter, rank and bound `agents` as `agent.list` asks (TS `queryAgents`). Workspaces and
+/// projects supply search fields and the working directory for compact pages.
+async fn query_agents(ctx: &Ctx, agents: Vec<Agent>, p: &ListParams) -> ApiResult<AgentList> {
+    let mut workspaces = HashMap::new();
+    let mut projects = HashMap::new();
+    let has_query = p.query.as_deref().is_some_and(|q| !q.trim().is_empty());
+    if p.limit.is_some() || has_query || p.cwd.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+        for agent in &agents {
+            if let std::collections::hash_map::Entry::Vacant(slot) =
+                workspaces.entry(agent.workspace_id.clone())
+            {
+                slot.insert(ctx.workspace(&agent.workspace_id).await.ok());
+            }
+        }
+    }
+    if has_query {
+        let list: Vec<Project> = ctx
+            .call_internal("project.list", serde_json::json!({}))
+            .await
+            .unwrap_or_default();
+        projects = list.into_iter().map(|p| (p.id, p.name)).collect();
+    }
+    Ok(select_agents(agents, &workspaces, &projects, p))
+}
+
+/// [`query_agents`] once the agents' workspaces (by id) and project names (by project id) are
+/// known.
+fn select_agents(
+    mut agents: Vec<Agent>,
+    workspaces: &HashMap<String, Option<Workspace>>,
+    projects: &HashMap<String, String>,
+    p: &ListParams,
+) -> AgentList {
+    use paseo_core::discovery::{
+        MatchClass, clamp_limit, compare_ranked, matches_cwd, text_fields_match_class,
+    };
+    let query = p.query.as_deref().map(str::trim).unwrap_or_default();
+    let cwd = p.cwd.as_deref().map(str::trim).filter(|c| !c.is_empty());
+    if let Some(statuses) = p.statuses.as_ref().filter(|s| !s.is_empty()) {
+        agents.retain(|a| statuses.contains(&a.status));
+    }
+    if !p.labels.is_empty() {
+        agents.retain(|a| p.labels.iter().all(|(k, v)| a.labels.get(k) == Some(v)));
+    }
+    let mut matched: Vec<(Agent, Option<MatchClass>)> = Vec::with_capacity(agents.len());
+    for mut agent in agents {
+        if p.limit.is_some() && agent.cwd.is_none() {
+            agent.cwd = workspaces
+                .get(&agent.workspace_id)
+                .and_then(Option::as_ref)
+                .map(|ws| ws.path.clone());
+        }
+        if query.is_empty() && cwd.is_none() {
+            matched.push((agent, None));
+            continue;
+        }
+        let ws = workspaces.get(&agent.workspace_id).and_then(Option::as_ref);
+        // Absent, the agent runs in its workspace's directory.
+        let dir = agent
+            .cwd
+            .clone()
+            .or_else(|| ws.map(|w| w.path.clone()))
+            .unwrap_or_default();
+        if !matches_cwd(cwd, &dir) {
+            continue;
+        }
+        if query.is_empty() {
+            matched.push((agent, None));
+            continue;
+        }
+        let project = ws
+            .and_then(|w| projects.get(&w.project_id))
+            .map(String::as_str)
+            .unwrap_or_default();
+        let model = agent.model.as_deref().unwrap_or_default();
+        let provider_model = if model.is_empty() {
+            String::new()
+        } else {
+            format!("{}/{model}", agent.provider)
+        };
+        let fields = [
+            agent.title.as_str(),
+            agent.id.as_str(),
+            dir.as_str(),
+            ws.map_or("", |w| w.title.as_str()),
+            ws.and_then(|w| w.bookmark.as_deref()).unwrap_or_default(),
+            project,
+            agent.provider.as_str(),
+            model,
+            provider_model.as_str(),
+        ];
+        if let Some(class) = text_fields_match_class(query, &fields) {
+            matched.push((agent, Some(class)));
+        }
+    }
+    let ranked = |matched: &mut Vec<(Agent, Option<MatchClass>)>| {
+        matched.sort_by(|(a, ca), (b, cb)| {
+            compare_ranked(
+                (*ca, agent_recency(a), &a.id),
+                (*cb, agent_recency(b), &b.id),
+            )
+        });
+    };
+    let Some(limit) = p.limit else {
+        if !query.is_empty() {
+            ranked(&mut matched);
+        }
+        return AgentList::All(matched.into_iter().map(|(a, _)| a).collect());
+    };
+    if query.is_empty() {
+        matched.sort_by(|(a, _), (b, _)| {
+            attention_rank(a.status)
+                .cmp(&attention_rank(b.status))
+                .then_with(|| agent_recency(b).cmp(&agent_recency(a)))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    } else {
+        ranked(&mut matched);
+    }
+    let total_count = matched.len();
+    let limit = clamp_limit(limit);
+    AgentList::Page(AgentPage {
+        agents: matched.into_iter().take(limit).map(|(a, _)| a).collect(),
+        total_count,
+        has_more: total_count > limit,
+    })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -662,6 +850,7 @@ pub(crate) async fn create_as(
     agents
         .create(
             NewAgent {
+                labels: p.labels,
                 workspace_id: p
                     .workspace_id
                     .ok_or_else(|| ApiError::bad_request("workspace_id is required"))?,
@@ -1392,14 +1581,14 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if let Some(ws) = &p.workspace_id {
                     req.ctx.check_workspace(&req.caller, ws).await?;
                 }
-                let mut all = a.list(p.workspace_id, p.archived).await?;
+                let mut all = a.list(p.workspace_id.clone(), p.archived).await?;
                 if p.include_background != Some(true) {
                     without_background(&req.ctx, &mut all).await;
                 }
                 req.ctx
                     .retain_in_scope(&req.caller, &mut all, |a| &a.workspace_id)
                     .await;
-                ApiResult::<Vec<Agent>>::Ok(all)
+                query_agents(&req.ctx, all, &p).await
             }
         },
     );
@@ -2005,6 +2194,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 let root_dir = std::fs::canonicalize(&root).map_err(internal)?;
                 let subfolder = (cwd != root_dir).then(|| cwd.to_string_lossy().into_owned());
                 a.import(NewAgent {
+                    labels: Default::default(),
                     workspace_id: p.workspace_id,
                     provider: p.provider,
                     title: None,
@@ -2281,5 +2471,144 @@ mod advisor_profile_tests {
         let listed = advisor_profiles(vec![profile("fast", "claude", None)], vec![vec![]]);
         let value = serde_json::to_value(&listed).unwrap();
         assert!(value.get("usage").is_none());
+    }
+}
+
+#[cfg(test)]
+mod list_query_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn agent(id: &str, title: &str, status: &str, updated_at: i64, ws: &str) -> Agent {
+        serde_json::from_value(json!({
+            "id": id, "workspace_id": ws, "provider": "claude", "title": title,
+            "status": status, "model": "opus", "archived": false,
+            "created_at": 0, "updated_at": updated_at, "capabilities": [],
+        }))
+        .expect("an agent")
+    }
+
+    fn workspace(id: &str, path: &str, title: &str) -> Option<Workspace> {
+        serde_json::from_value(json!({
+            "id": id, "project_id": "prj_1", "kind": "added", "path": path, "title": title,
+            "archived": false, "created_by_daemon": true, "created_at": 0,
+        }))
+        .map(Some)
+        .expect("a workspace")
+    }
+
+    fn params(v: serde_json::Value) -> ListParams {
+        serde_json::from_value(v).expect("params")
+    }
+
+    fn ids(list: &AgentList) -> Vec<&str> {
+        let agents = match list {
+            AgentList::All(a) => a,
+            AgentList::Page(p) => &p.agents,
+        };
+        agents.iter().map(|a| a.id.as_str()).collect()
+    }
+
+    fn fixture() -> (
+        Vec<Agent>,
+        HashMap<String, Option<Workspace>>,
+        HashMap<String, String>,
+    ) {
+        let agents = vec![
+            agent("a1", "Fix auth bug", "idle", 10, "ws_1"),
+            agent("a2", "Write docs", "running", 5, "ws_2"),
+            agent("a3", "Oauth refresh", "blocked", 1, "ws_1"),
+            agent("a4", "Release", "idle", 20, "ws_2"),
+        ];
+        let workspaces = HashMap::from([
+            (
+                "ws_1".to_string(),
+                workspace("ws_1", "/repo/auth", "Auth work"),
+            ),
+            ("ws_2".to_string(), workspace("ws_2", "/repo/docs", "Docs")),
+        ]);
+        let projects = HashMap::from([("prj_1".to_string(), "paseo".to_string())]);
+        (agents, workspaces, projects)
+    }
+
+    // TS `directory.test.ts`: without `limit` the list is every match, as before.
+    #[test]
+    fn without_limit_every_agent_comes_back_as_a_list() {
+        let (agents, ws, pr) = fixture();
+        let list = select_agents(agents, &ws, &pr, &params(json!({})));
+        assert!(matches!(list, AgentList::All(_)));
+        assert_eq!(ids(&list), ["a1", "a2", "a3", "a4"]);
+    }
+
+    // TS `queryAgents` with order "attention": waiting agents, then running, then recent.
+    #[test]
+    fn a_page_puts_waiting_and_running_agents_first_and_counts_the_rest() {
+        let (agents, ws, pr) = fixture();
+        let list = select_agents(agents, &ws, &pr, &params(json!({"limit": 3})));
+        let AgentList::Page(page) = &list else {
+            panic!("a page");
+        };
+        assert_eq!(ids(&list), ["a3", "a2", "a4"]);
+        assert_eq!((page.total_count, page.has_more), (4, true));
+    }
+
+    // TS `agentQueryMatchClass`: word matches before inside-word ones, across title, workspace
+    // and directory fields; agents matching no token are left out.
+    #[test]
+    fn a_query_ranks_word_matches_first_across_fields() {
+        let (agents, ws, pr) = fixture();
+        let list = select_agents(
+            agents,
+            &ws,
+            &pr,
+            &params(json!({"query": "auth", "limit": 20})),
+        );
+        // a1: "auth" in its title; a3: only inside "Oauth" in its title, but its workspace
+        // "Auth work" matches as a word, so recency orders them.
+        assert_eq!(ids(&list), ["a1", "a3"]);
+        let (agents, ws, pr) = fixture();
+        let list = select_agents(agents, &ws, &pr, &params(json!({"query": "uth bug"})));
+        assert_eq!(ids(&list), ["a1"]);
+        let (agents, ws, pr) = fixture();
+        let list = select_agents(agents, &ws, &pr, &params(json!({"query": "claude/opus"})));
+        assert_eq!(ids(&list).len(), 4);
+    }
+
+    #[test]
+    fn discovery_matches_every_label_before_counting() {
+        let (mut agents, ws, pr) = fixture();
+        agents[0].labels.insert("role".into(), "lead".into());
+        agents[1].labels.insert("role".into(), "lead".into());
+        agents[1].labels.insert("team".into(), "docs".into());
+        let result = select_agents(
+            agents,
+            &ws,
+            &pr,
+            &params(json!({"labels":{"role":"lead","team":"docs"},"limit":1})),
+        );
+        assert_eq!(ids(&result), ["a2"]);
+        assert!(matches!(
+            result,
+            AgentList::Page(AgentPage {
+                total_count: 1,
+                has_more: false,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn cwd_and_status_filters_narrow_the_list() {
+        let (agents, ws, pr) = fixture();
+        let list = select_agents(agents, &ws, &pr, &params(json!({"cwd": "/repo/docs"})));
+        assert_eq!(ids(&list), ["a2", "a4"]);
+        let (agents, ws, pr) = fixture();
+        let list = select_agents(
+            agents,
+            &ws,
+            &pr,
+            &params(json!({"statuses": ["idle"], "cwd": "/repo"})),
+        );
+        assert_eq!(ids(&list), ["a1", "a4"]);
     }
 }
