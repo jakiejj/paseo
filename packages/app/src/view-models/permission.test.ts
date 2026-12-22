@@ -61,6 +61,7 @@ describe("toPermissionRequest", () => {
     const mcp = { server: "test_mcp", tool: "echo_ping" };
     const own = toPermissionRequest(row(), "claude", item("i1", { title: "echo", mcp }));
     expect(own.mcp).toEqual(mcp);
+    expect(toPermissionRequest(row({ mcp }), "claude").mcp).toEqual(mcp);
     const tool: WireTimelineItem = {
       ...item("t1", { tool_call_id: "c1", kind: "other", mcp }),
       kind: "tool_call",

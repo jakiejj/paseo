@@ -95,7 +95,8 @@ export function toPermissionRequest(
   const questions = permission.data.question === true ? questionFormInput(detail) : undefined;
   if (questions) input = { questions };
   const title = str(permission.data.title) ?? row.title;
-  const mcp = wireMcpTool(permission.data.mcp) ?? wireMcpTool(tool?.data.mcp);
+  const mcp =
+    wireMcpTool(permission.data.mcp) ?? wireMcpTool(row.mcp) ?? wireMcpTool(tool?.data.mcp);
   return {
     id: row.request_id,
     provider,

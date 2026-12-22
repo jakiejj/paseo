@@ -722,9 +722,18 @@ impl PermissionDecisionParams {
     }
 }
 
+/// MCP identity available even when the permission timeline item is outside the loaded page.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct PermissionMcp {
+    pub server: String,
+    pub tool: String,
+}
+
 /// A permission request waiting for an answer (`agent.permissions`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct PendingPermission {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<PermissionMcp>,
     pub agent_id: String,
     /// Answer with `agent.permission.respond {id: agent_id, request_id, option_id}`.
     pub request_id: String,
@@ -4707,6 +4716,12 @@ impl AgentRt {
         items
             .into_iter()
             .map(|i| PendingPermission {
+                mcp: i.data.get("mcp").and_then(|v| {
+                    Some(PermissionMcp {
+                        server: v["server"].as_str()?.to_owned(),
+                        tool: v["tool"].as_str()?.to_owned(),
+                    })
+                }),
                 agent_id: i.agent_id.clone(),
                 request_id: i.data["request_id"].as_str().unwrap_or_default().into(),
                 title: i.data["title"].as_str().unwrap_or_default().into(),

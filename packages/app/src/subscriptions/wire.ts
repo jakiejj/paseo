@@ -300,6 +300,7 @@ export const wirePendingPermission = parses<PendingPermission>()(
     request_id: z.string(),
     title: z.string(),
     tool_call_id: z.string().optional(),
+    mcp: z.object({ server: z.string(), tool: z.string() }).optional(),
     options: z.array(wirePermissionOption),
     item_id: z.string(),
     created_at: z.number(),
