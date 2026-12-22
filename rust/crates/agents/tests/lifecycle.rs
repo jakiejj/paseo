@@ -3191,6 +3191,177 @@ async fn cancel_during_startup_resume_skips_the_resume_prompt() -> anyhow::Resul
     Ok(())
 }
 
+/// TS restart-recovery: four sessions start at a time. An agent waiting its turn is taken over by a
+/// new prompt or Stop at once, a command leaves it its resume, and a daemon that stops first
+/// leaves it for the next start.
+#[tokio::test]
+async fn restart_resumes_four_agents_at_a_time() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_path_buf();
+    // `fake` agents hold the slots; `fake2` agents wait behind them.
+    let config = |fake_env: &str| -> anyhow::Result<()> {
+        write_config_with(&home, fake_env)?;
+        let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+        let path = home.join("config.toml");
+        let body = std::fs::read_to_string(&path)?.replacen(
+            "[agents]\n",
+            "[agents]\nresume_on_startup = true\n",
+            1,
+        );
+        let log2 = home.join("acp2.log");
+        Ok(std::fs::write(
+            &path,
+            format!(
+                "{body}\n[agents.providers.fake2]\ncommand = {bin:?}\nname = \"Fake 2\"\nenv = {{ FAKE_ACP_LOG = {log2:?} }}\n"
+            ),
+        )?)
+    };
+    let starts = |log: &str| {
+        std::fs::read_to_string(home.join(log))
+            .unwrap_or_default()
+            .matches("\"initialize\"")
+            .count()
+    };
+    config("")?;
+    let db_path = home.join("paseo.db");
+    let ctx = boot(&home, Db::open(&db_path)?).await?;
+    let mut ids = vec![];
+    for (provider, prompt) in [
+        ("fake", "hang 1"),
+        ("fake", "hang 2"),
+        ("fake", "hang 3"),
+        ("fake", "hang 4"),
+        ("fake2", "hang prompted"),
+        ("fake2", "hang stopped"),
+        ("fake2", "hang command"),
+        ("fake2", "hang queued"),
+        ("fake2", "hang waiting"),
+    ] {
+        let a = call_as(
+            &ctx,
+            &phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": provider, "prompt": prompt}),
+        )
+        .await?;
+        ids.push(a["id"].as_str().unwrap_or_default().to_string());
+    }
+    until("every first prompt", || {
+        last_texts(&home, "acp.log").len() == 4 && last_texts(&home, "acp2.log").len() == 5
+    })
+    .await?;
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.prompt",
+        json!({"id": ids[7], "text": "Report from before"}),
+    )
+    .await?;
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    config(", FAKE_ACP_INIT_DELAY_MS = \"60000\"")?;
+    let ctx = boot(&home, Db::open(&db_path)?).await?;
+    until("four starts", || starts("acp.log") == 8).await?;
+    let status = async |id: &str| -> anyhow::Result<Value> {
+        Ok(call_as(&ctx, &phone(), "agent.get", json!({"id": id})).await?["status"].clone())
+    };
+    for id in &ids[4..] {
+        assert_eq!(status(id).await?, "starting");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(starts("acp2.log"), 5, "a fifth session started");
+    let agents = ctx
+        .services
+        .get::<paseo_agents::Agents>()
+        .ok_or_else(|| anyhow::anyhow!("no agent runtime"))?;
+    assert_eq!(agents.busy(), 4, "an upgrade waits for a queued resume");
+
+    // Stop: the agent is idle at once, and no session starts for it.
+    let [prompted, stopped, command, queued, waiting] = &ids[4..] else {
+        anyhow::bail!("five agents wait")
+    };
+    call_as(&ctx, &phone(), "agent.cancel", json!({"id": stopped})).await?;
+    let done = call_as(
+        &ctx,
+        &phone(),
+        "agent.wait",
+        json!({"id": stopped, "timeout_ms": 5000}),
+    )
+    .await?;
+    assert_eq!(done["status"], "idle");
+    assert_eq!(starts("acp2.log"), 5, "Stop started a session");
+
+    // A prompt replaces the resume; a command runs before it.
+    for (id, text) in [(prompted, "Do something else"), (command, "/status")] {
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.prompt",
+            json!({"id": id, "text": text}),
+        )
+        .await?;
+        let done = call_as(
+            &ctx,
+            &phone(),
+            "agent.wait",
+            json!({"id": id, "timeout_ms": 5000}),
+        )
+        .await?;
+        assert_eq!(done["status"], "idle", "{text} waited for a slot");
+    }
+    // So does Send now, with what was already queued.
+    let rows = call_as(&ctx, &phone(), "agent.queue", json!({"id": queued})).await?;
+    call_as(
+        &ctx,
+        &phone(),
+        "agent.queue.promote",
+        json!({"id": queued, "prompt": rows[0]["id"]}),
+    )
+    .await?;
+    let done = call_as(
+        &ctx,
+        &phone(),
+        "agent.wait",
+        json!({"id": queued, "timeout_ms": 5000}),
+    )
+    .await?;
+    assert_eq!(done["status"], "idle", "Send now waited for a slot");
+    assert_eq!(
+        last_texts(&home, "acp2.log")[5..],
+        [
+            "Do something else",
+            "/status",
+            "Resume working.",
+            "Report from before"
+        ]
+    );
+    assert_eq!(status(waiting).await?, "starting");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    // The agents that never got a slot are still interrupted.
+    config("")?;
+    let ctx = boot(&home, Db::open(&db_path)?).await?;
+    for id in &ids {
+        let done = call_as(
+            &ctx,
+            &phone(),
+            "agent.wait",
+            json!({"id": id, "timeout_ms": 10_000}),
+        )
+        .await?;
+        assert_eq!(done["status"], "idle");
+    }
+    assert_eq!(last_texts(&home, "acp.log")[4..], ["Resume working."; 4]);
+    assert_eq!(last_texts(&home, "acp2.log")[9..], ["Resume working."]);
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn create_with_op_is_idempotent() -> anyhow::Result<()> {
     let e = env().await?;

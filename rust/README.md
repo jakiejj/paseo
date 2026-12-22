@@ -310,7 +310,7 @@ To switch a running service to a new build, use `paseo daemon upgrade` rather th
 One daemon runs per `$PASEO_RS_HOME`: `daemon run` holds a lock on `daemon.pid`, which holds its pid and listen address, and a second one exits with an error naming the running pid. Other commands connect to that listen address, so a daemon started with `--listen` needs no `--url`. `paseo daemon stop` sends that pid SIGTERM and waits for the lock to drop. The daemon logs to `$PASEO_RS_HOME/daemon.log` (mode `0600`), which rotates at 10 MiB and keeps `daemon.log.1` to `.3`. It also logs to stderr when stderr is a terminal or the systemd journal. `RUST_LOG` sets the level.
 
 After a restart, the timeline marks interrupted turns and cancels approvals from the old
-provider connection. The daemon reopens sessions with waiting prompts and delivers them in
+provider connection. The daemon reopens sessions with waiting prompts, four at a time, and delivers them in
 order. With an empty queue, `agents.resume_on_startup` enables `agents.resume_prompt`.
 Other sessions stay idle until the next prompt, which reopens the saved session. If recovery
 cannot reopen a session with pending work, the agent keeps its session ID and waiting prompts

@@ -177,7 +177,7 @@ enum Readiness {
 
 fn in_flight(rt: &AgentRt, state: Option<&State>) -> bool {
     state.is_none_or(|st| {
-        st.busy
+        (st.busy && st.recovery_wait.is_none())
             || st.provider_turn.is_some()
             || st
                 .live

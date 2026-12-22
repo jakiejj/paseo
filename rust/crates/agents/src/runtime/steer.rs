@@ -155,6 +155,7 @@ impl AgentRt {
             }
             queue.insert(at, Arc::new(q));
             self.replace_queue(&mut st, queue, None).await?;
+            st.take_over();
             return Ok(PromptResult {
                 subscribed: None,
                 prompt: id,

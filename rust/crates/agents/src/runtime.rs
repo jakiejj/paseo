@@ -53,6 +53,7 @@ mod host;
 use host::Host;
 pub(crate) use host::Route;
 mod idle;
+mod recovery;
 mod steer;
 mod tasks;
 pub(crate) use control::Configuration;
@@ -835,6 +836,14 @@ struct State {
     inflight: Option<Arc<Queued>>,
     /// A holder stop held this queue back between turns.
     holder_queue_paused: bool,
+    /// The resume prompt restart recovery owes an interrupted agent. It goes out once the queue
+    /// is empty; a real prompt's turn or Stop drops it, a command or a notice does not.
+    resume: Option<Prompt>,
+    /// Restart recovery waits for a slot. Cancelled when something else takes the agent over
+    /// ([`State::take_over`]).
+    recovery_wait: Option<CancellationToken>,
+    /// Kept until the recovered session is open.
+    recovery_slot: Option<recovery::Slot>,
     /// Bumped by every `begin_turn`, so a late cancel can tell its turn ended.
     turn: u64,
     /// The queued prompt that preempted this turn (`agent.queue.promote`).
@@ -1039,6 +1048,9 @@ impl AgentRt {
                 queue: VecDeque::new(),
                 inflight: None,
                 holder_queue_paused: false,
+                resume: None,
+                recovery_wait: None,
+                recovery_slot: None,
                 turn: 0,
                 promoted: None,
                 busy: false,
@@ -1551,6 +1563,7 @@ impl AgentRt {
             let receipt = op.map(|op| (op.key, op.receipt(&result)));
             self.replace_queue(&mut st, queue, receipt.as_ref().map(|(k, r)| (*k, r)))
                 .await?;
+            st.take_over();
             if !st.busy && !self.draining() {
                 st.busy = true;
                 self.run_next_or_idle(&mut st).await;
@@ -1739,6 +1752,7 @@ impl AgentRt {
                 position: queue.iter().take(at + 1).filter(|q| !q.admitted).count(),
             };
             self.replace_queue(&mut st, queue, None).await?;
+            st.take_over();
             if !st.busy && !self.draining() {
                 st.busy = true;
                 self.run_next_or_idle(&mut st).await;
@@ -1876,6 +1890,8 @@ impl AgentRt {
                         tracing::error!(agent = %st.agent.id, "could not keep the prompt of a failed switch: {e}");
                     }
                     st.busy = false;
+                    st.resume = None;
+                    st.recovery_slot = None;
                     st.last_active = Instant::now();
                     self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
                 }
@@ -2281,12 +2297,14 @@ impl AgentRt {
         Ok(q)
     }
 
-    /// The next queued prompt, taken off the queue. `None` while the daemon
+    /// The next queued prompt, taken off the queue, else the resume prompt restart recovery
+    /// still owes ([`State::resume`]). `None` while the daemon
     /// drains for an upgrade ([`Agents::begin_drain`]): the queue stays for the next daemon.
     async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
         let drain = self.draining.load(Ordering::SeqCst);
         if st.queue.is_empty() || queue_held(&st.queue) {
-            return None;
+            let resume = st.resume.take();
+            return resume.filter(|_| st.queue.is_empty());
         }
         if drain != DRAIN_OPEN {
             st.holder_queue_paused |= drain == DRAIN_HOLDER;
@@ -2509,6 +2527,9 @@ impl AgentRt {
             Some(q) => turn_notices(std::iter::once(&q.p).chain(q.batch.iter().map(|b| &b.p))),
             None => turn_notices(std::iter::once(p)),
         };
+        if st.turn_notices.is_none() && !p.is_command() {
+            st.resume = None;
+        }
         if let Some(q) = st.inflight.clone() {
             // Recovery can replay an admitted batch after some of its
             // user messages were written. De-duplicate each id separately.
@@ -2641,6 +2662,7 @@ impl AgentRt {
                 return;
             }
             st.in_turn = false;
+            st.recovery_slot = None;
             // A turn that ended before its prompt was sent.
             if let Err(e) = self.settle_inflight(&mut st).await {
                 tracing::error!(agent = %st.agent.id, "could not drop the unsent prompt from the queue: {e}");
@@ -2677,6 +2699,7 @@ impl AgentRt {
                         tracing::error!(agent = %st.agent.id, "could not pause queued prompts: {e}");
                     }
                     st.busy = false;
+                    st.resume = None;
                     self.update(&mut st, |a| a.status = AgentStatus::Error)
                         .await;
                     let (id, ws, title, bg) = (
@@ -2774,6 +2797,7 @@ impl AgentRt {
         let live = self.ensure_live(SessionStart::Prompt(turn)).await?;
         let (mut blocks, images_dropped) = {
             let mut st = self.st.lock().await;
+            st.recovery_slot = None;
             if st.turn != turn {
                 return Ok("cancelled".into());
             }
@@ -3615,6 +3639,8 @@ impl AgentRt {
         tracing::info!(agent = %a.id, provider = %a.provider, by, "agent turn cancelled");
         st.cancelled = true;
         st.cancelled_by = Some(by.to_string());
+        st.resume = None;
+        st.take_over();
         self.cancel_permissions(st, "cancelled", Some(by)).await;
         self.wake.notify_waiters();
         (st.live.clone(), st.turn)
@@ -4666,6 +4692,8 @@ impl AgentRt {
         self.clear_queue(&mut st).await?;
         st.epoch += 1;
         st.cancelled = true;
+        st.resume = None;
+        st.take_over();
         self.cancel_permissions(&mut st, "cancelled", None).await;
         if let Some(live) = st.live.take() {
             self.kill_conn(&live.conn).await;
@@ -4997,73 +5025,6 @@ impl AgentRt {
             json!({"agent_id": agent.id, "workspace_id": agent.workspace_id, "message": message}),
         )
         .await;
-    }
-
-    /// Reserve the runtime before returning from startup so incoming calls
-    /// see that recovery owns the next turn.
-    async fn start_recovery(self: &Arc<Self>, reprompt: Option<Prompt>) {
-        let mut st = self.st.lock().await;
-        if st.busy || st.agent.archived || (st.agent.session_id.is_none() && st.queue.is_empty()) {
-            return;
-        }
-        st.busy = true;
-        let a = &st.agent;
-        tracing::info!(agent = %a.id, provider = %a.provider, reprompt = reprompt.is_some(), "agent resuming after restart");
-        self.update(&mut st, |a| a.status = AgentStatus::Starting)
-            .await;
-        let rt = self.clone();
-        tokio::spawn(rt.resume_session(reprompt));
-    }
-
-    async fn resume_session(self: Arc<Self>, reprompt: Option<Prompt>) {
-        let has_session = self.agent().session_id.is_some();
-        let res = if has_session {
-            self.ensure_live(SessionStart::Recover).await.map(|_| ())
-        } else {
-            Ok(())
-        };
-        if self.ctx.cancel.is_cancelled() {
-            return;
-        }
-        let mut st = self.st.lock().await;
-        if let Err(e) = &res {
-            let msg = format!(
-                "Could not resume the session after the restart: {}",
-                e.message
-            );
-            self.push(&mut st, TimelineKind::System, text(&msg)).await;
-            if (reprompt.is_some() || !st.queue.is_empty()) && !st.agent.archived && !st.deleted {
-                self.notify_recovery_error(&st.agent, &msg).await;
-            }
-        }
-        if st.agent.archived || st.deleted {
-            st.busy = false;
-            return;
-        }
-        let next = if res.is_ok() && !st.cancelled {
-            self.pop_queue(&mut st)
-                .await
-                .or_else(|| reprompt.filter(|_| st.queue.is_empty()))
-        } else {
-            None
-        };
-        match next {
-            Some(p) if p.switch.is_some() => {
-                drop(st);
-                self.switch_then_turn(p).await;
-            }
-            Some(p) => {
-                self.begin_turn(&mut st, &p).await;
-                let turn = st.turn;
-                drop(st);
-                self.turn_loop(p, turn).await;
-            }
-            None => {
-                st.busy = false;
-                st.last_active = Instant::now();
-                self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
-            }
-        }
     }
 
     /// Set the title; it no longer follows the first prompt.
@@ -5996,23 +5957,30 @@ impl Agents {
     }
 
     /// Agents with a turn running or starting (`busy`), for the upgrade
-    /// drain. One whose state is locked right now counts as busy.
+    /// drain. One whose state is locked right now counts as busy. One waiting to resume after a
+    /// restart does not: it stays put while the daemon drains, and the next one recovers it.
     pub fn busy(&self) -> usize {
         let rts: Vec<Arc<AgentRt>> = paseo_core::lock(&self.map).values().cloned().collect();
         rts.iter()
-            .filter(|rt| rt.st.try_lock().map_or(true, |st| st.busy))
+            .filter(|rt| {
+                rt.st
+                    .try_lock()
+                    .map_or(true, |st| st.busy && st.recovery_wait.is_none())
+            })
             .count()
     }
 
     /// Restart recovery: interrupted turns are ended and the agents become
     /// idle. Reopen only to run saved queued prompts or an enabled startup
-    /// resume prompt. An agent with no pending work reopens on its next prompt.
+    /// resume prompt, a few at a time ([`recovery`]). An agent with no pending work reopens on
+    /// its next prompt.
     pub async fn recover(&self) -> ApiResult<usize> {
         self.sync_provider_caps().await?;
         let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
         let candidates = store::recovery_candidates(&self.ctx).await?;
         let mut interrupted_count = 0;
         let mut resumable = 0;
+        let slots = recovery::Slots::new();
         for (a, interrupted) in candidates {
             let rt = self.runtime(&a.id).await?;
             let will_reprompt = interrupted && cfg.resume_on_startup && a.session_id.is_some();
@@ -6037,7 +6005,7 @@ impl Agents {
                 origin: None,
             });
             if has_queued_work || reprompt.is_some() {
-                rt.start_recovery(reprompt).await;
+                rt.start_recovery(reprompt, &slots).await;
             }
         }
         // No request survives a restart, so an open permission left on an
