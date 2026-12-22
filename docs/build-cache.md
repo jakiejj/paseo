@@ -1,6 +1,6 @@
 # Shared Rust build cache (proposal)
 
-**Status: proposal, 2026-12-22. Nothing here is implemented.** It covers Rust builds that go through [`paseo-build`](rs-ci.md#concurrent-builds). [Workspace caches](workspace-caches.md) covers the copies made when a workspace is created.
+**Status, 2026-12-22: proposal.** The `build.rs` part of step 1 is approved and written; it lands with the 2026-12-22 upstream batch, so do not redo it. The rest of step 1 is open. Steps 2 and 3 are not approved or started. This covers Rust builds that go through [`paseo-build`](rs-ci.md#concurrent-builds). [Workspace caches](workspace-caches.md) covers the copies made when a workspace is created.
 
 ## Recommendation
 
@@ -8,7 +8,7 @@
 2. **Log what each pool job compiled**, so the next step rests on numbers.
 3. **If first builds in new checkouts still cost enough**, let the pool publish copy-on-write snapshots of a warm target built from `main`, and start new targets from them.
 
-Steps 1 and 2 are ready to approve. Step 3 has a gate, given in [Rollout](#rollout).
+Step 3 has a gate, given in [Rollout](#rollout).
 
 ## Evidence
 
@@ -52,10 +52,10 @@ Compile times come from file times in Cargo's fingerprint folders, on a loaded h
 
 ## Step 1: label only labelled builds
 
-- `protocol/build.rs` reads `PASEO_BUILD_REVISION` and `PASEO_BUILD_STAMP` only. It stops calling jj or Git and stops watching their files. With no revision set, the label is the plain version, as in a release.
-- The deploy wrapper, CI and the desktop, iOS and Android scripts already set the revision. They keep their labels. The packaging scripts and the Linux deploy wrapper also set the stamp. Check any other caller, since `build.rs` will no longer derive it.
-- `paseo-build run` sets the two variables only for recipes with `outputs`. Checks do not ship a binary.
-- The holder test and provider parity share one target, and only parity clears the label. Clear it in both, after confirming the holder test does not need it.
+- **Written, not landed.** `protocol/build.rs` takes the revision from `PASEO_BUILD_REVISION` only and stops watching jj and Git files. With no revision set, the label is the plain version, as in a release. If a revision is set without `PASEO_BUILD_STAMP`, it still looks up that commit's time, because the Mac deploy wrapper sets only the revision. In a Git clone, repeating `cargo check -p paseo-core` took 0.3 s and compiled nothing, after a first run of 59 s.
+- The deploy wrapper, CI and the desktop, iOS and Android scripts already set the revision. They keep their labels.
+- **Open.** `paseo-build run` sets the two variables only for recipes with `outputs`. Checks do not ship a binary.
+- **Open.** The holder test and provider parity share one target, and only parity clears the label. Clear it in both, after confirming the holder test does not need it.
 
 Deploy builds still recompile workspace crates once per commit, because the label changes. Their Cargo step took 65 to 253 s on 2026-12-21 and 546 s in the last run on 2026-12-22. Setting the label from the daemon binary at startup would avoid most of that. It touches more code, so treat it as separate work.
 
@@ -110,15 +110,15 @@ Pool slots do the same between recipes, using a list of the last tree unpacked t
 
 ## Options compared
 
-| Option                                | Helps here                                                                                                                     | Limits and risks                                                                                                                                                                                                                             | Verdict                                       |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| Fix the label                         | Every `check`, `build` and `test` in every checkout, on every host                                                              | Does not help the first build in a new checkout                                                                                                                                                                                             | **Step 1**                                    |
-| Pool target snapshots                 | First build in a new checkout: workspace libraries, test binaries, proc macros and links, for the selections the recipe covers | No help after an edit. Needs the source time rules. Uses disk                                                                                                                                                                                | **Step 3, gated**                             |
+| Option                                | Helps here                                                                                                                     | Limits and risks                                                                                                                                                                                                                                | Verdict                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------- |
+| Fix the label                         | Every `check`, `build` and `test` in every checkout, on every host                                                             | Does not help the first build in a new checkout                                                                                                                                                                                                 | **Step 1**                                   |
+| Pool target snapshots                 | First build in a new checkout: workspace libraries, test binaries, proc macros and links, for the selections the recipe covers | No help after an edit. Needs the source time rules. Uses disk                                                                                                                                                                                   | **Step 3, gated**                            |
 | sccache on local disk                 | Library crates with equal inputs, across paths with `SCCACHE_BASEDIRS`                                                         | Skips incremental crates by default, and all our workspace crates are incremental. Never caches binaries or test binaries; proc macros are opt-in. The label is an input, so it would miss until step 1 lands. Adds a second store and a server | Reject. It mostly serves crates already warm |
-| sccache shared by hosts               | M1 and M2 could share with each other                                                                                          | Same limits. Bakery's Linux output is useless to the Macs. Adds a network service and a wider trust boundary                                                                                                                                 | Reject                                        |
-| One `CARGO_TARGET_DIR` for all clones | Nothing safely                                                                                                                 | Clones produce the same unit hashes, so they overwrite each other, and Cargo can accept another clone's code as fresh. Cargo's build lock would also serialize the three permits                                                              | Reject. Wrong results                         |
-| Merge identical requests              | Same recipe, revision and environment                                                                                          | `share` already does this for overlapping runs. Agents mostly use `exec` on different edits, which cannot be merged                                                                                                                          | Keep as is                                    |
-| Cargo's own features                  | `checksum-freshness` would replace the source time rules. `feature-unification` would cut variants                             | Both are unstable, as are fine-grained locking and shared object storage. The installed stable 1.100.1 cannot use them                                                                                                                       | Recheck when stable                           |
+| sccache shared by hosts               | M1 and M2 could share with each other                                                                                          | Same limits. Bakery's Linux output is useless to the Macs. Adds a network service and a wider trust boundary                                                                                                                                    | Reject                                       |
+| One `CARGO_TARGET_DIR` for all clones | Nothing safely                                                                                                                 | Clones produce the same unit hashes, so they overwrite each other, and Cargo can accept another clone's code as fresh. Cargo's build lock would also serialize the three permits                                                                | Reject. Wrong results                        |
+| Merge identical requests              | Same recipe, revision and environment                                                                                          | `share` already does this for overlapping runs. Agents mostly use `exec` on different edits, which cannot be merged                                                                                                                             | Keep as is                                   |
+| Cargo's own features                  | `checksum-freshness` would replace the source time rules. `feature-unification` would cut variants                             | Both are unstable, as are fine-grained locking and shared object storage. The installed stable 1.100.1 cannot use them                                                                                                                          | Recheck when stable                          |
 
 Sources: [Cargo build cache](https://doc.rust-lang.org/stable/cargo/reference/build-cache.html), [Cargo unstable features](https://doc.rust-lang.org/nightly/cargo/reference/unstable.html), [sccache and Rust](https://github.com/mozilla/sccache/blob/main/docs/Rust.md).
 
@@ -128,11 +128,11 @@ Sources: [Cargo build cache](https://doc.rust-lang.org/stable/cargo/reference/bu
 
 ## Rollout
 
-| Step             | Experiment                                                                                                                                                  | Keep it if                                                                                                                |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| 1. Label         | In a Git clone and a jj workspace, run `cargo test -p paseo-agents --test lifecycle --no-run` twice, make a commit elsewhere in the tree, then run it again | The second and third runs compile no workspace units, and a deploy build still shows its label                            |
-| 2. Log           | Collect one week of normal work                                                                                                                             | Counts match `cargo -v` on three sampled jobs                                                                             |
-| 3. Snapshots     | From the log, add up run time of jobs with a new target                                                                                                     | Build it only if they take at least 10% of heavy run time                                                                 |
+| Step             | Experiment                                                                                                                                                  | Keep it if                                                                                                             |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| 1. Label         | In a Git clone and a jj workspace, run `cargo test -p paseo-agents --test lifecycle --no-run` twice, make a commit elsewhere in the tree, then run it again | The second and third runs compile no workspace units, and a deploy build still shows its label                         |
+| 2. Log           | Collect one week of normal work                                                                                                                             | Counts match `cargo -v` on three sampled jobs                                                                          |
+| 3. Snapshots     | From the log, add up run time of jobs with a new target                                                                                                     | Build it only if they take at least 10% of heavy run time                                                              |
 | 3. After a trial | Time the same first command in new clones, alternating with and without a snapshot, five each                                                               | Median time falls by at least half, no wrong-result test fails, and the disk floor never pauses the pool because of it |
 
 The 10% and one-half thresholds are proposals. No speedup is promised before these runs.
@@ -152,6 +152,6 @@ Add them to the existing `build-pool` suite, using small Cargo workspaces:
 
 ## Questions for you
 
-1. **Can a hand-run `cargo build` show the plain version instead of a commit label?** Recommended: yes. Deployed and packaged builds keep theirs. To label a local build, set `PASEO_BUILD_REVISION`.
+1. **Can a hand-run `cargo build` show the plain version instead of a commit label?** Answered: yes (2026-12-22). To label a local build, set `PASEO_BUILD_REVISION`.
 2. **Should step 3 wait for a week of numbers?** Recommended: yes. Step 1 may remove most of the cost.
 3. **Should the label move to daemon startup, so deploys stop recompiling workspace crates?** Recommended: yes, as separate work after step 1.
