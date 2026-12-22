@@ -607,9 +607,9 @@ async fn removed_member_forgets_the_cluster() -> anyhow::Result<()> {
 
 /// Between committing its own removal and forgetting the cluster, a host
 /// still holds the record: `cluster.invite` is `conflict` there, then
-/// `not_found` once it forgot. On one thread nothing else runs between the
-/// commit (published on the first poll of `propose`) and the invite call,
-/// so the watcher that forgets the cluster cannot win the race.
+/// `not_found` once it forgot. The commit runs on the blocking pool; holding
+/// this test's only async thread until it is published keeps the watcher that
+/// forgets the cluster from running before the invite call.
 #[tokio::test(flavor = "current_thread")]
 async fn removed_host_refuses_to_invite_until_it_forgets() -> anyhow::Result<()> {
     let (a, b) = (host("alpha").await?, host("beta").await?);
@@ -622,8 +622,15 @@ async fn removed_host_refuses_to_invite_until_it_forgets() -> anyhow::Result<()>
         host_id: b_id.clone(),
     }));
     let polled = futures::poll!(&mut commit);
-    let state = log.state();
-    assert!(state.cluster().is_some() && !state.is_live_member(&b_id));
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while log.state().is_live_member(&b_id) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "removal never published"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(log.state().cluster().is_some());
     let err = call(&b, "cluster.invite", Value::Null)
         .await
         .expect_err("invite while removed");

@@ -736,7 +736,8 @@ mod tests {
         let client = tokio::net::UnixStream::connect(&socket);
         let (accepted, client) = tokio::join!(listener.accept(), client);
         let (stream, _) = accepted?;
-        client?;
+        // Kept open: macOS reports no peer credentials once the client is gone.
+        let _client = client?;
         assert!(peer_allowed(
             stream.peer_cred().ok().map(|c| c.uid()),
             owner

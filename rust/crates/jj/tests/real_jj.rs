@@ -35,6 +35,8 @@ impl Repo {
             &r.root,
             &["config", "set", "--repo", "user.email", "test@example.com"],
         )?;
+        // `git init` already gave `@` the author from the user's own config.
+        r.cli(&r.root, &["metaedit", "--update-author"])?;
         Ok(r)
     }
 

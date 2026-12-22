@@ -144,7 +144,7 @@ async fn archive_stops_terminals_and_agents_before_removing_the_worktree() -> an
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id": pid, "branch": "feat"}),
+            json!({"project_id": pid, "bookmark": "feat"}),
         )
         .await?;
     let id = w["id"].as_str().unwrap_or_default().to_string();
@@ -547,7 +547,7 @@ async fn nested_checkout_blocks_archive_before_any_workspace_is_stopped() -> any
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id":project,"branch":"nested"}),
+            json!({"project_id":project,"bookmark":"nested"}),
         )
         .await?;
     let params = json!({"id":w["id"]});
@@ -601,7 +601,7 @@ async fn nested_legacy_copies_must_still_match_main_at_archive() -> anyhow::Resu
     let w = e
         .call(
             "workspace.create",
-            json!({"project_id":project,"branch":"legacy"}),
+            json!({"project_id":project,"bookmark":"legacy"}),
         )
         .await?;
     let params = json!({"id":w["id"]});

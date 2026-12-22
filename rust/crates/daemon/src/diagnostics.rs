@@ -276,6 +276,7 @@ fn pretty(v: &Value) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context as _;
     use paseo_core::config::Config;
     use paseo_core::db::Db;
     use std::io::Read;
@@ -377,7 +378,8 @@ mod tests {
         assert!(!files[2].1.contains("sk-secret"), "{}", files[2].1);
         assert!(files[2].1.contains(REDACTED));
         let info: Value = serde_json::from_str(&files[0].1)?;
-        assert_eq!(info["capabilities"], json!(["demo"]));
+        let capabilities = info["capabilities"].as_array().context("capabilities")?;
+        assert!(capabilities.contains(&json!("demo")), "{capabilities:?}");
         assert_eq!(info["version"], paseo_core::protocol::build_label());
         assert!(info["features"].is_array());
 

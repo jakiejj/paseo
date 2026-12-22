@@ -81,7 +81,8 @@ async fn setup_full(
     config.sections = toml::from_str(&format!("[terminals]\n{terminals}\n"))?;
     let ctx = Ctx::with_db(config, Db::open_in_memory()?)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces {
-        path: dir.path().to_string_lossy().into(),
+        // As the real service stores it: macOS temp paths go through a symlink.
+        path: dir.path().canonicalize()?.to_string_lossy().into(),
     });
     ctx.services.put(ws);
     let mut reg = ctx.new_registry();

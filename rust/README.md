@@ -588,6 +588,10 @@ cargo test -p paseo-daemon                   # includes the end-to-end test (tes
 
 Run tests one package at a time. Tests use temp homes and port 0, so they never touch a running daemon.
 
+Cargo starts every test through `scripts/test-env.sh`, which takes out the jj and git guards and the shell startup files that Paseo adds to an agent's shell. A test binary you start by hand from an agent skips this and fails on `git` and `zsh`; run it as `scripts/test-env.sh <binary>`.
+
+On macOS, tests that wait for a file change depend on `fseventsd`. When several of them report `deadline has elapsed`, check that process: with a backlog it delivers events many seconds late.
+
 ### Generated TypeScript client
 
 `client-ts/` (`@paseo-rs/client`) is the typed TypeScript client. Its `src/generated/` is written by `paseo-codegen` from the method registry and its `schemars` schemas: `types.ts` holds every params, result, snapshot and delta type, and `api.ts` maps each method and topic name to them (`Methods`, `Topics`) plus their permission and doc. `src/client.ts` (hand-written) speaks the D1 protocol over a minimal `Transport` with typed `call()` and `subscribe()`. Internal methods are left out.

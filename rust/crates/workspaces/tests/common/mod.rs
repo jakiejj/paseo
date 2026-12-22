@@ -212,10 +212,11 @@ pub fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap_or_default();
 }
 
-/// The next delta, skipping other events; fails after 10 s.
+/// The next delta, skipping other events. The limit is only for a lost event: a
+/// busy Mac can take over 10 s to deliver a file event.
 pub async fn next_delta(sub: &mut Subscription) -> anyhow::Result<Value> {
     loop {
-        match tokio::time::timeout(Duration::from_secs(10), sub.events.next()).await? {
+        match tokio::time::timeout(Duration::from_secs(30), sub.events.next()).await? {
             Some(SubEvent::Delta { delta, .. }) => return Ok(delta),
             Some(_) => continue,
             None => anyhow::bail!("subscription ended"),

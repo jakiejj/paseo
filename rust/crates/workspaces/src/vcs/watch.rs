@@ -12,7 +12,9 @@
 //!   take no lock and create no operation, so a refresh can't disturb an agent.
 //!
 //! Nothing here computes status for a workspace nobody subscribes to, and
-//! nothing snapshots unless a file moved while someone watches.
+//! nothing snapshots unless a file moved while someone watches. The one
+//! exception is a snapshot when the watcher starts, for files that moved
+//! before its watches existed.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -208,7 +210,8 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
     // publishes. A subscriber's snapshot may predate it.
     let mut last: Option<WorkspaceJj> = None;
     let (tx, mut rx) = mpsc::unbounded_channel::<Source>();
-    let root = ws.root().to_path_buf();
+    // FSEvents reports resolved paths, so compare events with a resolved root.
+    let root = std::fs::canonicalize(ws.root()).unwrap_or_else(|_| ws.root().to_path_buf());
     let (mut watches, ops_watcher) =
         match tokio::task::spawn_blocking(move || setup(root, tx)).await {
             Ok(Ok(w)) => w,
@@ -222,7 +225,12 @@ async fn run(ctx: Ctx, workspace_id: String, ws: paseo_jj::Workspace, cancel: Ca
             }
         };
     watches.add_tree(ws.root().to_path_buf()).await;
-    // Changes made while the watches were being set up would otherwise go unseen.
+    // Files, operations and an unshallow from while the watches were being set
+    // up sent no event. Starting the native stream can take seconds on macOS.
+    if let Err(e) = snapshot(&ws).await {
+        tracing::debug!("jj snapshot {workspace_id}: {}", e.message);
+    }
+    refresh_identity(&ctx, &workspace_id).await;
     refresh(&ctx, &workspace_id, &ws, &mut last).await;
 
     let mut next_allowed = tokio::time::Instant::now();
@@ -286,7 +294,7 @@ fn setup(
     let metadata = root.join(".jj");
     let team = metadata.join(super::status::TEAM_FILE);
     let agents = metadata.join(paseo_jj::agents::AGENTS_FILE);
-    let heads = op_heads_dir(&root);
+    let heads = op_heads_dir(&root).map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
     let op_dir = heads.clone();
     let mut ops_watcher =
         notify::recommended_watcher(move |res: notify::Result<notify::Event>| {

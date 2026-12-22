@@ -69,17 +69,25 @@ pub(super) fn start(ctx: &Ctx) {
                 let _ = watcher.unwatch(path);
             }
             watched.retain(|path| wanted.contains(path));
+            // A new watch missed what happened before it, such as `git init`
+            // writing HEAD just after it made `.git`.
+            let mut added = HashSet::new();
             for path in wanted {
                 if !watched.contains(&path)
                     && watcher.watch(&path, RecursiveMode::NonRecursive).is_ok()
                 {
+                    added.insert(path.clone());
+                    if let Some(parent) = path.parent() {
+                        added.insert(parent.to_owned());
+                    }
                     watched.insert(path);
                 }
             }
             for (path, rows) in &next {
-                if roots
-                    .get(path)
-                    .is_none_or(|old| rows.iter().any(|w| !old.iter().any(|o| o.id == w.id)))
+                if added.contains(path)
+                    || roots
+                        .get(path)
+                        .is_none_or(|old| rows.iter().any(|w| !old.iter().any(|o| o.id == w.id)))
                 {
                     refresh(&ctx, rows).await;
                 }
