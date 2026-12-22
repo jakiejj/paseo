@@ -2342,7 +2342,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 if !p.include_archived {
                     list.subagents.retain(|child| child.archived_at.is_none());
                 }
-                Ok::<_,ApiError>(list)
+                Ok::<_, ApiError>(list)
             }
         },
     );

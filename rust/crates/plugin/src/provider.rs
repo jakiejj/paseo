@@ -119,8 +119,6 @@ pub fn parse_mcp_tool_name(name: &str, servers: &[String]) -> Option<McpToolIden
     matches.next().is_none().then_some(first)
 }
 
-pub type McpTool = McpToolIdentity;
-
 /// A model or mode listed before the adapter has reported its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderChoice {
@@ -281,7 +279,7 @@ pub trait ProviderPlugin: Send + Sync {
     /// `AgentPermissionRequest.mcp`). An agent's tool policy matches its MCP approvals against
     /// this only; a plain tool approval never matches a request this names. `None`, the default:
     /// the request is for a tool of that name.
-    fn permission_mcp_tool(&self, name: &str, cx: &ToolCallContext<'_>) -> Option<McpTool> {
+    fn permission_mcp_tool(&self, name: &str, cx: &ToolCallContext<'_>) -> Option<McpToolIdentity> {
         let _ = (name, cx);
         None
     }

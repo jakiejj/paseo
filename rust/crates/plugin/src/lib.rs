@@ -18,9 +18,10 @@ pub mod version;
 
 pub use async_trait::async_trait;
 pub use provider::{
-    AutoAcceptMode, CommandKind, McpTool, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
+    AutoAcceptMode, CommandKind, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
     ProviderPlugin, ProviderPluginSource, ProviderPlugins, ProviderStatus, RewindFork,
-    SessionArchive, SessionRewind, ToolCall, ToolCallContext, ToolCallPatch, VerifiedVersions, parse_mcp_tool_name,
+    SessionArchive, SessionRewind, ToolCall, ToolCallContext, ToolCallPatch, VerifiedVersions,
+    parse_mcp_tool_name,
 };
 pub use serve::{Contributes, InitializeResult, serve, serve_io};
 pub use side::{OnText, SideConversation, SideConversations, SideOpen};

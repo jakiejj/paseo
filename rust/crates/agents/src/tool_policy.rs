@@ -3,7 +3,7 @@
 //! between providers is only how a request names an MCP tool
 //! (`ProviderPlugin::permission_mcp_tool`).
 
-use paseo_plugin::McpTool;
+use paseo_plugin::McpToolIdentity;
 use paseo_protocol::types::{ToolPolicy, ToolRef, UnmatchedPermission};
 
 /// Never blank: some providers abort the turn on a refusal that carries no message.
@@ -22,13 +22,13 @@ pub(crate) enum Answer {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Requested {
     pub name: Option<String>,
-    pub mcp: Option<McpTool>,
+    pub mcp: Option<McpToolIdentity>,
 }
 
 /// ACP packs the identity into the name. Separators can also occur inside a server name,
 /// so accept only one configured match (TS `parseMcpToolName`).
-pub(crate) fn acp_mcp_tool(name: &str, servers: &[String]) -> Option<McpTool> {
-    let mut found: Option<McpTool> = None;
+pub(crate) fn acp_mcp_tool(name: &str, servers: &[String]) -> Option<McpToolIdentity> {
+    let mut found: Option<McpToolIdentity> = None;
     for server in servers {
         let prefixes = [
             format!("mcp__{server}__"),
@@ -42,7 +42,7 @@ pub(crate) fn acp_mcp_tool(name: &str, servers: &[String]) -> Option<McpTool> {
             if found.as_ref().is_some_and(|m| &m.server != server) {
                 return None;
             }
-            found = Some(McpTool {
+            found = Some(McpToolIdentity {
                 server: server.clone(),
                 tool: tool.into(),
             });
@@ -144,7 +144,7 @@ mod tests {
         for name in ["mcp__a__x", "mcp_a_x", "a.x"] {
             assert_eq!(
                 acp_mcp_tool(name, &servers),
-                Some(McpTool {
+                Some(McpToolIdentity {
                     server: "a".into(),
                     tool: "x".into()
                 })
@@ -175,7 +175,7 @@ mod tests {
     fn echo_ping(server: &str) -> Requested {
         Requested {
             name: Some("mcp__test_mcp__echo_ping".into()),
-            mcp: Some(McpTool {
+            mcp: Some(McpToolIdentity {
                 server: server.into(),
                 tool: "echo_ping".into(),
             }),
