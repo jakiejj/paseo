@@ -2328,7 +2328,7 @@ fn install(config: &Config, print: bool) -> anyhow::Result<Output> {
     let spec = UnitSpec {
         exe: std::env::current_exe()?.canonicalize()?,
         path_env: std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into()),
-        paseo_home: std::env::var_os("PASEO_RS_HOME").map(|_| config.home.clone()),
+        paseo_home: Config::home_env().map(|_| config.home.clone()),
         log_file: config.home.join("launchd.log"),
     };
     let unit = unit_for_os(&spec, &user_home)?;

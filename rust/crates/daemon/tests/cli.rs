@@ -58,6 +58,29 @@ async fn agent_shells_cannot_use_device_cli() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_blank_home_is_the_default_home() -> anyhow::Result<()> {
+    for blank in ["", " \t\n "] {
+        let tmp = tempfile::tempdir()?;
+        let user = tmp.path().join("user");
+        let cwd = tmp.path().join("project");
+        std::fs::create_dir_all(&user)?;
+        std::fs::create_dir_all(&cwd)?;
+        let run = |args: &[&str]| {
+            let mut c = paseo(Path::new(blank));
+            c.env("HOME", &user).current_dir(&cwd).args(args);
+            output(c)
+        };
+        // Loading the config creates the home.
+        let (_, out, err) = run(&["daemon", "install", "--print"]).await?;
+        assert!(out.contains("daemon"), "{err}");
+        assert!(!out.contains("PASEO_RS_HOME"), "{out}");
+        assert!(user.join(".paseo-rs").is_dir(), "{err}");
+        assert_eq!(std::fs::read_dir(&cwd)?.count(), 0, "{blank:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn daemon_is_single_instance_logs_and_stops() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();

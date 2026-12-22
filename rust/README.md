@@ -9,7 +9,7 @@ cargo install --path crates/daemon     # installs `paseo` into ~/.cargo/bin
 paseo daemon run                       # foreground; Ctrl-C, SIGTERM or `paseo daemon stop` stops it
 ```
 
-State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`): `config.toml`, the SQLite database, jj workspaces, the local socket `paseo.sock` and the CLI's cached token. The daemon listens on `127.0.0.1:6866` and on `paseo.sock` by default.
+State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`, also when the variable is blank): `config.toml`, the SQLite database, jj workspaces, the local socket `paseo.sock` and the CLI's cached token. The daemon listens on `127.0.0.1:6866` and on `paseo.sock` by default.
 
 Upgrades keep the database: the daemon applies schema migrations at start. It refuses to start on a database written by a newer build and names the version; install that version again rather than downgrading. A database from before v3.0 is renamed to `paseo.db.<version>.bak` (with its `-wal` / `-shm`) and the daemon starts empty, logging the rename. Cluster membership and tokens live in that database, so after that one upgrade re-create or re-join the cluster and re-issue tokens.
 

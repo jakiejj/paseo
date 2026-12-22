@@ -201,9 +201,16 @@ impl std::fmt::Debug for Config {
 }
 
 impl Config {
+    /// `PASEO_RS_HOME`. A blank value counts as unset: as a path it is the
+    /// working directory, or a folder of spaces in it.
+    pub fn home_env() -> Option<PathBuf> {
+        let home = std::env::var("PASEO_RS_HOME").ok()?;
+        (!home.trim().is_empty()).then(|| PathBuf::from(home))
+    }
+
     pub fn home_dir() -> PathBuf {
-        if let Ok(h) = std::env::var("PASEO_RS_HOME") {
-            return PathBuf::from(h);
+        if let Some(home) = Self::home_env() {
+            return home;
         }
         dirs::home_dir()
             .unwrap_or_else(|| PathBuf::from("."))
