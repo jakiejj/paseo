@@ -726,10 +726,16 @@ enum SessionStart {
     Recover,
 }
 
+#[derive(Default)]
+struct ImportMetadata {
+    title: Option<String>,
+}
+
 struct State {
     agent: Agent,
     system_prompt: Option<String>,
     auto_title: bool,
+    importing: Option<ImportMetadata>,
     tl: Timeline,
     live: Option<Live>,
     queue: VecDeque<Arc<Queued>>,
@@ -923,6 +929,7 @@ impl AgentRt {
                 agent,
                 system_prompt: None,
                 auto_title,
+                importing: None,
                 tl,
                 live: None,
                 queue: VecDeque::new(),
@@ -3025,7 +3032,11 @@ impl AgentRt {
         }
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
-                self.st.lock().await.drop_updates = start != SessionStart::Import;
+                {
+                    let mut st = self.st.lock().await;
+                    st.drop_updates = start != SessionStart::Import;
+                    st.importing = (start == SessionStart::Import).then(ImportMetadata::default);
+                }
                 let mut params = new_params.clone();
                 params["sessionId"] = json!(sid);
                 if let Some(meta) =
@@ -4806,6 +4817,17 @@ impl Handler for AgentRt {
             }
             return;
         }
+        if kind == "session_info_update"
+            && params["sessionId"].as_str() == st.agent.session_id.as_deref()
+            && let Some(title) = update.get("title")
+            && let Some(import) = &mut st.importing
+        {
+            import.title = title
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
         // Status updates (`session_info_update`, ...) do not extend a load
         // replay's quiet period: an adapter sending them often would hold it open.
         if is_history_update(kind) {
@@ -5388,15 +5410,18 @@ impl Agents {
             Ok(_) => {
                 let effects = st.tl.end_turn();
                 rt.apply(&mut st, effects).await;
-                let first = store::items(&self.ctx, &st.agent.id, Page::After(None, None))
-                    .await?
-                    .into_iter()
-                    .find(|r| r.kind == TimelineKind::UserMessage)
-                    .and_then(|r| r.data["text"].as_str().map(|t| first_line(t, 60)));
-                st.auto_title = first.is_none();
+                let title = match st.importing.take().and_then(|m| m.title) {
+                    Some(title) => Some(title),
+                    None => store::items(&self.ctx, &st.agent.id, Page::After(None, None))
+                        .await?
+                        .into_iter()
+                        .find(|r| r.kind == TimelineKind::UserMessage)
+                        .and_then(|r| r.data["text"].as_str().map(|t| first_line(t, 60))),
+                };
+                st.auto_title = title.is_none();
                 rt.update(&mut st, |a| {
                     a.status = AgentStatus::Idle;
-                    a.title = first.unwrap_or_else(|| "Imported session".into());
+                    a.title = title.unwrap_or_else(|| "Imported session".into());
                 })
                 .await;
                 let agent = st.agent.clone();

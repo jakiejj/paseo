@@ -3625,6 +3625,44 @@ async fn import_replays_history() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// TS acp-agent "ACPAgentClient.importSession native title preservation": an imported
+/// session takes the trimmed title its agent announces in `session_info_update` during
+/// `session/load`; a blank or missing one falls back to the first prompt.
+#[tokio::test]
+async fn import_keeps_the_native_session_title() -> anyhow::Result<()> {
+    let cases = [
+        (Some("Release audit"), "Release audit"),
+        (Some("  Release audit  "), "Release audit"),
+        (Some("   "), "earlier question"),
+        (None, "earlier question"),
+    ];
+    for (native, expected) in cases {
+        let dir = tempfile::tempdir()?;
+        let extra = native
+            .map(|t| format!(", FAKE_ACP_SESSION_TITLE = {t:?}"))
+            .unwrap_or_default();
+        write_config_with(dir.path(), &extra)?;
+        let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+        let a: Agent = serde_json::from_value(
+            call_as(
+                &ctx,
+                &phone(),
+                "agent.import",
+                json!({"provider": "fake", "session_id": "old-1", "workspace_id": WS}),
+            )
+            .await?,
+        )?;
+        assert_eq!(a.title, expected, "{native:?}");
+        let stored: Agent = serde_json::from_value(
+            call_as(&ctx, &phone(), "agent.get", json!({"id": a.id})).await?,
+        )?;
+        assert_eq!(stored.title, expected, "{native:?}");
+        ctx.cancel.cancel();
+        paseo_agents::shutdown(&ctx).await;
+    }
+    Ok(())
+}
+
 /// An import leaves the adapter running idle. Turns another daemon (or
 /// `claude --resume`) appends to the transcript after that still reach the
 /// timeline without interrupting work the adapter may still own.

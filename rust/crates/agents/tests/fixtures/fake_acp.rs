@@ -55,6 +55,8 @@
 //! `$FAKE_ACP_REPLAY_AFTER_LOAD` streams the loaded history after the
 //! `session/load` reply, 50ms apart, as agy does, instead of before it; set to
 //! `pause`, the second item comes 500ms after the first.
+//! `$FAKE_ACP_SESSION_TITLE` sends a `session_info_update` with that title
+//! on `session/load`, before the history.
 //! `$FAKE_ACP_STATUS_AFTER_LOAD` sends a `session_info_update` every 50ms after
 //! the `session/load` reply until the client sends anything.
 //! `$FAKE_ACP_NO_HTTP_MCP` leaves `mcpCapabilities.http` out of `initialize`.
@@ -739,6 +741,13 @@ impl Fake {
                         hidden,
                         msg("agent_message_chunk", "earlier answer"),
                     ];
+                    // The session's native title, as ACP agents announce it on load.
+                    if let Ok(title) = std::env::var("FAKE_ACP_SESSION_TITLE") {
+                        update(
+                            &sid,
+                            json!({"sessionUpdate": "session_info_update", "title": title}),
+                        );
+                    }
                     let after = std::env::var_os("FAKE_ACP_REPLAY_AFTER_LOAD").is_some();
                     if !after {
                         for u in &history {
