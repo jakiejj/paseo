@@ -548,6 +548,11 @@ impl Agents {
             .lock_operation(Operation::Configure(id.to_owned()))
             .await;
         let rt = self.runtime(id).await?;
+        rt.check_config_edit(match &config {
+            Configuration::Mode(mode) => Some(mode),
+            Configuration::Apply(config) => config.mode.as_deref(),
+            _ => None,
+        })?;
         match config {
             Configuration::Model(model) => rt.set_model(&model).await,
             Configuration::Mode(mode) => rt.set_mode(&mode).await,

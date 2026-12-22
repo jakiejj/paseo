@@ -65,7 +65,9 @@
 //! `$FAKE_ACP_CONFIG_MODELS` reports models only as a `configOptions` select
 //! (like claude-agent-acp), adds a `thought_level` select `effort`, and
 //! handles `session/set_config_option` for both. `$FAKE_ACP_MODE_OPTION`
-//! adds the mode as a `mode` select too (like claude-agent-acp).
+//! adds the mode as a `mode` select too (like claude-agent-acp); set to `only`,
+//! the session has no other mode list, as the native Codex adapter reports it.
+//! `$FAKE_ACP_M2_EFFORT` gives model `m2` the efforts `medium` and `max`.
 //! `session/set_mode` fails while the file `$FAKE_ACP_FAIL_SET_MODE` exists.
 //! `$FAKE_ACP_PERMISSION_ON_SET_MODE` makes `session/set_mode` send a
 //! `session/request_permission` 300ms before its reply, without awaiting it.
@@ -270,12 +272,21 @@ impl Fake {
                 "currentValue": self.model, "options": [
                     {"value": "m1", "name": "Model One"}, {"value": second_model, "name": "Model Two"}]},
                {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
-                "currentValue": self.effort, "options": [
-                    {"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"},
-                    {"value": "high", "name": "High"}]}])
+                "currentValue": self.effort, "options": self.efforts()}])
+    }
+
+    fn efforts(&self) -> Value {
+        if self.model == "m2" && std::env::var_os("FAKE_ACP_M2_EFFORT").is_some() {
+            return json!([{"value": "medium", "name": "Medium"}, {"value": "max", "name": "Max"}]);
+        }
+        json!([{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"},
+               {"value": "high", "name": "High"}])
     }
 
     fn session(&mut self) -> Value {
+        if std::env::var("FAKE_ACP_MODE_OPTION").is_ok_and(|v| v == "only") {
+            return json!({"configOptions": self.config_options()});
+        }
         if config_models() {
             return json!({
                 "modes": {"currentModeId": "default", "availableModes": [

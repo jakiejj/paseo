@@ -1890,6 +1890,7 @@ impl AgentRt {
             (st.agent.id.clone(), st.agent.provider.clone())
         };
         if sw.provider == from {
+            self.check_config_edit(sw.mode.as_deref())?;
             if let Some(m) = &sw.model {
                 self.set_model(m).await?;
             }
@@ -4206,7 +4207,21 @@ impl AgentRt {
         true
     }
 
+    /// Refuse an edit no agent takes, awake or not (TS `applyAgentConfig`), before any part of
+    /// it applies.
+    fn check_config_edit(&self, mode: Option<&str>) -> ApiResult<()> {
+        if mode.is_some_and(|m| m.trim().is_empty()) {
+            return Err(ApiError::bad_request("Mode ID cannot be empty"));
+        }
+        if self.agent().archived {
+            return Err(ApiError::conflict("agent is archived"));
+        }
+        Ok(())
+    }
+
     pub async fn set_mode(&self, mode: &str) -> ApiResult<Agent> {
+        // An option can name the mode too.
+        self.check_config_edit(Some(mode))?;
         let Some(auto) = self.auto_accept(&self.agent().provider) else {
             return self.set_choice("mode", mode, |a, v| a.mode = Some(v)).await;
         };
@@ -4265,7 +4280,7 @@ impl AgentRt {
             return self.set_mode(value).await;
         }
         let (live, cfg) = {
-            let st = self.st.lock().await;
+            let mut st = self.st.lock().await;
             let known = st.agent.session_id.is_some() || st.live.is_some();
             if known && !st.agent.capabilities.iter().any(|c| c == "set_option") {
                 return Err(ApiError::unsupported(
@@ -4274,7 +4289,11 @@ impl AgentRt {
             }
             let cfg = match find_option(&st.config_options, key) {
                 Some(o) => {
-                    if !option_choices(o).iter().any(|c| c.id == value) {
+                    let choices = option_choices(o);
+                    // Unknown since the model changed ([`forget_choices`]): the session start
+                    // checks the value.
+                    let unknown = st.live.is_none() && choices.is_empty();
+                    if !unknown && !choices.iter().any(|c| c.id == value) {
                         return Err(ApiError::bad_request(format!(
                             "{value} is not a choice of option {key}"
                         )));
@@ -4288,15 +4307,25 @@ impl AgentRt {
                 }
                 None => None,
             };
+            if st.live.is_none()
+                && let Some(cfg) = &cfg
+            {
+                let model =
+                    find_option(&st.config_options, cfg).is_some_and(|o| o["category"] == "model");
+                self.set_stored_option(&mut st, cfg, value, model).await?;
+                self.update(&mut st, |a| {
+                    if model {
+                        a.model = Some(value.to_string());
+                    }
+                })
+                .await;
+            }
             (st.live.clone(), cfg)
         };
-        if let Some(cfg) = &cfg {
-            let r = match live {
-                Some(live) => set_value(&live.conn, &live.session_id, Some(cfg), "option", value)
-                    .await
-                    .map_err(internal)?,
-                None => Value::Null,
-            };
+        if let (Some(live), Some(cfg)) = (live, &cfg) {
+            let r = set_value(&live.conn, &live.session_id, Some(cfg), "option", value)
+                .await
+                .map_err(internal)?;
             let mut st = self.st.lock().await;
             let mut opts = st.config_options.clone();
             after_set(&mut opts, &r, Some(cfg), value);
@@ -4330,15 +4359,43 @@ impl AgentRt {
             .flatten()
             .filter(|o| o["type"] == "select")
             .filter_map(|o| {
+                let choices = option_choices(o);
+                // Without choices ([`forget_choices`]) there is nothing to show but the thinking
+                // level, whose choices clients take from the model.
+                if choices.is_empty() && o["category"] != "thought_level" {
+                    return None;
+                }
                 Some(ConfigOption {
                     id: o["id"].as_str()?.to_string(),
                     name: o["name"].as_str().unwrap_or_default().to_string(),
                     category: o["category"].as_str().map(String::from),
                     current: o["currentValue"].as_str().map(String::from),
-                    choices: option_choices(o),
+                    choices,
                 })
             })
             .collect()
+    }
+
+    /// Set option `cfg` in the stored config options of an agent without a session, so they show
+    /// what the next one starts with. `model`: it is the model, whose change leaves the other
+    /// options' choices unknown.
+    async fn set_stored_option(
+        &self,
+        st: &mut State,
+        cfg: &str,
+        value: &str,
+        model: bool,
+    ) -> ApiResult<()> {
+        let mut opts = st.config_options.clone();
+        after_set(&mut opts, &Value::Null, Some(cfg), value);
+        if model && st.agent.model.as_deref() != Some(value) {
+            forget_choices(&mut opts);
+        }
+        if opts != st.config_options {
+            store::save_config_options(&self.ctx, &st.agent.id, &opts).await?;
+            st.config_options = opts;
+        }
+        Ok(())
     }
 
     /// After a `session/load` response: for an adapter that streams history
@@ -4441,7 +4498,7 @@ impl AgentRt {
     ) -> ApiResult<Agent> {
         let cap = format!("set_{what}");
         let (live, cfg) = {
-            let st = self.st.lock().await;
+            let mut st = self.st.lock().await;
             // Before the first session we don't know yet; remember it and apply it at session start.
             let known = st.agent.session_id.is_some() || st.live.is_some();
             if known && !st.agent.capabilities.contains(&cap) {
@@ -4454,14 +4511,20 @@ impl AgentRt {
             } else {
                 st.model_cfg.clone()
             };
-            (st.live.clone(), cfg)
+            let Some(live) = st.live.clone() else {
+                let id = cfg
+                    .or_else(|| config_select(&st.config_options, what).map(|(id, ..)| id))
+                    .unwrap_or_default();
+                self.set_stored_option(&mut st, &id, value, what == "model")
+                    .await?;
+                self.update(&mut st, |a| set(a, value.to_string())).await;
+                return Ok(st.agent.clone());
+            };
+            (live, cfg)
         };
-        let reply = match live {
-            Some(live) => set_value(&live.conn, &live.session_id, cfg.as_deref(), what, value)
-                .await
-                .map_err(internal)?,
-            None => Value::Null,
-        };
+        let reply = set_value(&live.conn, &live.session_id, cfg.as_deref(), what, value)
+            .await
+            .map_err(internal)?;
         let mut st = self.st.lock().await;
         // A `session/set_config_option` reply has every option as it is now
         // (a model's thinking levels can differ from the last one's).
@@ -7068,6 +7131,16 @@ fn find_option<'a>(opts: &'a Value, key: &str) -> Option<&'a Value> {
 /// True when config option `o` sets the session mode.
 fn is_mode_option(o: &Value, mode_cfg: Option<&str>) -> bool {
     o["category"] == "mode" || mode_cfg.is_some_and(|id| o["id"] == id)
+}
+
+/// Empty the choices of every option but the mode and model: they were the last model's (TS
+/// clears a sleeping agent's `controls` when its model changes).
+fn forget_choices(opts: &mut Value) {
+    for o in opts.as_array_mut().into_iter().flatten() {
+        if o["type"] == "select" && o["category"] != "mode" && o["category"] != "model" {
+            o["options"] = json!([]);
+        }
+    }
 }
 
 /// Record a `session/set_config_option` reply in `opts`: the `configOptions`

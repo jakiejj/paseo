@@ -6751,6 +6751,199 @@ async fn idle_adapters_are_stopped_and_resume_on_the_next_prompt() -> anyhow::Re
     Ok(())
 }
 
+/// An agent whose adapter reports the mode and model as config options only, in mode `plan`,
+/// after its idle adapter was stopped.
+async fn asleep_config_agent() -> anyhow::Result<(Env, Agent)> {
+    let dir = tempfile::tempdir()?;
+    write_config_with(
+        dir.path(),
+        ", FAKE_ACP_CONFIG_MODELS = \"1\", FAKE_ACP_MODE_OPTION = \"only\", FAKE_ACP_M2_EFFORT = \"1\"",
+    )?;
+    let cfg = dir.path().join("config.toml");
+    let toml = std::fs::read_to_string(&cfg)?;
+    std::fs::write(
+        &cfg,
+        toml.replacen("[agents]\n", "[agents]\nidle_stop_secs = 1\n", 1),
+    )?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "mode": "plan", "prompt": "hi"}),
+        )
+        .await?,
+    )?;
+    let a = e.wait(&a.id).await?;
+    assert_eq!(a.mode.as_deref(), Some("plan"));
+    assert_eq!(a.model.as_deref(), Some("m1"));
+    until("idle adapter stopped", || {
+        e.ctx
+            .db
+            .with(|c| Ok(c.query_row("SELECT count(*) FROM agent_processes", [], |r| r.get(0))?))
+            .unwrap_or(-1)
+            == 0
+    })
+    .await?;
+    Ok((e, a))
+}
+
+/// `(mode, model, effort)` as the agent and its options show them.
+async fn shown_config(e: &Env, id: &str) -> anyhow::Result<[Option<String>; 3]> {
+    let a: Agent = serde_json::from_value(e.call("agent.get", json!({"id": id})).await?)?;
+    let options = e.call("agent.options.list", json!({"id": id})).await?;
+    let current = |id: &str| {
+        options["options"]
+            .as_array()
+            .and_then(|o| o.iter().find(|o| o["id"] == id))
+            .and_then(|o| o["current"].as_str())
+            .map(String::from)
+    };
+    assert_eq!(current("mode"), a.mode, "{options}");
+    assert_eq!(current("model"), a.model, "{options}");
+    Ok([a.mode, a.model, current("effort")])
+}
+
+fn config(mode: &str, model: &str, effort: &str) -> [Option<String>; 3] {
+    [mode, model, effort].map(|v| Some(v.to_string()))
+}
+
+/// TS "asleep set ... wake zero sessions": an option set after the mode keeps the new mode.
+#[tokio::test]
+async fn an_option_set_on_an_idle_agent_keeps_its_new_mode() -> anyhow::Result<()> {
+    let (e, a) = asleep_config_agent().await?;
+    e.call("agent.set_mode", json!({"id": a.id, "mode": "default"}))
+        .await?;
+    e.call(
+        "agent.set_option",
+        json!({"id": a.id, "key": "effort", "value": "high"}),
+    )
+    .await?;
+    assert_eq!(
+        shown_config(&e, &a.id).await?,
+        config("default", "m1", "high")
+    );
+    // Nothing woke the provider; the next session gets the settings.
+    assert!(!e.log().iter().any(|m| m["method"] == "session/load"));
+    e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+        .await?;
+    e.wait(&a.id).await?;
+    assert_eq!(
+        shown_config(&e, &a.id).await?,
+        config("default", "m1", "high")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn config_applied_to_an_idle_agent_keeps_its_mode_and_model() -> anyhow::Result<()> {
+    let (e, a) = asleep_config_agent().await?;
+    e.call(
+        "agent.config.apply",
+        json!({"id": a.id, "provider": "fake", "model": "m2", "mode": "default",
+               "options": {"thought_level": "max"}}),
+    )
+    .await?;
+    assert_eq!(
+        shown_config(&e, &a.id).await?,
+        config("default", "m2", "max")
+    );
+    e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+        .await?;
+    e.wait(&a.id).await?;
+    assert_eq!(
+        shown_config(&e, &a.id).await?,
+        config("default", "m2", "max")
+    );
+    Ok(())
+}
+
+/// The stored choices are the old model's (TS clears a sleeping agent's controls when its model
+/// changes), so the next session checks the effort.
+#[tokio::test]
+async fn an_idle_agents_new_model_takes_its_own_effort() -> anyhow::Result<()> {
+    let (e, a) = asleep_config_agent().await?;
+    // The model the agent already has keeps its choices.
+    e.call("agent.set_model", json!({"id": a.id, "model": "m1"}))
+        .await?;
+    let max = json!({"id": a.id, "key": "effort", "value": "max"});
+    let err = e.call("agent.set_option", max.clone()).await.unwrap_err();
+    assert_eq!(err.code, "bad_request");
+
+    e.call("agent.set_model", json!({"id": a.id, "model": "m2"}))
+        .await?;
+    e.call("agent.set_option", max).await?;
+    assert_eq!(shown_config(&e, &a.id).await?, config("plan", "m2", "max"));
+    let catalog = e.call("provider.list", Value::Null).await?;
+    let fake = catalog
+        .as_array()
+        .and_then(|p| p.iter().find(|p| p["id"] == "fake"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(fake["models"][0]["thinking_options"][0]["id"], "low");
+
+    e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+        .await?;
+    e.wait(&a.id).await?;
+    assert_eq!(shown_config(&e, &a.id).await?, config("plan", "m2", "max"));
+    Ok(())
+}
+
+/// TS "applyAgentConfig rejects an archived agent without resuming it".
+#[tokio::test]
+async fn archived_agents_take_no_config_edits() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hi")).await?;
+    let a = e.wait(&a.id).await?;
+    e.call("agent.archive", json!({"id": a.id})).await?;
+    for (method, params) in [
+        ("agent.set_mode", json!({"id": a.id, "mode": "plan"})),
+        ("agent.set_model", json!({"id": a.id, "model": "m2"})),
+        (
+            "agent.set_option",
+            json!({"id": a.id, "key": "mode", "value": "plan"}),
+        ),
+        (
+            "agent.config.apply",
+            json!({"id": a.id, "provider": "fake", "model": "m2", "mode": "plan"}),
+        ),
+    ] {
+        let err = e.call(method, params).await.expect_err(method);
+        assert_eq!(err.code, "conflict", "{method}: {err}");
+        assert!(err.message.contains("archived"), "{method}: {err}");
+    }
+    let after: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+    assert_eq!((after.mode, after.model), (a.mode, a.model));
+    Ok(())
+}
+
+/// TS "empty or whitespace modeId rejects identically on awake and asleep sessions".
+#[tokio::test]
+async fn blank_modes_are_rejected_awake_and_asleep() -> anyhow::Result<()> {
+    let e = env().await?;
+    let asleep = e.create(None).await?;
+    let awake = e.create(Some("hi")).await?;
+    let awake = e.wait(&awake.id).await?;
+    for a in [asleep, awake] {
+        for mode in ["", "   "] {
+            for (method, params) in [
+                ("agent.set_mode", json!({"id": a.id, "mode": mode})),
+                (
+                    "agent.config.apply",
+                    json!({"id": a.id, "provider": "fake", "model": "m2", "mode": mode}),
+                ),
+            ] {
+                let err = e.call(method, params).await.expect_err(method);
+                assert_eq!(err.code, "bad_request", "{method}: {err}");
+                assert!(err.message.contains("Mode ID cannot be empty"), "{err}");
+            }
+        }
+        let after: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
+        assert_eq!((after.mode, after.model), (a.mode, a.model));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn idle_release_hook_runs_once_after_the_last_runtime_exits() -> anyhow::Result<()> {
