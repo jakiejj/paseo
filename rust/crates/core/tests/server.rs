@@ -2459,7 +2459,7 @@ async fn a_viewer_invitation_redeems_once_into_a_new_account() -> anyhow::Result
     // A second redemption, with another token, is refused and creates nothing.
     assert_eq!(
         refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
-        "invalid_invite"
+        "invite_used"
     );
     let list = owner.call("access.accounts.list", json!({}), None).await?;
     assert_eq!(account_ids(&list).len(), 2);
@@ -2490,10 +2490,15 @@ async fn racing_redemptions_of_one_invitation_admit_one() -> anyhow::Result<()> 
     for r in results {
         match r? {
             Ok(_) => admitted += 1,
-            Err(e) => assert!(paseo_core::client::is_unauthorized(&e), "{e:#}"),
+            Err(e) => assert!(format!("{e:#}").contains("invite_used"), "{e:#}"),
         }
     }
     assert_eq!(admitted, 1);
+    // A secret the host never issued is another refusal.
+    assert_eq!(
+        refused_reason(Client::redeem(&url, "paseo_inv_unknown", &new_token()).await)?,
+        "invalid_invite"
+    );
     let list = owner.call("access.accounts.list", json!({}), None).await?;
     assert_eq!(account_ids(&list).len(), 2);
     Ok(())
@@ -2546,7 +2551,7 @@ async fn an_expired_or_revoked_invitation_is_refused() -> anyhow::Result<()> {
     assert_eq!(r["revoked"], true);
     assert_eq!(
         refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
-        "invalid_invite"
+        "invite_used"
     );
     Ok(())
 }
@@ -2632,7 +2637,7 @@ async fn an_issuer_grants_only_what_it_holds_and_dies_with_its_authority() -> an
         .await?;
     assert_eq!(
         refused_reason(Client::redeem(&url, &orphan, &new_token()).await)?,
-        "invalid_invite"
+        "invite_used"
     );
 
     // The owner invites another device onto its own account.
@@ -3001,7 +3006,7 @@ async fn revoking_the_hub_cuts_its_sessions_and_leaves_linked_accounts() -> anyh
     );
     assert_eq!(
         refused_reason(Client::redeem(&url, &secret, &new_token()).await)?,
-        "invalid_invite"
+        "invite_used"
     );
     let status = ada.call("access.status.get", json!({}), None).await?;
     assert_eq!(status["currentAccount"]["id"], ada_id.as_str());

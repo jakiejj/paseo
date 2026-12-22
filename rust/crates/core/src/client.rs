@@ -341,7 +341,7 @@ impl Client {
                 Some(Ok(Message::Text(t))) => {
                     let m: ServerMsg = serde_json::from_str(&t)?;
                     if let Some(e) = m.err {
-                        // A refused invitation names the TS reason (`invalid_invite`, ...).
+                        // A refused invitation names the TS reason (`invite_used`, ...).
                         if e.code == paseo_protocol::code::UNAUTHORIZED {
                             let reason = e.data.as_ref().and_then(|d| d["reason"].as_str());
                             return Err(Unauthorized(match reason {

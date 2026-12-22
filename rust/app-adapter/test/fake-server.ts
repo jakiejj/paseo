@@ -262,12 +262,12 @@ export class FakeDaemon {
               JSON.stringify({
                 err: {
                   code: "unauthorized",
-                  message: "Invitation is invalid or already used",
-                  data: { reason: "invalid_invite" },
+                  message: "Invitation was already used or cancelled",
+                  data: { reason: "invite_used" },
                 },
               }),
             );
-            ws.close(4003, "invalid_invite");
+            ws.close(4003, "invite_used");
             return;
           }
           this.redeemed.add(token);

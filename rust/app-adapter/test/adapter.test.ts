@@ -748,7 +748,7 @@ describe("access accounts", () => {
   it("reports a refused invite with the TS hello rejection reason", async () => {
     const c = client({ password: undefined, invite: "paseo_inv_used" });
     await expect(c.connect()).rejects.toThrow();
-    expect(c.helloRejection?.reason).toBe("invalid_invite");
+    expect(c.helloRejection?.reason).toBe("invite_used");
   });
 
   it("reconnects after an eviction (4401), which revokes nothing", async () => {

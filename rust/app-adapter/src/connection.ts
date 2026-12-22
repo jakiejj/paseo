@@ -233,6 +233,7 @@ function rpcError(e: ApiErrorBody): DaemonRpcError {
 const INVITE_REFUSALS = new Set([
   "invalid_invite",
   "invite_expired",
+  "invite_used",
   "account_revoked",
   "invalid_credential",
   "update_required",
@@ -772,7 +773,7 @@ export class Connection {
     const inviteRefusal = inviteRefusalReason(err);
     if (!inviteRefusal && err.code === "unauthorized" && this.retryWithoutCredential()) return;
     if (err.code === "unauthorized") {
-      // A refused invitation names the TS hello rejection reason (`invalid_invite`, ...).
+      // A refused invitation names the TS hello rejection reason (`invite_used`, ...).
       this.authFailure = new DaemonAuthenticationError(
         this.token() ? "incorrect_password" : "password_required",
         inviteRefusal

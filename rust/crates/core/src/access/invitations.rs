@@ -200,7 +200,7 @@ pub(super) fn consume_for_account(c: &Connection, account_id: &str) -> anyhow::R
 /// Why a redemption failed, with the TS hello rejection reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviteRejected {
-    /// `invalid_invite`, `invite_expired`, `account_revoked` or `invalid_credential`.
+    /// `invalid_invite`, `invite_used`, `invite_expired`, `account_revoked` or `invalid_credential`.
     pub reason: &'static str,
     pub message: String,
 }
@@ -243,13 +243,18 @@ pub(crate) fn claim(
     secret: &str,
     now: i64,
 ) -> anyhow::Result<Result<Grant, InviteRejected>> {
-    let invalid = || InviteRejected::new("invalid_invite", "Invitation is invalid or already used");
+    let invalid = || InviteRejected::new("invalid_invite", "Invitation is invalid");
+    // Redeeming and cancelling an invitation both consume it.
+    let used = || InviteRejected::new("invite_used", "Invitation was already used or cancelled");
     let found = c
         .query_row(&format!("{SELECT} WHERE hash=?1"), [hash(secret)], row)
         .optional()?;
-    let Some(inv) = found.filter(|r| r.consumed_at.is_none()) else {
+    let Some(inv) = found else {
         return Ok(Err(invalid()));
     };
+    if inv.consumed_at.is_some() {
+        return Ok(Err(used()));
+    }
     if inv.expires_at <= now {
         return Ok(Err(InviteRejected::new(
             "invite_expired",
@@ -261,7 +266,7 @@ pub(crate) fn claim(
         params![inv.id, now],
     )?;
     if consumed != 1 {
-        return Ok(Err(invalid()));
+        return Ok(Err(used()));
     }
     let issuer = live_grants(c, &inv.created_by)?.unwrap_or(PermissionSet::EMPTY);
     let (grant, granted) = match inv.kind {

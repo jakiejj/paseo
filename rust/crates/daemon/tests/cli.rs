@@ -456,7 +456,7 @@ async fn pair_invite_and_host_add_redeem_a_viewer() -> anyhow::Result<()> {
     again.args(["host", "add", &uri]);
     let (code, _, err) = output(again).await?;
     assert_ne!(code, 0);
-    assert!(err.contains("invalid_invite"), "{err}");
+    assert!(err.contains("invite_used"), "{err}");
 
     // `token redeem` (the desktop's LAN pairing) takes the invitation from the
     // environment and prints the token it chose.
