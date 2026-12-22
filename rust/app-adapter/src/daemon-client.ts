@@ -12,6 +12,7 @@ import type {
 import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
+import { renderPromptAttachmentAsText } from "@getpaseo/protocol/prompt-attachment-text";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
   AccessAccountAvatarGetResponse,
@@ -565,6 +566,26 @@ function skillsState(notInstalled: boolean, opCount: number): AgentSkillsStatus[
 
 /** `file.upload` sends bytes in chunks of this size. */
 const UPLOAD_CHUNK = 256 * 1024;
+
+type PromptAttachment = Parameters<typeof renderPromptAttachmentAsText>[0];
+
+/**
+ * `agent.prompt` carries text and images only, so attachments go as readable text, rendered as
+ * the TS daemon renders them for its agents. Chat history leads and the rest follow the message,
+ * the order of TS's `buildAgentPrompt` blocks.
+ */
+function promptWithAttachments(text: string, attachments: readonly unknown[] | undefined): string {
+  if (!attachments?.length) return text;
+  const isHistory = (a: PromptAttachment) => a.type === "text" && a.contextKind === "chat_history";
+  const all = attachments as PromptAttachment[];
+  return [
+    ...all.filter(isHistory).map(renderPromptAttachmentAsText),
+    text.trim(),
+    ...all.filter((a) => !isHistory(a)).map(renderPromptAttachmentAsText),
+  ]
+    .filter((part) => part.length > 0)
+    .join("\n\n");
+}
 
 function historyCursor(token: string | undefined) {
   if (!token) return null;
@@ -1765,7 +1786,7 @@ class AdapterDaemonClient {
     const provider = options.provider ?? options.config?.provider;
     if (!provider) throw new DaemonRpcError("bad_request", "createAgent needs a provider");
     const params: Record<string, unknown> = { workspace_id: workspaceId, provider };
-    const prompt = options.initialPrompt;
+    const prompt = promptWithAttachments(options.initialPrompt ?? "", options.attachments);
     if (prompt) params.prompt = prompt;
     // A photo attached to a new chat's first message goes with that prompt.
     const images = (options.images ?? []).map((i) => ({ mime: i.mimeType, base64: i.data }));
@@ -1827,9 +1848,10 @@ class AdapterDaemonClient {
 
   async sendAgentMessage(
     agentId: string,
-    text: string,
+    message: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
+    const text = promptWithAttachments(message, options.attachments);
     const images = (options.images ?? []).map((i) => ({ mime: i.mimeType, base64: i.data }));
     // The app's client message id makes a retry after a reconnect a no-op.
     const op = options.messageId;
@@ -1921,7 +1943,7 @@ class AdapterDaemonClient {
           ...checkedSessionOptions(options.providerOptions ?? {}),
           ...modelParams.options,
         },
-        prompt: options.text,
+        prompt: promptWithAttachments(options.text, options.attachments),
         images: (options.images ?? []).map((i) => ({ mime: i.mimeType, base64: i.data })),
       },
     );

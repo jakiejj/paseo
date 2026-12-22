@@ -845,6 +845,62 @@ describe("calls", () => {
     ]);
   });
 
+  it("sends attachments to the agent as readable text, not JSON, as TS does", async () => {
+    daemon.methods.set("agent.prompt", () => null);
+    daemon.methods.set("agent.provider.switch", () => ({ agent: agent("a9") }));
+    const c = client();
+    await c.connect();
+    const attachments: NonNullable<Parameters<typeof c.createAgent>[0]["attachments"]> = [
+      {
+        type: "text",
+        mimeType: "text/plain",
+        title: "Earlier",
+        text: "chat so far",
+        contextKind: "chat_history",
+      },
+      {
+        type: "uploaded_file",
+        id: "upload-1",
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        size: 14,
+        path: "/tmp/uploads/upload-1/notes.txt",
+      },
+      {
+        type: "forge_issue",
+        mimeType: "application/paseo-forge-issue",
+        forge: "github",
+        number: 7,
+        title: "Broken thing",
+        url: "https://github.com/acme/app/issues/7",
+      },
+      { type: "text", mimeType: "text/plain", title: "Pasted", text: "pasted body" },
+    ];
+    const expected = [
+      "chat so far",
+      "Read these",
+      "Uploaded file: notes.txt\nPath: /tmp/uploads/upload-1/notes.txt\nMIME: text/plain\nSize: 14 bytes",
+      "GitHub Issue #7: Broken thing\nhttps://github.com/acme/app/issues/7",
+      "pasted body",
+    ].join("\n\n");
+    await c.sendAgentMessage("a9", "Read these", { attachments });
+    expect(calls("agent.prompt")[0].params).toEqual({ id: "a9", text: expected, images: [] });
+    await c.switchAgentProvider("a9", { provider: "claude", text: "Read these", attachments });
+    expect(calls("agent.provider.switch")[0].params).toMatchObject({ prompt: expected });
+    await c.sendAgentMessage("a9", "", {
+      attachments: [{ type: "text", mimeType: "text/plain", title: "Pasted", text: "only this" }],
+    });
+    expect(calls("agent.prompt")[1].params).toMatchObject({ text: "only this" });
+    daemon.methods.set("agent.create", (params) => ({ ...agent("a8"), ...params, id: "a8" }));
+    await c.createAgent({
+      cwd: "/repo/",
+      provider: "claude",
+      initialPrompt: "Read these",
+      attachments,
+    });
+    expect(calls("agent.create")[0].params).toMatchObject({ prompt: expected });
+  });
+
   it("maps old requests onto API.md methods", async () => {
     daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
     daemon.methods.set("agent.prompt", () => null);
