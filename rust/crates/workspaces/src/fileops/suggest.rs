@@ -188,8 +188,10 @@ fn search(home: &Path, term: &str, limit: usize) -> Vec<Suggestion> {
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
         "fs.suggest",
+        // Browses the host outside workspaces: `workspace.write`, not TS's
+        // `workspace.read` (docs/rs-accounts.md, "Classification").
         MethodOpts::client("Directory autocomplete for adding a project")
-            .permission(Permission::WorkspaceRead),
+            .permission(Permission::WorkspaceWrite),
         |_req, p: SuggestParams| async move {
             let home =
                 dirs::home_dir().ok_or_else(|| ApiError::unavailable("no home directory"))?;

@@ -338,10 +338,12 @@ fn is_daemon_state(ctx: &Ctx, path: &Path) -> bool {
 }
 
 /// `file.read` for a client naming a file by `cwd` and `path`: inside a
-/// workspace it is that workspace's file; outside every workspace any file but
-/// daemon state is readable, as the TypeScript daemon allows, so chat links to
-/// `/tmp` previews and provider image outputs render. Agents keep workspace
-/// scope. Returns the root to read under and the path relative to it.
+/// workspace it is that workspace's file; outside every workspace a caller
+/// holding `workspace.write` reads any file but daemon state, as the
+/// TypeScript daemon allows, so chat links to `/tmp` previews and provider
+/// image outputs render. A Viewer reads workspaces only (docs/rs-accounts.md).
+/// Agents keep workspace scope. Returns the root to read under and the path
+/// relative to it.
 async fn resolve_read_target(
     ctx: &Ctx,
     caller: &Caller,
@@ -372,6 +374,8 @@ async fn resolve_read_target(
         let rel = files::rel_of(Path::new(&w.path), &absolute);
         return Ok((PathBuf::from(w.path), rel));
     }
+    ctx.check_permission(caller, Some(Permission::WorkspaceWrite), "file.read")
+        .await?;
     let real = std::fs::canonicalize(&absolute).map_err(|e| ApiError::from_io(&e))?;
     if is_daemon_state(ctx, &real) {
         return Err(ApiError::forbidden(

@@ -105,8 +105,10 @@ async fn list(ctx: &Ctx, p: ProjectSuggestionsParams) -> ApiResult<ProjectSugges
 pub fn register(reg: &mut Registry) {
     reg.method(
         "project.suggestions",
+        // Host folders outside workspaces: `workspace.write`, not TS's
+        // `workspace.read` (docs/rs-accounts.md, "Classification").
         MethodOpts::client("Recent provider session folders that can be added as projects")
-            .permission(Permission::WorkspaceRead),
+            .permission(Permission::WorkspaceWrite),
         |req, p: ProjectSuggestionsParams| async move { list(&req.ctx, p).await },
     );
 }

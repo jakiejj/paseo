@@ -421,6 +421,71 @@ async fn suggest_browses_absolute_paths() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A client on the owner account holding the `preset` grants.
+fn preset_client(preset: &str) -> paseo_core::Caller {
+    paseo_core::Caller::Client {
+        name: preset.into(),
+        account_id: paseo_core::auth::OWNER_ACCOUNT.into(),
+        grants: paseo_core::permissions::preset(preset),
+    }
+}
+
+/// A Viewer reads workspace files only: outside every workspace reading a
+/// file or browsing directories needs `workspace.write` (docs/rs-accounts.md).
+/// An Operator, who runs terminals as the host user anyway, reads as before.
+#[tokio::test]
+async fn host_reads_outside_workspaces_need_workspace_write() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::write(e.root.join("inside.txt"), "in")?;
+    let secret = e.outside.join("id_ed25519");
+    std::fs::write(&secret, "key")?;
+    let outside = json!({"cwd": "/", "path": secret});
+    let suggest = json!({"query": format!("{}/", e.outside.display())});
+    let code = |r: paseo_core::ApiResult<serde_json::Value>| match r {
+        Ok(_) => "ok".to_string(),
+        Err(e) => e.code,
+    };
+
+    let trust_outside = json!({"path": e.outside});
+    let viewer = preset_client("viewer");
+    for (method, params) in [
+        ("file.read", &outside),
+        ("fs.suggest", &suggest),
+        ("project.trust.status", &trust_outside),
+        ("project.suggestions", &json!({})),
+    ] {
+        let r = e.call_as(viewer.clone(), method, params.clone()).await;
+        assert_eq!(code(r), "forbidden", "viewer {method}");
+    }
+    for params in [
+        json!({"cwd": e.root, "path": "inside.txt"}),
+        json!({"workspace_id": e.wid, "path": "inside.txt"}),
+    ] {
+        let r = e.call_as(viewer.clone(), "file.read", params).await?;
+        assert_eq!(r["text"], "in");
+    }
+    let r = e
+        .call_as(
+            viewer.clone(),
+            "project.trust.status",
+            json!({"path": e.root}),
+        )
+        .await?;
+    assert_eq!(r["trusted"], true);
+
+    let operator = preset_client("operator");
+    let r = e.call_as(operator.clone(), "file.read", outside).await?;
+    assert_eq!(r["text"], "key");
+    for (method, params) in [
+        ("fs.suggest", suggest),
+        ("project.trust.status", trust_outside),
+    ] {
+        let r = e.call_as(operator.clone(), method, params).await;
+        assert_eq!(code(r), "ok", "operator {method}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn entries_create_rename_duplicate_delete() -> anyhow::Result<()> {
     let e = env().await?;

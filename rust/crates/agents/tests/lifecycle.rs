@@ -6492,6 +6492,29 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
 
     let missing = e.call("agent.sessions.list", json!({})).await;
     assert_eq!(missing.err().map(|e| e.code), Some("bad_request".into()));
+    // A Viewer reads a workspace's sessions, not prompts from any host
+    // directory: that needs `workspace.write` (docs/rs-accounts.md).
+    let viewer = Caller::Client {
+        name: "viewer".into(),
+        account_id: paseo_core::auth::OWNER_ACCOUNT.into(),
+        grants: paseo_core::permissions::preset("viewer"),
+    };
+    let listed = call_as(
+        &e.ctx,
+        &viewer,
+        "agent.sessions.list",
+        json!({"workspace_id": WS}),
+    )
+    .await?;
+    assert_eq!(listed.as_array().map(Vec::len), Some(3));
+    let denied = call_as(
+        &e.ctx,
+        &viewer,
+        "agent.sessions.list",
+        json!({"cwd": other}),
+    )
+    .await;
+    assert_eq!(denied.err().map(|e| e.code), Some("forbidden".into()));
     // The import sheet is a client feature: agents may not read other
     // sessions' prompts.
     let agent = Caller::Agent {

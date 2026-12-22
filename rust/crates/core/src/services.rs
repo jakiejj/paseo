@@ -12,7 +12,7 @@ use paseo_protocol::types::Workspace;
 use serde_json::{Value, json};
 
 use crate::project_config::{self, ProjectConfig};
-use crate::{ApiError, ApiResult, Ctx};
+use crate::{ApiError, ApiResult, Caller, Ctx, Permission};
 
 #[derive(Default)]
 pub struct Services {
@@ -60,6 +60,21 @@ pub trait WorkspaceService: Send + Sync {
 }
 
 impl Ctx {
+    /// Refuse a read of host directory `dir` for method `name` unless it is
+    /// inside an active workspace or `caller` holds `workspace.write`. A
+    /// Viewer reads workspace content only; an Operator already acts as the
+    /// host user through terminals (docs/rs-accounts.md, "Classification").
+    pub async fn check_host_read(&self, caller: &Caller, dir: &str, name: &str) -> ApiResult<()> {
+        let service = self.services.get::<dyn WorkspaceService>();
+        if let Some(s) = service
+            && s.find_for_dir(dir).await.is_ok()
+        {
+            return Ok(());
+        }
+        self.check_permission(caller, Some(Permission::WorkspaceWrite), name)
+            .await
+    }
+
     /// A workspace on this host by id, through the [`WorkspaceService`];
     /// `unavailable` when no crate provides one.
     pub async fn workspace(&self, id: &str) -> ApiResult<Workspace> {

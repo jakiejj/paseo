@@ -859,7 +859,12 @@ pub(crate) fn register(reg: &mut Registry) {
         "project.trust.status",
         MethodOpts::client("Whether the project's gated .paseo/config.toml sections are trusted")
             .permission(Permission::WorkspaceRead),
-        |req, p: PathParams| async move { trust_status(&req.ctx, Path::new(&p.path)).await },
+        |req, p: PathParams| async move {
+            req.ctx
+                .check_host_read(&req.caller, &p.path, "project.trust.status")
+                .await?;
+            trust_status(&req.ctx, Path::new(&p.path)).await
+        },
     );
 }
 

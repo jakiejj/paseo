@@ -1933,7 +1933,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             let a = a.clone();
             async move {
                 let cwd = match (p.cwd, p.workspace_id) {
-                    (Some(cwd), _) => cwd,
+                    (Some(cwd), _) => {
+                        req.ctx
+                            .check_host_read(&req.caller, &cwd, "agent.sessions.list")
+                            .await?;
+                        cwd
+                    }
                     (None, Some(ws)) => req.ctx.workspace(&ws).await?.path,
                     (None, None) => {
                         return Err(ApiError::bad_request("give workspace_id or cwd"));
