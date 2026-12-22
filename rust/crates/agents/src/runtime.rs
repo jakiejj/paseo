@@ -101,6 +101,10 @@ fn provider_error(e: RpcError) -> ApiError {
 
 /// Sent after a restart with `agents.resume_on_startup` and no `resume_prompt`.
 const RESUME_PROMPT: &str = "Resume working.";
+/// The sender of a switch that `agent.provider.switch_many` queued.
+pub(crate) const SWITCH_SENDER: &str = "provider-switch";
+/// Sent to the new provider when the work before a switch was cut off.
+pub(crate) const SWITCH_RESUME: &str = "You take over this conversation from another model, which was cut off in the middle of its work. The transcript above ends where it stopped. Its last command may have run only in part, so check the current state of the files first, then continue the work.";
 /// Bound the RPC even when a provider fails to complete its handshake.
 const RELOAD_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(60);
 /// A catalog probe that takes longer is abandoned.
@@ -197,6 +201,10 @@ pub struct ProviderSwitch {
     /// Session config options (by id or category, e.g. `thought_level`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: store::Options,
+    /// Wait at the front of the queue until the agent has no work left, its
+    /// background work included ([`AgentRt::queue_switch`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub when_settled: bool,
 }
 
 /// `agent.provider.switch`'s result.
@@ -552,8 +560,15 @@ impl Queued {
         }
     }
 
+    /// A switch that waits for the agent's work to end. Only
+    /// [`AgentRt::run_waiting_switch`] takes it; what is behind it waits too.
+    fn waits(&self) -> bool {
+        self.p.switch.as_ref().is_some_and(|s| s.when_settled)
+    }
+
     fn editable(&self) -> bool {
-        self.p.source.is_none()
+        !self.waits()
+            && self.p.source.is_none()
             && self.p.origin.as_ref().is_none_or(|o| o.kind == "device")
             && !self.p.sender.starts_with("thread:")
             && !self.p.sender.starts_with("schedule:")
@@ -617,7 +632,9 @@ fn queue_list(queue: &VecDeque<Arc<Queued>>) -> Vec<QueuedPrompt> {
         .filter(|q| !q.admitted)
         .enumerate()
         .map(|(i, q)| {
-            let text = if q.p.text.chars().count() > QUEUE_PREVIEW {
+            let text = if let Some(sw) = q.p.switch.as_ref().filter(|s| s.when_settled) {
+                format!("Switch to {} when the current work ends", sw.provider)
+            } else if q.p.text.chars().count() > QUEUE_PREVIEW {
                 let cut: String = q.p.text.chars().take(QUEUE_PREVIEW - 1).collect();
                 format!("{cut}…")
             } else {
@@ -1853,6 +1870,17 @@ impl AgentRt {
                 return;
             }
             match switched {
+                // Only a switch: go on with the queue, or go idle.
+                Ok(()) if p.text.is_empty() && p.images.is_empty() => {
+                    if let Err(e) = self.settle_inflight(&mut st).await {
+                        tracing::error!(agent = %st.agent.id, "could not drop a finished switch from the queue: {e}");
+                    }
+                    self.run_next_or_idle(&mut st).await;
+                    if !st.busy {
+                        st.last_active = Instant::now();
+                        self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+                    }
+                }
                 Ok(()) => {
                     let p = self.switched_inflight(&mut st, p).await;
                     self.begin_turn(&mut st, &p).await;
@@ -1868,6 +1896,20 @@ impl AgentRt {
                         json!({"message": format!("Could not switch to {}: {}", sw.provider, e.message), "code": e.code}),
                     )
                     .await;
+                    if sw.when_settled {
+                        // Trying it again would fail the same way. The prompts
+                        // behind it wait for the user to pick a provider.
+                        if let Err(e) = self.settle_inflight(&mut st).await {
+                            tracing::error!(agent = %st.agent.id, "could not drop a failed switch from the queue: {e}");
+                        }
+                        if let Err(e) = self.hold_queue(&mut st).await {
+                            tracing::error!(agent = %st.agent.id, "could not pause queued prompts: {e}");
+                        }
+                        st.busy = false;
+                        st.last_active = Instant::now();
+                        self.update(&mut st, |a| a.status = AgentStatus::Idle).await;
+                        return;
+                    }
                     let mut queue = st.queue.clone();
                     // Back to waiting, under the same id: no longer in flight.
                     let waiting = match st.inflight.take() {
@@ -2302,9 +2344,13 @@ impl AgentRt {
     /// drains for an upgrade ([`Agents::begin_drain`]): the queue stays for the next daemon.
     async fn pop_queue(&self, st: &mut State) -> Option<Prompt> {
         let drain = self.draining.load(Ordering::SeqCst);
-        if st.queue.is_empty() || queue_held(&st.queue) {
-            let resume = st.resume.take();
-            return resume.filter(|_| st.queue.is_empty());
+        if queue_held(&st.queue) {
+            st.resume = None;
+            return None;
+        }
+        // The interrupted turn is work a waiting switch waits for, so its resume goes first.
+        if st.queue.front().is_none_or(|q| q.waits()) {
+            return st.resume.take();
         }
         if drain != DRAIN_OPEN {
             st.holder_queue_paused |= drain == DRAIN_HOLDER;
@@ -2369,7 +2415,110 @@ impl AgentRt {
     /// A Stop-held queue must not trigger an adapter start after reboot.
     async fn has_saved_queue(&self) -> bool {
         let st = self.st.lock().await;
-        !st.queue.is_empty() && !queue_held(&st.queue)
+        !st.queue.is_empty()
+            && !queue_held(&st.queue)
+            && !st.queue.front().is_some_and(|q| q.waits())
+    }
+
+    /// Put a switch at the front of the queue, in place of one already there.
+    /// It is saved with the queue, and `agent.queue.remove` cancels it.
+    async fn put_switch_first(
+        &self,
+        st: &mut State,
+        switch: ProviderSwitch,
+        text: String,
+    ) -> ApiResult<String> {
+        if st.agent.archived {
+            return Err(ApiError::conflict("agent is archived"));
+        }
+        self.providers.require_enabled(&switch.provider)?;
+        let mut queue = st.queue.clone();
+        queue.retain(|q| !q.waits());
+        let q = Queued::new(Prompt {
+            text,
+            images: Vec::new(),
+            uploaded_images: Vec::new(),
+            sender: SWITCH_SENDER.into(),
+            source: None,
+            switch: Some(switch),
+            origin: None,
+        });
+        let id = q.id.clone();
+        queue.push_front(Arc::new(q));
+        self.replace_queue(st, queue, None).await?;
+        Ok(id)
+    }
+
+    /// Switch once the agent's work has ended.
+    pub(crate) async fn queue_switch(&self, mut switch: ProviderSwitch) -> ApiResult<()> {
+        switch.when_settled = true;
+        let mut st = self.st.lock().await;
+        self.put_switch_first(&mut st, switch, String::new())
+            .await?;
+        Ok(())
+    }
+
+    /// Stop the agent's work, switch, and send `resume` to the new provider.
+    pub(crate) async fn force_switch(
+        self: &Arc<Self>,
+        mut switch: ProviderSwitch,
+        resume: String,
+        by: &str,
+    ) -> ApiResult<()> {
+        switch.when_settled = false;
+        let id = {
+            let mut st = self.st.lock().await;
+            self.put_switch_first(&mut st, switch, resume).await?
+        };
+        self.promote_by_cancel(&id, by).await?;
+        // An adapter that ignores the stop is made to end the turn.
+        let (me, by) = (self.clone(), by.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(FORCE_STOP_AFTER).await;
+            let (live, key) = {
+                let st = me.st.lock().await;
+                if !st.busy || !st.queue.iter().any(|q| q.id == id) {
+                    return;
+                }
+                (st.live.clone(), format!("turn:{}", st.turn))
+            };
+            if let Err(e) = me.force_stop(live, &key, &by).await {
+                tracing::warn!(agent = %me.agent().id, "forced switch: {e}");
+            }
+        });
+        Ok(())
+    }
+
+    /// Whether a switch waits for this agent's work to end.
+    pub(crate) async fn switch_waits(&self) -> bool {
+        let st = self.st.lock().await;
+        !st.agent.archived && !st.deleted && st.queue.front().is_some_and(|q| q.waits())
+    }
+
+    /// Run the waiting switch unless a turn runs. The caller checked that no
+    /// background work is left.
+    pub(crate) async fn run_waiting_switch(self: &Arc<Self>) -> ApiResult<()> {
+        let mut st = self.st.lock().await;
+        if st.busy
+            || st.provider_turn.is_some()
+            || self.draining()
+            || st.agent.archived
+            || !st.queue.front().is_some_and(|q| q.waits())
+        {
+            return Ok(());
+        }
+        let p = self.take_queued(&mut st, Some(0)).await?;
+        st.busy = true;
+        self.start_turn(&mut st, p).await;
+        Ok(())
+    }
+
+    /// The turn before a waiting switch was cut off: have the new provider
+    /// go on with it.
+    fn resume_after_switch(st: &mut State) {
+        if let Some(q) = st.queue.front_mut().filter(|q| q.waits()) {
+            Arc::make_mut(q).p.text = SWITCH_RESUME.into();
+        }
     }
 
     async fn resume_holder_queue(self: &Arc<Self>, st: &mut State) {
@@ -2690,6 +2839,9 @@ impl AgentRt {
                         item[PROVIDER_UNAVAILABLE] = kind.clone();
                     }
                     self.push(&mut st, TimelineKind::Error, item).await;
+                    if unavailable.is_some() {
+                        Self::resume_after_switch(&mut st);
+                    }
                     // A failed start must not discard a queue reopened by a
                     // direct prompt. During holder drain leave it for recovery.
                     if !st.queue.is_empty()
@@ -5990,6 +6142,12 @@ impl Agents {
                 rt.recover(!will_reprompt && !has_queued_work).await;
                 interrupted_count += 1;
             }
+            if rt.switch_waits().await {
+                if will_reprompt {
+                    Self::resume_switch_after_restart(&rt).await;
+                }
+                crate::fleet::watch(&self.ctx, &a.id);
+            }
             resumable += usize::from(will_reprompt);
             let reprompt = will_reprompt.then(|| Prompt {
                 text: cfg
@@ -6004,6 +6162,11 @@ impl Agents {
                 switch: None,
                 origin: None,
             });
+            // Its waiting switch sends the resume prompt instead.
+            let reprompt = match rt.switch_waits().await {
+                true => None,
+                false => reprompt,
+            };
             if has_queued_work || reprompt.is_some() {
                 rt.start_recovery(reprompt, &slots).await;
             }
@@ -6038,6 +6201,16 @@ impl Agents {
             );
         }
         Ok(interrupted_count)
+    }
+
+    /// A restart cut off the turn a switch waited for: the new provider goes on with it.
+    async fn resume_switch_after_restart(rt: &Arc<AgentRt>) {
+        let mut st = rt.st.lock().await;
+        AgentRt::resume_after_switch(&mut st);
+        let queue = st.queue.clone();
+        if let Err(e) = rt.replace_queue(&mut st, queue, None).await {
+            tracing::warn!(agent = %st.agent.id, "could not save the switch to resume: {e}");
+        }
     }
 
     /// Delete an archived agent: its row, its timeline and its runtime. A

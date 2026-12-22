@@ -17,6 +17,7 @@
 //!   `$FAKE_ACP_STEERING` a `_session/steering` message containing "finish"
 //!   ends it instead
 //! - contains "slow": streams for ~0.5s
+//! - contains "run dry": fails after 0.5s as Claude does at its usage limit
 //! - contains "long": streams 300 chunks of 1000 bytes, one every 10ms (~3s)
 //! - contains "crash": exits with an error on stderr
 //! - contains "relay": as agy 1.5.21 does, a subagent's `run_command` relayed
@@ -825,6 +826,13 @@ impl Fake {
                         .filter(|t| !t.contains("kind=\"agent-instructions\""))
                         .collect();
                     let reason = self.prompt(&sid, &text);
+                    if text.contains("run dry") {
+                        std::thread::sleep(std::time::Duration::from_millis(500));
+                        send(&json!({"jsonrpc": "2.0", "id": id, "error": {
+                            "code": -32603, "message": "Internal error",
+                            "data": {"errorKind": "billing_error"}}}));
+                        continue;
+                    }
                     if reason == "cancelled" && text.contains("fail-on-cancel") {
                         send(&json!({"jsonrpc": "2.0", "id": id,
                             "error": {"code": -32603, "message": "request cancelled"}}));

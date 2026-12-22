@@ -12,6 +12,7 @@ mod codex;
 mod commands;
 mod elicitation;
 mod external_sessions;
+mod fleet;
 mod idle_cleanup;
 mod jj;
 mod lineage;
@@ -67,6 +68,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         .add(Arc::new(lineage::AgentScope { ctx: ctx.clone() }));
     seed::register(reg, agents.clone());
     btw::register(reg, agents.clone());
+    fleet::register(reg, agents.clone());
     subscriptions::register(reg, agents.clone());
     api::register(reg, agents);
     Ok(())

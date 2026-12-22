@@ -3363,6 +3363,76 @@ async fn restart_resumes_four_agents_at_a_time() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn a_switch_queued_while_an_agent_resumes_waits_for_the_resumed_work() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_path_buf();
+    let config = |fake_env: &str| -> anyhow::Result<()> {
+        write_config_with(&home, fake_env)?;
+        let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+        let path = home.join("config.toml");
+        let body = std::fs::read_to_string(&path)?.replacen(
+            "[agents]\n",
+            "[agents]\nresume_on_startup = true\n",
+            1,
+        );
+        let log2 = home.join("acp2.log");
+        Ok(std::fs::write(
+            &path,
+            format!(
+                "{body}\n[agents.providers.fake2]\ncommand = {bin:?}\nname = \"Fake 2\"\nenv = {{ FAKE_ACP_LOG = {log2:?} }}\n"
+            ),
+        )?)
+    };
+    config("")?;
+    let db_path = home.join("paseo.db");
+    let ctx = boot(&home, Db::open(&db_path)?).await?;
+    let a = call_as(
+        &ctx,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "fake", "prompt": "hang on"}),
+    )
+    .await?;
+    let id = a["id"].clone();
+    until("the first prompt", || {
+        last_texts(&home, "acp.log").len() == 1
+    })
+    .await?;
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+
+    config(", FAKE_ACP_INIT_DELAY_MS = \"2000\"")?;
+    let ctx = boot(&home, Db::open(&db_path)?).await?;
+    let agent = call_as(&ctx, &phone(), "agent.get", json!({"id": id})).await?;
+    assert_eq!(agent["status"], "starting");
+    let r = call_as(
+        &ctx,
+        &phone(),
+        "agent.provider.switch_many",
+        json!({"from": "fake", "to": "fake2", "apply": true, "ids": [id],
+               "map": {"rules": [{"model": "m1", "to_model": "m2"}], "modes": {"default": "default"}}}),
+    )
+    .await?;
+    assert!(r.to_string().contains("\"waiting\""), "{r}");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let agent = call_as(&ctx, &phone(), "agent.get", json!({"id": id})).await?;
+        if agent["provider"] == "fake2" {
+            break;
+        }
+        anyhow::ensure!(tokio::time::Instant::now() < deadline, "no switch: {agent}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(last_texts(&home, "acp.log"), ["hang on", "Resume working."]);
+    assert_eq!(last_texts(&home, "acp2.log"), Vec::<String>::new());
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn create_with_op_is_idempotent() -> anyhow::Result<()> {
     let e = env().await?;
     let params = json!({"workspace_id": WS, "provider": "fake", "prompt": "hi", "op": "op-1"});
@@ -3821,6 +3891,53 @@ async fn immediate_switch_prompt_survives_a_stop_before_dispatch() -> anyhow::Re
         .collect();
     assert_eq!(ends, [&json!("end_turn"), &json!("end_turn")]);
     Ok(())
+}
+
+/// A switch waiting for a turn to end is saved: the next daemon runs it.
+#[tokio::test]
+async fn a_waiting_switch_survives_a_restart() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_path_buf();
+    write_config_with_fake2(&home, "")?;
+    let db_path = home.join("paseo.db");
+    let ctx1 = boot(&home, Db::open(&db_path)?).await?;
+    let a = call_as(
+        &ctx1,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "fake", "prompt": "hang"}),
+    )
+    .await?;
+    until("the first prompt", || {
+        !last_texts(&home, "acp.log").is_empty()
+    })
+    .await?;
+    let r = call_as(
+        &ctx1,
+        &phone(),
+        "agent.provider.switch_many",
+        json!({"from": "fake", "to": "fake2", "apply": true, "ids": [a["id"]],
+               "map": {"rules": [{"model": "m1", "to_model": "m2"}, {"to_model": "m2"}],
+                       "modes": {"default": "default"}}}),
+    )
+    .await?;
+    assert_eq!(r["agents"][0]["state"], "waiting", "{r}");
+    ctx1.cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(ctx1);
+
+    let ctx2 = boot(&home, Db::open(&db_path)?).await?;
+    for _ in 0..200 {
+        let now = call_as(&ctx2, &phone(), "agent.get", json!({"id": a["id"]})).await?;
+        if now["provider"] == "fake2" && now["status"] == "idle" {
+            assert_eq!(now["model"], "m2");
+            let queue = call_as(&ctx2, &phone(), "agent.queue", json!({"id": a["id"]})).await?;
+            assert_eq!(queue, json!([]));
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("the waiting switch did not run after the restart")
 }
 
 /// A queued switch that fails goes back to the front of the queue under the

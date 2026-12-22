@@ -590,6 +590,35 @@ impl Agents {
             .await
     }
 
+    /// [`AgentRt::queue_switch`].
+    pub(crate) async fn queue_switch(&self, id: &str, switch: ProviderSwitch) -> ApiResult<()> {
+        self.runtime(id).await?.queue_switch(switch).await?;
+        crate::fleet::watch(&self.ctx, id);
+        Ok(())
+    }
+
+    /// [`AgentRt::force_switch`].
+    pub(crate) async fn force_switch(
+        &self,
+        id: &str,
+        switch: ProviderSwitch,
+        resume: String,
+        by: &str,
+    ) -> ApiResult<()> {
+        self.runtime(id)
+            .await?
+            .force_switch(switch, resume, by)
+            .await
+    }
+
+    pub(crate) async fn switch_waits(&self, id: &str) -> ApiResult<bool> {
+        Ok(self.runtime(id).await?.switch_waits().await)
+    }
+
+    pub(crate) async fn run_waiting_switch(&self, id: &str) -> ApiResult<()> {
+        self.runtime(id).await?.run_waiting_switch().await
+    }
+
     pub(crate) async fn options(&self, id: &str) -> ApiResult<Vec<ConfigOption>> {
         Ok(self.runtime(id).await?.options().await)
     }

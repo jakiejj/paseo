@@ -724,6 +724,378 @@ async fn provider_switch_to_an_unknown_provider_is_refused() -> anyhow::Result<(
     Ok(())
 }
 
+/// The one entry of `agent.provider.switch_many`'s result for `id`.
+fn entry<'a>(r: &'a Value, id: &str) -> &'a Value {
+    r["agents"]
+        .as_array()
+        .and_then(|l| l.iter().find(|e| e["id"] == id))
+        .unwrap_or(&Value::Null)
+}
+
+#[tokio::test]
+async fn switch_many_previews_then_moves_only_the_chosen_agents() -> anyhow::Result<()> {
+    let e =
+        env_with(&FAKE2.replace("env = { ", "env = { FAKE_ACP_CONFIG_MODELS = \"1\", ")).await?;
+    let a = e.create("first ask").await?;
+    let a = e.wait(&a.id).await?;
+    let b = e.create("other ask").await?;
+    let b = e.wait(&b.id).await?;
+    let mode = a.mode.clone().expect("the fake reports a mode");
+    let model = a.model.clone().expect("the fake reports a model");
+    let map = json!({
+        "from": "fake", "to": "fake2",
+        "map": {
+            "rules": [
+                {"model": "other", "to_model": "m1"},
+                {"model": model, "to_model": "m2", "to_effort": "high"},
+            ],
+            "modes": {mode.clone(): mode.clone()},
+        },
+    });
+    let with = |extra: Value| {
+        let mut p = map.clone();
+        for (k, v) in extra.as_object().into_iter().flatten() {
+            p[k] = v.clone();
+        }
+        p
+    };
+
+    let r = e.call("agent.provider.switch_many", map.clone()).await?;
+    for id in [&a.id, &b.id] {
+        let x = entry(&r, id);
+        assert_eq!(x["state"], "ready", "{r}");
+        assert_eq!(
+            x["to"],
+            json!({"model": "m2", "effort": "high", "mode": mode}),
+            "{r}"
+        );
+    }
+    assert_eq!(
+        e.wait(&a.id).await?.provider,
+        "fake",
+        "a preview moves nothing"
+    );
+
+    let err = e
+        .call("agent.provider.switch_many", with(json!({"apply": true})))
+        .await
+        .expect_err("apply without ids");
+    assert_eq!(err.code, "bad_request", "{err:?}");
+
+    // A suggestion is never applied unseen.
+    let err = e
+        .call(
+            "agent.provider.switch_many",
+            json!({"from": "fake", "to": "fake2", "apply": true, "ids": [a.id]}),
+        )
+        .await
+        .expect_err("apply without a map");
+    assert_eq!(err.code, "bad_request", "{err:?}");
+
+    let apply = with(json!({"apply": true, "ids": [a.id]}));
+    let r = e.call("agent.provider.switch_many", apply.clone()).await?;
+    assert_eq!(entry(&r, &a.id)["state"], "switched", "{r}");
+    let moved = e.wait(&a.id).await?;
+    assert_eq!(moved.provider, "fake2");
+    assert_eq!(moved.model.as_deref(), Some("m2"));
+    assert_eq!(moved.mode.as_deref(), Some(mode.as_str()));
+    assert_eq!(e.wait(&b.id).await?.provider, "fake", "not chosen");
+
+    // The applied map is the next suggestion.
+    let r = e
+        .call(
+            "agent.provider.switch_many",
+            json!({"from": "fake", "to": "fake2"}),
+        )
+        .await?;
+    assert_eq!(r["map"]["rules"][0]["to_model"], "m2", "{r}");
+    assert_eq!(entry(&r, &b.id)["to"]["effort"], "high", "{r}");
+
+    // Again: it already moved, so there is nothing left to do.
+    let r = e.call("agent.provider.switch_many", apply).await?;
+    assert_eq!(r["agents"], json!([]), "{r}");
+    assert_eq!(switch_markers(&e.items(&a.id).await?).len(), 1);
+
+    // The next prompt continues the conversation on the mapped model and effort.
+    let after = e.prompt(&a.id, "go on").await?;
+    assert_eq!(after.model.as_deref(), Some("m2"));
+    let blocks = prompt_in(e.dir.path(), "acp2.log", "go on")?;
+    let md = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(md.contains("first ask"), "{md}");
+    let options = e.call("agent.options.list", json!({"id": a.id})).await?;
+    let effort = options["options"]
+        .as_array()
+        .and_then(|l| l.iter().find(|o| o["category"] == "thought_level"))
+        .map(|o| o["current"].clone());
+    assert_eq!(effort, Some(json!("high")), "{options}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn switch_many_blocks_unmapped_agents_and_waits_for_working_ones() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let idle = e.create("hello").await?;
+    let idle = e.wait(&idle.id).await?;
+    let mode = idle.mode.clone().expect("the fake reports a mode");
+    let running = e.create("slow start").await?;
+    let ids = json!([idle.id, running.id]);
+
+    // No mapping for the mode: blocked, never switched to a default mode.
+    let r = e
+        .call(
+            "agent.provider.switch_many",
+            json!({"from": "fake", "to": "fake2", "apply": true, "ids": [idle.id],
+                   "map": {"rules": [{"model": idle.model, "to_model": "m2"}]}}),
+        )
+        .await?;
+    assert_eq!(entry(&r, &idle.id)["state"], "blocked", "{r}");
+    assert!(
+        entry(&r, &idle.id)["reason"].to_string().contains(&mode),
+        "{r}"
+    );
+
+    // No rule for the model.
+    let r = e
+        .call(
+            "agent.provider.switch_many",
+            json!({"from": "fake", "to": "fake2", "apply": true, "ids": [idle.id],
+                   "map": {"rules": [{"model": "opus", "to_model": "m2"}], "modes": {mode.clone(): mode.clone()}}}),
+        )
+        .await?;
+    assert_eq!(entry(&r, &idle.id)["state"], "blocked", "{r}");
+
+    let r = e
+        .call(
+            "agent.provider.switch_many",
+            json!({"from": "fake", "to": "fake2", "apply": true, "ids": ids,
+                   "map": {"rules": [{"model": idle.model, "to_model": "m2"}, {"to_model": "m2"}], "modes": {mode.clone(): mode}}}),
+        )
+        .await?;
+    assert_eq!(entry(&r, &idle.id)["state"], "switched", "{r}");
+    assert_eq!(entry(&r, &running.id)["state"], "waiting", "{r}");
+    Ok(())
+}
+
+/// The params that move every `fake` agent named to `fake2`.
+fn move_all(ids: &[&str], extra: Value) -> Value {
+    let mut p = json!({
+        "from": "fake", "to": "fake2", "apply": true, "ids": ids,
+        "map": {"rules": [{"model": "m1", "to_model": "m2"}, {"to_model": "m2"}],
+                "modes": {"default": "default"}},
+    });
+    for (k, v) in extra.as_object().into_iter().flatten() {
+        p[k] = v.clone();
+    }
+    p
+}
+
+impl Env {
+    async fn until_provider(&self, id: &str, provider: &str) -> anyhow::Result<()> {
+        for _ in 0..200 {
+            let a = self.agent("agent.get", json!({"id": id})).await?;
+            if a.provider == provider && a.status == paseo_protocol::types::AgentStatus::Idle {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        anyhow::bail!("{id} did not settle on {provider}")
+    }
+
+    async fn until_prompted(&self, log: &str, text: &str) -> anyhow::Result<()> {
+        for _ in 0..200 {
+            let all = std::fs::read_to_string(self.dir.path().join(log)).unwrap_or_default();
+            if all
+                .lines()
+                .any(|l| l.contains("session/prompt") && l.contains(text))
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        anyhow::bail!("{log} got no prompt with {text:?}")
+    }
+}
+
+#[tokio::test]
+async fn a_working_agent_switches_after_its_turn_and_before_its_queue() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let a = e.create("slow start").await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "queued ask"}))
+        .await?;
+    let r = e
+        .call("agent.provider.switch_many", move_all(&[&a.id], json!({})))
+        .await?;
+    assert_eq!(entry(&r, &a.id)["state"], "waiting", "{r}");
+    let queue = e.call("agent.queue", json!({"id": a.id})).await?;
+    assert_eq!(queue[0]["switch_to"], "fake2", "{queue}");
+
+    e.until_prompted("acp2.log", "queued ask").await?;
+    e.until_provider(&a.id, "fake2").await?;
+    let blocks = prompt_in(e.dir.path(), "acp2.log", "queued ask")?;
+    let md = blocks[0]["resource"]["text"].as_str().unwrap_or_default();
+    assert!(md.contains("slow start"), "{md}");
+    let items = e.items(&a.id).await?;
+    let at = |f: &dyn Fn(&TimelineItem) -> bool| items.iter().position(f);
+    assert!(
+        at(&|i| i.kind == TimelineKind::TurnEnd && i.data["reason"] == "end_turn")
+            < at(&|i| i.data.get("provider_switch").is_some()),
+        "the turn finished first: {items:#?}"
+    );
+    assert!(e.prompt_with("queued ask").is_err(), "not sent to fake");
+    assert_eq!(switch_markers(&e.items(&a.id).await?).len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_the_queued_switch_cancels_it() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let a = e.create("slow start").await?;
+    e.call("agent.provider.switch_many", move_all(&[&a.id], json!({})))
+        .await?;
+    let queue = e.call("agent.queue", json!({"id": a.id})).await?;
+    e.call(
+        "agent.queue.remove",
+        json!({"id": a.id, "prompt": queue[0]["id"]}),
+    )
+    .await?;
+    e.wait(&a.id).await?;
+    // Longer than the watcher's poll.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let after = e.agent("agent.get", json!({"id": a.id})).await?;
+    assert_eq!(after.provider, "fake");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_turn_that_hits_the_usage_limit_goes_on_with_the_new_provider() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let a = e.create("run dry").await?;
+    let r = e
+        .call("agent.provider.switch_many", move_all(&[&a.id], json!({})))
+        .await?;
+    assert_eq!(entry(&r, &a.id)["state"], "waiting", "{r}");
+    e.until_prompted("acp2.log", "You take over this conversation")
+        .await?;
+    e.until_provider(&a.id, "fake2").await
+}
+
+#[tokio::test]
+async fn force_stops_the_turn_and_has_the_new_provider_go_on() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let a = e.create("hang").await?;
+    e.until_prompted("acp.log", "hang").await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "queued ask"}))
+        .await?;
+    let r = e
+        .call(
+            "agent.provider.switch_many",
+            move_all(&[&a.id], json!({"force": true})),
+        )
+        .await?;
+    assert_eq!(entry(&r, &a.id)["state"], "switching", "{r}");
+    e.until_prompted("acp2.log", "queued ask").await?;
+    e.until_provider(&a.id, "fake2").await?;
+    let asked: Vec<String> = e
+        .items(&a.id)
+        .await?
+        .iter()
+        .filter(|i| i.kind == TimelineKind::UserMessage)
+        .map(|i| i.data["text"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(
+        asked[1].contains("cut off") && asked[1].contains("a turn is running"),
+        "the interrupted work comes before the queue: {asked:?}"
+    );
+    assert_eq!(asked[2], "queued ask");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_inactive_agent_switches_only_when_named() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let a = e.create("hello").await?;
+    let a = e.wait(&a.id).await?;
+    let id = a.id.clone();
+    e.ctx
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE agents SET json=json_set(json, '$.last_turn_at', 1000) WHERE id=?1",
+                [id],
+            )?;
+            Ok(())
+        })
+        .await?;
+    let preview = json!({"from": "fake", "to": "fake2"});
+    let r = e
+        .call("agent.provider.switch_many", preview.clone())
+        .await?;
+    assert_eq!(entry(&r, &a.id)["state"], "inactive", "{r}");
+    let mut all = preview;
+    all["inactive_after_days"] = json!(0);
+    let r = e.call("agent.provider.switch_many", all).await?;
+    assert_ne!(entry(&r, &a.id)["state"], "inactive", "{r}");
+    let r = e
+        .call("agent.provider.switch_many", move_all(&[&a.id], json!({})))
+        .await?;
+    assert_eq!(entry(&r, &a.id)["state"], "switched", "{r}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_agent_applies_only_after_the_user_answers_its_preview() -> anyhow::Result<()> {
+    let e = env_with(FAKE2).await?;
+    let lead = e.create("hello").await?;
+    e.wait(&lead.id).await?;
+    let other = e.create("work").await?;
+    e.wait(&other.id).await?;
+    let me = Caller::Agent {
+        name: "agent".into(),
+        agent_id: lead.id.clone(),
+        workspace_id: WS.into(),
+        host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
+    };
+    let as_lead = |p: Value| {
+        e.ctx
+            .call_local(me.clone(), "agent.provider.switch_many", p, None, None)
+    };
+    let apply = move_all(&[&other.id], json!({}));
+
+    let err = as_lead(apply.clone()).await.expect_err("no preview");
+    assert_eq!(err.code, "forbidden", "{err:?}");
+    as_lead(json!({"from": "fake", "to": "fake2"})).await?;
+    let err = as_lead(apply.clone()).await.expect_err("no answer yet");
+    assert_eq!(err.code, "forbidden", "{err:?}");
+    // Another agent's message is not the user's answer.
+    e.ctx
+        .call_local(
+            Caller::Agent {
+                name: "agent".into(),
+                agent_id: other.id.clone(),
+                workspace_id: WS.into(),
+                host: e.ctx.host_id.clone(),
+                account_id: None,
+                grants: None,
+            },
+            "agent.prompt",
+            json!({"id": lead.id, "text": "go"}),
+            None,
+            None,
+        )
+        .await?;
+    e.wait(&lead.id).await?;
+    let err = as_lead(apply.clone()).await.expect_err("not the user");
+    assert_eq!(err.code, "forbidden", "{err:?}");
+
+    e.prompt(&lead.id, "go").await?;
+    let r = as_lead(apply).await?;
+    assert_eq!(entry(&r, &other.id)["state"], "switched", "{r}");
+    Ok(())
+}
+
 /// docs/jj.md: `agent.fork {worktree: true}` snapshots the source workspace
 /// and creates the new one on its `@` commit, cloned from it, so the fork
 /// starts with the source's uncommitted work.
