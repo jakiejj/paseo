@@ -15,6 +15,10 @@ pub struct Update {
     pub activity_updated_at: Revisions,
 }
 
+fn has_pending_checks(s: &ChangeRequestStatus) -> bool {
+    s.checks_state == CheckState::Pending || s.checks.iter().any(|c| c.state == CheckState::Pending)
+}
+
 fn check_updates(previous: &ChangeRequestStatus, next: &ChangeRequestStatus) -> Vec<String> {
     let failed: HashSet<&str> = previous
         .checks
@@ -39,6 +43,18 @@ fn check_updates(previous: &ChangeRequestStatus, next: &ChangeRequestStatus) -> 
         && (previous.checks_state != CheckState::Passed || new_head)
     {
         changes.push(format!("Checks passed on {}.", next.head_sha));
+    } else if changes.is_empty()
+        && !new_head
+        && next.checks_state == CheckState::Failed
+        && has_pending_checks(previous)
+        && !has_pending_checks(next)
+    {
+        // The last pending check finished without failing, after an earlier
+        // failure was reported: the run is over.
+        changes.push(format!(
+            "Checks settled with failures on {}.",
+            next.head_sha
+        ));
     }
     changes
 }
@@ -173,6 +189,104 @@ pub(crate) mod tests {
                 .changes
                 .is_empty()
         );
+    }
+
+    fn with(state: CheckState, checks: &[(&str, &str, CheckState)]) -> ChangeRequestStatus {
+        ChangeRequestStatus {
+            checks_state: state,
+            checks: checks.iter().map(|(i, n, s)| check(i, n, *s)).collect(),
+            ..initial()
+        }
+    }
+
+    /// TS: "wakes once when remaining pending checks settle with prior
+    /// failures and suppresses duplicates".
+    #[test]
+    fn settling_with_earlier_failures_wakes_once() {
+        use CheckState::*;
+        // GitHub-shaped: the rollup is failed while build is still pending.
+        let partial = with(Failed, &[("1", "lint", Failed), ("2", "build", Pending)]);
+        let u = compare(&initial(), &[], &snap(partial.clone()));
+        assert_eq!(u.changes, ["Check failed on aaa: \"lint\""]);
+        let settled = with(Failed, &[("1", "lint", Failed), ("2", "build", Passed)]);
+        let u = compare(&partial, &[], &snap(settled.clone()));
+        assert_eq!(u.changes, ["Checks settled with failures on aaa."]);
+        assert!(
+            compare(&settled, &[], &snap(settled.clone()))
+                .changes
+                .is_empty()
+        );
+        // GitLab-shaped: the pipeline stays pending until its last job ends.
+        let running = with(Pending, &[("j1", "unit", Failed), ("j2", "e2e", Pending)]);
+        let done = with(Failed, &[("j1", "unit", Failed), ("j2", "e2e", Passed)]);
+        assert_eq!(
+            compare(&running, &[], &snap(done)).changes,
+            ["Checks settled with failures on aaa."]
+        );
+    }
+
+    /// TS: "ignores mid-run passing checks while another check remains pending".
+    #[test]
+    fn passing_checks_mid_run_stay_quiet() {
+        use CheckState::*;
+        let a = with(Pending, &[("1", "lint", Pending), ("2", "unit", Pending)]);
+        let b = with(Pending, &[("1", "lint", Passed), ("2", "unit", Pending)]);
+        assert!(compare(&a, &[], &snap(b)).changes.is_empty());
+        let c = with(
+            Failed,
+            &[
+                ("2", "unit", Failed),
+                ("3", "e2e", Pending),
+                ("4", "docs", Pending),
+            ],
+        );
+        let d = with(
+            Failed,
+            &[
+                ("2", "unit", Failed),
+                ("3", "e2e", Passed),
+                ("4", "docs", Pending),
+            ],
+        );
+        assert!(compare(&c, &[], &snap(d.clone())).changes.is_empty());
+        let e = with(
+            Failed,
+            &[
+                ("2", "unit", Failed),
+                ("3", "e2e", Passed),
+                ("4", "docs", Passed),
+            ],
+        );
+        assert_eq!(
+            compare(&d, &[], &snap(e)).changes,
+            ["Checks settled with failures on aaa."]
+        );
+    }
+
+    /// TS: "does not add a redundant settled-with-failures line when the last
+    /// pending check itself fails", nor on a new head.
+    #[test]
+    fn a_failing_last_check_is_reported_alone() {
+        use CheckState::*;
+        let a = with(Pending, &[("1", "lint", Passed), ("2", "test", Pending)]);
+        let b = with(Failed, &[("1", "lint", Passed), ("2", "test", Failed)]);
+        assert_eq!(
+            compare(&a, &[], &snap(b.clone())).changes,
+            ["Check failed on aaa: \"test\""]
+        );
+        let mut c = with(Failed, &[("3", "lint", Failed), ("4", "test", Pending)]);
+        c.head_sha = "bbb".into();
+        assert_eq!(
+            compare(&b, &[], &snap(c.clone())).changes,
+            ["Check failed on bbb: \"lint\""]
+        );
+        let mut d = with(Failed, &[("3", "lint", Failed), ("4", "test", Failed)]);
+        d.head_sha = "bbb".into();
+        assert_eq!(
+            compare(&c, &[], &snap(d.clone())).changes,
+            ["Check failed on bbb: \"test\""]
+        );
+        assert!(compare(&d, &[], &snap(d.clone())).changes.is_empty());
     }
 
     #[test]

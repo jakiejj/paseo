@@ -573,6 +573,47 @@ async fn a_failed_recovered_digest_for_an_unknown_forge_is_retried() -> anyhow::
     Ok(())
 }
 
+/// TS c598ffd59, through the service: one wake for the failure, one when the
+/// rest settle, none for a repeat.
+#[tokio::test(start_paused = true)]
+async fn settling_with_failures_wakes_the_watcher_once() -> anyhow::Result<()> {
+    let h = fresh();
+    h.w.start().await;
+    h.w.subscribe("agent-1", URL).await?;
+    let partial = status(|s| {
+        s.checks_state = CheckState::Failed;
+        s.checks = vec![
+            check("1", "lint", CheckState::Failed),
+            check("2", "build", CheckState::Pending),
+        ];
+    });
+    let settled = status(|s| {
+        s.checks_state = CheckState::Failed;
+        s.checks = vec![
+            check("1", "lint", CheckState::Failed),
+            check("2", "build", CheckState::Passed),
+        ];
+    });
+    h.update(URL, snap(partial)).await;
+    advance(Duration::from_secs(32)).await;
+    let turns = h.agents.dispatch();
+    assert!(turns[0].text.contains("Check failed on aaa: \"lint\""));
+    h.update(URL, snap(settled.clone())).await;
+    advance(Duration::from_secs(32)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 1);
+    assert!(
+        turns[0]
+            .text
+            .contains("Checks settled with failures on aaa.")
+    );
+    assert!(!turns[0].text.contains("Check failed"));
+    h.update(URL, snap(settled)).await;
+    advance(Duration::from_secs(32)).await;
+    assert!(h.agents.dispatch().is_empty());
+    Ok(())
+}
+
 #[tokio::test(start_paused = true)]
 async fn watches_recover_even_when_pruning_cannot_be_written() -> anyhow::Result<()> {
     let h = fresh();
