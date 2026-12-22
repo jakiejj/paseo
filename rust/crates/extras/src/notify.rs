@@ -4,6 +4,12 @@
 //! renamed), terminal titles (set by programs, often a path), prompt text,
 //! output, paths or error messages.
 //!
+//! The topic is the only secret: whoever knows it reads every notification
+//! and can post fake ones. Reading it takes `workspace.read`, as TS push
+//! registration does, and when an account that could read it is revoked or
+//! loses `workspace.read`, the host where that happened moves every reachable
+//! cluster host to a new random topic ([`Notifier::rotate_topic`]).
+//!
 //! Off by default: nothing is posted until `[notify] enabled = true`, the user
 //! runs `notify.test` (opts in this host and every reachable cluster host,
 //! stored in the kv table so it survives restarts), or `notify.config.set`
@@ -222,7 +228,7 @@ pub fn register(
     reg.method(
         "notify.config.get",
         MethodOpts::client("Notification settings of this host: enabled, ntfy topic and server")
-            .permission(Permission::DaemonRead),
+            .permission(Permission::WorkspaceRead),
         move |_req, _: Empty| {
             let st = st.clone();
             async move { st.view(vec![]).await }
@@ -260,7 +266,7 @@ pub fn register(
     reg.method(
         "notify.subscribe_url",
         MethodOpts::client("ntfy subscribe URLs for this host's topic, for a QR code or link")
-            .permission(Permission::DaemonRead),
+            .permission(Permission::WorkspaceRead),
         move |_req, _: Empty| {
             let st = st.clone();
             async move {
@@ -275,6 +281,22 @@ pub fn register(
             }
         },
     );
+    let weak = Arc::downgrade(&n);
+    ctx.auth.on_account_changed(Arc::new(move |change| {
+        // Another host made the change and moved the cluster already.
+        if change.local
+            && change.may_have_held(Permission::WorkspaceRead)
+            && !change.holds(Permission::WorkspaceRead)
+            && let Some(n) = weak.upgrade()
+        {
+            tokio::spawn(async move {
+                if let Err(e) = n.rotate_topic().await {
+                    tracing::warn!("rotate the ntfy topic: {}", e.message);
+                }
+            });
+        }
+        Box::pin(async {})
+    }));
     Ok(n)
 }
 
@@ -498,6 +520,53 @@ impl Notifier {
 
     fn url(&self, topic: &str) -> String {
         format!("{}/{topic}", self.server())
+    }
+
+    /// Move to a new random topic after an account that could read the old
+    /// one lost it. The old topic gets one last notification telling its
+    /// subscribers to subscribe again from the settings, which show the new
+    /// one. A topic this host generated is replaced where it is kept; any
+    /// other (set with `notify.config.set`, the cluster's, `[notify] topic`)
+    /// is overridden with `notify.config.set`'s setting on this host and
+    /// every reachable cluster host. A host that cannot be reached keeps the
+    /// old topic.
+    async fn rotate_topic(&self) -> ApiResult<()> {
+        let old = self.topic().await?;
+        if self.enabled() {
+            let notice = Message {
+                title: "Paseo notifications moved",
+                tags: "bell",
+                body: "Subscribe again from Paseo's notification settings.".into(),
+                click: None,
+            };
+            if let Err(e) = self.post(&old, &notice).await {
+                tracing::warn!("ntfy topic notice failed: {}", e.message);
+            }
+        }
+        let topic = format!("paseo-{}", paseo_core::ids::secret(16));
+        let generated = self.ctx.db.kv_get(TOPIC_KEY).await.map_err(internal)?;
+        if generated.as_deref() == Some(old.as_str()) {
+            self.ctx
+                .db
+                .kv_set(TOPIC_KEY, topic)
+                .await
+                .map_err(internal)?;
+            tracing::info!("ntfy topic rotated after an account change");
+            return Ok(());
+        }
+        let p = SetParams {
+            enabled: self.enabled(),
+            topic: Some(topic),
+            server: None,
+        };
+        self.apply(p.clone()).await?;
+        let params = serde_json::to_value(&p).map_err(internal)?;
+        let unreached = self.for_peers("notify.config.apply", params).await;
+        tracing::info!(
+            unreached = unreached.len(),
+            "ntfy topic rotated after an account change"
+        );
+        Ok(())
     }
 
     /// The topic set with `notify.config.set`; else the cluster's, so every

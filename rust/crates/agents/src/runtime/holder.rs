@@ -58,7 +58,11 @@ pub const SOCKET: &str = "s";
 /// MCP after a bump, kill a turn the adapter starts on its own, and cannot be
 /// probed on macOS.
 /// 13: the holder serves `agent.session.reload`.
-pub const PROTOCOL: u32 = 13;
+/// 14: the holder records the account that started an agent, declares a
+/// permission for every method, and serves `agent.account.changed`. A daemon
+/// never runs beside an older holder, whose agents would act for the owner
+/// whoever started them.
+pub const PROTOCOL: u32 = 14;
 
 /// The holder protocol this process speaks: [`PROTOCOL`], or, in a
 /// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
@@ -1340,8 +1344,9 @@ mod tests {
         assert_eq!(
             (PROTOCOL, interface),
             (
-                13,
+                14,
                 vec![
+                    "agent.account.changed",
                     "agent.archive",
                     "agent.archive_workspace",
                     "agent.create",

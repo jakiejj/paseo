@@ -124,6 +124,9 @@ pub struct Spec {
     /// The program loads shell integration (OSC 633 marks): input waits for
     /// its first prompt.
     pub integrated: bool,
+    /// The account of whoever opened it ([`paseo_core::Caller::grant_account`]):
+    /// revoking it, or taking its `workspace.write`, stops the terminal.
+    pub account: Option<String>,
 }
 
 /// Input for the pty, acknowledged once written when `ack` is set.
@@ -287,6 +290,8 @@ pub struct Term {
     /// `PASEO_ACTIVITY_TOKEN`: what an agent hook in this terminal proves
     /// itself with. In memory only; it dies with the terminal.
     activity_token: String,
+    /// [`Spec::account`].
+    account: Option<String>,
     info: Mutex<Terminal>,
     /// The vt100 mirror. Lock order: `screen`, then `output`.
     screen: Mutex<Screen>,
@@ -795,6 +800,7 @@ impl Manager {
             id: info.id.clone(),
             workspace_id: info.workspace_id.clone(),
             activity_token,
+            account: row.account,
             info: Mutex::new(info.clone()),
             screen: Mutex::new(screen),
             output: Mutex::new(output),
@@ -999,6 +1005,7 @@ impl Manager {
             holder.version.clone(),
             auto_base.clone(),
             activity_token.clone(),
+            spec.account.clone(),
         )
         .await
         .map_err(internal)?;
@@ -1030,6 +1037,7 @@ impl Manager {
             id: id.clone(),
             workspace_id: spec.workspace_id,
             activity_token,
+            account: spec.account,
             info: Mutex::new(info.clone()),
             screen: Mutex::new(screen),
             output: Mutex::new(Output::new(self.cfg.output_buffer)),
@@ -1407,6 +1415,28 @@ impl Manager {
         self.forget(&term).await
     }
 
+    /// `account_id` was revoked or narrowed: unless it still holds
+    /// `workspace.write`, stop the running terminals it opened. They stay in
+    /// the list, exited, as after `terminal.kill`. Returns how many.
+    pub async fn account_changed(&self, change: &paseo_core::auth::AccountChange) -> usize {
+        if change.holds(paseo_core::Permission::WorkspaceWrite) {
+            return 0;
+        }
+        let terms: Vec<Arc<Term>> = lock(&self.terms)
+            .values()
+            .filter(|t| t.account.as_deref() == Some(change.account_id.as_str()))
+            .filter(|t| t.info().running)
+            .cloned()
+            .collect();
+        let n = terms.len();
+        futures::future::join_all(terms.iter().map(|t| {
+            tracing::info!(id = %t.id, account = %change.account_id, "account may no longer run terminals; stopping it");
+            self.kill(t)
+        }))
+        .await;
+        n
+    }
+
     /// Kill and forget every terminal in a workspace (workspace archive).
     pub async fn kill_workspace(&self, workspace_id: &str) -> ApiResult<usize> {
         let terms: Vec<Arc<Term>> = lock(&self.terms)
@@ -1652,6 +1682,7 @@ async fn upsert(ctx: &Ctx, term: &Term) -> ApiResult<Terminal> {
         term.holder.version.clone(),
         base,
         term.activity_token.clone(),
+        term.account.clone(),
     );
     if let Err(e) = saved.await {
         tracing::warn!(id = %term.id, "save terminal: {e:#}");

@@ -308,12 +308,17 @@ async fn create(
             auto_title,
             script: None,
             integrated,
+            account: caller.grant_account().map(str::to_owned),
         })
         .await?;
     Ok((term, launch_dir))
 }
 
-async fn script_start(m: &Arc<Manager>, p: ScriptParams) -> ApiResult<Terminal> {
+async fn script_start(
+    m: &Arc<Manager>,
+    caller: &paseo_core::Caller,
+    p: ScriptParams,
+) -> ApiResult<Terminal> {
     let _one_at_a_time = m.script_lock.lock().await;
     let ws = m.ctx().workspace(&p.workspace_id).await?;
     if ws.archived {
@@ -345,6 +350,7 @@ async fn script_start(m: &Arc<Manager>, p: ScriptParams) -> ApiResult<Terminal> 
             script: Some(p.name),
             integrated: false,
             palette: None,
+            account: caller.grant_account().map(str::to_owned),
         })
         .await?;
     tracing::info!(script = %name, terminal_id = %t.id, workspace_id = %workspace_id, "script started");
@@ -368,6 +374,15 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let hooks_on = cfg.agent_hooks;
     let m = Arc::new(Manager::new(ctx.clone(), cfg, shell_dir, holder));
     ctx.services.put(m.clone());
+    let weak = Arc::downgrade(&m);
+    ctx.auth.on_account_changed(Arc::new(move |change| {
+        let weak = weak.clone();
+        Box::pin(async move {
+            if let Some(m) = weak.upgrade() {
+                m.account_changed(&change).await;
+            }
+        })
+    }));
     session::register(reg, &m);
     reg.http(activity_route::router(m.clone()));
     if hooks_on {
@@ -672,7 +687,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 req.ctx
                     .check_workspace(&req.caller, &p.workspace_id)
                     .await?;
-                script_start(&m, p).await
+                script_start(&m, &req.caller, p).await
             }
         },
     );

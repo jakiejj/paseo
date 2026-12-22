@@ -380,7 +380,31 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
         missing.is_empty(),
         "this daemon does not serve the agent interface: {missing:?} missing"
     );
+    cancel_turns_on_account_change(ctx);
     Ok(reg)
+}
+
+/// An account revoked or narrowed below `workspace.write` stops running
+/// agent turns, wherever the runtime runs (`agent.account.changed`).
+fn cancel_turns_on_account_change(ctx: &Ctx) {
+    let weak = ctx.downgrade();
+    ctx.auth
+        .on_account_changed(std::sync::Arc::new(move |change| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let Some(ctx) = weak.upgrade() else { return };
+                if change.holds(paseo_core::Permission::WorkspaceWrite) {
+                    return;
+                }
+                use paseo_core::agent_api::AgentApi;
+                let caller = paseo_core::Caller::Internal;
+                match ctx.agent_account_changed(&caller, &change.account_id).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(account = %change.account_id, "cancelled {n} agent turns"),
+                    Err(e) => tracing::warn!(account = %change.account_id, "cancel agent turns: {}", e.message),
+                }
+            })
+        }));
 }
 
 /// How a run of the daemon ended.

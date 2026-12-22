@@ -1480,6 +1480,78 @@ async fn notify_test_opts_cluster_peers_in() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whoever knows the ntfy topic reads every notification and can post fake
+/// ones: reading it takes `workspace.read`, and revoking an account that
+/// could read it moves the host to a new topic, after one last notice on the
+/// old one.
+#[tokio::test]
+async fn revoking_a_reader_rotates_the_ntfy_topic() -> anyhow::Result<()> {
+    use paseo_core::permissions::{PermissionSet, preset};
+    let (url, hits) = mock().await?;
+    let cfg = format!("{NO_KEYS}[notify]\nserver = \"{url}\"\nenabled = true\n");
+    let (_dir, ctx) = daemon(&cfg, |_| {}).await?;
+    let as_account = |account: &str, grants| Caller::Client {
+        name: "phone".into(),
+        account_id: account.into(),
+        grants: Some(grants),
+    };
+    let status = ctx
+        .auth
+        .create_account("Status", PermissionSet::of(&[Permission::DaemonRead]))
+        .await?;
+    for method in ["notify.subscribe_url", "notify.config.get"] {
+        let denied = ctx
+            .call_local(
+                as_account(&status, PermissionSet::of(&[Permission::DaemonRead])),
+                method,
+                json!({}),
+                None,
+                None,
+            )
+            .await
+            .expect_err("daemon.read alone does not read the topic");
+        assert_eq!(denied.code, "forbidden", "{method}: {denied:?}");
+    }
+    let viewer_grants = preset("viewer").unwrap_or_default();
+    let viewer = ctx.auth.create_account("Viewer", viewer_grants).await?;
+    let topic = |caller| {
+        let ctx = ctx.clone();
+        async move {
+            let r = ctx
+                .call_local(caller, "notify.subscribe_url", json!({}), None, None)
+                .await?;
+            anyhow::Ok(r["topic"].as_str().unwrap_or_default().to_string())
+        }
+    };
+    let known = topic(as_account(&viewer, viewer_grants)).await?;
+    // Revoking an account that could not read it changes nothing.
+    ctx.auth.revoke_account(&status).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(topic(client()).await?, known);
+
+    ctx.auth.revoke_account(&viewer).await?;
+    let mut rotated = known.clone();
+    for _ in 0..100 {
+        rotated = topic(client()).await?;
+        if rotated != known {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        rotated != known && rotated.starts_with("paseo-"),
+        "{rotated}"
+    );
+    let posted = wait_until(&hits, |h| h.iter().any(|h| h.path == format!("/{known}"))).await?;
+    let notice = posted
+        .iter()
+        .find(|h| h.path == format!("/{known}"))
+        .expect("notice");
+    assert!(String::from_utf8_lossy(&notice.body).contains("Subscribe again"));
+    ctx.cancel.cancel();
+    Ok(())
+}
+
 /// Spec 5.5: the subscribe URL the app turns into a QR code (`url`) and the
 /// ntfy app deep link, for the default https server and per cluster host.
 #[tokio::test]

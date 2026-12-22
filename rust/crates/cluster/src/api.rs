@@ -530,7 +530,7 @@ pub fn register(c: &Arc<Cluster>, reg: &mut Registry) {
             "Credential for one Eternal Terminal session on this host's embedded ET server",
         )
         .permission(Permission::WorkspaceWrite),
-        |req, _: Empty| async move { et_session_create(&req.ctx) },
+        |req, _: Empty| async move { et_session_create(&req.ctx, &req.caller) },
     );
 
     let cl = c.clone();
@@ -1055,14 +1055,14 @@ pub struct EtSession {
 }
 
 #[cfg(all(feature = "et", unix))]
-fn et_session_create(ctx: &paseo_core::Ctx) -> ApiResult<EtSession> {
+fn et_session_create(ctx: &paseo_core::Ctx, caller: &Caller) -> ApiResult<EtSession> {
     use crate::et_server::{CreateError, EtServer};
     let server = ctx.services.get::<EtServer>().ok_or_else(|| {
         ApiError::unavailable(
             "the embedded ET server is off: `[server] et_listen` is `off`, or its port is taken",
         )
     })?;
-    match server.create_session() {
+    match server.create_session_for(caller.grant_account().map(str::to_owned)) {
         Ok(c) => Ok(EtSession {
             id: c.id,
             passkey: c.passkey,
@@ -1074,7 +1074,7 @@ fn et_session_create(ctx: &paseo_core::Ctx) -> ApiResult<EtSession> {
 }
 
 #[cfg(not(all(feature = "et", unix)))]
-fn et_session_create(_: &paseo_core::Ctx) -> ApiResult<EtSession> {
+fn et_session_create(_: &paseo_core::Ctx, _: &Caller) -> ApiResult<EtSession> {
     Err(ApiError::unsupported(
         "this daemon is built without the embedded ET server (feature `et`)",
     ))

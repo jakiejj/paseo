@@ -168,6 +168,22 @@ pub async fn agent_account(ctx: &Ctx, id: &str) -> ApiResult<Option<String>> {
     Ok(account.flatten())
 }
 
+/// The agents `account_id` started ([`agent_accounts`]).
+pub async fn agents_of_account(
+    ctx: &Ctx,
+    account_id: &str,
+) -> ApiResult<std::collections::HashSet<String>> {
+    let id = account_id.to_string();
+    ctx.db
+        .call(move |c| {
+            Ok(c.prepare("SELECT id FROM agents WHERE account_id=?1")?
+                .query_map([id], |r| r.get::<_, String>(0))?
+                .collect::<Result<_, _>>()?)
+        })
+        .await
+        .map_err(internal)
+}
+
 /// Backfill `last_turn_at` from each agent's newest turn row that a rewind did not retire, so
 /// Recent has history to read before the agent runs another turn. Agents with none stay null.
 fn agent_last_turn(c: &Connection) -> anyhow::Result<()> {

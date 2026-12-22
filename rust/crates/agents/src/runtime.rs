@@ -749,6 +749,9 @@ struct State {
     cancelled: bool,
     /// Who sent `agent.cancel` for this turn (`Caller::name`).
     cancelled_by: Option<String>,
+    /// The account whose prompt the running turn answers
+    /// (`origin.account_id`), so revoking it cancels the turn.
+    turn_account: Option<String>,
     /// While resuming with `session/load`, the adapter replays history we already own.
     drop_updates: bool,
     /// When the last history update ([`is_history_update`]) arrived, for the
@@ -930,6 +933,7 @@ impl AgentRt {
                 busy: false,
                 cancelled: false,
                 cancelled_by: None,
+                turn_account: None,
                 drop_updates: false,
                 last_update: Instant::now(),
                 skip_replay: false,
@@ -2366,6 +2370,7 @@ impl AgentRt {
     async fn begin_turn(&self, st: &mut State, p: &Prompt) {
         st.cancelled = false;
         st.cancelled_by = None;
+        st.turn_account = p.origin.as_ref().and_then(|o| o.account_id.clone());
         st.promoted = None;
         st.turn += 1;
         st.last_active = Instant::now();
@@ -4959,6 +4964,9 @@ type CatalogProbe = Shared<BoxFuture<'static, Result<(), String>>>;
 
 /// In-process interface for the agent runtime. The host authorizes requests
 /// before invoking operations on this owner.
+/// Who cancelled a turn whose account was revoked or narrowed, on its `turn_end`.
+const ACCOUNT_CHANGED_BY: &str = "account revoked";
+
 pub struct Agents {
     ctx: Ctx,
     pub(crate) providers: Arc<Providers>,
@@ -5419,6 +5427,41 @@ impl Agents {
                 Err(e)
             }
         }
+    }
+
+    /// `account_id` was revoked or narrowed (`agent.account.changed`): unless
+    /// it still holds `workspace.write`, cancel the running turns of the
+    /// agents it started and the turns its prompts started. Its queued
+    /// prompts stay, held, as after any Stop. Returns how many were running.
+    pub async fn account_changed(&self, account_id: &str) -> ApiResult<u64> {
+        let grants = self
+            .ctx
+            .auth
+            .account_permissions(account_id)
+            .await
+            .map_err(internal)?;
+        if grants.is_some_and(|g| g.contains(paseo_core::Permission::WorkspaceWrite)) {
+            return Ok(0);
+        }
+        let started = store::agents_of_account(&self.ctx, account_id).await?;
+        let mut cancelled = 0;
+        for rt in self.all() {
+            let running = {
+                let st = rt.st.lock().await;
+                ((st.busy || st.provider_turn.is_some())
+                    && (started.contains(&st.agent.id)
+                        || st.turn_account.as_deref() == Some(account_id)))
+                .then(|| st.agent.id.clone())
+            };
+            if let Some(agent) = running {
+                tracing::info!(%agent, account = %account_id, "account may no longer run agents; cancelling its turn");
+                match rt.cancel(ACCOUNT_CHANGED_BY).await {
+                    Ok(()) => cancelled += 1,
+                    Err(e) => tracing::warn!(%agent, "cancel for a changed account: {}", e.message),
+                }
+            }
+        }
+        Ok(cancelled)
     }
 
     /// Agents with a turn running or starting (`busy`), for the upgrade

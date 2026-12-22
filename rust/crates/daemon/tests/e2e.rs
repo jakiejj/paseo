@@ -121,6 +121,10 @@ async fn run_all() -> bool {
             invited_accounts_hold_their_grants(&client, &d.url).await,
         ),
         (
+            "revoked_accounts_stop_what_they_started",
+            revoked_accounts_stop_what_they_started(&client, &d, &f.main_ws).await,
+        ),
+        (
             "closed_client_fails_fast",
             closed_client_fails_fast(&client).await,
         ),
@@ -419,6 +423,125 @@ async fn invited_accounts_hold_their_grants(owner: &Client, url: &str) -> anyhow
     let err = operator.call("agent.prompt", prompt, None).await.err();
     let err = err.context("a narrowed operator prompted")?;
     anyhow::ensure!(err.code == "forbidden", "{err:?}");
+    Ok(())
+}
+
+/// Narrowing an operator to a viewer stops the terminal it opened, the turn
+/// of the agent it started and the turn it prompted on the owner's agent,
+/// and cuts its agent's connection. Revoking it then moves the ntfy topic it
+/// could read; the narrowing, which left it `workspace.read`, did not.
+async fn revoked_accounts_stop_what_they_started(
+    owner: &Client,
+    d: &Daemon,
+    ws_id: &str,
+) -> anyhow::Result<()> {
+    let grants = paseo_core::permissions::preset("operator").context("preset")?;
+    let op = d.ctx.auth.create_account("Operator", grants).await?;
+    let (_, token) = d.ctx.auth.issue_client_for("operator-phone", &op).await?;
+    let operator = Client::connect(&d.url, &token).await?;
+
+    let term = operator
+        .call(
+            "terminal.create",
+            json!({ "workspace_id": ws_id, "command": "cat", "title": "operator" }),
+            None,
+        )
+        .await?;
+    let term_id = term["id"].as_str().context("terminal id")?.to_string();
+    let theirs = operator
+        .call(
+            "agent.create",
+            json!({ "workspace_id": ws_id, "provider": "fake", "prompt": "hang" }),
+            None,
+        )
+        .await?;
+    let theirs = theirs["id"].as_str().context("agent id")?.to_string();
+    let mine = owner
+        .call(
+            "agent.create",
+            json!({ "workspace_id": ws_id, "provider": "fake" }),
+            None,
+        )
+        .await?;
+    let mine = mine["id"].as_str().context("agent id")?.to_string();
+    operator
+        .call("agent.prompt", json!({ "id": mine, "text": "hang" }), None)
+        .await?;
+    // The operator's agent token, as its MCP connection holds it.
+    let (agent_token, _) = d
+        .ctx
+        .auth
+        .issue_agent_for("agent:probe", &theirs, ws_id, Some(&op))
+        .await?;
+    let agent_watch = d.ctx.auth.watch(&agent_token.id);
+    let topic = |c: &Client| {
+        let c = c.clone();
+        async move {
+            let r = c.call("notify.subscribe_url", json!({}), None).await?;
+            anyhow::Ok(r["topic"].as_str().context("topic")?.to_string())
+        }
+    };
+    let known = topic(&operator).await?;
+
+    let narrowed = paseo_core::permissions::preset("viewer").context("preset")?;
+    owner
+        .call(
+            "access.account.update",
+            json!({ "accountId": op, "permissions": narrowed }),
+            None,
+        )
+        .await?;
+    anyhow::ensure!(agent_watch.is_cancelled(), "the agent's connection was cut");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let list = owner
+            .call("terminal.list", json!({ "workspace_id": ws_id }), None)
+            .await?;
+        let running = list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t["id"] == term_id.as_str() && t["running"] == true);
+        if !running {
+            break;
+        }
+        if tokio::time::Instant::now() > deadline {
+            bail!("the operator's terminal kept running");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for id in [&theirs, &mine] {
+        let done = owner
+            .call(
+                "agent.wait",
+                json!({ "id": id, "timeout_ms": 10_000 }),
+                None,
+            )
+            .await?;
+        anyhow::ensure!(done["status"] == "idle", "{id} still runs: {done}");
+    }
+    anyhow::ensure!(
+        topic(owner).await? == known,
+        "a viewer still reads the topic"
+    );
+
+    owner
+        .call("access.account.revoke", json!({ "accountId": op }), None)
+        .await?;
+    loop {
+        if topic(owner).await? != known {
+            break;
+        }
+        if tokio::time::Instant::now() > deadline {
+            bail!("the topic the revoked account knew is still in use");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    for id in [&theirs, &mine] {
+        owner
+            .call("agent.archive", json!({ "id": id }), None)
+            .await?;
+    }
     Ok(())
 }
 

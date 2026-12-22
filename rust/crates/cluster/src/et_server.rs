@@ -107,17 +107,23 @@ struct Inner {
 struct State {
     pending: HashMap<String, Pending>,
     sessions: HashMap<String, Live>,
+    /// Accounts [`EtServer::end_account`] ended, until they ask for a new
+    /// session: a credential claimed before the end cannot start one after.
+    ended: std::collections::HashSet<String>,
 }
 
 struct Pending {
     key: [u8; KEY_LEN],
     created: Instant,
+    account: Option<String>,
 }
 
 struct Live {
     key: [u8; KEY_LEN],
     tx: mpsc::Sender<Msg>,
     wake: UnixDatagram,
+    /// The account that asked for the session ([`EtServer::create_session_for`]).
+    account: Option<String>,
 }
 
 impl Live {
@@ -164,10 +170,19 @@ impl EtServer {
 
     /// A credential for one new session, valid for [`Limits::pending_ttl`] until used.
     pub fn create_session(&self) -> Result<Credential, CreateError> {
+        self.create_session_for(None)
+    }
+
+    /// [`EtServer::create_session`] on behalf of `account`, whose sessions
+    /// [`EtServer::end_account`] ends.
+    pub fn create_session_for(&self, account: Option<String>) -> Result<Credential, CreateError> {
         if self.inner.stopping.load(Ordering::Acquire) {
             return Err(CreateError::Stopped);
         }
         let mut state = self.inner.lock();
+        if let Some(a) = &account {
+            state.ended.remove(a);
+        }
         let ttl = self.inner.limits.pending_ttl;
         state.pending.retain(|_, p| p.created.elapsed() < ttl);
         if state.pending.len() >= self.inner.limits.max_pending {
@@ -186,10 +201,30 @@ impl EtServer {
                 Pending {
                     key,
                     created: Instant::now(),
+                    account,
                 },
             );
             return Ok(Credential { id, passkey });
         }
+    }
+
+    /// `account` may no longer open sessions: forget its unused credentials
+    /// and end its live sessions as [`EtServer::shutdown`] does. Returns how
+    /// many were live.
+    pub fn end_account(&self, account: &str) -> usize {
+        let mut state = self.inner.lock();
+        state.ended.insert(account.to_string());
+        state
+            .pending
+            .retain(|_, p| p.account.as_deref() != Some(account));
+        let mut ended = 0;
+        for live in state.sessions.values() {
+            if live.account.as_deref() == Some(account) {
+                live.send(Msg::Shutdown);
+                ended += 1;
+            }
+        }
+        ended
     }
 
     /// Live sessions (connected or waiting for the client to come back).
@@ -343,14 +378,14 @@ fn handshake(inner: &Arc<Inner>, mut stream: TcpStream) {
                     state.pending.remove(&id)
                 }
             };
-            if claimed.is_none() {
+            let Some(claimed) = claimed else {
                 reject(&mut stream, ConnectStatus::RetryLater);
                 return;
-            }
+            };
             if decide(&mut stream, &key, &id, &challenge, ConnectStatus::NewClient).is_err() {
                 return;
             }
-            start_session(inner, stream, id, key, deadline);
+            start_session(inner, stream, id, key, claimed.account, deadline);
         }
         Found::Live(key) => {
             let live = {
@@ -436,6 +471,7 @@ fn start_session(
     stream: TcpStream,
     id: String,
     key: [u8; KEY_LEN],
+    account: Option<String>,
     deadline: Instant,
 ) {
     let mut conn = Connection::new_server(stream, &key);
@@ -516,7 +552,7 @@ fn start_session(
     let (tx, rx) = mpsc::channel();
     {
         let mut state = inner.lock();
-        if inner.stopping() {
+        if inner.stopping() || account.as_ref().is_some_and(|a| state.ended.contains(a)) {
             return;
         }
         state.sessions.insert(
@@ -525,6 +561,7 @@ fn start_session(
                 key,
                 tx,
                 wake: wake_tx,
+                account,
             },
         );
     }

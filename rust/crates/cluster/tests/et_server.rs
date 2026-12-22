@@ -45,7 +45,13 @@ fn bind(addr: &str, port: u16) -> EtServer {
 }
 
 fn config(server: &EtServer, port: u16) -> Config {
-    let c = server.create_session().expect("session");
+    config_for(server, port, None)
+}
+
+fn config_for(server: &EtServer, port: u16, account: Option<&str>) -> Config {
+    let c = server
+        .create_session_for(account.map(str::to_owned))
+        .expect("session");
     let mut key = [0u8; 32];
     key.copy_from_slice(c.passkey.as_bytes());
     Config {
@@ -105,6 +111,32 @@ fn graceful_shutdown_gives_the_client_eof_at_once() {
     assert_eq!(t.read(&mut buf), Ok(0));
     assert!(started.elapsed() < Duration::from_secs(2));
     assert!(server.create_session().is_err());
+}
+
+#[test]
+fn ending_an_account_ends_its_sessions_and_credentials() {
+    let port = echo();
+    let server = bind("127.0.0.1:0", port);
+    let theirs = Tunnel::open(config_for(&server, port, Some("acc_op"))).expect("open");
+    let other = Tunnel::open(config_for(&server, port, Some("owner"))).expect("open");
+    roundtrip(&theirs, b"x");
+    roundtrip(&other, b"y");
+    let unused = config_for(&server, port, Some("acc_op"));
+    assert_eq!(server.end_account("acc_op"), 1);
+    let mut buf = [0u8; 16];
+    assert_eq!(
+        theirs.read(&mut buf),
+        Ok(0),
+        "the revoked account's stream ends"
+    );
+    roundtrip(&other, b"still here");
+    assert!(
+        matches!(Tunnel::open(unused), Err(Error::Auth)),
+        "its unused credential is gone"
+    );
+    // Granted again, it may open a new one.
+    let again = Tunnel::open(config_for(&server, port, Some("acc_op"))).expect("open");
+    roundtrip(&again, b"z");
 }
 
 #[test]

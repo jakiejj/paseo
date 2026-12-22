@@ -389,6 +389,60 @@ pub async fn checks_account_grants() -> anyhow::Result<()> {
     assert_eq!(cut.code, "forbidden", "{cut:?}");
     assert!(cut.message.contains(&viewer), "{cut:?}");
 
+    // An operator's agent in the holder acts for the operator, and revoking
+    // the operator through the daemon cancels its turn in the holder.
+    let operator = auth
+        .create_account(
+            "Operator",
+            paseo_core::permissions::preset("operator").unwrap_or_default(),
+        )
+        .await?;
+    let (_, op_token) = auth.issue_client_for("operator-phone", &operator).await?;
+    let op = Client::connect(&format!("ws://127.0.0.1:{}/ws", fixture.port), &op_token).await?;
+    let created = op
+        .call(
+            "agent.create",
+            json!({"workspace_id": super::holder_boot::WS, "provider": "codex", "prompt": "needs permission"}),
+            None,
+        )
+        .await?;
+    let theirs = json!({"id": created["id"], "timeout_ms": 30_000});
+    let blocked = op.call("agent.wait", theirs.clone(), None).await?;
+    ensure!(blocked["status"] == "blocked", "{blocked}");
+    let id = created["id"].as_str().unwrap_or_default().to_owned();
+    let recorded: Option<String> = Db::open(&fixture.store)?
+        .call(move |c| {
+            Ok(
+                c.query_row("SELECT account_id FROM agents WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+        .await?;
+    ensure!(
+        recorded.as_deref() == Some(operator.as_str()),
+        "the holder records the operator: {recorded:?}"
+    );
+    let owner = Client::connect(
+        &format!("ws://127.0.0.1:{}/ws", fixture.port),
+        &fixture.token,
+    )
+    .await?;
+    owner
+        .call(
+            "access.account.revoke",
+            json!({"accountId": operator}),
+            None,
+        )
+        .await?;
+    let ended = owner.call("agent.wait", theirs, None).await?;
+    ensure!(
+        ended["status"] == "idle",
+        "the revoked operator's turn ran on: {ended}"
+    );
+    owner.shutdown().await;
+    op.shutdown().await;
+
     local.shutdown().await;
     ws.shutdown().await;
     paseo_daemon::pidfile::stop(&home, TIMEOUT).await?;

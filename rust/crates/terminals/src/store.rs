@@ -17,6 +17,9 @@ pub static MIGRATIONS: Migrations = Migrations {
         // 2: the agent hooks' token (`PASEO_ACTIVITY_TOKEN`), so a restarted
         // daemon still accepts a held terminal's reports.
         activity_token,
+        // 3: the account that opened the terminal, so revoking it stops the
+        // terminal after a restart too.
+        account,
     ],
 };
 
@@ -48,12 +51,19 @@ fn activity_token(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn account(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE terminals ADD COLUMN account_id TEXT;")?;
+    Ok(())
+}
+
 pub struct Row {
     pub info: Terminal,
     pub holder: String,
     pub auto_title: Option<String>,
     /// NULL for a row saved before step 2.
     pub activity_token: Option<String>,
+    /// The account that opened it ([`crate::manager::Spec::account`]).
+    pub account: Option<String>,
 }
 
 fn save_with(
@@ -62,11 +72,12 @@ fn save_with(
     holder: &str,
     auto_title: Option<&str>,
     activity_token: &str,
+    account: Option<&str>,
 ) -> rusqlite::Result<()> {
     let json = serde_json::to_string(info).unwrap_or_default();
     c.execute(
-        "INSERT INTO terminals (id, workspace_id, holder, json, auto_title, created_at, activity_token)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO terminals (id, workspace_id, holder, json, auto_title, created_at, activity_token, account_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(id) DO UPDATE SET json = excluded.json, auto_title = excluded.auto_title",
         params![
             info.id,
@@ -75,7 +86,8 @@ fn save_with(
             json,
             auto_title,
             info.created_at,
-            activity_token
+            activity_token,
+            account
         ],
     )?;
     Ok(())
@@ -88,6 +100,7 @@ pub async fn save(
     holder: String,
     auto_title: Option<String>,
     activity_token: String,
+    account: Option<String>,
 ) -> anyhow::Result<()> {
     ctx.db
         .call(move |c| {
@@ -97,6 +110,7 @@ pub async fn save(
                 &holder,
                 auto_title.as_deref(),
                 &activity_token,
+                account.as_deref(),
             )?)
         })
         .await
@@ -116,7 +130,7 @@ pub async fn load(ctx: &Ctx) -> anyhow::Result<Vec<Row>> {
     ctx.db
         .call(|c| {
             let mut st = c.prepare(
-                "SELECT id, holder, json, auto_title, activity_token FROM terminals
+                "SELECT id, holder, json, auto_title, activity_token, account_id FROM terminals
                  ORDER BY created_at, id",
             )?;
             let rows = st
@@ -127,17 +141,19 @@ pub async fn load(ctx: &Ctx) -> anyhow::Result<Vec<Row>> {
                         r.get::<_, String>(2)?,
                         r.get::<_, Option<String>>(3)?,
                         r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut out = vec![];
-            for (id, holder, json, auto_title, activity_token) in rows {
+            for (id, holder, json, auto_title, activity_token, account) in rows {
                 match serde_json::from_str::<Terminal>(&json) {
                     Ok(info) => out.push(Row {
                         info,
                         holder,
                         auto_title,
                         activity_token,
+                        account,
                     }),
                     Err(e) => {
                         tracing::warn!("terminal row {id}: {e}; dropping it");

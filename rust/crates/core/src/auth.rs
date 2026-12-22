@@ -12,7 +12,7 @@
 //! A delegated agent token is revoked in another process, so its watch asks
 //! that process again every [`DELEGATED_RECHECK`] while a connection holds it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -117,7 +117,45 @@ pub struct Auth {
     /// One token per account with forwarded subscriptions open on this
     /// host; [`Auth::account_changed`] fires and forgets it.
     account_watches: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// Delegated agent tokens verified here, by the account they act for:
+    /// [`Auth::account_changed`] cuts their connections as it does the
+    /// account's own tokens, which this database does not hold.
+    delegated_accounts: Arc<Mutex<HashMap<String, HashSet<String>>>>,
+    /// Run by [`Auth::account_changed`], in order ([`Auth::on_account_changed`]).
+    account_hooks: Arc<Mutex<Vec<AccountHook>>>,
 }
+
+/// What an [`AccountHook`] hears: an account's grants changed or it was
+/// revoked.
+#[derive(Clone, Debug)]
+pub struct AccountChange {
+    pub account_id: String,
+    /// What the account holds now; `None` once it is revoked or unknown.
+    pub grants: Option<PermissionSet>,
+    /// What it held before, when this host knows: `None` when no grant
+    /// check read them since the last change.
+    pub before: Option<PermissionSet>,
+    /// Made on this host. `false` when it arrived through the cluster record,
+    /// where the host that made it already acted for the whole cluster.
+    pub local: bool,
+}
+
+impl AccountChange {
+    /// Does the account still hold `p`?
+    pub fn holds(&self, p: crate::permissions::Permission) -> bool {
+        self.grants.is_some_and(|g| g.contains(p))
+    }
+
+    /// Did it hold `p` before the change, or might it have (unknown)?
+    pub fn may_have_held(&self, p: crate::permissions::Permission) -> bool {
+        self.before.is_none_or(|g| g.contains(p))
+    }
+}
+
+/// Stops what an account started once it may no longer run it: terminals,
+/// ET sessions, agent turns. Registered with [`Auth::on_account_changed`].
+pub type AccountHook =
+    Arc<dyn Fn(AccountChange) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
 
 /// Where accounts live when this process is not the daemon that owns them
 /// (the agent session holder): [`Auth::account_permissions`] asks it on
@@ -426,6 +464,8 @@ impl Auth {
             accounts_from: Arc::default(),
             gate: Arc::default(),
             account_watches: Arc::default(),
+            delegated_accounts: Arc::default(),
+            account_hooks: Arc::default(),
         })
     }
 
@@ -489,27 +529,61 @@ impl Auth {
             .clone()
     }
 
-    /// `account_id`'s grants changed or it was revoked: drop the cached
-    /// grants, cut connections on its client tokens (they reconnect under the
-    /// new grants) and end its forwarded subscriptions. Calls already running
-    /// finish.
+    /// `account_id`'s grants changed or it was revoked on this host: drop the
+    /// cached grants, cut connections on its client and agent tokens (they
+    /// reconnect under the new grants), end its forwarded subscriptions, and
+    /// run the hooks that stop what it may no longer run. Calls already
+    /// running finish.
     pub async fn account_changed(&self, account_id: &str) -> anyhow::Result<()> {
+        self.account_changed_from(account_id, true, None).await
+    }
+
+    /// Run `hook` on every account change from now on, after the account's
+    /// connections are cut. A hook that does slow work spawns it.
+    pub fn on_account_changed(&self, hook: AccountHook) {
+        crate::lock(&self.account_hooks).push(hook);
+    }
+
+    /// `before`: the grants it held, when the caller read them before the
+    /// write; else this host's cached copy, if any.
+    async fn account_changed_from(
+        &self,
+        account_id: &str,
+        local: bool,
+        before: Option<PermissionSet>,
+    ) -> anyhow::Result<()> {
+        let cached = crate::lock(&self.accounts)
+            .get(account_id)
+            .copied()
+            .flatten();
+        let before = before.or(cached);
         self.forget_account(account_id);
         if let Some(watch) = crate::lock(&self.account_watches).remove(account_id) {
             watch.cancel();
         }
         let id = account_id.to_string();
-        let tokens = self
+        let mut tokens = self
             .db
             .call(move |c| {
-                Ok(
-                    c.prepare("SELECT id FROM tokens WHERE account_id=?1 AND kind='client'")?
-                        .query_map([&id], |r| r.get::<_, String>(0))?
-                        .collect::<Result<Vec<_>, _>>()?,
-                )
+                Ok(c.prepare("SELECT id FROM tokens WHERE account_id=?1")?
+                    .query_map([&id], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?)
             })
             .await?;
+        if let Some(delegated) = crate::lock(&self.delegated_accounts).remove(account_id) {
+            tokens.extend(delegated);
+        }
         self.watches.cut(&tokens);
+        let change = AccountChange {
+            account_id: account_id.to_string(),
+            grants: self.account_permissions(account_id).await?,
+            before,
+            local,
+        };
+        let hooks = crate::lock(&self.account_hooks).clone();
+        for hook in hooks {
+            hook(change.clone()).await;
+        }
         Ok(())
     }
 
@@ -627,18 +701,24 @@ impl Auth {
                 )?;
                 tx.commit()?;
                 Ok(match before {
-                    None => None,
-                    Some((permissions, revoked_at)) => Some(
-                        revoked_at.is_none()
-                            && (r.revoked_at.is_some()
-                                || PermissionSet::from_json(&permissions)? != r.permissions),
-                    ),
+                    None => (None, None),
+                    Some((permissions, revoked_at)) => {
+                        let held = PermissionSet::from_json(&permissions)?;
+                        (
+                            Some(
+                                revoked_at.is_none()
+                                    && (r.revoked_at.is_some() || held != r.permissions),
+                            ),
+                            revoked_at.is_none().then_some(held),
+                        )
+                    }
                 })
             })
             .await?;
+        let (changed, held) = changed;
         // A new account may already have tokens that arrived before it.
         if changed.unwrap_or(true) {
-            self.account_changed(&rec.id).await?;
+            self.account_changed_from(&rec.id, false, held).await?;
         }
         self.events.emit(
             ACCOUNTS_CHANGED,
@@ -976,9 +1056,16 @@ impl Auth {
             "the owner account cannot be revoked"
         );
         let id = account_id.to_string();
-        let (revoked, tokens) = self
+        let (revoked, tokens, held) = self
             .db
             .call(move |c| {
+                let held: Option<String> = c
+                    .query_row(
+                        "SELECT permissions_json FROM accounts WHERE id=?1 AND revoked_at IS NULL",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 let n = c.execute(
                     "UPDATE accounts SET revoked_at=?2 WHERE id=?1 AND revoked_at IS NULL",
                     params![id, now_ms()],
@@ -987,11 +1074,12 @@ impl Auth {
                     .prepare("SELECT id FROM tokens WHERE account_id=?1")?
                     .query_map([&id], |r| r.get::<_, String>(0))?
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok((n > 0, tokens))
+                let held = held.map(|p| PermissionSet::from_json(&p)).transpose()?;
+                Ok((n > 0, tokens, held))
             })
             .await?;
         self.watches.cut(&tokens);
-        self.account_changed(account_id).await?;
+        self.account_changed_from(account_id, true, held).await?;
         if revoked {
             self.announce_account(account_id);
         }
@@ -1062,8 +1150,16 @@ impl Auth {
             return Ok(None);
         }
         let found = match authority.verify(token).await? {
-            Some((id, caller @ Caller::Agent { .. })) if matches!(&caller, Caller::Agent { host, .. } if *host == self.host) => {
-                Some((format!("{DELEGATED}{id}"), caller))
+            Some((id, caller @ Caller::Agent { .. })) if matches!(&caller, Caller::Agent { host, .. } if *host == self.host) =>
+            {
+                let id = format!("{DELEGATED}{id}");
+                if let Some(account) = caller.grant_account() {
+                    crate::lock(&self.delegated_accounts)
+                        .entry(account.to_string())
+                        .or_default()
+                        .insert(id.clone());
+                }
+                Some((id, caller))
             }
             Some((_, other)) => {
                 tracing::warn!(
@@ -1776,6 +1872,68 @@ mod tests {
             .ok_or_else(|| anyhow::anyhow!("old agent verifies"))?;
         assert_eq!(caller.grant_account(), Some(OWNER_ACCOUNT));
         assert_eq!(caller.grants(), Some(AGENT_PERMISSIONS));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_changes_cut_agent_tokens_and_run_hooks() -> anyhow::Result<()> {
+        use crate::permissions::Permission;
+        let auth = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        let holder = Auth::open(&Db::open_in_memory()?, "h1", Events::default())?;
+        auth.delegate_agent_tokens(Arc::new(Elsewhere(holder.clone())));
+        let write = PermissionSet::of(&[Permission::WorkspaceRead, Permission::WorkspaceWrite]);
+        let read = PermissionSet::of(&[Permission::WorkspaceRead]);
+        let op = auth.create_account("Operator", write).await?;
+        let heard = Arc::new(Mutex::new(Vec::<AccountChange>::new()));
+        let h = heard.clone();
+        auth.on_account_changed(Arc::new(move |change| {
+            crate::lock(&h).push(change);
+            Box::pin(async {})
+        }));
+
+        // An agent the operator started here, and one in the holder.
+        let (local_info, _) = auth.issue_agent_for("agent:a", "a", "w", Some(&op)).await?;
+        let (_, held) = holder
+            .issue_agent_for("agent:b", "b", "w", Some(&op))
+            .await?;
+        let (held_id, _) = auth.verify_id(&held).await?.expect("the holder's token");
+        let (_, owner_agent) = holder.issue_agent("agent:c", "c", "w").await?;
+        let (owner_id, _) = auth.verify_id(&owner_agent).await?.expect("owner agent");
+        let local = auth.watch(&local_info.id);
+        let delegated = auth.watch(&held_id);
+        let unrelated = auth.watch(&owner_id);
+
+        auth.import_account(AccountRecord {
+            id: op.clone(),
+            label: "Operator".into(),
+            service: false,
+            permissions: read,
+            created_at: 1,
+            revoked_at: None,
+        })
+        .await?;
+        assert!(local.is_cancelled(), "a narrowing cuts the agent's token");
+        assert!(delegated.is_cancelled(), "and the holder's agent token");
+        assert!(
+            !unrelated.is_cancelled(),
+            "another account's agent keeps going"
+        );
+        {
+            let heard = crate::lock(&heard);
+            let last = heard.last().expect("the hook ran");
+            assert_eq!(last.account_id, op);
+            assert_eq!((last.grants, last.before), (Some(read), Some(write)));
+            assert!(!last.local, "an imported change is another host's");
+            assert!(!last.holds(Permission::WorkspaceWrite));
+        }
+
+        auth.revoke_account(&op).await?;
+        let heard = crate::lock(&heard);
+        let last = heard.last().expect("the hook ran");
+        assert_eq!(
+            (last.grants, last.before, last.local),
+            (None, Some(read), true)
+        );
         Ok(())
     }
 

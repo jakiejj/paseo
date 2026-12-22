@@ -65,7 +65,12 @@ pub const METHODS: &[&str] = &[
     "agent.session.reload",
     "provider.list",
     PROVIDER_PLUGINS_RELOAD,
+    AGENT_ACCOUNT_CHANGED,
 ];
+
+/// An account was revoked or narrowed: the runtime cancels the running turns
+/// it may no longer run (see [`AgentApi::agent_account_changed`]).
+pub const AGENT_ACCOUNT_CHANGED: &str = "agent.account.changed";
 
 /// The runtime reads the plugin settings again (see
 /// [`AgentApi::provider_plugins_reload`]).
@@ -216,6 +221,10 @@ pub trait AgentApi: Send + Sync {
     async fn provider_plugins_reload(&self, caller: &Caller) -> ApiResult<()>;
     /// The ids of the providers the runtime offers.
     async fn provider_ids(&self, caller: &Caller) -> ApiResult<Vec<String>>;
+    /// `account_id` was revoked or its grants changed: cancel each running
+    /// turn of an agent it started, and each turn it prompted, unless it still
+    /// holds `workspace.write`. Returns how many turns were cancelled.
+    async fn agent_account_changed(&self, caller: &Caller, account_id: &str) -> ApiResult<u64>;
 }
 
 /// The host and the id on it: `None` for this host.
@@ -344,6 +353,18 @@ impl AgentApi for Ctx {
         self.call(caller, None, PROVIDER_PLUGINS_RELOAD, json!({}))
             .await?;
         Ok(())
+    }
+
+    async fn agent_account_changed(&self, caller: &Caller, account_id: &str) -> ApiResult<u64> {
+        let out = self
+            .call(
+                caller,
+                None,
+                AGENT_ACCOUNT_CHANGED,
+                json!({"account_id": account_id}),
+            )
+            .await?;
+        Ok(out["cancelled"].as_u64().unwrap_or_default())
     }
 
     async fn provider_ids(&self, caller: &Caller) -> ApiResult<Vec<String>> {

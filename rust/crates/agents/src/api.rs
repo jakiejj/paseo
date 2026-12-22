@@ -35,6 +35,11 @@ const DEFAULT_TIMELINE_LIMIT: u64 = 200;
 const MAX_PAGE: u64 = 1000;
 
 #[derive(Deserialize, JsonSchema)]
+struct AccountChangedParams {
+    account_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct WorkspaceIdParams {
     workspace_id: String,
 }
@@ -1257,6 +1262,20 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             async move {
                 a.reload_provider_plugins().await?;
                 ApiResult::Ok(paseo_core::Done::ok())
+            }
+        },
+    );
+    let a = agents.clone();
+    reg.method(
+        paseo_core::agent_api::AGENT_ACCOUNT_CHANGED,
+        MethodOpts::internal(
+            "An account was revoked or narrowed: cancel the running turns it may no longer run",
+        ),
+        move |_req, p: AccountChangedParams| {
+            let a = a.clone();
+            async move {
+                let cancelled = a.account_changed(&p.account_id).await?;
+                ApiResult::Ok(serde_json::json!({ "cancelled": cancelled }))
             }
         },
     );

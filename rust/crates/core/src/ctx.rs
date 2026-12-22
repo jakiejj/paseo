@@ -127,6 +127,17 @@ pub struct CtxInner {
 #[derive(Clone)]
 pub struct Ctx(Arc<CtxInner>);
 
+/// A [`Ctx`] that does not keep it alive: for a hook the context itself
+/// holds, such as [`crate::auth::Auth::on_account_changed`].
+#[derive(Clone)]
+pub struct WeakCtx(std::sync::Weak<CtxInner>);
+
+impl WeakCtx {
+    pub fn upgrade(&self) -> Option<Ctx> {
+        self.0.upgrade().map(Ctx)
+    }
+}
+
 impl Deref for Ctx {
     type Target = CtxInner;
     fn deref(&self) -> &CtxInner {
@@ -135,6 +146,10 @@ impl Deref for Ctx {
 }
 
 impl Ctx {
+    pub fn downgrade(&self) -> WeakCtx {
+        WeakCtx(Arc::downgrade(&self.0))
+    }
+
     /// Open the database in `config.home` and set up core tables.
     pub fn open(config: Config) -> anyhow::Result<Self> {
         let db = Db::open(&config.home.join("paseo.db"))?;

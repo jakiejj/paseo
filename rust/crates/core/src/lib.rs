@@ -31,7 +31,7 @@ pub mod services;
 pub mod usage;
 
 pub use changes::{broadcast_events, channel_events};
-pub use ctx::{Ctx, Router};
+pub use ctx::{Ctx, Router, WeakCtx};
 pub use paseo_protocol as protocol;
 pub use paseo_protocol::ApiError;
 pub use permissions::{Permission, PermissionSet};

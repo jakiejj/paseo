@@ -118,6 +118,20 @@ fn start_et(ctx: &Ctx) {
             tracing::info!("eternal terminal listening on {addr}");
             let server = std::sync::Arc::new(server);
             ctx.services.put(server.clone());
+            // An account that loses `workspace.write` loses its shells.
+            let weak = std::sync::Arc::downgrade(&server);
+            ctx.auth
+                .on_account_changed(std::sync::Arc::new(move |change| {
+                    if !change.holds(paseo_core::Permission::WorkspaceWrite)
+                        && let Some(server) = weak.upgrade()
+                    {
+                        let n = server.end_account(&change.account_id);
+                        if n > 0 {
+                            tracing::info!(account = %change.account_id, "ended {n} ET sessions");
+                        }
+                    }
+                    Box::pin(async {})
+                }));
             let cancel = ctx.cancel.clone();
             tokio::spawn(async move {
                 cancel.cancelled().await;
