@@ -134,6 +134,8 @@ pub struct DownloadParams {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Chunk {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     /// Modification time in milliseconds, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtime: Option<i64>,
@@ -696,9 +698,18 @@ pub fn read_chunk(root: &Path, rel: &str, offset: u64, length: u64) -> ApiResult
     let want = length.clamp(1, CHUNK_CAP).min(size - offset);
     f.seek(SeekFrom::Start(offset)).map_err(internal)?;
     let mut buf = Vec::with_capacity(want as usize);
-    let mtime = files::mtime_ms(&f.metadata().map_err(internal)?);
-    f.take(want).read_to_end(&mut buf).map_err(internal)?;
+    let meta = f.metadata().map_err(internal)?;
+    let mtime = files::mtime_ms(&meta);
+    let revision = files::revision(&meta);
+    (&mut f)
+        .take(want)
+        .read_to_end(&mut buf)
+        .map_err(internal)?;
+    if files::revision(&f.metadata().map_err(internal)?) != revision {
+        return Err(ApiError::bad_request("file changed while reading"));
+    }
     Ok(Chunk {
+        revision: Some(revision),
         mtime: Some(mtime),
         eof: offset + buf.len() as u64 >= size,
         base64: B64.encode(&buf),

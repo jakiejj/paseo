@@ -1,5 +1,6 @@
 //! File explorer: list, read and fuzzy search inside a workspace (spec 3.9).
 
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
@@ -164,47 +165,100 @@ pub struct FileContent {
     pub binary: bool,
     /// Last modification, ms since the epoch.
     pub mtime: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_modified: bool,
+}
+
+// Match fileRevision in the TypeScript file explorer. Milliseconds alone
+// miss same-size rewrites and replacements preserving the timestamp.
+pub(crate) fn revision(meta: &std::fs::Metadata) -> String {
+    #[cfg(unix)]
+    let (dev, ino, ns) = {
+        use std::os::unix::fs::MetadataExt;
+        (
+            meta.dev(),
+            meta.ino(),
+            i128::from(meta.mtime()) * 1_000_000_000 + i128::from(meta.mtime_nsec()),
+        )
+    };
+    #[cfg(not(unix))]
+    let (dev, ino, ns) = (
+        0,
+        0,
+        meta.modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos()),
+    );
+    format!("{dev}:{ino}:{}:{ns}", meta.len())
 }
 
 pub fn read(root: &Path, rel: &str) -> ApiResult<FileContent> {
-    let path = resolve(root, Some(rel))?;
-    let meta = std::fs::metadata(&path).map_err(|e| ApiError::from_io(&e))?;
-    if !meta.is_file() {
-        return Err(ApiError::bad_request("not a file"));
-    }
-    if meta.len() > READ_CAP {
-        return Err(ApiError::bad_request(format!(
-            "file is {} bytes; the limit is {READ_CAP}",
-            meta.len()
-        ))
-        .with_data(serde_json::json!({ "size": meta.len(),"download":true })));
-    }
-    let mtime = mtime_ms(&meta);
-    let bytes = std::fs::read(&path).map_err(|e| ApiError::from_io(&e))?;
-    let size = bytes.len() as u64;
-    // Same heuristic as git: a NUL in the first 8 KiB means binary.
-    let looks_binary = bytes.iter().take(8192).any(|b| *b == 0);
-    match (looks_binary, String::from_utf8(bytes)) {
-        (false, Ok(text)) => Ok(FileContent {
-            text: Some(text),
-            base64: None,
-            size,
-            binary: false,
-            mtime,
-        }),
-        (_, Ok(text)) => Ok(binary(text.into_bytes(), size, mtime)),
-        (_, Err(e)) => Ok(binary(e.into_bytes(), size, mtime)),
-    }
+    read_conditional(root, rel, None)
 }
 
-fn binary(bytes: Vec<u8>, size: u64, mtime: i64) -> FileContent {
-    FileContent {
-        text: None,
-        base64: Some(base64::engine::general_purpose::STANDARD.encode(bytes)),
-        size,
-        binary: true,
-        mtime,
+pub(crate) fn read_conditional(
+    root: &Path,
+    rel: &str,
+    if_revision: Option<&str>,
+) -> ApiResult<FileContent> {
+    let path = resolve(root, Some(rel))?;
+    if !std::fs::metadata(&path)
+        .map_err(|e| ApiError::from_io(&e))?
+        .is_file()
+    {
+        return Err(ApiError::bad_request("not a file"));
     }
+    let mut file = std::fs::File::open(path).map_err(|e| ApiError::from_io(&e))?;
+    let meta = file.metadata().map_err(|e| ApiError::from_io(&e))?;
+    let token = revision(&meta);
+    let not_modified = if_revision == Some(token.as_str());
+    let size = meta.len();
+    if !not_modified && size > READ_CAP {
+        return Err(ApiError::bad_request(format!(
+            "file is {size} bytes; the limit is {READ_CAP}"
+        ))
+        .with_data(serde_json::json!({ "size": size,"download":true })));
+    }
+    // Only sample the prefix on a hit. The adapter needs the file kind
+    // even when neither text nor base64 is sent.
+    let limit = if not_modified { 8192 } else { READ_CAP + 1 };
+    let mut bytes = Vec::with_capacity(size.min(limit) as usize);
+    (&mut file)
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|e| ApiError::from_io(&e))?;
+    if revision(&file.metadata().map_err(|e| ApiError::from_io(&e))?) != token {
+        return Err(ApiError::bad_request("file changed during transfer"));
+    }
+    let mut content = FileContent {
+        text: None,
+        base64: None,
+        size,
+        binary: size > READ_CAP || bytes.iter().take(8192).any(|b| *b == 0),
+        mtime: mtime_ms(&meta),
+        revision: Some(token),
+        not_modified,
+    };
+    if not_modified {
+        // A sample can end inside a multibyte character.
+        content.binary |=
+            std::str::from_utf8(&bytes).is_err_and(|e| e.error_len().is_some() || size <= limit);
+    } else if content.binary {
+        content.base64 = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+    } else {
+        match String::from_utf8(bytes) {
+            Ok(text) => content.text = Some(text),
+            Err(e) => {
+                content.binary = true;
+                content.base64 =
+                    Some(base64::engine::general_purpose::STANDARD.encode(e.into_bytes()));
+            }
+        }
+    }
+    Ok(content)
 }
 
 /// Paths matching `query` as a fuzzy subsequence, best first. Respects `.gitignore`.

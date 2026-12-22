@@ -1848,6 +1848,82 @@ async fn worktree_root_config_and_agent_scope() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn file_read_revision_hit_omits_bytes() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (_, wid) = e.open().await?;
+    std::fs::write(e.repo.join("shot.png"), b"\x89PNG")?;
+    let first = e
+        .call(
+            "file.read",
+            json!({"workspace_id": wid, "path": "shot.png"}),
+        )
+        .await?;
+    let revision = first["revision"]
+        .as_str()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("missing revision"))?;
+    let hit = e
+        .call(
+            "file.read",
+            json!({"cwd": e.repo, "path": "shot.png", "if_revision": revision}),
+        )
+        .await?;
+    assert_eq!(
+        hit,
+        json!({"not_modified": true, "revision": revision, "mtime": first["mtime"], "size": 4, "binary": true})
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_read_revision_miss_and_missing() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (_, wid) = e.open().await?;
+    let request = json!({"workspace_id": wid, "path": "shot.png", "if_revision": "stale"});
+    assert_eq!(
+        e.call("file.read", request.clone()).await.unwrap_err().code,
+        "not_found"
+    );
+    std::fs::write(e.repo.join("shot.png"), b"\x89PNG")?;
+    let fresh = e.call("file.read", request).await?;
+    assert_eq!(fresh["base64"], "iVBORw==");
+    assert!(fresh["revision"].is_string());
+    std::fs::write(e.repo.join("shot.png"), "changed")?;
+    let changed = e
+        .call(
+            "file.read",
+            json!({"workspace_id": wid, "path": "shot.png", "if_revision": fresh["revision"]}),
+        )
+        .await?;
+    assert_eq!(changed["text"], "changed");
+    assert_ne!(changed["revision"], fresh["revision"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_read_revision_revalidates_chunked_download() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (_, wid) = e.open().await?;
+    std::fs::File::create(e.repo.join("large.png"))?.set_len(files::READ_CAP + 1)?;
+    let chunk = e
+        .call(
+            "file.download",
+            json!({"workspace_id": wid, "path": "large.png", "length": 4}),
+        )
+        .await?;
+    assert!(chunk["revision"].is_string());
+    let hit = e
+        .call(
+            "file.read",
+            json!({"workspace_id": wid, "path": "large.png", "if_revision": chunk["revision"]}),
+        )
+        .await?;
+    assert_eq!(hit["not_modified"], true);
+    assert!(hit.get("base64").is_none());
+    Ok(())
+}
+
+#[tokio::test]
 async fn file_ops_and_escape() -> anyhow::Result<()> {
     let e = env().await?;
     let (_, wid) = e.open().await?;

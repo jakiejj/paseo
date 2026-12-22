@@ -819,6 +819,7 @@ export interface Chunk {
   /** Modification time in milliseconds, when available. */
   mtime?: number;
   offset: number;
+  revision?: string;
   /** Total file size. */
   size: number;
 }
@@ -1446,6 +1447,8 @@ export interface FileContent {
   binary: boolean;
   /** Last modification, ms since the epoch. */
   mtime: number;
+  not_modified?: boolean;
+  revision?: string;
   size: number;
   text?: string;
 }
@@ -1460,6 +1463,8 @@ export interface FileListParams {
 
 export interface FileReadParams {
   cwd?: string | null;
+  /** A matching revision returns metadata without content. */
+  if_revision?: string | null;
   path: string;
   /** Use a workspace id with a workspace-relative path, or cwd with an app path. */
   workspace_id?: string | null;

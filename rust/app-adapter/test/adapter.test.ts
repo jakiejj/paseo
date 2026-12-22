@@ -2859,7 +2859,11 @@ describe("files", () => {
       ifRevision: "old",
       maxBytes: 2,
     });
-    expect(calls("file.read")[0].params).toEqual({ cwd: "/repo", path: "image.png" });
+    expect(calls("file.read")[0].params).toEqual({
+      cwd: "/repo",
+      path: "image.png",
+      if_revision: "old",
+    });
     expect(result).toEqual({
       status: "modified",
       path: "image.png",

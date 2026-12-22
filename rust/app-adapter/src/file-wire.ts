@@ -2,6 +2,8 @@ import { z } from "zod";
 import type { FileContent, Chunk, DownloadToken, Entry } from "../../client-ts/src/generated/types";
 /** `file.read`, and the `fs.file` topic's snapshot and deltas: `text` for UTF-8, else `base64`. */
 export const wireFileContent = z.object({
+  revision: z.string().optional(),
+  not_modified: z.boolean().optional(),
   text: z.string().optional(),
   base64: z.string().optional(),
   size: z.number(),
@@ -24,6 +26,7 @@ export type WireFileEntry = z.infer<typeof wireFileEntry>;
 
 /** A `file.download` chunk. */
 export const wireFileChunk = z.object({
+  revision: z.string().optional(),
   base64: z.string(),
   offset: z.number(),
   size: z.number(),
@@ -57,7 +60,7 @@ export function binaryMime(path: string): string {
 }
 
 function isText(content: WireFileContent): boolean {
-  return typeof content.text === "string";
+  return !content.binary;
 }
 
 export function fileMime(content: WireFileContent, path: string): string {

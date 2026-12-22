@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { OldDaemonClient, FileReadResult } from "./old-client";
+import type { OldDaemonClient, FileReadResult, ConditionalFileReadResult } from "./old-client";
 import type { Methods } from "../../client-ts/src/generated/api";
 import { base64Decode } from "./base64";
 import {
@@ -67,20 +67,31 @@ function toFileReadResult(input: {
   path: string;
   content: WireFileContent;
   maxBytes: number | undefined;
-}): FileReadResult {
+}): ConditionalFileReadResult {
   const { path, content, maxBytes } = input;
-  const bytes =
-    typeof content.text === "string"
-      ? new TextEncoder().encode(content.text)
-      : base64Decode(content.base64 ?? "");
   const mime = fileMime(content, path);
-  return {
-    bytes: maxBytes !== undefined && bytes.length > maxBytes ? bytes.subarray(0, maxBytes) : bytes,
+  const metadata = {
     mime,
     size: content.size,
     path,
     kind: fileKind(content, mime),
     modifiedAt: isoTime(content.mtime),
+  };
+  if (content.not_modified) {
+    if (!content.revision) throw new Error("Missing file revision");
+    if (maxBytes && content.size > maxBytes) throw new Error("File is too large to display");
+    return { status: "not_modified", ...metadata, revision: content.revision };
+  }
+  const bytes =
+    typeof content.text === "string"
+      ? new TextEncoder().encode(content.text)
+      : base64Decode(content.base64 ?? "");
+  const truncated = maxBytes !== undefined && bytes.length > maxBytes;
+  return {
+    status: "modified",
+    ...metadata,
+    bytes: truncated ? bytes.subarray(0, maxBytes) : bytes,
+    ...(!truncated && content.revision ? { revision: content.revision } : {}),
   };
 }
 
@@ -123,6 +134,7 @@ async function downloadFile(input: {
   let offset = 0;
   let size = 0;
   let mtime: number;
+  let revision: string | undefined;
   for (;;) {
     const chunk = wireFileChunk.parse(
       await source.call("file.download", {
@@ -131,6 +143,8 @@ async function downloadFile(input: {
         offset,
       }),
     );
+    if (offset > 0 && revision !== chunk.revision) throw new Error("File changed while reading");
+    revision = chunk.revision;
     const bytes = base64Decode(chunk.base64);
     chunks.push(bytes);
     offset += bytes.length;
@@ -152,6 +166,7 @@ async function downloadFile(input: {
     path,
     kind: binaryKind(mime),
     modifiedAt: isoTime(mtime),
+    ...(revision && all.length === size && size <= limit ? { revision } : {}),
   };
 }
 
@@ -194,19 +209,23 @@ export function createFileMethods(
   }
 
   async function readFileOverSource(
-    input: FileLocation & { maxBytes?: number },
-  ): Promise<FileReadResult> {
+    input: FileLocation & { maxBytes?: number; ifRevision?: string },
+  ): Promise<ConditionalFileReadResult> {
     const source = fileSource();
     let content: unknown;
     try {
       content = await source.call("file.read", {
         cwd: input.cwd,
         path: input.path,
+        ...(input.ifRevision ? { if_revision: input.ifRevision } : {}),
       });
     } catch (error) {
       // `file.read` stops at 5 MiB; larger files come in `file.download` chunks.
       if (!requiresDownload.safeParse(error).success) throw error;
-      return downloadFile({ source, cwd: input.cwd, path: input.path, maxBytes: input.maxBytes });
+      return {
+        status: "modified",
+        ...(await downloadFile({ source, ...input, maxBytes: input.maxBytes })),
+      };
     }
     return toFileReadResult({
       path: input.path,
@@ -220,15 +239,14 @@ export function createFileMethods(
       const entries = entryList.parse(await fileSource().call("file.list", { cwd, path }));
       return toDirectoryListing(path, entries);
     },
-    // RS tracks modification times, not revisions. Return fresh content even with ifRevision.
-    async readFileConditional(cwd, path, options) {
-      return {
-        status: "modified",
-        ...(await readFileOverSource({ cwd, path, maxBytes: options?.maxBytes })),
-      };
+    readFileConditional(cwd, path, options) {
+      return readFileOverSource({ cwd, path, ...options });
     },
-    readFile(cwd, path, _requestId, maxBytes) {
-      return readFileOverSource({ cwd, path, maxBytes });
+    async readFile(cwd, path, _requestId, maxBytes) {
+      const result = await readFileOverSource({ cwd, path, maxBytes });
+      if (result.status !== "modified") throw new Error("File unavailable.");
+      const { status: _status, ...file } = result;
+      return file;
     },
     async writeFile(input) {
       const { cwd, path } = input;

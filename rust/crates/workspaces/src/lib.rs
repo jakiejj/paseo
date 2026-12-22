@@ -393,6 +393,9 @@ pub struct FileReadParams {
     #[serde(default)]
     pub cwd: Option<String>,
     pub path: String,
+    /// A matching revision returns metadata without content.
+    #[serde(default)]
+    pub if_revision: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2668,9 +2671,11 @@ fn register_files(reg: &mut Registry) {
             .permission(Permission::WorkspaceRead),
         |req, p: FileReadParams| async move {
             let (root, path) = resolve_read_target(&req.ctx, &req.caller, &p).await?;
-            tokio::task::spawn_blocking(move || files::read(&root, &path))
-                .await
-                .map_err(internal)?
+            tokio::task::spawn_blocking(move || {
+                files::read_conditional(&root, &path, p.if_revision.as_deref())
+            })
+            .await
+            .map_err(internal)?
         },
     );
     reg.method(

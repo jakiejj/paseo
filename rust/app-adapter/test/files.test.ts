@@ -105,13 +105,52 @@ describe("paths", () => {
 });
 
 describe("reading", () => {
-  it("returns fresh content even when a client supplies a revision", async () => {
+  it("revalidates an image without receiving bytes", async () => {
+    const metadata = { size: 3, mtime: 1000, binary: true, revision: "current" };
     const host = createHost({
-      "file.read": () => ({ text: "fresh", size: 5, binary: false, mtime: 1 }),
+      "file.read": (params) =>
+        params.if_revision === "current"
+          ? { ...metadata, not_modified: true }
+          : { ...metadata, base64: "AQID" },
+    });
+    const first = await host.client.readFile("/repo", "shot.png");
+    expect(first.revision).toBe("current");
+    const result = await host.client.readFileConditional("/repo", "shot.png", {
+      ifRevision: first.revision,
+    });
+    expect(result).toEqual({
+      status: "not_modified",
+      path: "shot.png",
+      revision: "current",
+      modifiedAt: new Date(1000).toISOString(),
+      size: 3,
+      mime: "image/png",
+      kind: "image",
+    });
+  });
+
+  it("returns fresh content and a new revision on a miss", async () => {
+    const host = createHost({
+      "file.read": () => ({ text: "fresh", revision: "new", size: 5, binary: false, mtime: 1 }),
     });
     const result = await host.client.readFileConditional("/repo", "notes", { ifRevision: "old" });
-    expect(result).toMatchObject({ status: "modified", bytes: new TextEncoder().encode("fresh") });
+    expect(result).toMatchObject({
+      status: "modified",
+      revision: "new",
+      bytes: new TextEncoder().encode("fresh"),
+    });
   });
+  it("keeps text metadata on a hit and respects maxBytes", async () => {
+    const host = createHost({
+      "file.read": () => ({ not_modified: true, revision: "r", size: 7, binary: false, mtime: 0 }),
+    });
+    const result = await host.client.readFileConditional("/repo", "notes", { ifRevision: "r" });
+    expect(result).toMatchObject({ status: "not_modified", kind: "text", mime: "text/plain" });
+    await expect(
+      host.client.readFileConditional("/repo", "notes", { ifRevision: "r", maxBytes: 6 }),
+    ).rejects.toThrow("File is too large to display");
+  });
+
   it("lists a directory and throws when it cannot", async () => {
     const host = createHost({
       "file.list": (params) => {
@@ -188,13 +227,21 @@ describe("reading", () => {
       },
       "file.download": (params) => {
         const index = params.offset === 0 ? 0 : 1;
-        return { base64: parts[index], offset: params.offset, size: 5, mtime: 9, eof: index === 1 };
+        return {
+          base64: parts[index],
+          offset: params.offset,
+          size: 5,
+          revision: "large",
+          mtime: 9,
+          eof: index === 1,
+        };
       },
     });
     const read = await readHostFile(host.client, { cwd: "/repo", path: "big.bin" });
     expect([...read.bytes]).toEqual([0, 1, 2, 3, 4]);
     expect(read).toMatchObject({
       size: 5,
+      revision: "large",
       kind: "binary",
       mime: "application/octet-stream",
       modifiedAt: new Date(9).toISOString(),
