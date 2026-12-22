@@ -405,39 +405,75 @@ async fn settled(agents: &Agents, ctx: &Ctx, r: &Row) -> bool {
     !awaits(agents, ctx, &r.target, visited).await
 }
 
-/// The last turn's reply: its last assistant message, or none when the turn
-/// had none (an older turn's reply is never reused, #12014).
-async fn last_reply(ctx: &Ctx, id: &str) -> Option<String> {
+/// Use the persisted end item as both the turn identity and the upper
+/// bound for its preview. A provider turn can lack a user message, and
+/// another turn can have started by the time a listener reads the log.
+struct Completion {
+    token: String,
+    reply: Option<String>,
+    notices: Option<BTreeSet<String>>,
+}
+
+async fn completion(ctx: &Ctx, id: &str) -> ApiResult<Option<Completion>> {
     let id = id.to_owned();
     ctx.db
         .call(move |c| {
             let mut stmt = c.prepare(
-                "SELECT kind, data FROM timeline_items
-                 WHERE agent_id = ?1 AND retired_by IS NULL
-                   AND kind IN ('user_message', 'assistant_message', 'turn_end')
-                 ORDER BY idx DESC LIMIT 500",
+                "SELECT id, kind, data FROM timeline_items
+             WHERE agent_id = ?1 AND retired_by IS NULL
+               AND kind IN ('user_message', 'assistant_message', 'turn_end', 'error')
+             ORDER BY idx DESC",
             )?;
             let mut rows = stmt.query([id])?;
-            let mut ended = false;
-            while let Some(r) = rows.next()? {
-                let kind: String = r.get(0)?;
+            let Some(end) = rows.next()? else {
+                return Ok(None);
+            };
+            if end.get::<_, String>(1)? != "turn_end" {
+                return Ok(None);
+            }
+            let data: Value = serde_json::from_str(&end.get::<_, String>(2)?)?;
+            if matches!(
+                data["reason"].as_str(),
+                Some("cancelled" | "interrupted" | "failed")
+            ) {
+                return Ok(None);
+            }
+            let mut turn = Completion {
+                token: end.get(0)?,
+                reply: None,
+                notices: Some(BTreeSet::new()),
+            };
+            while let Some(row) = rows.next()? {
+                let kind: String = row.get(1)?;
                 match kind.as_str() {
-                    // The newest turn's end; an older one ends the search.
-                    "turn_end" if ended => return Ok(None),
-                    "turn_end" => ended = true,
-                    "user_message" => return Ok(None),
-                    _ => {
-                        let data: String = r.get(1)?;
-                        let data: Value = serde_json::from_str(&data).unwrap_or_default();
-                        return Ok(data["text"].as_str().map(str::to_owned));
+                    "turn_end" | "error" => break,
+                    "assistant_message" if turn.reply.is_none() => {
+                        let data: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                        turn.reply = data["text"].as_str().map(str::to_owned);
                     }
+                    "user_message" => {
+                        let data: Value = serde_json::from_str(&row.get::<_, String>(2)?)?;
+                        match (
+                            data["notice"].as_str(),
+                            data["from_agent"].as_str(),
+                            &mut turn.notices,
+                        ) {
+                            (Some(_), Some(source), Some(sources)) => {
+                                sources.insert(source.to_owned());
+                            }
+                            _ => turn.notices = None,
+                        }
+                        if data["steered"] != true && turn.notices.is_none() {
+                            break;
+                        }
+                    }
+                    _ => {}
                 }
             }
-            Ok(None)
+            Ok(Some(turn))
         })
         .await
-        .ok()
-        .flatten()
+        .map_err(internal)
 }
 
 // ---------------------------------------------------------------- delivery
@@ -575,7 +611,16 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
     if w.busy {
         return;
     }
-    let token = settled_token(&w.agent);
+    let turn = match completion(ctx, &r.target).await {
+        Ok(Some(turn)) => turn,
+        Ok(None) => return,
+        Err(e) => {
+            tracing::warn!("reading finished turn: {}", e.message);
+            update(ctx, &r.id, None, true).await;
+            return;
+        }
+    };
+    let token = turn.token;
     if r.last_notified.as_deref() == Some(token.as_str()) {
         if r.pending {
             update(ctx, &r.id, None, false).await;
@@ -583,7 +628,8 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
         return;
     }
     // A turn of nothing but this subscriber's own notices: not reported back.
-    if w.turn_notices
+    if turn
+        .notices
         .as_ref()
         .is_some_and(|n| n.len() == 1 && n.contains(&r.subscriber))
     {
@@ -595,7 +641,7 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
         server: ctx.host_id.clone(),
         title: title_of(&w.agent),
         reason: Reason::Finished,
-        reply: last_reply(ctx, &r.target).await,
+        reply: turn.reply,
         error: None,
         permission: None,
     };
@@ -605,11 +651,6 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
     } else {
         update(ctx, &r.id, None, true).await;
     }
-}
-
-/// The settled turn's token (TS `lastSettledTurnId`): when it ended.
-fn settled_token(a: &Agent) -> String {
-    format!("turn:{}", a.last_turn_at.unwrap_or(a.updated_at))
 }
 
 /// Deliver the subscriptions marked pending whose target has settled now.

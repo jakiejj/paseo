@@ -495,3 +495,30 @@ async fn mutual_subscribers_do_not_loop_on_each_others_notices() -> anyhow::Resu
     paseo_agents::shutdown(&e.ctx).await;
     Ok(())
 }
+#[tokio::test]
+async fn a_tool_only_turn_never_repeats_an_old_reply() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = e.create(None).await?;
+    let child = create(
+        &e,
+        &as_agent(&e.ctx, &parent),
+        json!({"title":"Worker","prompt":"first"}),
+    )
+    .await?;
+    e.wait(&child.id).await?;
+    wait_notices(&e.ctx, &parent.id, 1).await?;
+    prompt(&e, &child.id, "background daemon").await?;
+    e.wait(&child.id).await?;
+    let got = wait_notices(&e.ctx, &parent.id, 2).await?;
+    assert!(got[0].2.contains("<agent-response>"));
+    assert_eq!(
+        got[1].2,
+        format!(
+            "Agent {} (Worker) finished.\n\nServer: {}",
+            child.id, e.ctx.host_id
+        )
+    );
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
