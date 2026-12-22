@@ -374,6 +374,7 @@ impl UsageEngine {
                 kind: ScopeKind::Session {
                     provider: pe.provider.clone(),
                     model: None,
+                    offline: false,
                 },
             };
             let key = format!(

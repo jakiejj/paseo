@@ -84,18 +84,18 @@ mod tests {
     const PAGE: &str = "/openai/codex/releases/latest";
     const TAG: &str = "/openai/codex/releases/tag/rust-v0.178.0";
 
-    async fn lookup(status: u16, remaining: u8, location: &'static str) -> Result<String> {
+    async fn lookup(status: u16, remaining: u8, location: &str) -> Result<String> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
-        let server = tokio::spawn(async move {
+        let server = async {
             while let Ok((socket, _)) = listener.accept().await {
                 let mut stream = BufReader::new(socket);
                 let mut request = String::new();
-                stream.read_line(&mut request).await.unwrap();
+                stream.read_line(&mut request).await?;
                 let mut header = String::new();
                 loop {
                     header.clear();
-                    if stream.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                    if stream.read_line(&mut header).await? == 0 || header == "\r\n" {
                         break;
                     }
                     assert!(!header.to_ascii_lowercase().starts_with("authorization:"));
@@ -111,29 +111,31 @@ mod tests {
                 } else {
                     "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n".to_owned()
                 };
-                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.write_all(response.as_bytes()).await?;
             }
-        });
+            anyhow::bail!("release test server stopped")
+        };
         let client = Client::builder().no_proxy().build()?;
-        let result = latest_tag(
-            &client,
-            &format!("{origin}/api/latest"),
-            &format!("{origin}{PAGE}"),
-        )
-        .await;
-        server.abort();
-        result
+        let api = format!("{origin}/api/latest");
+        let page = format!("{origin}{PAGE}");
+        tokio::select! {
+            result = server => result,
+            result = latest_tag(&client, &api, &page) => result,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => anyhow::bail!("release check timed out"),
+        }
     }
 
     #[tokio::test]
-    async fn throttled_api_uses_the_public_tag() {
-        assert_eq!(lookup(403, 0, TAG).await.unwrap(), "rust-v0.178.0");
-        assert_eq!(lookup(429, 5, TAG).await.unwrap(), "rust-v0.178.0");
+    async fn throttled_api_uses_the_public_tag() -> Result<()> {
+        assert_eq!(lookup(403, 0, TAG).await?, "rust-v0.178.0");
+        assert_eq!(lookup(429, 5, TAG).await?, "rust-v0.178.0");
+        Ok(())
     }
 
     #[tokio::test]
-    async fn last_successful_request_uses_the_api_tag() {
-        assert_eq!(lookup(200, 0, TAG).await.unwrap(), "rust-v0.177.0");
+    async fn last_successful_request_uses_the_api_tag() -> Result<()> {
+        assert_eq!(lookup(200, 0, TAG).await?, "rust-v0.177.0");
+        Ok(())
     }
 
     #[tokio::test]
@@ -141,7 +143,7 @@ mod tests {
         assert!(
             lookup(403, 5, TAG)
                 .await
-                .unwrap_err()
+                .expect_err("ordinary 403")
                 .to_string()
                 .contains("returned 403")
         );
@@ -151,7 +153,7 @@ mod tests {
     async fn rejects_another_repository() {
         let error = lookup(429, 0, "/other/repo/releases/tag/rust-v1.2.3")
             .await
-            .unwrap_err();
+            .expect_err("different repository");
         assert!(error.to_string().contains("did not redirect"));
     }
 
@@ -163,16 +165,14 @@ mod tests {
             "https://example.org/openai/codex/releases/tag/rust-v1.2.3",
         )
         .await
-        .unwrap_err();
+        .expect_err("different origin");
         assert!(error.to_string().contains("did not redirect"));
     }
 
     #[tokio::test]
-    async fn decodes_one_nonempty_tag_component() {
+    async fn decodes_one_nonempty_tag_component() -> Result<()> {
         assert_eq!(
-            lookup(429, 0, "/openai/codex/releases/tag/rust%2Dv1.2.3")
-                .await
-                .unwrap(),
+            lookup(429, 0, "/openai/codex/releases/tag/rust%2Dv1.2.3").await?,
             "rust-v1.2.3"
         );
         for tag in [
@@ -183,10 +183,11 @@ mod tests {
             assert!(
                 lookup(429, 0, tag)
                     .await
-                    .unwrap_err()
+                    .expect_err("invalid tag")
                     .to_string()
                     .contains("invalid release tag")
             );
         }
+        Ok(())
     }
 }
