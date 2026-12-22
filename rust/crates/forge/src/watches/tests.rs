@@ -99,7 +99,7 @@ impl WatchHost for FakeAgents {
     async fn withdraw(
         &self,
         agent_id: &str,
-        matches: &(dyn Fn(&str) -> bool + Sync),
+        matches: &(dyn for<'a> Fn(&'a str) -> bool + Sync),
     ) -> Option<String> {
         let mut q = lock(&self.queued);
         let first = q

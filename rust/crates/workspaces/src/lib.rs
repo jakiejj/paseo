@@ -2501,7 +2501,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 return Err(ApiError::not_found("workspace is archived"));
             }
             let project = store::project(&req.ctx, &w.project_id).await?;
-            let agents = workspace_agents(&req.ctx, &id).await;
+            let agents = workspace_agents(&req.ctx, &w).await;
             let status = agents.iter().filter(|a| !a.archived).map(|a| match a.status.as_str() {
                 "blocked" => (0, "needs_input"),
                 "error" => (1, "failed"),

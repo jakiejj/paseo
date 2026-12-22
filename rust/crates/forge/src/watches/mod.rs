@@ -113,7 +113,7 @@ pub trait WatchHost: Send + Sync {
     async fn withdraw(
         &self,
         agent_id: &str,
-        matches: &(dyn Fn(&str) -> bool + Sync),
+        matches: &(dyn for<'a> Fn(&'a str) -> bool + Sync),
     ) -> Option<String>;
 }
 
@@ -1131,7 +1131,7 @@ impl WatchHost for AgentsHost {
     async fn withdraw(
         &self,
         agent_id: &str,
-        matches: &(dyn Fn(&str) -> bool + Sync),
+        matches: &(dyn for<'a> Fn(&'a str) -> bool + Sync),
     ) -> Option<String> {
         let queue: Vec<QueuedPrompt> = match self
             .ctx
