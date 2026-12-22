@@ -167,7 +167,8 @@ always runs again.
   A writer publishes a completed install atomically. Other jobs receive private
   copy-on-write clones. If cloning fails, the job installs privately.
   See [workspace caches](workspace-caches.md) for interactive checkouts.
-- Keep Cargo targets private to the slot and project. Turbo uses its own cache
+- Keep Cargo targets private to the slot and project. The
+  [build cache proposal](build-cache.md) covers sharing them. Turbo uses its own cache
   keys within a project and step directory. Tests that must run every time
   should bypass Turbo's result cache.
 - Declare individual files in `outputs` to publish a result directory on success.
