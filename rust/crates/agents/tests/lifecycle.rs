@@ -7154,7 +7154,8 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
         ]),
     )?;
 
-    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let db_path = dir.path().join("subagents.db");
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
     let e = Env { dir, ctx };
     let claude = e
         .call(
@@ -7172,12 +7173,48 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
     assert_eq!(subs[0]["title"], "Explore");
     assert_eq!(subs[0]["description"], "Map the crates");
     assert_eq!(subs[0]["status"], "completed");
+    let archive = "agent.provider_subagents.archive";
+    let id = &claude["id"];
+    for filter in [
+        json!({"id":id,"subagent_ids":[]}),
+        json!({"id":id,"parent_subagent_id":"nested"}),
+    ] {
+        assert_eq!(e.call(archive, filter).await?["archived"], json!([]));
+    }
+    let result = e
+        .call(
+            archive,
+            json!({"id":id,"parent_subagent_id":null,"subagent_ids":["toolu_1","missing"]}),
+        )
+        .await?;
+    let stamp = &result["archived"][0]["archived_at"];
+    assert!(stamp.is_i64());
+    assert_eq!(
+        result["archived"],
+        json!([{"subagent_id":"toolu_1","archived_at":stamp}])
+    );
+    let Env { dir, ctx } = e;
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
+    let e = Env { dir, ctx };
+    assert_eq!(e.call(archive, json!({"id":id})).await?, result);
+    assert_eq!(
+        e.call("agent.subagents", json!({"id":id})).await?["subagents"],
+        json!([])
+    );
+    let all = e
+        .call("agent.subagents", json!({"id":id,"include_archived":true}))
+        .await?;
+    assert_eq!(&all["subagents"][0]["archived_at"], stamp);
     let tl = e
         .call(
             "agent.subagent.timeline",
             json!({"id": claude["id"], "subagent": "toolu_1"}),
         )
         .await?;
+    assert_eq!(tl["descriptor"], all["subagents"][0]);
     let texts: Vec<_> = tl["items"]
         .as_array()
         .into_iter()
@@ -7209,6 +7246,10 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
         .call("agent.subagents", json!({"id": codex["id"]}))
         .await?;
     assert_eq!(list["active"], true, "the child is still running");
+    assert_eq!(
+        e.call(archive, json!({"id":codex["id"]})).await?,
+        json!({"archived":[],"skipped_ids":[kid]})
+    );
     assert_eq!(list["subagents"][0]["id"], kid);
     assert_eq!(list["subagents"][0]["title"], "worker");
     assert_eq!(list["subagents"][0]["tool_call_id"], "call_1");
@@ -7219,6 +7260,36 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(tl["items"][0]["data"]["text"], "working");
+
+    let append = |status: &str| -> anyhow::Result<()> {
+        use std::io::Write;
+        let path = day.join(format!("rollout-2026-12-01T10-00-01-{kid}.jsonl"));
+        let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":status}})
+        )?;
+        Ok(())
+    };
+    let params = json!({"id":codex["id"]});
+    append("turn_aborted")?;
+    assert_eq!(
+        e.call(archive, params.clone()).await?["archived"][0]["subagent_id"],
+        kid
+    );
+    append("task_complete")?;
+    assert_eq!(
+        e.call("agent.subagents", params.clone()).await?["subagents"],
+        json!([])
+    );
+    append("task_started")?;
+    let resumed = e.call("agent.subagents", params.clone()).await?;
+    assert_eq!(resumed["subagents"][0]["status"], "running");
+    append("task_complete")?;
+    let finished = e.call("agent.subagents", params).await?;
+    assert_eq!(finished["subagents"][0]["status"], "completed");
+    assert!(finished["subagents"][0]["archived_at"].is_null());
     Ok(())
 }
 

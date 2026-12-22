@@ -179,6 +179,34 @@ impl Agents {
         Ok(found)
     }
 
+    pub(crate) async fn subagent_roster(
+        &self,
+        agent: &Agent,
+        archive: Option<subagents::SubagentArchiveParams>,
+    ) -> ApiResult<(subagents::SubagentList, subagents::SubagentArchiveResult)> {
+        // Serialize the roster read too. An older running snapshot must not
+        // clear an archive made against a newer terminal snapshot.
+        let id = agent.id.clone();
+        let _guard = self
+            .lock_operation(control::Operation::Subagents(id.clone()))
+            .await;
+        let mut list = self.subagents(agent).await?;
+        if list.subagents.is_empty() {
+            return Ok((list, subagents::SubagentArchiveResult::default()));
+        }
+        self.ctx
+            .db
+            .call(move |c| {
+                if archive.is_some() {
+                    list.subagents.sort_by_key(|child| child.created_at);
+                }
+                let result = list.apply_archives(c, &id, archive.as_ref())?;
+                Ok((list, result))
+            })
+            .await
+            .map_err(internal)
+    }
+
     pub(crate) async fn subagents(&self, agent: &Agent) -> ApiResult<subagents::SubagentList> {
         // A live SDK session publishes the full roster. Its CLI sidecars can
         // lag, and their absence says nothing about running work.
@@ -237,10 +265,17 @@ impl Agents {
         let s = self.subagent_session(agent).await?.ok_or_else(not_found)?;
         let agent_id = agent.id.clone();
         let sub = subagent.to_owned();
-        tokio::task::spawn_blocking(move || subagents::timeline(&s, &agent_id, &sub, page))
-            .await
-            .map_err(internal)?
-            .ok_or_else(not_found)
+        let mut timeline =
+            tokio::task::spawn_blocking(move || subagents::timeline(&s, &agent_id, &sub, page))
+                .await
+                .map_err(internal)?
+                .ok_or_else(not_found)?;
+        let (list, _) = self.subagent_roster(agent, None).await?;
+        timeline.descriptor = list
+            .subagents
+            .into_iter()
+            .find(|child| child.id == subagent);
+        Ok(timeline)
     }
 
     /// The provider session an agent's subagents are read from, when its

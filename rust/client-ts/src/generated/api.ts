@@ -200,6 +200,11 @@ export interface Methods {
     params: T.SwitchParams;
     result: T.SwitchResult;
   };
+  /** Archive finished provider subagents, skipping running children */
+  "agent.provider_subagents.archive": {
+    params: T.SubagentArchiveParams;
+    result: T.SubagentArchiveResult;
+  };
   /** An agent's queued prompts, next first */
   "agent.queue": {
     params: T.IdParams;
@@ -1487,6 +1492,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.permissions": { perm: "agent", mcp: true, doc: "Permission requests waiting for an answer, oldest first: of one agent, or of all" },
   "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt; queued while a turn runs" },
   "agent.provider.switch": { perm: "client", mcp: false, doc: "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt" },
+  "agent.provider_subagents.archive": { perm: "client", mcp: false, doc: "Archive finished provider subagents, skipping running children" },
   "agent.queue": { perm: "agent", mcp: false, doc: "An agent's queued prompts, next first" },
   "agent.queue.draft": { perm: "client", mcp: false, doc: "Read a queued user prompt in full before withdrawing it for editing" },
   "agent.queue.promote": { perm: "client", mcp: false, doc: "Run queued prompts through the selected row in order. `behavior` `steer` (default) steers it into the running turn when the agent has the `steer` capability, else cancels the turn; `interrupt` cancels the turn and runs it next. The rest of the queue is kept" },

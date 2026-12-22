@@ -16,6 +16,7 @@ export interface WireSubagent {
   subtitle?: string;
   created_at: number;
   updated_at: number;
+  archived_at?: number;
 }
 
 export interface WireSubagentList {
@@ -25,6 +26,7 @@ export interface WireSubagentList {
 }
 
 export interface WireSubagentTimeline {
+  descriptor?: WireSubagent;
   items: TimelineItem[];
   has_older: boolean;
   has_newer: boolean;
@@ -54,6 +56,7 @@ export function toSubagentDescriptor(
     status: s.status,
     createdAt: iso(s.created_at),
     updatedAt: iso(s.updated_at),
+    archivedAt: s.archived_at == null ? null : iso(s.archived_at),
     toolCallId: s.tool_call_id ?? null,
     cwd,
     subtitle: s.subtitle ?? null,

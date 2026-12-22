@@ -407,6 +407,11 @@ export interface ArchiveParams {
   id: string;
 }
 
+export interface ArchivedSubagent {
+  archived_at: number;
+  subagent_id: string;
+}
+
 export interface ArchivedWorkspace {
   /** The agent used last, then up to four whose title matched `query`. */
   agents: ArchivedWorkspaceAgent[];
@@ -3752,6 +3757,7 @@ export interface SteerResult {
 
 /** One subagent of an agent's provider session. */
 export interface Subagent {
+  archived_at?: number;
   created_at: number;
   /** Claude: the task description. Codex sends none. */
   description?: string;
@@ -3767,6 +3773,18 @@ export interface Subagent {
   /** The parent's tool call that launched it. */
   tool_call_id?: string;
   updated_at: number;
+}
+
+export interface SubagentArchiveParams {
+  id: string;
+  /** Omit for all depths, null for roots, or an id for direct children. */
+  parent_subagent_id?: string | null;
+  subagent_ids?: string[] | null;
+}
+
+export interface SubagentArchiveResult {
+  archived: ArchivedSubagent[];
+  skipped_ids: string[];
 }
 
 /**
@@ -3797,12 +3815,14 @@ export interface SubagentList {
 export interface SubagentListParams {
   /** The agent. */
   id: string;
+  include_archived?: boolean;
 }
 
 export type SubagentStatus = "running" | "completed" | "failed" | "canceled";
 
 /** `agent.subagent.timeline` result: items in index order. */
 export interface SubagentTimeline {
+  descriptor?: Subagent;
   has_newer: boolean;
   has_older: boolean;
   /**

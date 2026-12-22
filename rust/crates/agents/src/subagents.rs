@@ -1,6 +1,6 @@
 //! Provider subagents (API.md `agent.subagents`): Claude Code Task/Agent
 //! subagents and Codex child threads, read on demand from the transcripts
-//! the provider CLI writes. Nothing is stored, so imported sessions and
+//! the provider CLI writes. Only archive timestamps are stored. Imported sessions and
 //! sessions from before a restart list their subagents too.
 //!
 //! Claude Code writes each subagent to `<project>/<session>/subagents/
@@ -65,6 +65,8 @@ pub struct Subagent {
     pub subtitle: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
 }
 
 /// `agent.subagents` result.
@@ -75,9 +77,100 @@ pub struct SubagentList {
     pub active: bool,
 }
 
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct SubagentArchiveParams {
+    pub id: String,
+    pub subagent_ids: Option<HashSet<String>>,
+    /// Omit for all depths, null for roots, or an id for direct children.
+    #[serde(default, deserialize_with = "parent_filter")]
+    pub parent_subagent_id: Option<Option<String>>,
+}
+
+fn parent_filter<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(crate) struct ArchivedSubagent {
+    subagent_id: String,
+    archived_at: Timestamp,
+}
+
+#[derive(Default, Serialize, JsonSchema)]
+pub(crate) struct SubagentArchiveResult {
+    archived: Vec<ArchivedSubagent>,
+    skipped_ids: Vec<String>,
+}
+
+impl SubagentList {
+    pub(crate) fn apply_archives(
+        &mut self,
+        c: &mut rusqlite::Connection,
+        id: &str,
+        request: Option<&SubagentArchiveParams>,
+    ) -> anyhow::Result<SubagentArchiveResult> {
+        let tx = c.transaction()?;
+        let json: String = tx.query_row(
+            "SELECT subagent_archives FROM agents WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        let mut stamps: HashMap<String, Timestamp> = serde_json::from_str(&json)?;
+        let mut changed = false;
+        let mut result = SubagentArchiveResult::default();
+        let now = paseo_core::ids::now_ms();
+        for child in &mut self.subagents {
+            let running = child.status == SubagentStatus::Running;
+            // A late terminal update keeps the stamp. A resumed child loses
+            // it permanently, including when it finishes a second time.
+            if running {
+                changed |= stamps.remove(&child.id).is_some();
+            }
+            child.archived_at = stamps.get(&child.id).copied();
+            let Some(filter) = request else { continue };
+            if filter
+                .subagent_ids
+                .as_ref()
+                .is_some_and(|ids| !ids.contains(&child.id))
+                || filter
+                    .parent_subagent_id
+                    .as_ref()
+                    .is_some_and(|parent| parent != &child.parent_subagent_id)
+            {
+                continue;
+            }
+            if running {
+                result.skipped_ids.push(child.id.clone());
+                continue;
+            }
+            let stamp = *child.archived_at.get_or_insert_with(|| {
+                changed = true;
+                stamps.insert(child.id.clone(), now);
+                now
+            });
+            result.archived.push(ArchivedSubagent {
+                subagent_id: child.id.clone(),
+                archived_at: stamp,
+            });
+        }
+        if changed {
+            tx.execute(
+                "UPDATE agents SET subagent_archives=?2 WHERE id=?1",
+                rusqlite::params![id, serde_json::to_string(&stamps)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(result)
+    }
+}
+
 /// `agent.subagent.timeline` result: items in index order.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SubagentTimeline {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<Subagent>,
     /// `id` is `<subagent>:<index>`, `agent_id` the parent agent, `index`
     /// dense from 0 within the subagent; all are `done`.
     pub items: Vec<TimelineItem>,
@@ -125,6 +218,7 @@ impl From<TranscriptSubagent> for Subagent {
             subtitle: s.subtitle,
             created_at: s.created_at,
             updated_at: s.updated_at,
+            archived_at: None,
         }
     }
 }
@@ -250,6 +344,7 @@ fn paginate(items: Items, agent_id: &str, id: &str, page: Page) -> SubagentTimel
         })
         .collect();
     SubagentTimeline {
+        descriptor: None,
         items,
         has_older: start > 0,
         has_newer: end < n,

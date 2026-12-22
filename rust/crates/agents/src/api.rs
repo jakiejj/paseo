@@ -78,6 +78,8 @@ pub const PROVIDER_SETTINGS: &str = "provider_settings";
 const PROVIDER_SWITCHING: &str = "provider_switching";
 /// `agent.create` takes `tool_policy` (TS `server_info.features.toolPolicyEvaluation`).
 const TOOL_POLICY: &str = "tool_policy";
+const SUBAGENT_ARCHIVE: &str = "agent.provider_subagents.archive";
+const PROVIDER_SUBAGENT_ARCHIVE: &str = "provider_subagent_archive";
 const PROVIDER_SUBAGENTS: &str = "provider_subagents";
 const UPDATE_TOPIC: &str = "provider.installation.update";
 pub const TOPIC_CAPABILITIES: &[(&str, &str)] = &[
@@ -108,6 +110,7 @@ pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
         PROVIDER_SUBAGENTS,
         &["agent.subagents", "agent.subagent.timeline"],
     ),
+    (PROVIDER_SUBAGENT_ARCHIVE, &[SUBAGENT_ARCHIVE]),
     (crate::origin::CAPABILITY, &["agent.origin"]),
     (TOOL_POLICY, &["agent.create"]),
 ];
@@ -1175,6 +1178,8 @@ struct TaskStopParams {
 /// `agent.subagents` params.
 #[derive(Deserialize, JsonSchema)]
 struct SubagentListParams {
+    #[serde(default)]
+    include_archived: bool,
     /// The agent.
     id: String,
 }
@@ -2319,7 +2324,11 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             let a = a.clone();
             async move {
                 let agent = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                a.subagents(&agent).await
+                let (mut list, _) = a.subagent_roster(&agent, None).await?;
+                if !p.include_archived {
+                    list.subagents.retain(|child| child.archived_at.is_none());
+                }
+                Ok::<_,ApiError>(list)
             }
         },
     );
@@ -2342,6 +2351,21 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
+    let a = agents.clone();
+    reg.method(
+        SUBAGENT_ARCHIVE,
+        MethodOpts::client("Archive finished provider subagents, skipping running children")
+            .permission(Permission::WorkspaceWrite),
+        move |req, p: subagents::SubagentArchiveParams| {
+            let a = a.clone();
+            async move {
+                let agent = scoped(&req.ctx, &a, &req.caller, &p.id).await?;
+                let (_, result) = a.subagent_roster(&agent, Some(p)).await?;
+                Ok::<_, ApiError>(result)
+            }
+        },
+    );
+    reg.capability(PROVIDER_SUBAGENT_ARCHIVE);
     reg.capability(PROVIDER_SUBAGENTS);
 
     let a = agents.clone();

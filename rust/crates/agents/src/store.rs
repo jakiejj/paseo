@@ -33,6 +33,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         agent_accounts,
         crate::subscriptions::init_schema,
         agent_tool_policy,
+        subagent_archives,
     ],
 };
 
@@ -141,6 +142,13 @@ fn timeline_retirements(c: &Connection) -> anyhow::Result<()> {
 /// Provider-opaque metadata an adapter reported for resuming its session (`paseo_resume_metadata`).
 fn resume_metadata(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN resume_metadata TEXT;")?;
+    Ok(())
+}
+
+// Provider descriptors come from the live roster or transcript. Only the
+// user's archive decisions belong to Paseo, with the parent row's lifetime.
+fn subagent_archives(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE agents ADD COLUMN subagent_archives TEXT NOT NULL DEFAULT '{}';")?;
     Ok(())
 }
 

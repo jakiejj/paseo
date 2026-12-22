@@ -4826,13 +4826,13 @@ describe("provider subagents", () => {
     { id: "t1:2", index: 2, kind: "assistant_message", data: { text: "done" }, created_at: 1200 },
   ];
 
-  function serve(list: { subagents: unknown[]; active: boolean }): void {
+  function serve(list: { subagents: unknown[]; active: boolean }, archive = false): void {
     daemon.methods.set("host.info", () => ({
       id: "host-a",
       name: "laptop",
       version: "0.0.0-test",
       protocol: 1,
-      capabilities: ["provider_subagents"],
+      capabilities: ["provider_subagents", ...(archive ? ["provider_subagent_archive"] : [])],
     }));
     daemon.methods.set("agent.subagents", () => list);
     daemon.methods.set("agent.subagent.timeline", (p) => {
@@ -4850,6 +4850,103 @@ describe("provider subagents", () => {
     agents.upsert(agent("a1", "running"), { skipSend: true });
   }
 
+  it("advertises direct Undo without session reload", async () => {
+    serve({ subagents: [], active: false });
+    daemon.methods.set("agent.unarchive", () => agent("a1"));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerSubagents === true);
+    expect(c.getLastServerInfoMessage()?.features?.unarchiveAgent).toBe(true);
+    expect(c.getLastServerInfoMessage()?.features?.providerSubagentArchive).toBeFalsy();
+    await c.unarchiveAgent("a1");
+    expect(calls("agent.unarchive")[0].params).toEqual({ id: "a1" });
+    expect(calls("agent.session.reload")).toHaveLength(0);
+  });
+
+  it("reports failed bulk archives", async () => {
+    daemon.methods.set("agent.archive", () => {
+      throw new FakeError("not_found", "gone");
+    });
+    const c = client();
+    await c.connect();
+    expect((await c.closeItems({ agentIds: ["gone"] })).failedAgents).toEqual([
+      { agentId: "gone", error: expect.stringContaining("gone") },
+    ]);
+  });
+
+  it("archives nested finished children and hydrates archived timeline descriptors", async () => {
+    const done = { ...sub, status: "completed", parent_subagent_id: "root", archived_at: 3000 };
+    serve({ subagents: [done], active: false }, true);
+    daemon.methods.set("agent.provider_subagents.archive", () => ({
+      archived: [{ subagent_id: "t1", archived_at: 3000 }],
+      skipped_ids: ["busy"],
+    }));
+    daemon.methods.set("agent.subagent.timeline", () => ({
+      items,
+      descriptor: done,
+      has_newer: false,
+      has_older: false,
+    }));
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerSubagents === true);
+    expect(c.getLastServerInfoMessage()?.features?.providerSubagentArchive).toBe(true);
+    const archivedAt = new Date(3000).toISOString();
+    const timeline = await c.fetchProviderSubagentTimeline("a1", "t1");
+    expect(timeline.descriptor).toMatchObject({
+      id: "t1",
+      parentSubagentId: "root",
+      provider: "claude",
+      archivedAt,
+    });
+    const result = await c.archiveProviderSubagents("a1", {
+      parentSubagentId: "root",
+      subagentIds: ["t1", "busy"],
+      requestId: "r",
+    });
+    expect(calls("agent.provider_subagents.archive")[0].params).toEqual({
+      id: "a1",
+      parent_subagent_id: "root",
+      subagent_ids: ["t1", "busy"],
+    });
+    expect(result).toEqual({
+      parentAgentId: "a1",
+      requestId: "r",
+      archived: [{ subagentId: "t1", archivedAt }],
+      skippedIds: ["busy"],
+      error: null,
+    });
+    const all = await c.listProviderSubagents("a1", { includeArchived: true });
+    expect(calls("agent.subagents").at(-1)?.params).toMatchObject({ include_archived: true });
+    expect(all.subagents).toEqual([timeline.descriptor]);
+  });
+
+  it.each([true, false])("projects archive updates for opted-in clients (%s)", async (optIn) => {
+    const done = { ...sub, status: "completed" };
+    serve({ subagents: [done], active: false }, true);
+    let archived = false;
+    daemon.methods.set("agent.subagents", (p) => ({
+      active: false,
+      subagents: !archived ? [done] : p.include_archived ? [{ ...done, archived_at: 3000 }] : [],
+    }));
+    const c = client({
+      capabilities: { provider_subagent_archive: optIn },
+      subagentPollMs: { idle: 10 },
+    });
+    const updates: unknown[] = [];
+    c.on("agent.provider_subagents.update", (m) => updates.push(m.payload));
+    await c.connect();
+    await c.listProviderSubagents("a1");
+    archived = true;
+    await until(() => updates.length > 0, 2000);
+    expect(updates[0]).toMatchObject(
+      optIn
+        ? { kind: "upsert", subagent: { id: "t1", archivedAt: new Date(3000).toISOString() } }
+        : { kind: "remove", subagentId: "t1" },
+    );
+    expect((await c.listProviderSubagents("a1")).subagents).toEqual([]);
+  });
+
   it("turns on the subagent features and maps the list", async () => {
     serve({ subagents: [sub], active: false });
     const c = client();
@@ -4865,6 +4962,7 @@ describe("provider subagents", () => {
       {
         id: "t1",
         parentAgentId: "a1",
+        archivedAt: null,
         parentSubagentId: null,
         provider: "claude",
         title: "Explore",

@@ -63,6 +63,7 @@ pub(super) enum Operation {
     Create(String),
     Prompt(String),
     Configure(String),
+    Subagents(String),
 }
 
 pub(crate) enum Configuration {
@@ -235,7 +236,10 @@ impl Agents {
         })
     }
 
-    async fn lock_operation(&self, operation: Operation) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn lock_operation(
+        &self,
+        operation: Operation,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
         self.operation_lane(operation).lock_owned().await
     }
 

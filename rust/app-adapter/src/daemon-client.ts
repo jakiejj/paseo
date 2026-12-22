@@ -9,6 +9,7 @@ import type {
   AgentPermissionResponse,
   AgentProvider,
 } from "@getpaseo/protocol/agent-types";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
@@ -213,8 +214,8 @@ export interface PluginClientBundleStore {
 /**
  * The old client's config, so the app's `satisfies DaemonClientConfig` checks
  * keep their literal types. The adapter reads url, clientType, appVersion,
- * password/authHeader, localCredential, the transport, logger, timeouts and reconnect;
- * the rest (e2ee, capabilities, providerSnapshots, ...) is accepted
+ * password/authHeader, localCredential, the transport, logger, timeouts, reconnect and the subagent archive opt-in.
+ * The rest (e2ee, providerSnapshots, ...) is accepted
  * and ignored because the Rust protocol has no equivalent.
  */
 export interface DaemonClientConfig extends Omit<
@@ -747,6 +748,9 @@ function providerFeatures(capabilities: HostInfoResult["capabilities"]) {
       ? { providerCliUpdate: true }
       : {}),
     ...(capabilities.includes("provider_cli_inspect") ? { providerInstallation: true } : {}),
+    ...(capabilities.includes("provider_subagent_archive")
+      ? { providerSubagentArchive: true }
+      : {}),
     ...(capabilities.includes("provider_subagents")
       ? {
           providerSubagents: true,
@@ -816,6 +820,7 @@ class AdapterDaemonClient {
   /** Open observeAgentBackgroundWork feeds. */
   private readonly workFeeds = new Map<OwnedController<unknown>, string | undefined>();
   private readonly workSubscriptions = new Map<string, { close(): void }>();
+  private readonly archiveUpdates: boolean;
   private readonly subagentPollMs: SubagentPollMs;
   private readonly workspaceCreateTimeoutMs: number;
   /** See RustTopicSource.onCalled. */
@@ -840,6 +845,7 @@ class AdapterDaemonClient {
   readonly inviteToken: string | undefined;
 
   constructor(config: DaemonClientConfig) {
+    this.archiveUpdates = config.capabilities?.[CLIENT_CAPS.providerSubagentArchive] === true;
     this.subagentPollMs = { ...SUBAGENT_POLL_MS, ...config.subagentPollMs };
     this.workspaceCreateTimeoutMs = config.workspaceCreateTimeoutMs ?? 60_000;
     this.logger = config.logger ?? {
@@ -1252,7 +1258,7 @@ class AdapterDaemonClient {
           ? { archiveHeads: true, archivedAgentsFilter: true }
           : {}),
         ...(info.capabilities.includes("workspace_recovery") ? { workspaceRecovery: true } : {}),
-        // agent.subagents / agent.subagent.timeline; see listProviderSubagents.
+        unarchiveAgent: true,
         ...(info.capabilities.includes("daemon_holder_restart")
           ? { agentHolderRestart: true }
           : {}),
@@ -1364,12 +1370,50 @@ class AdapterDaemonClient {
 
   async listProviderSubagents(
     parentAgentId: string,
-    options: { requestId?: string; timeout?: number } = {},
+    options: NonNullable<Parameters<OldDaemonClient["listProviderSubagents"]>[1]> = {},
   ): Promise<ProviderSubagentListPayload> {
     const watch = this.subagentWatch(parentAgentId);
-    const { subagents } = await this.readSubagents(watch);
-    watch.known = new Map(subagents.map((s) => [s.id, JSON.stringify(s)]));
-    return { requestId: this.requestId(options.requestId), parentAgentId, subagents, error: null };
+    const { subagents } = await this.readSubagents(watch, options.includeArchived, options.timeout);
+    // Opted-in watchers keep archived descriptors so polls can upsert the
+    // stamp. Other clients see a removal, even after an inclusive list.
+    const visible = subagents.filter((s) => s.archivedAt == null);
+    watch.known = new Map(
+      (this.archiveUpdates ? subagents : visible).map((s) => [s.id, JSON.stringify(s)]),
+    );
+    return {
+      requestId: this.requestId(options.requestId),
+      parentAgentId,
+      subagents: options.includeArchived ? subagents : visible,
+      error: null,
+    };
+  }
+
+  async archiveProviderSubagents(
+    parentAgentId: string,
+    options: NonNullable<Parameters<OldDaemonClient["archiveProviderSubagents"]>[1]> = {},
+  ): Promise<Awaited<ReturnType<OldDaemonClient["archiveProviderSubagents"]>>> {
+    if (!this.serverInfo?.features?.providerSubagentArchive) {
+      throw new Error("Update the host to archive provider subagents.");
+    }
+    const result = await this.call<Methods["agent.provider_subagents.archive"]["result"]>(
+      "agent.provider_subagents.archive",
+      {
+        id: parentAgentId,
+        subagent_ids: options.subagentIds,
+        parent_subagent_id: options.parentSubagentId,
+      },
+      options.timeout,
+    );
+    return {
+      requestId: this.requestId(options.requestId),
+      parentAgentId,
+      archived: result.archived.map((a) => ({
+        subagentId: a.subagent_id,
+        archivedAt: iso(a.archived_at),
+      })),
+      skippedIds: result.skipped_ids,
+      error: null,
+    };
   }
 
   async fetchProviderSubagentTimeline(
@@ -1391,6 +1435,7 @@ class AdapterDaemonClient {
       params,
       options.timeout,
     );
+    if (page.descriptor) await this.loadSubagentParent(watch);
     const first = page.items[0];
     const last = page.items.at(-1);
     if (!page.has_newer) {
@@ -1409,6 +1454,16 @@ class AdapterDaemonClient {
       parentAgentId,
       subagentId,
       provider: watch.provider,
+      ...(page.descriptor
+        ? {
+            descriptor: toSubagentDescriptor(
+              page.descriptor,
+              parentAgentId,
+              watch.provider ?? "unknown",
+              watch.cwd,
+            ),
+          }
+        : {}),
       direction: stale ? "tail" : direction,
       epoch: SUBAGENT_EPOCH,
       projection: "projected",
@@ -1450,18 +1505,29 @@ class AdapterDaemonClient {
     return watch;
   }
 
+  private async loadSubagentParent(watch: SubagentWatch): Promise<void> {
+    if (watch.provider) return;
+    const agent = await this.agentById(watch.parentAgentId);
+    if (agent) {
+      watch.cwd = (await this.workspaceById(agent.workspace_id))?.path ?? null;
+      watch.provider = agent.provider;
+    }
+  }
+
   private async readSubagents(
     watch: SubagentWatch,
+    includeArchived = false,
+    timeout?: number,
   ): Promise<{ subagents: ProviderSubagentListPayload["subagents"] }> {
     const id = watch.parentAgentId;
-    const [list, agent] = await Promise.all([
-      this.call<WireSubagentList>("agent.subagents", { id }),
-      watch.provider ? Promise.resolve(null) : this.agentById(id),
+    const [list] = await Promise.all([
+      this.call<WireSubagentList>(
+        "agent.subagents",
+        { id, ...(includeArchived || this.archiveUpdates ? { include_archived: true } : {}) },
+        timeout,
+      ),
+      this.loadSubagentParent(watch),
     ]);
-    if (agent) {
-      watch.provider = agent.provider;
-      watch.cwd = (await this.workspaceById(agent.workspace_id))?.path ?? null;
-    }
     watch.active = list.active;
     this.scheduleSubagentPoll(watch);
     const provider = watch.provider ?? "unknown";
@@ -2082,16 +2148,31 @@ class AdapterDaemonClient {
     input: { agentIds?: string[]; terminalIds?: string[] },
     requestId?: string,
   ): Promise<Outbound<"close_items_response">["payload"]> {
-    const [agents, terminals] = await Promise.all([
-      Promise.allSettled((input.agentIds ?? []).map((id) => this.archiveAgent(id))),
+    const ids = input.agentIds ?? [];
+    const results: PromiseSettledResult<{ archivedAt: string }>[] = [];
+    // Match the TS daemon's five concurrent archives, retaining input order.
+    const pending = ids.entries();
+    const worker = async () => {
+      for (const [index, id] of pending) {
+        try {
+          results[index] = { status: "fulfilled", value: await this.archiveAgent(id) };
+        } catch (reason) {
+          results[index] = { status: "rejected", reason };
+        }
+      }
+    };
+    const [, terminals] = await Promise.all([
+      Promise.all(Array.from({ length: Math.min(5, ids.length) }, worker)),
       Promise.allSettled((input.terminalIds ?? []).map((id) => this.killTerminal(id))),
     ]);
+    const failedAgents = results.flatMap((r, i) =>
+      r.status === "rejected" ? [{ agentId: ids[i], error: errorMessage(r.reason) }] : [],
+    );
     return {
-      agents: agents.flatMap((r, i) =>
-        r.status === "fulfilled"
-          ? [{ agentId: (input.agentIds ?? [])[i], archivedAt: r.value.archivedAt }]
-          : [],
+      agents: results.flatMap((r, i) =>
+        r.status === "fulfilled" ? [{ agentId: ids[i], archivedAt: r.value.archivedAt }] : [],
       ),
+      ...(failedAgents.length ? { failedAgents } : {}),
       terminals: terminals.map((r, i) => ({
         terminalId: (input.terminalIds ?? [])[i],
         success: r.status === "fulfilled" && r.value.success,
