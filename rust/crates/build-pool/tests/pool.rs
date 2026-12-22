@@ -232,7 +232,8 @@ fn concurrent_checks_join_and_clean_up_even_after_a_later_failure() {
     let config = serde_json::json!({
         "buildPool": {"recipes": {"check": {
             "share": true,
-            "steps": [{"dir": ".", "cmd": ["sh", "-ec", r#"
+            "steps": [{"dir": ".", "cmd": ["mkdir", "made"]}, {"dir": "made", "cmd": ["sh", "-ec", r#"
+                cd ..
                 test ! -e scratch
                 test "$(cat input)" = original
                 echo changed > input
@@ -345,4 +346,158 @@ printf '%s\n' "$@" > "$HOME/args"
         fs::read_to_string(p.root().join("args")).expect("build shim fixture"),
         "run\nbuild\n--\ntwo words\n"
     );
+}
+
+#[test]
+fn trunk_target_seeds_new_checkouts() {
+    let p = Fixture::new();
+    // Rustup finds its toolchain through the real home.
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("home"));
+    let dir = |key: &str, name: &str| {
+        std::env::var_os(key).map_or_else(|| home.join(name), std::path::PathBuf::from)
+    };
+    let (cargo_home, rustup_home) = (dir("CARGO_HOME", ".cargo"), dir("RUSTUP_HOME", ".rustup"));
+    let toolchain = Path::new(env!("CARGO")).parent().expect("cargo folder");
+    let old = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(toolchain.to_owned()).chain(std::env::split_paths(&old)),
+    )
+    .expect("path");
+    let cmd = |program: &str, dir: &Path| {
+        let mut cmd = p.command(program);
+        cmd.current_dir(dir)
+            .env("CARGO_HOME", &cargo_home)
+            .env("RUSTUP_HOME", &rustup_home)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // The toolchain itself, not a wrapper that needs the real home.
+            .env("PATH", &path);
+        for key in [
+            "CARGO_TARGET_DIR",
+            "PASEO_BUILD_REVISION",
+            "PASEO_BUILD_STAMP",
+            "PASEO_BUILD_SEED",
+            "RUSTC_WRAPPER",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd
+    };
+    let run = |cmd: &mut Command| {
+        let out = cmd.output().expect("run");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let (ok, text) = run(cmd("git", dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args));
+        assert!(ok, "git {args:?}: {text}");
+    };
+    let write = |path: std::path::PathBuf, text: &str| {
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(path, text).expect("write");
+    };
+    git(
+        p.root(),
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    git(p.root(), &["clone", "-q", "origin.git", "one"]);
+    let one = p.root().join("one");
+    write(
+        one.join("Cargo.toml"),
+        "[workspace]\nmembers=['lib','app']\nresolver='2'\n",
+    );
+    write(one.join(".gitignore"), "target\n");
+    write(
+        one.join("lib/Cargo.toml"),
+        "[package]\nname='seed-lib'\nversion='0.1.0'\nedition='2021'\n",
+    );
+    write(one.join("lib/src/lib.rs"), "pub const N: u8 = 1;\n");
+    write(
+        one.join("app/Cargo.toml"),
+        "[package]\nname='seed-app'\nversion='0.1.0'\nedition='2021'\n[dependencies]\nseed-lib={path='../lib'}\n",
+    );
+    write(
+        one.join("app/src/main.rs"),
+        "fn main() { println!(\"{} {}\", seed_lib::N, env!(\"CARGO_MANIFEST_DIR\")); }\n",
+    );
+    write(
+        one.join("paseo.json"),
+        r#"{"buildPool":{"recipes":{"app":{"steps":[{"dir":".","cmd":["cargo","build","-v","--offline"]}]}}}}"#,
+    );
+    git(&one, &["checkout", "-q", "-B", "main"]);
+    let (ok, text) = run(cmd("cargo", &one).args(["generate-lockfile", "--offline"]));
+    assert!(ok, "{text}");
+    git(&one, &["add", "."]);
+    git(&one, &["commit", "-qm", "one"]);
+
+    let seed = || run(cmd(BIN, &one).args(["run", "app", "--seed"]));
+    let (ok, text) = seed();
+    assert!(!ok && text.contains("remote trunk"), "unpushed: {text}");
+    git(&one, &["push", "-q", "origin", "main"]);
+    let (ok, text) = seed();
+    assert!(ok, "{text}");
+
+    let build = |name: &str| {
+        let dir = p.root().join(name);
+        run(cmd(BIN, &dir).args(["exec", "--", "cargo", "build", "-v", "--offline"]))
+    };
+    let app = |name: &str| run(&mut cmd("target/debug/seed-app", &p.root().join(name))).1;
+    git(p.root(), &["clone", "-q", "origin.git", "two"]);
+    let two = p.root().join("two").canonicalize().expect("two");
+    let (ok, text) = build("two");
+    assert!(ok && text.contains("Fresh seed-lib"), "{text}");
+    assert_eq!(app("two").trim(), format!("1 {}/app", two.display()));
+
+    // Different content keeps an older time than the snapshot.
+    git(p.root(), &["clone", "-q", "origin.git", "three"]);
+    let lib = p.root().join("three/lib/src/lib.rs");
+    fs::write(&lib, "pub const N: u8 = 3;\n").expect("edit");
+    let old = std::time::SystemTime::now() - Duration::from_secs(86_400);
+    fs::File::options()
+        .write(true)
+        .open(&lib)
+        .and_then(|f| f.set_modified(old))
+        .expect("old time");
+    let (ok, text) = build("three");
+    assert!(ok, "{text}");
+    assert!(app("three").starts_with("3 "), "{text}");
+
+    git(p.root(), &["clone", "-q", "origin.git", "four"]);
+    let dir = p.root().join("four");
+    let (ok, text) = run(cmd(BIN, &dir).env("PASEO_BUILD_SEED", "0").args([
+        "exec",
+        "--",
+        "cargo",
+        "build",
+        "-v",
+        "--offline",
+    ]));
+    assert!(ok && text.contains("Compiling seed-lib"), "{text}");
+
+    // A slot reuses its own workspace crates between recipes of an equal tree.
+    let recipe = || run(cmd(BIN, &one).args(["run", "app"]));
+    assert!(recipe().0);
+    let (ok, text) = recipe();
+    assert!(ok && text.contains("Fresh seed-lib"), "{text}");
+
+    let log = fs::read_to_string(p.root().join("builds.jsonl")).expect("log");
+    let seeds: Vec<_> = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("line")["seed"].clone())
+        .collect();
+    assert_eq!(
+        serde_json::json!(seeds),
+        serde_json::json!([null, "hit", "hit", "off", null, null])
+    );
+    let left: Vec<_> = fs::read_dir(&two)
+        .expect("two")
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|n| n.starts_with(".paseo-seed"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

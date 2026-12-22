@@ -164,7 +164,7 @@ impl Pool {
         let (disk, memory) = self.capacity()?;
         println!(
             "{}",
-            serde_json::json!({"root":self.root,"limits":self.limits,"busy":busy,"availableMiB":memory,"availableGiB":disk,"waiting":self.waiters()?.len()})
+            serde_json::json!({"root":self.root,"limits":self.limits,"busy":busy,"availableMiB":memory,"availableGiB":disk,"waiting":self.waiters()?.len(),"cargo24h":crate::builds::summary(self)})
         );
         Ok(())
     }
@@ -220,7 +220,11 @@ impl Pool {
         let _remove = Ticket(path.clone());
         let mut reason = String::new();
         loop {
-            let (disk, memory) = self.capacity()?;
+            let (mut disk, memory) = self.capacity()?;
+            // Snapshots only save time, so they go before a build has to wait.
+            if disk < self.limits.free_disk_gib && crate::seed::reclaim(self) {
+                disk = self.capacity()?.0;
+            }
             let why = if disk < self.limits.free_disk_gib {
                 "disk floor"
             } else if heavy && memory.is_some_and(|m| m < self.limits.free_memory_mib) {

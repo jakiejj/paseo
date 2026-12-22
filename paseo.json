@@ -40,6 +40,22 @@
           }
         ]
       },
+      "rust-seed": {
+        "steps": [
+          {
+            "dir": "rust",
+            "cmd": ["cargo", "check", "-p", "paseo-daemon"]
+          },
+          {
+            "dir": "rust",
+            "cmd": ["cargo", "test", "-p", "paseo-daemon", "--no-run"]
+          },
+          {
+            "dir": "rust",
+            "cmd": ["cargo", "test", "-p", "paseo-agents", "--no-run"]
+          }
+        ]
+      },
       "pool-tests": {
         "steps": [
           {
