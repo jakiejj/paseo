@@ -37,7 +37,8 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use crate::provider_env::{
-    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, select_provider_usage_env,
+    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderSnapshot,
+    select_provider_usage_env,
 };
 
 /// Where the engine gets its sources: the plugin registry in the daemon, a fixed list in tests.
@@ -400,7 +401,7 @@ impl UsageEngine {
                     .filter_map(|id| st.known.get(id).map(|k| (id.clone(), k.clone())))
                     .collect()
             };
-            let hints = ProviderHints::new(ctx);
+            let hints = ProviderSnapshot::new(ctx);
             return Ok(self.fetch_all(all, opts.force, Some(&hints), sink).await);
         }
         self.list_all(ctx, opts.force, sink).await
@@ -465,8 +466,11 @@ impl UsageEngine {
                 }
             }
         }
-        let provider_envs = self.providers.provider_environments(ctx, &self.env).await;
-        let hints = ProviderHints::new(ctx);
+        let hints = ProviderSnapshot::new(ctx);
+        let provider_envs = self
+            .providers
+            .provider_environments(&hints, &self.env)
+            .await;
         let mut active_configured = HashSet::new();
         let per_source =
             sources.iter().map(|source| {
@@ -607,7 +611,7 @@ impl UsageEngine {
         self: &Arc<Self>,
         reports: Reports,
         force: bool,
-        hints: Option<&ProviderHints<'_>>,
+        hints: Option<&ProviderSnapshot<'_>>,
         sink: Option<&mpsc::UnboundedSender<ReportEntry>>,
     ) -> Vec<ReportEntry> {
         futures::future::join_all(reports.into_iter().map(|(id, known)| async move {
@@ -878,28 +882,7 @@ async fn agent_session(ctx: &Ctx, agent_id: &str) -> ApiResult<(String, Option<S
     Ok((a.provider, a.model))
 }
 
-#[derive(Deserialize)]
-struct ProviderAvailability {
-    id: String,
-    #[serde(default)]
-    available: bool,
-}
-
-/// Which providers are installed, asked once per listing. `None` when unknown (no agents crate,
-/// or the call failed): then every report stays enabled.
-struct ProviderHints<'a> {
-    ctx: &'a Ctx,
-    cell: tokio::sync::OnceCell<Option<HashMap<String, bool>>>,
-}
-
-impl<'a> ProviderHints<'a> {
-    fn new(ctx: &'a Ctx) -> Self {
-        Self {
-            ctx,
-            cell: tokio::sync::OnceCell::new(),
-        }
-    }
-
+impl ProviderSnapshot<'_> {
     async fn default_enabled(&self, known: &Known) -> Option<bool> {
         let mut hinted: Vec<&String> = known
             .logins
@@ -912,27 +895,11 @@ impl<'a> ProviderHints<'a> {
         if hinted.is_empty() {
             return None;
         }
-        let available = self
-            .cell
-            .get_or_init(|| async {
-                let list: ApiResult<Vec<ProviderAvailability>> = self
-                    .ctx
-                    .call_internal("provider.list", json!({ "probe": false }))
-                    .await;
-                match list {
-                    Ok(l) => Some(l.into_iter().map(|p| (p.id, p.available)).collect()),
-                    Err(e) => {
-                        tracing::debug!("usage provider hint unavailable: {}", e.message);
-                        None
-                    }
-                }
-            })
-            .await
-            .as_ref()?;
+        let available = self.listed().await?;
         // A provider the daemon does not know is not a reason to hide the report.
         let active = hinted
             .iter()
-            .any(|p| available.get(p.as_str()).copied().unwrap_or(true));
+            .any(|p| available.get(p.as_str()).is_none_or(|p| p.available));
         (!active).then_some(false)
     }
 }

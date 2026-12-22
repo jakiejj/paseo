@@ -191,6 +191,35 @@ pub enum ScopeKind {
     },
 }
 
+fn nonempty_strings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Vec::<String>::deserialize(d)?
+        .into_iter()
+        .map(|value| {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(serde::de::Error::custom("expected a nonempty string"));
+            }
+            Ok(value.to_owned())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn usage_metadata_trims_provider_and_locator_names_and_rejects_blanks() {
+    use serde_json::{from_value, json};
+    let mut value =
+        json!({"id":"acme","label":"Acme","providers":[" acme "],"locator_env_keys":[" STORE "]});
+    let meta = from_value::<UsageSourceMeta>(value.clone()).expect("valid metadata");
+    assert_eq!(meta.providers, ["acme"]);
+    assert_eq!(meta.locator_env_keys, ["STORE"]);
+    for field in ["providers", "locator_env_keys"] {
+        value[field] = json!([" "]);
+        assert!(from_value::<UsageSourceMeta>(value.clone()).is_err());
+        value[field] = json!([]);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UsageSourceMeta {
     pub id: String,
@@ -204,12 +233,16 @@ pub struct UsageSourceMeta {
     pub provider: Option<String>,
     /// Provider ids associated with this source: a hint for default visibility, and the
     /// configured providers whose scopes this source is asked to discover.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nonempty_strings")]
     pub providers: Vec<String>,
     /// Non-secret config-directory or credential-store locator variables a configured-provider
     /// scope forwards in `env`, besides the OS base keys (`HOME`, `XDG_*`, ...). Anything else a
-    /// provider configures (tokens, API keys) stays out of the scope.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// provider configures stays out of `env`. The owner still receives the full `launch.env`.
+    #[serde(
+        default,
+        deserialize_with = "nonempty_strings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
     pub locator_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Refresh::is_automatic")]
     pub refresh: Refresh,

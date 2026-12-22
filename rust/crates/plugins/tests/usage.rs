@@ -612,7 +612,9 @@ async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result
 // --- configured providers (TS #3589 / #13420) ---------------------------------------------------
 
 use paseo_plugin::usage::{Launch, ScopeKind};
-use paseo_plugins::provider_env::{ConfiguredProviders, ProviderEnvironment, ProviderEnvironments};
+use paseo_plugins::provider_env::{
+    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderSnapshot,
+};
 
 type Discover = Box<dyn Fn(&UsageScope) -> anyhow::Result<Vec<UsageAccount>> + Send + Sync>;
 type Fetch = Box<dyn Fn(&Value) -> UsageReport + Send + Sync>;
@@ -693,7 +695,7 @@ impl FixedProviders {
 impl ProviderEnvironments for FixedProviders {
     async fn provider_environments(
         &self,
-        _ctx: &Ctx,
+        _snapshot: &ProviderSnapshot<'_>,
         _daemon_env: &BTreeMap<String, String>,
     ) -> Vec<ProviderEnvironment> {
         self.0.lock().map(|p| p.clone()).unwrap_or_default()
@@ -1233,7 +1235,7 @@ name = "Plain"
 
     let daemon = vars(&[("HOME", "/home/alice"), ("CLAUDE_CONFIG_DIR", "/daemon")]);
     let found = ConfiguredProviders
-        .provider_environments(&ctx, &daemon)
+        .provider_environments(&ProviderSnapshot::new(&ctx), &daemon)
         .await;
     assert_eq!(
         found,

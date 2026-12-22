@@ -180,31 +180,23 @@ impl ClaudeUsage {
     }
 
     async fn routes(&self, scope: &UsageScope) -> Vec<Route> {
-        let home = scope.home.to_string_lossy().into_owned();
-        let launch = scope.launch.as_ref();
-        match &scope.kind {
-            ScopeKind::Global => {
-                let mut env = scope.env.clone();
-                let mut claude_home = home.clone();
-                if let Some(launch) = launch {
-                    env.extend(launch.env.clone());
-                    claude_home = store::env_home(&env, &home);
-                }
-                if store::suppress_local_auth(&env, launch) {
-                    return Vec::new();
-                }
-                // Pi and OMP routes are deferred.
-                vec![self.claude_route(&claude_home, &env).await]
-            }
-            ScopeKind::Session { provider, .. } => {
-                // Pi and OMP sessions (anthropic/ models) are deferred.
-                if provider != "claude" || store::suppress_local_auth(&scope.env, launch) {
-                    return Vec::new();
-                }
-                let session_home = store::env_home(&scope.env, &home);
-                vec![self.claude_route(&session_home, &scope.env).await]
-            }
+        // Pi and OMP routes are deferred.
+        if matches!(&scope.kind, ScopeKind::Session { provider, .. } if provider != "claude") {
+            return Vec::new();
         }
+        let launch = scope.launch.as_ref();
+        let mut env = scope.env.clone();
+        if let Some(launch) = launch {
+            env.extend(launch.env.clone());
+        }
+        if store::suppress_local_auth(&env, launch) {
+            return Vec::new();
+        }
+        let mut home = scope.home.to_string_lossy().into_owned();
+        if launch.is_some() || matches!(scope.kind, ScopeKind::Session { .. }) {
+            home = store::env_home(&env, &home);
+        }
+        vec![self.claude_route(&home, &env).await]
     }
 
     async fn discover_accounts(&self, scope: &UsageScope) -> Vec<UsageAccount> {

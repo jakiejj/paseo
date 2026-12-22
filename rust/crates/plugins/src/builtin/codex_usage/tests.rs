@@ -1094,6 +1094,32 @@ async fn codex_suppresses_local_credentials_for_env_overrides_and_wrappers_but_k
 }
 
 #[tokio::test]
+async fn configured_launch_selects_codex_home_and_suppresses_foreign_auth() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("work");
+    write_auth(&home.join(".codex"), "fixture", Some("work"));
+    let path = home.to_string_lossy();
+    let scope = session(
+        dir.path(),
+        "codex",
+        &[],
+        Some(launch("codex", &[], &[("USERPROFILE", &path)])),
+    );
+    assert_eq!(ids_of(&discover(&scope).await), vec!["work"]);
+    let foreign = session(
+        &home,
+        "codex",
+        &[],
+        Some(launch(
+            "codex",
+            &[],
+            &[("OPENAI_BASE_URL", "https://other.test")],
+        )),
+    );
+    assert!(discover(&foreign).await.is_empty());
+}
+
+#[tokio::test]
 async fn codex_global_launch_home_replaces_the_scope_home() {
     let dir = home();
     let launch_home = dir.path().join("launch-home");

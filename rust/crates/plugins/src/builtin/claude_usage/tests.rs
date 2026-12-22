@@ -1805,6 +1805,27 @@ async fn claude_session_discovery_reads_only_its_home_and_excludes_foreign_sessi
 }
 
 #[tokio::test]
+async fn configured_launch_selects_claude_home_and_suppresses_foreign_auth() {
+    let home = tmp();
+    let path = s(home.path());
+    write_creds(&home.path().join(".claude"), "configured-token");
+    let api = Api::start(|_| profile("configured", "org", None)).await;
+    let usage = source(&api);
+    let mut scope = session("claude", &[("HOME", "/unused")]);
+    scope.launch = launch("claude", &[], &[("HOME", &path)]);
+    let found = usage.discover(&scope).await.expect("discover");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].key, "configured.org");
+    scope.env = env(&[("HOME", &path)]);
+    scope.launch = launch(
+        "claude",
+        &[],
+        &[("ANTHROPIC_BASE_URL", "https://other.test")],
+    );
+    assert!(usage.discover(&scope).await.expect("discover").is_empty());
+}
+
+#[tokio::test]
 async fn claude_session_home_falls_back_to_the_scope_home() {
     let home = tmp();
     write_creds(&home.path().join(".claude"), "fallback-home-token");

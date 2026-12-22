@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use paseo_core::{ApiResult, Ctx};
+use paseo_plugin::ProviderPlugin;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -76,7 +77,7 @@ pub trait ProviderEnvironments: Send + Sync {
     /// environment their own is laid over.
     async fn provider_environments(
         &self,
-        ctx: &Ctx,
+        snapshot: &ProviderSnapshot<'_>,
         daemon_env: &BTreeMap<String, String>,
     ) -> Vec<ProviderEnvironment>;
 }
@@ -99,11 +100,70 @@ struct ConfiguredProvider {
 }
 
 #[derive(Deserialize)]
-struct ListedProvider {
+pub(crate) struct ListedProvider {
+    #[serde(default)]
+    pub(crate) available: bool,
     id: String,
+    #[serde(default)]
     name: String,
     #[serde(default)]
     enabled: Option<bool>,
+}
+
+/// Discovery and report visibility share one provider listing, including when agents
+/// live in the holder. Do not request a catalog refresh for a usage poll.
+pub struct ProviderSnapshot<'a> {
+    ctx: &'a Ctx,
+    cell: tokio::sync::OnceCell<Option<BTreeMap<String, ListedProvider>>>,
+}
+
+impl<'a> ProviderSnapshot<'a> {
+    pub fn new(ctx: &'a Ctx) -> Self {
+        Self {
+            ctx,
+            cell: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    pub(crate) async fn listed(&self) -> Option<&BTreeMap<String, ListedProvider>> {
+        self.cell
+            .get_or_init(|| async {
+                let listed: ApiResult<Vec<ListedProvider>> = self
+                    .ctx
+                    .call_internal("provider.list", json!({ "probe": false }))
+                    .await;
+                match listed {
+                    Ok(list) => Some(list.into_iter().map(|p| (p.id.clone(), p)).collect()),
+                    Err(e) => {
+                        tracing::debug!("usage provider list unavailable: {}", e.message);
+                        None
+                    }
+                }
+            })
+            .await
+            .as_ref()
+    }
+}
+
+// Registration lookup must not run the provider status hook (it can spawn a CLI).
+fn resolve_launch(
+    id: &str,
+    provider: &ConfiguredProvider,
+    plugin: Option<&dyn ProviderPlugin>,
+    env: &mut BTreeMap<String, String>,
+) -> Option<(String, Vec<String>)> {
+    if let Some(command) = &provider.command {
+        return Some((command.clone(), provider.args.clone()));
+    }
+    let Some(plugin) = plugin else {
+        return Some((id.to_owned(), Vec::new()));
+    };
+    let Some(launch) = plugin.launches().into_iter().next() else {
+        tracing::warn!(provider = id, "no usage launch registered");
+        return None;
+    };
+    env.extend(launch.env);
+    Some((launch.command, launch.args))
 }
 
 /// `[agents.providers]` entries that set an `env` or a `command`, for providers `provider.list`
@@ -115,9 +175,10 @@ pub struct ConfiguredProviders;
 impl ProviderEnvironments for ConfiguredProviders {
     async fn provider_environments(
         &self,
-        ctx: &Ctx,
+        snapshot: &ProviderSnapshot<'_>,
         daemon_env: &BTreeMap<String, String>,
     ) -> Vec<ProviderEnvironment> {
+        let ctx = snapshot.ctx;
         let section: AgentsSection = match ctx.config.section("agents") {
             Ok(section) => section,
             Err(e) => {
@@ -133,19 +194,8 @@ impl ProviderEnvironments for ConfiguredProviders {
         if configured.is_empty() {
             return Vec::new();
         }
-        // Enabled state and display names live with the agents, which may run in the holder.
-        let listed: ApiResult<Vec<ListedProvider>> = ctx
-            .call_internal("provider.list", json!({ "probe": false }))
-            .await;
-        let listed: BTreeMap<String, ListedProvider> = match listed {
-            Ok(list) => list.into_iter().map(|p| (p.id.clone(), p)).collect(),
-            Err(e) => {
-                tracing::warn!(
-                    "usage discovery skips configured providers: provider.list: {}",
-                    e.message
-                );
-                return Vec::new();
-            }
+        let Some(listed) = snapshot.listed().await else {
+            return Vec::new();
         };
         let plugins = ctx
             .services
@@ -159,22 +209,16 @@ impl ProviderEnvironments for ConfiguredProviders {
                 if listed.enabled == Some(false) {
                     return None;
                 }
-                let launch = match p.command {
-                    Some(command) => (command, p.args),
-                    None => plugins
-                        .iter()
-                        .find(|plugin| plugin.id() == id)
-                        .and_then(|plugin| plugin.launches().into_iter().next())
-                        .map_or_else(|| (id.clone(), Vec::new()), |l| (l.command, l.args)),
-                };
                 let mut env = daemon_env.clone();
+                let plugin = plugins.iter().find(|plugin| plugin.id() == id);
+                let launch = resolve_launch(&id, &p, plugin.map(|p| p.as_ref()), &mut env);
                 env.extend(p.env.clone());
                 Some(ProviderEnvironment {
                     provider: id,
                     label: listed.name.clone(),
                     env,
                     configured_env_keys: Some(p.env.into_keys().collect()),
-                    launch: Some(launch),
+                    launch,
                 })
             })
             .collect()
@@ -194,6 +238,45 @@ mod tests {
 
     fn keys(k: &[&str]) -> Vec<String> {
         k.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn usage_launch_uses_registration_without_probing_and_isolates_missing_launches() {
+        struct Registration(bool);
+        #[async_trait::async_trait]
+        impl ProviderPlugin for Registration {
+            fn id(&self) -> &str {
+                "acme"
+            }
+            fn name(&self) -> &str {
+                "Acme"
+            }
+            fn launches(&self) -> Vec<paseo_plugin::ProviderLaunch> {
+                if !self.0 {
+                    return vec![];
+                }
+                let mut launch = paseo_plugin::ProviderLaunch::new("acme-cli", &["--acp"]);
+                launch.env = env(&[("STORE", "/registered")]);
+                vec![launch]
+            }
+            async fn status(
+                &self,
+                _: Option<&paseo_plugin::ProviderLaunch>,
+            ) -> paseo_plugin::ProviderStatus {
+                panic!("usage discovery must not run status checks")
+            }
+        }
+        let config = ConfiguredProvider::default();
+        let mut vars = env(&[("HOME", "/alice")]);
+        assert_eq!(
+            resolve_launch("acme", &config, Some(&Registration(false)), &mut vars),
+            None
+        );
+        assert_eq!(
+            resolve_launch("acme", &config, Some(&Registration(true)), &mut vars),
+            Some(("acme-cli".into(), keys(&["--acp"])))
+        );
+        assert_eq!(vars, env(&[("HOME", "/alice"), ("STORE", "/registered")]));
     }
 
     #[test]

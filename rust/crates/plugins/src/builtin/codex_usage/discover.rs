@@ -46,17 +46,19 @@ fn should_suppress_local_codex_auth(env: &Env, launch: Option<&Launch>) -> bool 
         || has_non_empty(env, "OPENAI_BASE_URL")
 }
 
+/// The scope's environment with its launch's on top: a provider's launch carries its whole
+/// environment, a configured-provider scope's own `env` only its locators.
+fn launch_env(scope: &UsageScope) -> Env {
+    let mut env = scope.env.clone();
+    if let Some(launch) = &scope.launch {
+        env.extend(launch.env.clone());
+    }
+    env
+}
+
 fn global_routes(scope: &UsageScope, home: &str) -> Vec<Input> {
     let launch = scope.launch.as_ref();
-    let codex_env: Env = match launch {
-        Some(launch) => scope
-            .env
-            .iter()
-            .chain(&launch.env)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        None => scope.env.clone(),
-    };
+    let codex_env = launch_env(scope);
     let codex_home = match launch {
         Some(_) => var(&codex_env, "HOME")
             .or_else(|| var(&codex_env, "USERPROFILE"))
@@ -86,10 +88,19 @@ fn session_routes(scope: &UsageScope, provider: &str, home: &str) -> Vec<Input> 
         // OpenCode, Pi and OMP sessions on `openai/*` models are deferred past v1.
         return Vec::new();
     }
-    if should_suppress_local_codex_auth(&scope.env, scope.launch.as_ref()) {
+    // A provider's launch carries its whole environment; the scope's is only locators.
+    let launch = scope.launch.as_ref();
+    let codex_env = launch_env(scope);
+    let home = match launch {
+        Some(_) => var(&codex_env, "HOME")
+            .or_else(|| var(&codex_env, "USERPROFILE"))
+            .unwrap_or(home),
+        None => home,
+    };
+    if should_suppress_local_codex_auth(&codex_env, launch) {
         return Vec::new();
     }
-    let dir = match var(&scope.env, "CODEX_HOME") {
+    let dir = match var(&codex_env, "CODEX_HOME") {
         Some(dir) => dir.to_owned(),
         None => path_join(&[home, ".codex"]),
     };
