@@ -105,14 +105,16 @@ impl SweepBlocks {
 
 /// TS `checkProviders` over a family. A failure keeps checking, because a
 /// later descendant may still veto and restart the family idle hour.
-async fn check_family<T, C>(
+async fn check_family<T, C, F: Future<Output = Result<C, Block>>>(
+    blocks: &mut SweepBlocks,
     family: Vec<T>,
-    mut probe: impl AsyncFnMut(T) -> Result<C, Block>,
+    mut probe: impl FnMut(T) -> (usize, String, F),
 ) -> Result<Vec<C>, Block> {
     let mut checked = Vec::with_capacity(family.len());
     let mut failure = None;
     for member in family {
-        match probe(member).await {
+        let (key, id, future) = probe(member);
+        match blocks.check(key, &id, future).await {
             Ok(candidate) => checked.push(candidate),
             Err(Block::Veto) => return Err(Block::Veto),
             Err(Block::Failure(error)) => {
@@ -240,12 +242,10 @@ impl Agents {
         let family = self.family(root, &paseo_core::lock(&self.map), dormant)?;
         let now = Instant::now();
         let mode = usize::from(settings.force);
-        let checked = check_family(family, async |rt: Arc<AgentRt>| {
+        let checked = check_family(blocks, family, |rt: Arc<AgentRt>| {
             let key = Arc::as_ptr(&rt) as usize;
             let id = rt.watch.borrow().id.clone();
-            blocks
-                .check(key, &id, self.probe_idle(rt, settings.force))
-                .await
+            (key, id, self.probe_idle(rt, settings.force))
         })
         .await;
         let checked = {
@@ -426,12 +426,10 @@ mod tests {
     #[tokio::test]
     async fn a_child_veto_restarts_the_family_idle_hour_after_an_earlier_failure() {
         let mut sweep = SweepBlocks::default();
-        let verdict = check_family(vec![1, 2], async |key| {
-            sweep
-                .check(key, "agent", async {
-                    if key == 1 { failed() } else { Err(Block::Veto) }
-                })
-                .await
+        let verdict = check_family(&mut sweep, vec![1, 2], |key| {
+            (key, "agent".into(), async move {
+                if key == 1 { failed() } else { Err(Block::Veto) }
+            })
         })
         .await;
         let mut parent = Scenario::new();
@@ -448,12 +446,10 @@ mod tests {
     #[tokio::test]
     async fn a_childs_failed_probe_retains_its_family_only_until_safety_is_established() {
         let mut sweep = SweepBlocks::default();
-        let verdict = check_family(vec![1, 2], async |key| {
-            sweep
-                .check(key, "agent", async {
-                    if key == 1 { Ok(()) } else { failed() }
-                })
-                .await
+        let verdict = check_family(&mut sweep, vec![1, 2], |key| {
+            (key, "agent".into(), async move {
+                if key == 1 { Ok(()) } else { failed() }
+            })
         })
         .await;
         let mut parent = Scenario::new();
@@ -461,8 +457,8 @@ mod tests {
         assert!(!parent.sweep(61, verdict.map(|_| ())));
         assert!(!child.sweep(61, sweep.check(2, "child", async { Ok(()) }).await));
         let mut next = SweepBlocks::default();
-        let retry = check_family(vec![1, 2], async |key| {
-            next.check(key, "agent", async { Ok(()) }).await
+        let retry = check_family(&mut next, vec![1, 2], |key| {
+            (key, "agent".into(), async { Ok(()) })
         })
         .await;
         assert!(parent.sweep(62, retry.map(|_| ())));

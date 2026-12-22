@@ -221,7 +221,7 @@ enum Request {
 
         /// Idempotency key; a holder that predates it ignores the field and
         /// queues a retry again.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(rename = "op_key", default, skip_serializing_if = "Option::is_none")]
         op: Option<String>,
     },
     /// `agent.create`'s parameters after the daemon's workspace check

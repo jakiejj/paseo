@@ -410,6 +410,7 @@ impl Node {
 impl Call {
     fn data(&self, status: &str, output: &str) -> Value {
         let call = ToolCall {
+            tool_name: None,
             id: &self.id,
             name: Some(&self.name),
             kind: if self.name == "read_file" {

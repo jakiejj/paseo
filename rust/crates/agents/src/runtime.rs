@@ -4464,7 +4464,7 @@ impl AgentRt {
         else {
             return Ok(());
         };
-        let launch = self.providers.resolve(provider)?;
+        let launch = self.providers.resolve_agent(provider).await?;
         let ws = self.ctx.workspace(&agent.workspace_id).await?;
         let cwd = Self::run_dir(agent, &ws.path);
         sync.set_archived(
