@@ -32,7 +32,7 @@ impl AgentRt {
 
     /// Send `p` into the running turn; with no turn running, send it as the
     /// next prompt. `unsupported` when the agent lacks the `steer` capability.
-    pub async fn steer(self: &Arc<Self>, p: Prompt) -> ApiResult<SteerResult> {
+    pub async fn steer(self: &Arc<Self>, mut p: Prompt) -> ApiResult<SteerResult> {
         {
             let st = self.st.lock().await;
             if st.agent.archived {
@@ -45,6 +45,7 @@ impl AgentRt {
                 )));
             }
         }
+        p.save_images(&self.ctx).await?;
         let q = Queued {
             id: new_id("prm"),
             created_at: now_ms(),

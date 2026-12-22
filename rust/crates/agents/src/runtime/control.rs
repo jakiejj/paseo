@@ -194,7 +194,7 @@ impl Agents {
         &self,
         mut new: NewAgent,
         seed: impl Future<Output = ApiResult<Option<Seed>>>,
-        first_prompt: Option<Prompt>,
+        mut first_prompt: Option<Prompt>,
     ) -> ApiResult<Agent> {
         new.create_op = new
             .create_op
@@ -220,6 +220,10 @@ impl Agents {
 
         // The host resolves and authorizes the seed only for a new agent.
         let seed = seed.await?;
+        // A failed upload must not leave an empty agent with a successful create receipt.
+        if let Some(prompt) = &mut first_prompt {
+            prompt.save_images(&self.ctx).await?;
+        }
         let rt = self.insert(new).await?;
         if let Some(seed) = seed {
             seed::store_pending(&self.ctx, &rt.agent().id, &seed).await?;

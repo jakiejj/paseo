@@ -157,6 +157,9 @@ pub struct ConfigOption {
 pub struct Prompt {
     pub text: String,
     pub images: Vec<Image>,
+    // Saved once at admission, including for queued turns. Older queues have only inline bytes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) uploaded_images: Vec<Value>,
     pub sender: String,
     /// Set when another agent sent it: the adapter gets it inside a
     /// `<paseo-system>` envelope (spec 2.3) instead of as user input.
@@ -253,6 +256,15 @@ impl Prompt {
                 .is_some_and(|name| !name.is_empty() && !name.contains('/'))
     }
 
+    async fn save_images(&mut self, ctx: &Ctx) -> ApiResult<()> {
+        if !self.images.is_empty() && self.uploaded_images.is_empty() {
+            self.uploaded_images = crate::prompt_images::save_all(&ctx.config.home, &self.images)
+                .await
+                .map_err(internal)?;
+        }
+        Ok(())
+    }
+
     fn user_data(&self, images: bool) -> Value {
         let mut data = json!({"text": self.text, "sender": self.sender});
         if let Some(src) = &self.source {
@@ -263,6 +275,9 @@ impl Prompt {
         }
         if images && !self.images.is_empty() {
             data["images"] = json!(self.images.len());
+            if !self.uploaded_images.is_empty() {
+                data["uploaded_images"] = json!(self.uploaded_images);
+            }
         }
         data
     }
@@ -1397,9 +1412,10 @@ impl AgentRt {
     /// ([`Self::admit`]).
     pub(crate) async fn prompt_with_op(
         self: &Arc<Self>,
-        p: Prompt,
+        mut p: Prompt,
         op: Option<&PromptOp<'_>>,
     ) -> ApiResult<PromptResult> {
+        p.save_images(&self.ctx).await?;
         self.prompt_locked(self.st.lock().await, p, op).await
     }
 
@@ -1571,8 +1587,11 @@ impl AgentRt {
     pub async fn switch_provider(
         self: &Arc<Self>,
         sw: ProviderSwitch,
-        prompt: Option<Prompt>,
+        mut prompt: Option<Prompt>,
     ) -> ApiResult<SwitchResult> {
+        if let Some(p) = &mut prompt {
+            p.save_images(&self.ctx).await?;
+        }
         let mut st = self.st.lock().await;
         if sw.provider != st.agent.provider {
             self.providers.require_enabled(&sw.provider)?;
@@ -3615,6 +3634,7 @@ impl AgentRt {
         if implement && let Some(text) = item.data["input"]["plan"].as_str() {
             let prompt = Prompt {
                 text: crate::codex::plans::follow_up(text),
+                uploaded_images: Vec::new(),
                 images: Vec::new(),
                 sender: by.to_owned(),
                 source: None,
@@ -5295,6 +5315,7 @@ impl Agents {
     ) -> ApiResult<String> {
         let prompt = Prompt {
             text,
+            uploaded_images: Vec::new(),
             images: vec![],
             sender: sender.to_string(),
             source: None,
@@ -5591,6 +5612,7 @@ impl Agents {
                     .clone()
                     .filter(|t| !t.trim().is_empty())
                     .unwrap_or_else(|| RESUME_PROMPT.into()),
+                uploaded_images: Vec::new(),
                 images: vec![],
                 sender: "daemon".into(),
                 source: None,
@@ -7323,6 +7345,7 @@ mod queued_persistence_tests {
             created_at: 1,
             p: Prompt {
                 text: "hello".into(),
+                uploaded_images: Vec::new(),
                 images: vec![],
                 sender: "phone".into(),
                 source: None,

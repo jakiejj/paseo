@@ -24,8 +24,10 @@ import {
   type SeededFrom,
   type StreamItem,
   type ThoughtItem,
+  toDaemonUploadedImageAttachments,
   type UserMessageItem,
 } from "@/types/stream";
+import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 
 /** The epoch of every Rust timeline cursor: an item's index never changes. */
 export const RUST_TIMELINE_EPOCH = "rs";
@@ -456,6 +458,30 @@ function promptAuthor(data: Record<string, unknown>): UserMessageItem["author"] 
   return { accountId, label: accountId === OWNER_ACCOUNT_ID ? "Owner" : accountId };
 }
 
+/**
+ * `data.uploaded_images`: the prompt's images as files the host saved, read back with `file.read` as the
+ * TypeScript daemon's uploaded images are. Older items hold only a count and show none.
+ */
+function promptImages(data: Record<string, unknown>): Pick<UserMessageItem, "images"> {
+  if (!Array.isArray(data.uploaded_images)) return {};
+  const uploaded: UploadedImage[] = [];
+  for (const raw of data.uploaded_images) {
+    const fields = (raw ?? {}) as Record<string, unknown>;
+    const id = str(fields.id);
+    const path = str(fields.path);
+    if (!id || !path) continue;
+    uploaded.push({
+      id,
+      path,
+      fileName: str(fields.fileName) ?? "image",
+      mimeType: str(fields.mimeType) ?? "",
+      size: num(fields.size) ?? 0,
+    });
+  }
+  const images = toDaemonUploadedImageAttachments(uploaded);
+  return images ? { images } : {};
+}
+
 function userMessageRow(
   item: WireTimelineItem,
   options: TimelineRowOptions,
@@ -476,6 +502,7 @@ function userMessageRow(
     ...(sender ? { sender } : {}),
     ...(caller ? { callerName: caller } : {}),
     ...(author ? { author } : {}),
+    ...promptImages(item.data),
     ...(item.data.external === true ? { imported: true } : {}),
     ...(item.data.steered === true ? { steered: true } : {}),
     ...(str(item.data.steer_id) ? { steerId: str(item.data.steer_id) } : {}),

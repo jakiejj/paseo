@@ -40,6 +40,27 @@ function toolData(wire: WireTimelineItem): Record<string, unknown> {
 }
 
 describe("timeline view model", () => {
+  it("shows the images a user message's host saved, and none for an item that counts them", () => {
+    const saved = {
+      id: "upload_1",
+      fileName: "image.png",
+      mimeType: "image/png",
+      size: 8,
+      path: "/home/me/.paseo-rs/uploads/upload_1/image.png",
+    };
+    const [user] = toStreamItems(
+      item(0, "user_message", { text: "", images: 1, uploaded_images: [saved, { size: 3 }] }),
+      "claude",
+    );
+    expect(user).toMatchObject({
+      kind: "user_message",
+      images: [{ ...saved, storageType: "daemon-upload" }],
+    });
+
+    const [counted] = toStreamItems(item(1, "user_message", { text: "old", images: 1 }), "claude");
+    expect(counted).not.toHaveProperty("images");
+  });
+
   it("gives user and assistant rows the wire id as message id, and the item's rev", () => {
     const [user] = toStreamItems(item(0, "user_message", { text: "hi" }), "claude");
     const [assistant] = toStreamItems(item(1, "assistant_message", { text: "hello" }), "claude");

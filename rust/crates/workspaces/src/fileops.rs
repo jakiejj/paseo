@@ -883,18 +883,21 @@ mod tests {
         let old = t.path().join("upl_old");
         let new = t.path().join("upl_new");
         let other = t.path().join("keep_me");
-        for d in [&old, &new, &other] {
+        // A prompt image the timeline names (agents `prompt_images`) is history.
+        let prompt_image = t.path().join("upload_old");
+        for d in [&old, &new, &other, &prompt_image] {
             std::fs::create_dir_all(d)?;
             std::fs::write(d.join("f"), "x")?;
         }
         let day_ago = std::time::SystemTime::now() - Duration::from_secs(25 * 3600);
-        for d in [&old, &other] {
+        for d in [&old, &other, &prompt_image] {
             std::fs::File::open(d)?.set_modified(day_ago)?;
         }
         assert_eq!(sweep_staged(t.path(), STAGED_KEEP), 1);
         assert!(!old.exists());
         assert!(new.exists());
         assert!(other.exists());
+        assert!(prompt_image.exists());
         assert_eq!(sweep_staged(&t.path().join("missing"), STAGED_KEEP), 0);
         Ok(())
     }

@@ -532,6 +532,7 @@ pub(crate) async fn prompt_as(
     check_not_self(ctx, caller, id)?;
     let prompt = Prompt {
         text,
+        uploaded_images: Vec::new(),
         images,
         sender: caller.name().to_string(),
         source: source(ctx, agents, caller).await,
@@ -599,6 +600,7 @@ pub(crate) async fn create_as(
     let first_prompt = if text.is_some() || !p.images.is_empty() {
         Some(Prompt {
             text: text.unwrap_or_default(),
+            uploaded_images: Vec::new(),
             images: p.images,
             sender: caller.name().to_string(),
             source: source(ctx, agents, caller).await,
@@ -1633,6 +1635,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 let text = p.prompt.unwrap_or_default();
                 let prompt = (!text.trim().is_empty() || !p.images.is_empty()).then(|| Prompt {
                     text,
+                    uploaded_images: Vec::new(),
                     images: p.images,
                     sender: req.caller.name().to_string(),
                     source: None,
@@ -2008,6 +2011,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 let r: SteerResult = a
                     .steer(&p.id, Prompt {
                         text: p.text,
+                        uploaded_images: Vec::new(),
                         images: p.images,
                         sender: req.caller.name().to_string(),
                         source: source(&req.ctx, &a, &req.caller).await,

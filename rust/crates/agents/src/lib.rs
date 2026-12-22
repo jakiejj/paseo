@@ -18,6 +18,7 @@ mod lineage;
 mod origin;
 mod procs;
 pub mod profiles;
+mod prompt_images;
 mod provider_llm;
 mod providers;
 mod rewind;

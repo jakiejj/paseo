@@ -15,6 +15,7 @@ paseo-protocol.workspace = true
 paseo-plugin.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+base64.workspace = true
 bytes.workspace = true
 dirs.workspace = true
 futures.workspace = true

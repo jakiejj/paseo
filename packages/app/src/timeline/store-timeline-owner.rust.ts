@@ -92,8 +92,9 @@ interface HeldTimeline {
 }
 
 /**
- * A matched echo keeps its client message id and the images and attachments sent with it (the
- * daemon's item counts images only); cached so the row keeps its identity.
+ * A matched echo keeps its client message id and the images and attachments sent with it (already
+ * on this device, so the host's saved copies are not read back); cached so the row keeps its
+ * identity.
  */
 const stampedRows = new WeakMap<StreamItem, { match: MatchedMessage; row: StreamItem }>();
 

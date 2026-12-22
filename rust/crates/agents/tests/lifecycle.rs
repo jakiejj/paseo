@@ -1695,6 +1695,10 @@ async fn interrupt_promotes_fifo_through_the_first_command_boundary() -> anyhow:
         let receipt = e.call("agent.prompt", params).await?;
         ids.push(receipt["prompt"].clone());
     }
+    assert_eq!(
+        std::fs::read_dir(e.ctx.config.home.join("uploads"))?.count(),
+        1
+    );
     let result = e
         .call(
             "agent.queue.promote",
@@ -1719,7 +1723,11 @@ async fn interrupt_promotes_fifo_through_the_first_command_boundary() -> anyhow:
     assert_eq!(prompts[3][0]["text"], "last");
     let items = e.items(&a.id).await?;
     let users = of_kind(&items, TimelineKind::UserMessage);
-    assert_eq!(users[1].data["images"], 1);
+    assert_recorded_image(&e, &users[1].data);
+    assert_eq!(
+        std::fs::read_dir(e.ctx.config.home.join("uploads"))?.count(),
+        1
+    );
     assert!(users[2].data.get("images").is_none());
     let delivered: Vec<_> = users
         .iter()
@@ -3015,7 +3023,9 @@ async fn create_sends_images_with_the_first_prompt() -> anyhow::Result<()> {
         .find(|i| i.kind == TimelineKind::UserMessage)
         .ok_or_else(|| anyhow::anyhow!("no user message"))?;
     assert_eq!(user.data["text"], "what is this?");
-    assert_eq!(user.data["images"], 1);
+    // Session create records inline images on the first user message, as TS
+    // does: saved as uploaded files, the item names each file.
+    assert_recorded_image(&e, &user.data);
 
     // A photo with no text still makes the first prompt.
     let image_only: Agent = serde_json::from_value(
@@ -3027,6 +3037,27 @@ async fn create_sends_images_with_the_first_prompt() -> anyhow::Result<()> {
     )?;
     e.wait(&image_only.id).await?;
     assert_eq!(image_blocks(&e.log(), 1).len(), 1, "{:#?}", e.log());
+    let items = e.items(&image_only.id).await?;
+    assert_recorded_image(&e, &of_kind(&items, TimelineKind::UserMessage)[0].data);
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_prompt_saves_inline_images_once_across_retries() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    let params = json!({"id":a.id,"text":"photo","op":"photo-1","images":[{"mime":"image/png","base64":RED_PNG}]});
+    let receipt = e.call("agent.prompt", params.clone()).await?;
+    e.wait(&a.id).await?;
+    assert_eq!(e.call("agent.prompt", params).await?, receipt);
+    let items = e.items(&a.id).await?;
+    let users = of_kind(&items, TimelineKind::UserMessage);
+    assert_eq!(users.len(), 1);
+    assert_recorded_image(&e, &users[0].data);
+    assert_eq!(
+        std::fs::read_dir(e.ctx.config.home.join("uploads"))?.count(),
+        1
+    );
     Ok(())
 }
 
@@ -4890,6 +4921,33 @@ async fn unarchive_needs_a_live_workspace_directory() -> anyhow::Result<()> {
 // Ignored: they spend real quota. Each runs five short turns: a plain one, one
 // that needs a permission, one cancelled mid-turn, one with an image, and one
 // after a daemon restart (resumed with `session/load`).
+
+/// A user message's `uploaded_images`: one uploaded file under the home's `uploads`
+/// holding [`RED_PNG`], named as the TS daemon names an inline image.
+fn assert_recorded_image(e: &Env, data: &Value) {
+    use base64::Engine;
+    assert_eq!(data["images"], 1);
+    let images = &data["uploaded_images"];
+    let images = images
+        .as_array()
+        .expect("images is a list of uploaded files");
+    assert_eq!(images.len(), 1, "{images:?}");
+    let image = &images[0];
+    assert_eq!(image["fileName"], "image.png");
+    assert_eq!(image["mimeType"], "image/png");
+    let id = image["id"].as_str().unwrap_or_default();
+    assert!(id.starts_with("upload_"), "{id}");
+    let path = std::path::PathBuf::from(image["path"].as_str().unwrap_or_default());
+    assert_eq!(
+        path,
+        e.ctx.config.home.join("uploads").join(id).join("image.png")
+    );
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(RED_PNG)
+        .expect("png");
+    assert_eq!(image["size"], bytes.len());
+    assert_eq!(std::fs::read(&path).expect("saved image"), bytes);
+}
 
 /// A 16x16 solid red PNG.
 const RED_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4z8BAEiJN9aiGUQ1DSgMAkPn/Afnh+ngAAAAASUVORK5CYII=";
