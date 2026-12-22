@@ -182,6 +182,40 @@ it("cuts tied heads by id and reports truncated title lists independently of old
   expect(workspaces.getSnapshot().data?.meta).toEqual({ hasOlder: true, complete: false });
 });
 
+it("holds the latest of each kind and lists background agents only in background workspaces", () => {
+  const { send, topics } = connect();
+  const { agents, workspaces } = stores();
+  const background = Array.from({ length: ARCHIVE_HEAD_LIMIT + 1 }, (_, index) => ({
+    ...workspace,
+    id: "bg" + String(index).padStart(3, "0"),
+    background: true,
+    archived_at: 20,
+  }));
+  send("agents", [
+    agent,
+    { ...agent, id: "hidden", background: true, updated_at: 9 },
+    { ...agent, id: "job", workspace_id: "bg000", background: true },
+  ]);
+  send("projects", [project]);
+  send("workspaces", [workspace, ...background]);
+  const rows = workspaces.getSnapshot().data?.items ?? [];
+  expect(rows.filter((row) => row.background)).toHaveLength(ARCHIVE_HEAD_LIMIT);
+  expect(rows[0]).toMatchObject({ workspaceId: "w", background: false, agents: [{ id: "a" }] });
+  expect(rows.find((row) => row.workspaceId === "bg000")?.agents).toEqual([
+    { id: "job", title: "First", provider: "codex" },
+  ]);
+  expect(workspaces.getSnapshot().data?.meta).toEqual({ hasOlder: true, complete: false });
+  expect(agents.getSnapshot().data?.items.map((row) => row.id)).toEqual(["a"]);
+
+  topics.get("workspaces")!.delta({ op: "remove", id: "bg000" });
+  expect(workspaces.getSnapshot().data?.items.at(-1)?.workspaceId).toBe("bg100");
+  expect(workspaces.getSnapshot().data?.meta).toEqual({ hasOlder: false, complete: true });
+  topics.get("workspaces")!.delta({ op: "upsert", item: { ...workspace, background: true } });
+  expect(agents.getSnapshot().data?.items.map((row) => row.id)).toEqual(["hidden", "a"]);
+  topics.get("agents")!.delta({ op: "upsert", item: { ...agent, archived: false } });
+  expect(agents.getSnapshot().data?.items.map((row) => row.id)).toEqual(["hidden"]);
+});
+
 it("shares held topics across heads, keeps stale data through reconnection and releases on background", () => {
   const { topics, send } = connect();
   const { agents, workspaces } = stores();
@@ -195,7 +229,7 @@ it("shares held topics across heads, keeps stale data through reconnection and r
   topics.get("agents")!.snapshot(null, { resumed: true });
   expect(workspaces.getSnapshot().status).toBe("ready");
   workspaces.setActive(false);
-  expect([...topics.keys()]).toEqual(["agents"]);
+  expect([...topics.keys()]).toEqual(["agents", "workspaces"]);
   agents.setActive(false);
   expect(topics.size).toBe(0);
   workspaces.setActive(true);

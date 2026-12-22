@@ -43,11 +43,19 @@ function head<T>(
 
 function agentHead(
   agents: ReadonlyMap<string, WireAgent>,
+  workspace: WireWorkspace | undefined,
   workspaceId: string,
   previous: Head<ArchivedAgentHeadItem> | null,
 ) {
+  // Background agents are listed only in a background workspace, as on TS.
   const rows = Array.from(agents.values())
-    .filter((a) => a.workspace_id === workspaceId && a.archived && !a.parent)
+    .filter(
+      (a) =>
+        a.workspace_id === workspaceId &&
+        a.archived &&
+        !a.parent &&
+        (!a.background || workspace?.background === true),
+    )
     .sort((a, b) => b.updated_at - a.updated_at || a.id.localeCompare(b.id));
   const hasOlder = rows.length > ARCHIVE_HEAD_LIMIT;
   return head(
@@ -81,11 +89,18 @@ function workspaceHead(
       if (byTime !== 0 || a.id === b.id) return byTime;
       return a.id < b.id ? -1 : 1;
     });
-  const hasOlder = candidates.length > ARCHIVE_HEAD_LIMIT;
-  const latest = candidates.slice(0, ARCHIVE_HEAD_LIMIT);
+  // The latest of each kind, user-archived and background, as on TS.
+  const user = candidates.filter((w) => !w.background);
+  const background = candidates.filter((w) => w.background);
+  const hasOlder = user.length > ARCHIVE_HEAD_LIMIT || background.length > ARCHIVE_HEAD_LIMIT;
+  const latest = [...user.slice(0, ARCHIVE_HEAD_LIMIT), ...background.slice(0, ARCHIVE_HEAD_LIMIT)];
   const groups = new Map<string, WireAgent[]>();
   for (const w of latest) groups.set(w.id, []);
-  for (const agent of agents.values()) groups.get(agent.workspace_id)?.push(agent);
+  for (const agent of agents.values()) {
+    // A background agent shows only in a background workspace.
+    if (agent.background && !workspaces.get(agent.workspace_id)?.background) continue;
+    groups.get(agent.workspace_id)?.push(agent);
+  }
   let complete = !hasOlder;
   const items = latest.map((w) => {
     const rows = groups.get(w.id)!;
@@ -99,7 +114,7 @@ function workspaceHead(
       projectName: projects.get(w.project_id)!.name,
       name: w.title,
       branch: w.bookmark ?? null,
-      background: false,
+      background: w.background === true,
       archivedAt: new Date(archiveTime(w)).toISOString(),
       agents: visible
         .slice(0, AGENTS_PER_WORKSPACE)
@@ -115,7 +130,9 @@ function hold<T>(
   project: (previous: Head<T> | null) => Head<T> | null,
 ): SyncPartition {
   const topics =
-    workspaceId === null ? [agentsTopic, workspacesTopic, projectsTopic] : [agentsTopic];
+    workspaceId === null
+      ? [agentsTopic, workspacesTopic, projectsTopic]
+      : [agentsTopic, workspacesTopic];
   let snapshot: SyncSnapshot<Head<T>> = {
     status: "loading",
     data: null,
@@ -180,7 +197,10 @@ export function openArchive(
     const id = args.workspaceId;
     return hold<ArchivedAgentHeadItem>(host, id, (previous) => {
       const agents = subscriptions.read(host, agentsTopic, NO_PARAMS);
-      return agents.status === "live" ? agentHead(agents.value, id, previous) : null;
+      const workspaces = subscriptions.read(host, workspacesTopic, NO_PARAMS);
+      return agents.status === "live" && workspaces.status === "live"
+        ? agentHead(agents.value, workspaces.value.get(id), id, previous)
+        : null;
     });
   }
   return hold<ArchivedWorkspaceHeadItem>(host, null, (previous) => {

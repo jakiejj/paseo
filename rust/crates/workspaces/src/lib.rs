@@ -1933,9 +1933,16 @@ pub struct ArchivedWorkspaceList {
 }
 
 /// A workspace's agents, the one used last first: its last prompt, else its creation.
-async fn workspace_agents(ctx: &Ctx, id: &str) -> Vec<paseo_core::agent_api::AgentView> {
+async fn workspace_agents(
+    ctx: &Ctx,
+    workspace: &Workspace,
+) -> Vec<paseo_core::agent_api::AgentView> {
     use paseo_core::agent_api::AgentApi;
-    let mut agents = match ctx.agent_list(&Caller::Internal, Some(id), None).await {
+    let id = &workspace.id;
+    let mut agents = match ctx
+        .agent_list_with_background(&Caller::Internal, Some(id), None, workspace.background)
+        .await
+    {
         Ok(agents) => agents,
         Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => Vec::new(),
         Err(e) => {
@@ -1997,7 +2004,7 @@ async fn archive_list(
             });
         }
         let project_name = projects.get(&w.project_id).cloned().unwrap_or_default();
-        let agents = workspace_agents(ctx, &w.id).await;
+        let agents = workspace_agents(ctx, &w).await;
         let names = [
             w.title.as_str(),
             project_name.as_str(),

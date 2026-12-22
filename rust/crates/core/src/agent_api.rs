@@ -186,6 +186,17 @@ pub trait AgentApi: Send + Sync {
         caller: &Caller,
         workspace_id: Option<&str>,
         archived: Option<bool>,
+    ) -> ApiResult<Vec<AgentView>> {
+        self.agent_list_with_background(caller, workspace_id, archived, false)
+            .await
+    }
+    /// Include background agents when listing the contents of a background workspace.
+    async fn agent_list_with_background(
+        &self,
+        caller: &Caller,
+        workspace_id: Option<&str>,
+        archived: Option<bool>,
+        include_background: bool,
     ) -> ApiResult<Vec<AgentView>>;
     /// Create on this host.
     async fn agent_create(&self, caller: &Caller, new: &NewAgent) -> ApiResult<AgentView>;
@@ -255,13 +266,17 @@ impl AgentApi for Ctx {
         call(self, caller, agent, "agent.get", json!({})).await
     }
 
-    async fn agent_list(
+    async fn agent_list_with_background(
         &self,
         caller: &Caller,
         workspace_id: Option<&str>,
         archived: Option<bool>,
+        include_background: bool,
     ) -> ApiResult<Vec<AgentView>> {
-        let params = json!({"workspace_id": workspace_id, "archived": archived});
+        let mut params = json!({"workspace_id": workspace_id, "archived": archived});
+        if include_background {
+            params["include_background"] = json!(true);
+        }
         let out = self.call(caller, None, "agent.list", params).await?;
         serde_json::from_value(out).map_err(internal)
     }

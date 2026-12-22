@@ -786,6 +786,7 @@ async fn env_with_activity(
                         .filter(|x| {
                             p["workspace_id"].is_null() || x["workspace_id"] == p["workspace_id"]
                         })
+                        .filter(|x| p["include_background"] == true || x["background"] != true)
                         .filter(|x| p["archived"].is_null() || x["archived"] == p["archived"])
                         .cloned()
                         .collect();
@@ -831,6 +832,43 @@ async fn env_with_activity(
         );
     })
     .await
+}
+
+#[tokio::test]
+async fn archive_list_shows_background_agents_only_in_background_workspaces() -> anyhow::Result<()>
+{
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (pid, _) = e.open().await?;
+    for (name, background) in [("task", true), ("regular", false)] {
+        let w = e
+            .call(
+                "workspace.create",
+                json!({
+                    "project_id": pid, "bookmark": name, "background": background
+                }),
+            )
+            .await?;
+        let mut agent = fake_agent(name, &w["id"], "Invoices", 1, None);
+        agent["background"] = json!(true);
+        add_agent(&agents, agent);
+        e.call("workspace.archive", json!({"id": w["id"]})).await?;
+    }
+    let list = e
+        .call(
+            "workspace.archive.list",
+            json!({
+                "limit": 5, "query": "invoices", "include_background": true
+            }),
+        )
+        .await?;
+    assert_eq!(
+        list["workspaces"].as_array().map(Vec::len),
+        Some(1),
+        "{list}"
+    );
+    assert_eq!(list["workspaces"][0]["agents"][0]["id"], "task");
+    Ok(())
 }
 
 /// `workspace.archive.list`: latest archive first, cut at `limit`, filtered by workspace and
