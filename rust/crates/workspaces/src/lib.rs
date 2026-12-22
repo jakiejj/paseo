@@ -2140,6 +2140,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
 
     // projects
     suggestions::register(reg);
+    reg.capability("project_icon");
     reg.capability("project_rename");
     reg.method(
         "project.rename",

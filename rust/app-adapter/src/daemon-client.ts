@@ -1110,6 +1110,7 @@ class AdapterDaemonClient {
       protocolVersion: info.protocol,
       serverId: info.id,
       hostname: info.name,
+      machineKind: info.machine_kind,
       version: info.version,
       versionLabel: info.version_label || buildVersionLabel(info.version, info.revision),
       capabilities: {
@@ -1641,11 +1642,15 @@ class AdapterDaemonClient {
     };
   }
 
-  /** The workspace id for an old cwd-keyed request. */
-  private async workspaceIdFor(cwd: string): Promise<string> {
+  /** The active workspace for an old cwd-keyed request. */
+  private async workspaceForCwd(cwd: string): Promise<Workspace | undefined> {
     const want = normalizePath(cwd);
     const listed = await this.call<Workspace[]>("workspace.list", {});
-    const found = listed.find((ws) => normalizePath(ws.path) === want && !ws.archived);
+    return listed.find((ws) => normalizePath(ws.path) === want && !ws.archived);
+  }
+
+  private async workspaceIdFor(cwd: string): Promise<string> {
+    const found = await this.workspaceForCwd(cwd);
     if (!found) throw new DaemonRpcError("not_found", `No workspace at ${cwd}`);
     return found.id;
   }
@@ -2733,6 +2738,43 @@ class AdapterDaemonClient {
         errorCode,
       };
     }
+  }
+
+  private async readProjectIcon(target: { projectId: string } | { cwd: string }) {
+    if (!this.hostInfo?.capabilities.includes("project_icon")) return null;
+    const id =
+      "projectId" in target
+        ? target.projectId
+        : (await this.workspaceForCwd(target.cwd))?.project_id;
+    if (!id) return null;
+    const { icon } = await this.call<Methods["project.icon"]["result"]>("project.icon", {
+      id,
+    } satisfies Methods["project.icon"]["params"]);
+    return icon ? { data: icon.data, mimeType: icon.mime_type } : null;
+  }
+
+  async getProjectIcon(
+    projectId: string,
+    requestId?: string,
+  ): Promise<Outbound<"project.icon.get.response">["payload"]> {
+    return {
+      projectId,
+      requestId: this.requestId(requestId),
+      icon: await this.readProjectIcon({ projectId }),
+      error: null,
+    };
+  }
+
+  async requestProjectIcon(
+    cwd: string,
+    requestId?: string,
+  ): Promise<Outbound<"project_icon_response">["payload"]> {
+    return {
+      cwd,
+      requestId: this.requestId(requestId),
+      icon: await this.readProjectIcon({ cwd }),
+      error: null,
+    };
   }
 
   /** `project.remove`; the files stay. The removed workspaces are the project's, listed first. */

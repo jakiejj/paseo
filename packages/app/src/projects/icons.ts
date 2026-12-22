@@ -13,19 +13,7 @@ import {
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
 
-/**
- * Daemons without custom-icon support only answer the legacy cwd lookup, which
- * still serves their automatically discovered icons.
- */
-export function resolveProjectIconLookup(
-  target: Pick<ProjectIconTarget, "projectId" | "iconWorkingDir">,
-  supportsCustomIcons: boolean | null,
-): { kind: "project"; projectId: string } | { kind: "legacy"; cwd: string } | null {
-  if (supportsCustomIcons === null) return null;
-  return supportsCustomIcons
-    ? { kind: "project", projectId: target.projectId }
-    : { kind: "legacy", cwd: target.iconWorkingDir };
-}
+export { resolveProjectIconLookup } from "@/projects/icon-cache";
 
 function legacyIconQueryKey(serverId: string, cwd: string) {
   return ["projectIcon", serverId, "legacy", cwd] as const;
@@ -58,7 +46,7 @@ export function useProjectIcon({ serverId, cwd }: { serverId: string; cwd: strin
       const result = await client.requestProjectIcon(cwd);
       return result.icon;
     },
-    enabled: !isRustDaemonAdapterBuild && Boolean(client && isConnected && cwd),
+    enabled: Boolean(client && isConnected && cwd),
     staleTime: Infinity,
     gcTime: 1000 * 60 * 60,
     refetchOnMount: false,
@@ -118,8 +106,6 @@ export function useProjectIcons(input: {
   );
   const supportsCustomIcons = useHostFeatureAvailabilityMap(serverIds, "projectCustomIcon");
   const requests = useMemo(() => {
-    // Hosts predating projectCustomIcon still support cwd lookups. RS has neither API.
-    if (isRustDaemonAdapterBuild) return [];
     const unique = new Map<string, ProjectIconTarget>();
     for (const project of input.projects) {
       if (!project.serverId || !project.projectId || !project.iconWorkingDir.trim()) continue;
@@ -134,7 +120,8 @@ export function useProjectIcons(input: {
         return {
           ...projectIconCache.query(
             request,
-            supportsCustomIcons.get(request.serverId) ?? null,
+            // RS can read automatic icons by id without offering custom icon editing.
+            isRustDaemonAdapterBuild || (supportsCustomIcons.get(request.serverId) ?? null),
             () => getHostRuntimeStore().getClient(request.serverId),
             isHostRuntimeConnected(getHostRuntimeStore().getSnapshot(request.serverId)),
           ),

@@ -101,6 +101,7 @@ beforeEach(async () => {
   daemon.methods.set("host.info", () => ({
     id: "host-a",
     name: "laptop",
+    machine_kind: "mini",
     version: "0.0.0-test",
     protocol: 1,
     capabilities: [
@@ -110,6 +111,7 @@ beforeEach(async () => {
       "agent_directory_live",
       "project_config_edit",
       "project_rename",
+      "project_icon",
       "workspace_mark_unread",
       "project_suggestions",
       "terminal_create_cwd",
@@ -226,6 +228,7 @@ describe("connection", () => {
     const info = c.getLastServerInfoMessage()!;
     expect(info.serverId).toBe("host-a");
     expect(info.hostname).toBe("laptop");
+    expect(info.machineKind).toBe("mini");
     expect(info.capabilities?.voice?.dictation.enabled).toBe(true);
     // The app refuses terminals, All changes and Add project without these.
     expect(info.features).toMatchObject({
@@ -378,6 +381,47 @@ describe("connection", () => {
     await routed.connect();
     await until(() => routed.getLastServerInfoMessage() !== null);
     expect(routed.getLastServerInfoMessage()!.versionLabel).toBe("0.1.0-8ca0ae2b8");
+  });
+
+  it("reads automatic project icons by id or active workspace cwd", async () => {
+    daemon.methods.set("project.icon", () => ({ icon: { data: "YQ==", mime_type: "image/png" } }));
+    const c = client();
+    await c.connect();
+    const icon = { data: "YQ==", mimeType: "image/png" };
+    expect(c.getLastServerInfoMessage()?.features?.projectCustomIcon).toBeFalsy();
+    expect(await c.getProjectIcon("p1", "by-id")).toEqual({
+      projectId: "p1",
+      requestId: "by-id",
+      icon,
+      error: null,
+    });
+    expect(calls("workspace.list")).toHaveLength(0);
+    expect(await c.requestProjectIcon("/repo/", "by-path")).toEqual({
+      cwd: "/repo/",
+      requestId: "by-path",
+      icon,
+      error: null,
+    });
+    expect((await c.requestProjectIcon("/unknown")).icon).toBeNull();
+    expect(calls("project.icon").map((m) => m.params)).toEqual([{ id: "p1" }, { id: "p1" }]);
+    daemon.methods.set("project.icon", () => ({ icon: null }));
+    expect((await c.getProjectIcon("p1")).icon).toBeNull();
+  });
+
+  it("skips project icons on older hosts without a machine kind or icon capability", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "box",
+      version: "0.1.0",
+      protocol: 1,
+      capabilities: [],
+    }));
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.machineKind).toBeUndefined();
+    expect((await c.getProjectIcon("p1")).icon).toBeNull();
+    expect((await c.requestProjectIcon("/repo")).icon).toBeNull();
+    expect(calls("project.icon")).toHaveLength(0);
   });
 
   it("rejects a wrong token as an auth failure", async () => {

@@ -120,7 +120,7 @@ export class ProjectIconCache {
 
   query(
     target: ProjectIconTarget,
-    supportsCustomIcons: boolean | null,
+    supportsProjectLookup: boolean | null,
     getClient: () => DaemonClient | null,
     connected: boolean,
   ) {
@@ -131,7 +131,7 @@ export class ProjectIconCache {
       ? { serverId: target.serverId, projectId: target.projectId, revision: target.iconRevision }
       : null;
     const cached = identity ? this.read(identity) : { hit: false as const };
-    const lookup = resolveLookup(target, supportsCustomIcons);
+    const lookup = resolveProjectIconLookup(target, supportsProjectLookup);
     let queryKey: readonly string[];
     if (!lookup) {
       queryKey = ["projectIcon", target.serverId, "pending", target.projectId];
@@ -199,12 +199,12 @@ export class ProjectIconCache {
 
 export const projectIconCache = new ProjectIconCache(projectIconCacheStorage);
 
-function resolveLookup(
+export function resolveProjectIconLookup(
   target: Pick<ProjectIconTarget, "projectId" | "iconWorkingDir">,
-  supportsCustomIcons: boolean | null,
+  supportsProjectLookup: boolean | null,
 ): { kind: "project"; projectId: string } | { kind: "legacy"; cwd: string } | null {
-  if (supportsCustomIcons === null) return null;
-  return supportsCustomIcons
+  if (supportsProjectLookup === null) return null;
+  return supportsProjectLookup
     ? { kind: "project", projectId: target.projectId }
     : { kind: "legacy", cwd: target.iconWorkingDir };
 }

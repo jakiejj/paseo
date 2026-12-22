@@ -232,6 +232,7 @@ export interface HostInfo {
 }
 
 export interface HostInfoResult {
+  machine_kind?: string;
   id: string;
   name: string;
   version: string;
