@@ -18,7 +18,7 @@ pub mod version;
 
 pub use async_trait::async_trait;
 pub use provider::{
-    AutoAcceptMode, CommandKind, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
+    AutoAcceptMode, CommandKind, McpTool, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
     ProviderPlugin, ProviderPluginSource, ProviderPlugins, ProviderStatus, RewindFork,
     SessionArchive, SessionRewind, ToolCall, ToolCallContext, ToolCallPatch, VerifiedVersions, parse_mcp_tool_name,
 };

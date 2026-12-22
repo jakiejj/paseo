@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::acp::NativeSpawn;
 
 use paseo_plugin::{
-    BackgroundTasks, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
+    BackgroundTasks, McpTool, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
     ProviderPlugin, SessionArchive, SessionRewind, SideConversations, ToolCall, ToolCallContext, ToolCallPatch,
     Transcripts, VerifiedVersions,
 };
@@ -117,6 +117,11 @@ impl ProviderPlugin for Claude {
         Some(Arc::new(crate::btw::claude::Claude))
     }
 
+    /// Claude names MCP tools `mcp__<server>__<tool>`, over ACP and natively.
+    fn permission_mcp_tool(&self, name: &str, cx: &ToolCallContext<'_>) -> Option<McpTool> {
+        claude_mcp_tool(name, cx.mcp_servers)
+    }
+
     fn transcripts(&self) -> Option<Arc<dyn Transcripts>> {
         Some(Arc::new(crate::sessions::Claude))
     }
@@ -135,7 +140,7 @@ impl ProviderPlugin for Claude {
 
     /// Names the MCP server and tool of Claude's `mcp__<server>__<tool>` calls.
     fn tool_call(&self, call: &ToolCall<'_>, cx: &ToolCallContext<'_>) -> Option<ToolCallPatch> {
-        let mcp = read_claude_mcp_tool(call.tool_name?, cx.mcp_servers)?;
+        let mcp = claude_mcp_tool(call.tool_name?, cx.mcp_servers)?;
         Some(ToolCallPatch {
             mcp: Some(mcp),
             ..ToolCallPatch::default()
@@ -143,42 +148,7 @@ impl ProviderPlugin for Claude {
     }
 }
 
-/// Reads Claude's `mcp__<server>__<tool>` wire name (TS `readClaudeMcpTool`).
-fn read_claude_mcp_tool(tool_name: &str, servers: &[String]) -> Option<McpToolIdentity> {
-    let qualified = tool_name.strip_prefix("mcp__")?;
-    // Claude writes characters outside this set as "_". The longest match wins, so a server whose
-    // name contains the separator is not cut short.
-    let configured = servers
-        .iter()
-        .map(|server| {
-            let safe: String = server
-                .chars()
-                .map(|c| {
-                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                        c
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            (server, format!("{safe}__"))
-        })
-        .filter(|(_, prefix)| qualified.starts_with(prefix.as_str()))
-        .max_by_key(|(_, prefix)| prefix.len());
-    if let Some((server, prefix)) = configured {
-        let tool = &qualified[prefix.len()..];
-        return (!tool.is_empty()).then(|| McpToolIdentity {
-            server: server.clone(),
-            tool: tool.into(),
-        });
-    }
-    // Claude also loads servers of its own that the session config does not list.
-    let (server, tool) = qualified.split_once("__")?;
-    (!server.is_empty() && !tool.is_empty()).then(|| McpToolIdentity {
-        server: server.into(),
-        tool: tool.into(),
-    })
-}
+
 
 pub(crate) struct Codex {
     native: bool,
@@ -213,6 +183,11 @@ impl ProviderPlugin for Codex {
         Some(Arc::new(crate::btw::codex::Codex))
     }
 
+    /// An MCP tool approval names its tool `<server>.<tool>` (`codex::items`).
+    fn permission_mcp_tool(&self, name: &str, cx: &ToolCallContext<'_>) -> Option<McpTool> {
+        codex_mcp_tool(name, cx.mcp_servers)
+    }
+
     fn transcripts(&self) -> Option<Arc<dyn Transcripts>> {
         Some(Arc::new(crate::sessions::Codex))
     }
@@ -235,6 +210,116 @@ impl ProviderPlugin for Codex {
 
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
         Some(Arc::new(crate::rewind::CodexRewind))
+    }
+}
+
+/// Reads Claude's `mcp__<server>__<tool>` wire name (TS `readClaudeMcpTool`).
+pub(crate) fn claude_mcp_tool(name: &str, servers: &[String]) -> Option<McpTool> {
+    let qualified = name.strip_prefix("mcp__")?;
+    // Claude writes characters outside this set as "_". The longest match wins, so a server
+    // whose name contains the separator is not cut short.
+    let configured = servers
+        .iter()
+        .map(|server| {
+            let safe: String = server
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            (server, format!("{safe}__"))
+        })
+        .filter(|(_, prefix)| qualified.starts_with(prefix.as_str()))
+        .max_by_key(|(_, prefix)| prefix.len());
+    if let Some((server, prefix)) = configured {
+        let tool = &qualified[prefix.len()..];
+        return (!tool.is_empty()).then(|| McpTool {
+            server: server.clone(),
+            tool: tool.to_string(),
+        });
+    }
+    // Claude also loads servers of its own that the session config does not list.
+    let (server, tool) = qualified.split_once("__")?;
+    (!server.is_empty() && !tool.is_empty()).then(|| McpTool {
+        server: server.into(),
+        tool: tool.into(),
+    })
+}
+
+/// Reads Codex's `<server>.<tool>` name for an MCP tool approval (TS `buildMcpToolName`). A
+/// configured server whose name has a dot wins over the first dot.
+pub(crate) fn codex_mcp_tool(name: &str, servers: &[String]) -> Option<McpTool> {
+    let configured = servers
+        .iter()
+        .filter(|s| {
+            name.strip_prefix(s.as_str())
+                .is_some_and(|rest| rest.len() > 1 && rest.starts_with('.'))
+        })
+        .max_by_key(|s| s.len());
+    let (server, tool) = match configured {
+        Some(s) => (s.as_str(), &name[s.len() + 1..]),
+        None => name.split_once('.')?,
+    };
+    (!server.is_empty() && !tool.is_empty()).then(|| McpTool {
+        server: server.into(),
+        tool: tool.into(),
+    })
+}
+
+#[cfg(test)]
+mod tool_policy_tests {
+    use super::*;
+    #[test]
+    fn reads_claude_mcp_names() {
+        let servers = vec![
+            "paseo".to_string(),
+            "my.server".to_string(),
+            "a".into(),
+            "a__b".into(),
+        ];
+        let m = |s: &str, t: &str| {
+            Some(McpTool {
+                server: s.into(),
+                tool: t.into(),
+            })
+        };
+        assert_eq!(
+            claude_mcp_tool("mcp__paseo__speak", &servers),
+            m("paseo", "speak")
+        );
+        assert_eq!(
+            claude_mcp_tool("mcp__my_server__x", &servers),
+            m("my.server", "x")
+        );
+        assert_eq!(claude_mcp_tool("mcp__a__b__c", &servers), m("a__b", "c"));
+        assert_eq!(
+            claude_mcp_tool("mcp__own__tool", &servers),
+            m("own", "tool")
+        );
+        assert_eq!(claude_mcp_tool("Bash", &servers), None);
+        assert_eq!(claude_mcp_tool("mcp__paseo__", &servers), None);
+    }
+
+    #[test]
+    fn reads_codex_mcp_names() {
+        let servers = vec!["computer-use".to_string(), "my.server".to_string()];
+        let m = |s: &str, t: &str| {
+            Some(McpTool {
+                server: s.into(),
+                tool: t.into(),
+            })
+        };
+        assert_eq!(
+            codex_mcp_tool("computer-use.open_app", &servers),
+            m("computer-use", "open_app")
+        );
+        assert_eq!(codex_mcp_tool("my.server.x", &servers), m("my.server", "x"));
+        assert_eq!(codex_mcp_tool("other.tool", &servers), m("other", "tool"));
+        assert_eq!(codex_mcp_tool("shell", &servers), None);
     }
 }
 

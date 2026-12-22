@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use paseo_core::db::Migrations;
 use paseo_core::{ApiResult, Ctx, internal};
-use paseo_protocol::types::{Agent, TimelineItem, TimelineKind};
+use paseo_protocol::types::{Agent, TimelineItem, TimelineKind, ToolPolicy};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
@@ -32,6 +32,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         crate::profiles::init_preferences,
         agent_accounts,
         crate::subscriptions::init_schema,
+        agent_tool_policy,
     ],
 };
 
@@ -149,6 +150,33 @@ fn resume_metadata(c: &Connection) -> anyhow::Result<()> {
 fn agent_accounts(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN account_id TEXT;")?;
     Ok(())
+}
+
+/// The agent's tool policy (`agent.create`'s `tool_policy`), as JSON; `NULL` without one.
+fn agent_tool_policy(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch("ALTER TABLE agents ADD COLUMN tool_policy TEXT;")?;
+    Ok(())
+}
+
+/// The tool policy stored with agent `id` ([`agent_tool_policy`]); `None` for an agent without
+/// one or no such agent.
+pub async fn agent_tool_policy_of(ctx: &Ctx, id: &str) -> ApiResult<Option<ToolPolicy>> {
+    let id = id.to_string();
+    let json: Option<Option<String>> = ctx
+        .db
+        .call(move |c| {
+            Ok(
+                c.query_row("SELECT tool_policy FROM agents WHERE id=?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?,
+            )
+        })
+        .await
+        .map_err(internal)?;
+    json.flatten()
+        .map(|j| serde_json::from_str(&j).map_err(internal))
+        .transpose()
 }
 
 /// The account an agent acts for ([`agent_accounts`]).
@@ -360,32 +388,48 @@ pub struct Loaded {
     pub config_options: Value,
     pub prompt_queue: String,
     pub system_prompt: Option<String>,
+    pub tool_policy: Option<ToolPolicy>,
 }
 
 pub async fn load_agent(ctx: &Ctx, id: &str) -> ApiResult<Option<Loaded>> {
     let id = id.to_string();
-    let row: Option<(String, bool, String, String, String, Option<String>)> = ctx
+    type Row = (
+        String,
+        bool,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = ctx
         .db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT json, auto_title, options, config_options, prompt_queue, system_prompt FROM agents WHERE id=?1",
+                "SELECT json, auto_title, options, config_options, prompt_queue, system_prompt, tool_policy FROM agents WHERE id=?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?)
         })
         .await
         .map_err(internal)?;
-    row.map(|(j, auto_title, o, co, prompt_queue, system_prompt)| {
-        Ok(Loaded {
-            agent: serde_json::from_str(&j).map_err(internal)?,
-            auto_title,
-            options: serde_json::from_str(&o).unwrap_or_default(),
-            config_options: serde_json::from_str(&co).unwrap_or_default(),
-            prompt_queue,
-            system_prompt,
-        })
-    })
+    row.map(
+        |(j, auto_title, o, co, prompt_queue, system_prompt, tool_policy)| {
+            Ok(Loaded {
+                tool_policy: tool_policy
+                    .map(|j| serde_json::from_str(&j))
+                    .transpose()
+                    .map_err(internal)?,
+                agent: serde_json::from_str(&j).map_err(internal)?,
+                auto_title,
+                options: serde_json::from_str(&o).unwrap_or_default(),
+                config_options: serde_json::from_str(&co).unwrap_or_default(),
+                prompt_queue,
+                system_prompt,
+            })
+        },
+    )
     .transpose()
 }
 

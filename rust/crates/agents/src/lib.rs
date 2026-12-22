@@ -30,6 +30,7 @@ mod store;
 mod subagents;
 mod subscriptions;
 mod timeline;
+mod tool_policy;
 
 use std::sync::Arc;
 

@@ -165,6 +165,41 @@ pub struct Populate {
     pub ms: u64,
 }
 
+/// How the daemon answers the permission requests and questions an agent raises (TS
+/// `ToolPolicy`). It sits on top of the provider's mode: it only decides requests the provider
+/// sends to the daemon.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ToolPolicy {
+    /// Approved without asking anyone.
+    pub preapproved: Vec<ToolRef>,
+    /// What happens to every other request. Absent means `ask`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmatched: Option<UnmatchedPermission>,
+    /// What the agent is told when `deny` refuses a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_message: Option<String>,
+}
+
+/// A tool a [`ToolPolicy`] names. A plain name never matches an MCP request: two servers can
+/// expose the same name.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolRef {
+    /// A tool of an MCP server, by the server's name in the session's config.
+    Mcp { server: String, tool: String },
+    /// A tool the provider reports without an MCP identity, by the provider's own name for it.
+    Tool { name: String },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UnmatchedPermission {
+    /// A person decides.
+    Ask,
+    /// Refused with the policy's `deny_message`.
+    Deny,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {
