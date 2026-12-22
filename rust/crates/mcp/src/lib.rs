@@ -246,6 +246,12 @@ fn initialize(params: &Value) -> Value {
 
 /// MCP tool names may not contain dots in many clients.
 fn tool_name(method: &str) -> String {
+    if method == "change_request.subscribe" {
+        return "subscribe_change_request".into();
+    }
+    if method == "change_request.unsubscribe" {
+        return "unsubscribe_change_request".into();
+    }
     if method == "profiles.list" {
         return "list_profiles".into();
     }
@@ -452,6 +458,14 @@ mod tests {
         assert_eq!(tool_name("profiles.list"), "list_profiles");
         assert_eq!(tool_name("agent.origin"), "message_origin");
         assert_eq!(tool_name("voice.speak"), "speak");
+        assert_eq!(
+            tool_name("change_request.subscribe"),
+            "subscribe_change_request"
+        );
+        assert_eq!(
+            tool_name("change_request.unsubscribe"),
+            "unsubscribe_change_request"
+        );
     }
 
     #[test]

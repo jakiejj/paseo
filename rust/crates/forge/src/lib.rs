@@ -17,6 +17,7 @@ pub mod gh;
 pub mod model;
 mod search;
 mod store;
+pub mod watches;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,10 @@ pub struct ForgeConfig {
     /// Per `gh` run; default 30.
     #[serde(default)]
     pub gh_timeout_secs: Option<u64>,
+    /// Agent change-request watch (`change_request.subscribe`) poll
+    /// interval; default 15, as TS.
+    #[serde(default)]
+    pub change_request_poll_secs: Option<u64>,
 }
 
 // ---------------------------------------------------------------- params
@@ -829,6 +834,18 @@ pub fn init_with(
     );
     details::register(reg, &forge);
     search::register(reg, &forge);
+    let watches = watches::Watches::new(
+        watches::source::Router::new().with(
+            "github",
+            Arc::new(watches::github::GitHubSource::new(forge.gh.clone())),
+        ),
+        Arc::new(watches::AgentsHost { ctx: ctx.clone() }),
+        Arc::new(watches::SqliteStore { ctx: ctx.clone() }),
+        Duration::from_secs(cfg.change_request_poll_secs.unwrap_or(15).max(1)),
+        ctx.cancel.child_token(),
+    );
+    watches::register(reg, &watches);
+    ctx.services.put(watches);
     let f = forge.clone();
     reg.topic::<WsParams, _, _>(
         TOPIC,
@@ -877,6 +894,11 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
         f.probe_auth().await;
     });
 
+    if let Some(w) = ctx.services.get::<watches::Watches>() {
+        // Restores the saved watches.
+        w.start().await;
+    }
+
     let f = forge.clone();
     let cancel = ctx.cancel.clone();
     tokio::spawn(async move {
@@ -890,6 +912,7 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
         }
     });
 
+    let watches = ctx.services.get::<watches::Watches>();
     let mut rx = ctx.events.subscribe();
     let cancel = ctx.cancel.clone();
     tokio::spawn(async move {
@@ -909,6 +932,23 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             match ev.kind.as_str() {
                 "jj.pushed" => {
                     forge.poke(&id);
+                }
+                "agent.archived" => {
+                    let (Some(w), Some(agent)) = (
+                        watches.clone(),
+                        ev.data["agent_id"].as_str().map(str::to_string),
+                    ) else {
+                        continue;
+                    };
+                    tokio::spawn(async move {
+                        if let Err(e) = w.archive(&agent).await {
+                            tracing::warn!(
+                                agent,
+                                "could not end an archived agent's change request watches: {}",
+                                e.message
+                            );
+                        }
+                    });
                 }
                 // A new watch records the PR's state now, so a later merge is
                 // a transition.

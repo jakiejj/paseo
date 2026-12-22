@@ -152,6 +152,7 @@ async fn env() -> anyhow::Result<Env> {
         status_poll_secs: Some(3600),
         watch_poll_secs: Some(3600),
         gh_timeout_secs: None,
+        change_request_poll_secs: Some(3600),
     };
     let forge = init_with(&ctx, &mut reg, &cfg, gh.clone())?;
     ctx.install_registry(reg);
@@ -697,5 +698,72 @@ async fn pr_sheet_search_references_by_kind() -> anyhow::Result<()> {
         .await?;
     assert_eq!(items[0]["labels"], json!(["bug"]));
     assert_eq!(items[1]["kind"], "change_request");
+    Ok(())
+}
+
+/// Agent change-request watches are for agents only, and their records
+/// round-trip through the daemon's database.
+#[tokio::test]
+async fn change_request_watches_are_agent_only_and_saved_in_the_database() -> anyhow::Result<()> {
+    use watches::{Group, Record, WatchStore, Watcher};
+    let tmp = tempfile::tempdir()?;
+    let ctx = Ctx::with_db(
+        Config {
+            home: tmp.path().into(),
+            ..Config::default()
+        },
+        Db::open_in_memory()?,
+    )?;
+    let mut reg = ctx.new_registry();
+    init_with(
+        &ctx,
+        &mut reg,
+        &ForgeConfig::default(),
+        Arc::new(FakeGh::default()),
+    )?;
+    ctx.install_registry(reg);
+    let denied = ctx
+        .call_local(
+            client(),
+            "change_request.subscribe",
+            json!({"url": "https://github.com/o/r/pull/1"}),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(denied.err().map(|e| e.code), Some("forbidden".to_string()));
+
+    let store = watches::SqliteStore { ctx };
+    assert!(store.load().await?.is_empty());
+    let record = |url: &str| Record {
+        group: Group {
+            forge: "github".into(),
+            url: url.into(),
+            snapshot: watches::source::ChangeRequestStatus {
+                state: watches::source::ChangeRequestState::Open,
+                head_sha: "aaa".into(),
+                checks_state: watches::source::CheckState::Pending,
+                checks: vec![],
+                review_decision: None,
+            },
+            seen_activity: vec!["c1".into()],
+            activity_updated_at: [("c1".to_string(), "2026-11-27T10:00:00Z".to_string())]
+                .into_iter()
+                .collect(),
+            watchers: vec![Watcher {
+                agent_id: "agt_1".into(),
+                started_at: Some(1),
+            }],
+        },
+        pending_digest: None,
+    };
+    let records = vec![
+        record("https://github.com/o/r/pull/2"),
+        record("https://github.com/o/r/pull/1"),
+    ];
+    store.save(&records).await?;
+    assert_eq!(store.load().await?, records);
+    store.save(&records[1..]).await?;
+    assert_eq!(store.load().await?, records[1..]);
     Ok(())
 }

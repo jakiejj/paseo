@@ -8,13 +8,16 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::PrState;
 
-/// This crate's tables (W2): `forge_pr_state`. Append steps; never edit a released
+/// This crate's tables (W2): `forge_pr_state` and
+/// `forge_change_request_watches`. Append steps; never edit a released
 /// one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "forge",
     steps: &[
         // 1: the v3.0 baseline.
         baseline,
+        // 2: change-request watches (`watches`).
+        change_request_watches,
     ],
 };
 
@@ -30,6 +33,16 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
             state TEXT NOT NULL,
             head_sha TEXT,
             checked_at INTEGER NOT NULL);",
+    )?;
+    Ok(())
+}
+
+fn change_request_watches(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS forge_change_request_watches (
+            position INTEGER PRIMARY KEY,
+            url TEXT NOT NULL,
+            record TEXT NOT NULL);",
     )?;
     Ok(())
 }

@@ -2476,6 +2476,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures",
+ "jiff",
  "paseo-core",
  "paseo-jj",
  "paseo-protocol",

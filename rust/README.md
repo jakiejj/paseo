@@ -181,6 +181,7 @@ populate_exclude = ["*.log"]           # gitignore patterns a copy-on-write popu
 [forge]
 status_poll_secs = 60                  # forge.status topic poll while subscribed
 watch_poll_secs = 300                  # change-request watch (auto_archive_on_merge)
+change_request_poll_secs = 15          # agent change-request watches (change_request.subscribe)
 gh_timeout_secs = 30                   # per gh run
 
 [terminals]
