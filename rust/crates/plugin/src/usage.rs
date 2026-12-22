@@ -198,12 +198,19 @@ pub struct UsageSourceMeta {
     /// SVG markup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Provider whose resolved launch discovery needs.
+    /// Provider whose resolved launch this source owns: a configured-provider scope for it
+    /// carries that provider's `launch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Provider ids associated with this source; a hint for default visibility.
+    /// Provider ids associated with this source: a hint for default visibility, and the
+    /// configured providers whose scopes this source is asked to discover.
     #[serde(default)]
     pub providers: Vec<String>,
+    /// Non-secret config-directory or credential-store locator variables a configured-provider
+    /// scope forwards in `env`, besides the OS base keys (`HOME`, `XDG_*`, ...). Anything else a
+    /// provider configures (tokens, API keys) stays out of the scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locator_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Refresh::is_automatic")]
     pub refresh: Refresh,
 }

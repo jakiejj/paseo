@@ -553,6 +553,13 @@ impl UsageSource for ClaudeUsage {
             icon: Some(ICON.into()),
             provider: Some("claude".into()),
             providers: vec!["claude".into()],
+            locator_env_keys: [
+                "CLAUDE_CONFIG_DIR",
+                "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+                "PI_CODING_AGENT_DIR",
+            ]
+            .map(Into::into)
+            .into(),
             refresh: Default::default(),
         }
     }

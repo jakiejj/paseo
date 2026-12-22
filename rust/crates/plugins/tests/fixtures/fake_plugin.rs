@@ -37,6 +37,7 @@ impl UsageSource for Source {
             icon: None,
             provider: None,
             providers: Vec::new(),
+            locator_env_keys: Vec::new(),
             refresh: Default::default(),
         }
     }

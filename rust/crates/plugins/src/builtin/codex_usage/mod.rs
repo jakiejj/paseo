@@ -118,6 +118,9 @@ impl UsageSource for CodexUsage {
             icon: Some(ICON.into()),
             provider: Some("codex".into()),
             providers: ["codex", "opencode", "pi", "omp"].map(Into::into).into(),
+            locator_env_keys: ["CODEX_HOME", "OPENCODE_DB", "PI_CODING_AGENT_DIR"]
+                .map(Into::into)
+                .into(),
             refresh: Default::default(),
         }
     }

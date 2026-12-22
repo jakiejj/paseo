@@ -1,0 +1,250 @@
+//! Configured providers for host usage discovery. A port of
+//! `packages/server/src/server/plugins/usage-sources/provider-env.ts` and the
+//! `listProviderEnvironments` half of `provider-snapshot-manager.ts`.
+//!
+//! A provider configured with its own environment (`[agents.providers.claude] env =
+//! { CLAUDE_CONFIG_DIR = "/work" }`) can name a login the daemon's default environment does not.
+//! The usage engine discovers it in a scope of its own, sent only to the sources that list the
+//! provider, and carrying only non-secret locator variables.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use paseo_core::{ApiResult, Ctx};
+use serde::Deserialize;
+use serde_json::json;
+
+/// OS and XDG directory variables every configured-provider scope may carry. A source adds its
+/// own locator variables through `UsageSourceMeta::locator_env_keys`.
+pub const BASE_USAGE_DISCOVERY_LOCATOR_ENV_KEYS: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "USER",
+    "APPDATA",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+];
+
+/// One enabled provider configured with its own environment or command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderEnvironment {
+    /// The provider id sources list in `providers`.
+    pub provider: String,
+    /// The provider's display name; names the logins discovered through it.
+    pub label: String,
+    /// The provider's effective environment: the daemon's with the provider's own on top.
+    pub env: BTreeMap<String, String>,
+    /// The variables the provider's own configuration sets, when known.
+    pub configured_env_keys: Option<Vec<String>>,
+    /// How the provider's CLI is launched, for the source that owns the provider.
+    pub launch: Option<(String, Vec<String>)>,
+}
+
+/// The locator variables of `env` a source may see: the base keys plus the source's own. `None`
+/// when there are none, or when the provider configures none of them itself (its only
+/// configuration is a token or another secret).
+pub fn select_provider_usage_env(
+    env: &BTreeMap<String, String>,
+    configured_env_keys: Option<&[String]>,
+    locator_env_keys: &[String],
+) -> Option<BTreeMap<String, String>> {
+    let allowed: BTreeSet<&str> = BASE_USAGE_DISCOVERY_LOCATOR_ENV_KEYS
+        .iter()
+        .copied()
+        .chain(locator_env_keys.iter().map(String::as_str))
+        .collect();
+    if let Some(keys) = configured_env_keys
+        && !keys
+            .iter()
+            .any(|k| env.contains_key(k) && allowed.contains(k.as_str()))
+    {
+        return None;
+    }
+    let filtered: BTreeMap<String, String> = env
+        .iter()
+        .filter(|(k, _)| allowed.contains(k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (!filtered.is_empty()).then_some(filtered)
+}
+
+/// Where the engine finds configured providers: the daemon's config in production, a fixed list
+/// in tests.
+#[async_trait::async_trait]
+pub trait ProviderEnvironments: Send + Sync {
+    /// Enabled providers with their own configuration, in provider order. `daemon_env` is the
+    /// environment their own is laid over.
+    async fn provider_environments(
+        &self,
+        ctx: &Ctx,
+        daemon_env: &BTreeMap<String, String>,
+    ) -> Vec<ProviderEnvironment>;
+}
+
+/// The `[agents.providers]` fields usage discovery reads; the agents crate owns the rest.
+#[derive(Debug, Default, Deserialize)]
+struct AgentsSection {
+    #[serde(default)]
+    providers: BTreeMap<String, ConfiguredProvider>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ConfiguredProvider {
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct ListedProvider {
+    id: String,
+    name: String,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+/// `[agents.providers]` entries that set an `env` or a `command`, for providers `provider.list`
+/// reports enabled. The launch is the configured command; without one, the provider plugin's
+/// own launch, else the provider id as the binary (TypeScript's `buildProviderUsageLaunch`).
+pub struct ConfiguredProviders;
+
+#[async_trait::async_trait]
+impl ProviderEnvironments for ConfiguredProviders {
+    async fn provider_environments(
+        &self,
+        ctx: &Ctx,
+        daemon_env: &BTreeMap<String, String>,
+    ) -> Vec<ProviderEnvironment> {
+        let section: AgentsSection = match ctx.config.section("agents") {
+            Ok(section) => section,
+            Err(e) => {
+                tracing::warn!("usage discovery skips configured providers: {e:#}");
+                return Vec::new();
+            }
+        };
+        let configured: Vec<(String, ConfiguredProvider)> = section
+            .providers
+            .into_iter()
+            .filter(|(_, p)| !p.env.is_empty() || p.command.is_some())
+            .collect();
+        if configured.is_empty() {
+            return Vec::new();
+        }
+        // Enabled state and display names live with the agents, which may run in the holder.
+        let listed: ApiResult<Vec<ListedProvider>> = ctx
+            .call_internal("provider.list", json!({ "probe": false }))
+            .await;
+        let listed: BTreeMap<String, ListedProvider> = match listed {
+            Ok(list) => list.into_iter().map(|p| (p.id.clone(), p)).collect(),
+            Err(e) => {
+                tracing::warn!(
+                    "usage discovery skips configured providers: provider.list: {}",
+                    e.message
+                );
+                return Vec::new();
+            }
+        };
+        let plugins = ctx
+            .services
+            .get::<crate::Plugins>()
+            .map(|p| p.enabled_providers())
+            .unwrap_or_default();
+        configured
+            .into_iter()
+            .filter_map(|(id, p)| {
+                let listed = listed.get(&id)?;
+                if listed.enabled == Some(false) {
+                    return None;
+                }
+                let launch = match p.command {
+                    Some(command) => (command, p.args),
+                    None => plugins
+                        .iter()
+                        .find(|plugin| plugin.id() == id)
+                        .and_then(|plugin| plugin.launches().into_iter().next())
+                        .map_or_else(|| (id.clone(), Vec::new()), |l| (l.command, l.args)),
+                };
+                let mut env = daemon_env.clone();
+                env.extend(p.env.clone());
+                Some(ProviderEnvironment {
+                    provider: id,
+                    label: listed.name.clone(),
+                    env,
+                    configured_env_keys: Some(p.env.into_keys().collect()),
+                    launch: Some(launch),
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    fn keys(k: &[&str]) -> Vec<String> {
+        k.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn forwards_only_base_keys_and_the_sources_locator_keys() {
+        let full = env(&[
+            ("HOME", "/home/alice"),
+            ("USER", "alice"),
+            ("XDG_CONFIG_HOME", "/home/alice/.config"),
+            ("CLAUDE_CONFIG_DIR", "/claude-work"),
+            ("CODEX_HOME", "/codex-work"),
+            ("ANTHROPIC_API_KEY", "sk-ant"),
+            ("MY_SECRET", "s"),
+        ]);
+        assert_eq!(
+            select_provider_usage_env(&full, None, &keys(&["CLAUDE_CONFIG_DIR"])),
+            Some(env(&[
+                ("HOME", "/home/alice"),
+                ("USER", "alice"),
+                ("XDG_CONFIG_HOME", "/home/alice/.config"),
+                ("CLAUDE_CONFIG_DIR", "/claude-work"),
+            ]))
+        );
+        assert_eq!(
+            select_provider_usage_env(&full, None, &[]),
+            Some(env(&[
+                ("HOME", "/home/alice"),
+                ("USER", "alice"),
+                ("XDG_CONFIG_HOME", "/home/alice/.config"),
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_provider_configuring_only_secrets_has_no_scope() {
+        let full = env(&[
+            ("HOME", "/home/alice"),
+            ("ANTHROPIC_API_KEY", "sk-ant"),
+            ("MY_SECRET", "s"),
+        ]);
+        let locators = keys(&["CLAUDE_CONFIG_DIR"]);
+        let configured = keys(&["ANTHROPIC_API_KEY", "MY_SECRET"]);
+        assert_eq!(
+            select_provider_usage_env(&full, Some(&configured), &locators),
+            None
+        );
+        // A configured locator key, even a base one, keeps the scope.
+        let configured = keys(&["ANTHROPIC_API_KEY", "HOME"]);
+        assert_eq!(
+            select_provider_usage_env(&full, Some(&configured), &locators),
+            Some(env(&[("HOME", "/home/alice")]))
+        );
+        assert_eq!(select_provider_usage_env(&env(&[]), None, &locators), None);
+    }
+}

@@ -57,6 +57,7 @@ impl UsageSource for TestSource {
             icon: None,
             provider: None,
             providers: vec!["claude".into()],
+            locator_env_keys: Vec::new(),
             refresh: self.refresh,
         }
     }
@@ -605,5 +606,661 @@ async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result
         })
     );
     assert!(reports[1].is_empty(), "codex has no login here");
+    Ok(())
+}
+
+// --- configured providers (TS #3589 / #13420) ---------------------------------------------------
+
+use paseo_plugin::usage::{Launch, ScopeKind};
+use paseo_plugins::provider_env::{ConfiguredProviders, ProviderEnvironment, ProviderEnvironments};
+
+type Discover = Box<dyn Fn(&UsageScope) -> anyhow::Result<Vec<UsageAccount>> + Send + Sync>;
+type Fetch = Box<dyn Fn(&Value) -> UsageReport + Send + Sync>;
+
+/// A source scripted with closures that records every scope it is asked to discover.
+struct ScriptedSource {
+    meta: UsageSourceMeta,
+    discover: Discover,
+    fetch: Fetch,
+    seen: Mutex<Vec<UsageScope>>,
+    fetched: Mutex<Vec<Value>>,
+}
+
+impl ScriptedSource {
+    fn new(
+        id: &str,
+        owner: Option<&str>,
+        providers: &[&str],
+        locators: &[&str],
+        discover: impl Fn(&UsageScope) -> anyhow::Result<Vec<UsageAccount>> + Send + Sync + 'static,
+        fetch: impl Fn(&Value) -> UsageReport + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            meta: UsageSourceMeta {
+                id: id.into(),
+                label: id.to_uppercase(),
+                icon: None,
+                provider: owner.map(Into::into),
+                providers: providers.iter().map(|p| p.to_string()).collect(),
+                locator_env_keys: locators.iter().map(|p| p.to_string()).collect(),
+                refresh: Refresh::Automatic,
+            },
+            discover: Box::new(discover),
+            fetch: Box::new(fetch),
+            seen: Mutex::new(Vec::new()),
+            fetched: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn seen(&self) -> Vec<UsageScope> {
+        self.seen.lock().map(|s| s.clone()).unwrap_or_default()
+    }
+}
+
+#[async_trait::async_trait]
+impl UsageSource for ScriptedSource {
+    fn meta(&self) -> UsageSourceMeta {
+        self.meta.clone()
+    }
+
+    async fn discover(&self, scope: &UsageScope) -> anyhow::Result<Vec<UsageAccount>> {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push(scope.clone());
+        }
+        (self.discover)(scope)
+    }
+
+    async fn fetch(&self, _scope: &UsageScope, input: &Value) -> UsageReport {
+        if let Ok(mut fetched) = self.fetched.lock() {
+            fetched.push(input.clone());
+        }
+        (self.fetch)(input)
+    }
+}
+
+#[derive(Default)]
+struct FixedProviders(Mutex<Vec<ProviderEnvironment>>);
+
+impl FixedProviders {
+    fn set(&self, providers: Vec<ProviderEnvironment>) {
+        if let Ok(mut p) = self.0.lock() {
+            *p = providers;
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ProviderEnvironments for FixedProviders {
+    async fn provider_environments(
+        &self,
+        _ctx: &Ctx,
+        _daemon_env: &BTreeMap<String, String>,
+    ) -> Vec<ProviderEnvironment> {
+        self.0.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+}
+
+fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn provider_env(provider: &str, label: &str, env: &[(&str, &str)]) -> ProviderEnvironment {
+    ProviderEnvironment {
+        provider: provider.into(),
+        label: label.into(),
+        env: vars(env),
+        configured_env_keys: None,
+        launch: None,
+    }
+}
+
+fn account(key: &str, input: Value) -> UsageAccount {
+    UsageAccount {
+        key: key.into(),
+        label: None,
+        harness: None,
+        provider: None,
+        input,
+    }
+}
+
+fn available() -> UsageReport {
+    UsageReport::Available(AvailableReport::default())
+}
+
+fn scoped_engine(
+    sources: Vec<Arc<ScriptedSource>>,
+    providers: Arc<FixedProviders>,
+) -> Arc<UsageEngine> {
+    UsageEngine::with_providers(
+        Arc::new(StaticSources(
+            sources
+                .into_iter()
+                .map(|s| s as Arc<dyn UsageSource>)
+                .collect(),
+        )),
+        providers,
+        "/home/test".into(),
+        BTreeMap::new(),
+        Timing::default(),
+    )
+}
+
+fn ids(entries: &[paseo_plugins::ReportEntry]) -> Vec<&str> {
+    entries.iter().map(|e| e.id.as_str()).collect()
+}
+
+fn session_env(scope: &UsageScope) -> Option<(&str, &BTreeMap<String, String>)> {
+    match &scope.kind {
+        ScopeKind::Session { provider, .. } => Some((provider.as_str(), &scope.env)),
+        ScopeKind::Global => None,
+    }
+}
+
+#[tokio::test]
+async fn configured_providers_discover_their_own_logins_after_the_hosts() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let providers = Arc::new(FixedProviders::default());
+    providers.set(vec![
+        provider_env("claude", "Claude (work)", &[("CLAUDE_CONFIG_DIR", "/work")]),
+        provider_env(
+            "claude",
+            "Claude (secure)",
+            &[("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/secure")],
+        ),
+        provider_env(
+            "claude",
+            "Claude (copy)",
+            &[("CLAUDE_CONFIG_DIR", "/default-copy")],
+        ),
+        provider_env("codex", "Codex (work)", &[("CODEX_HOME", "/codex-work")]),
+    ]);
+    let claude = ScriptedSource::new(
+        "claude",
+        None,
+        &["claude", "pi", "omp"],
+        &["CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"],
+        |scope| {
+            let Some((_, env)) = session_env(scope) else {
+                return Ok(vec![account("default", json!("/default"))]);
+            };
+            let dir = env
+                .get("CLAUDE_SECURESTORAGE_CONFIG_DIR")
+                .or(env.get("CLAUDE_CONFIG_DIR"))
+                .cloned()
+                .unwrap_or_default();
+            let key = match dir.as_str() {
+                "/work" => "work",
+                "/secure" => "secure",
+                _ => "default",
+            };
+            Ok(vec![account(key, json!(dir))])
+        },
+        |input| {
+            if input == "/default" {
+                UsageReport::Error {
+                    error: "rejected".into(),
+                }
+            } else {
+                available()
+            }
+        },
+    );
+    let codex = ScriptedSource::new(
+        "codex",
+        None,
+        &["codex", "opencode", "pi", "omp"],
+        &["CODEX_HOME"],
+        |scope| {
+            Ok(match session_env(scope) {
+                Some((_, env)) => vec![account("work", json!(env.get("CODEX_HOME")))],
+                None => vec![],
+            })
+        },
+        |_| available(),
+    );
+    let e = scoped_engine(vec![claude.clone(), codex.clone()], providers.clone());
+
+    let reports = e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(
+        ids(&reports),
+        [
+            "claude:default",
+            "claude:work",
+            "claude:secure",
+            "codex:work"
+        ]
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|r| matches!(r.report, UsageReport::Available(_))),
+        "the host's rejected login falls back to the provider's copy"
+    );
+
+    providers.set(Vec::new());
+    let reports = e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(ids(&reports), ["claude:default"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn configured_scopes_go_only_to_matching_sources_with_only_locator_env() -> anyhow::Result<()>
+{
+    let ctx = ctx()?;
+    let providers = Arc::new(FixedProviders::default());
+    let none = |_: &UsageScope| Ok(Vec::new());
+    let mixed = ProviderEnvironment {
+        configured_env_keys: Some(vec![
+            "ACME_CONFIG_DIR".into(),
+            "OTHER_LOCATOR".into(),
+            "ACME_API_KEY".into(),
+        ]),
+        launch: Some(("/opt/acme/bin/acme-cli".into(), vec!["--acp".into()])),
+        ..provider_env(
+            "acme",
+            "Acme (Work)",
+            &[
+                ("HOME", "/home/alice"),
+                ("ACME_CONFIG_DIR", "/acme-work"),
+                ("OTHER_LOCATOR", "/other-dir"),
+                ("ACME_API_KEY", "secret-acme-key"),
+                ("MY_SECRET", "arbitrary-secret"),
+            ],
+        )
+    };
+    let secret_only = ProviderEnvironment {
+        configured_env_keys: Some(vec!["ACME_API_KEY".into()]),
+        launch: Some(("/opt/acme/bin/acme-cli".into(), vec!["--acp".into()])),
+        ..provider_env(
+            "acme",
+            "Acme (Secret Only)",
+            &[("HOME", "/home/alice"), ("ACME_API_KEY", "secret-only")],
+        )
+    };
+    providers.set(vec![
+        mixed,
+        secret_only,
+        provider_env("claude", "Claude (work)", &[("CLAUDE_CONFIG_DIR", "/w")]),
+    ]);
+    let owner = ScriptedSource::new(
+        "acme-owner",
+        Some("acme"),
+        &["acme"],
+        &["ACME_CONFIG_DIR"],
+        none,
+        |_| available(),
+    );
+    let consumer = ScriptedSource::new(
+        "acme-consumer",
+        None,
+        &["acme"],
+        &["ACME_CONFIG_DIR"],
+        none,
+        |_| available(),
+    );
+    let other = ScriptedSource::new(
+        "other-consumer",
+        None,
+        &["acme"],
+        &["OTHER_LOCATOR"],
+        none,
+        |_| available(),
+    );
+    let unscoped = ScriptedSource::new("unscoped", None, &[], &[], none, |_| available());
+    let unrelated = ScriptedSource::new(
+        "unrelated",
+        None,
+        &["other"],
+        &["CLAUDE_CONFIG_DIR"],
+        none,
+        |_| available(),
+    );
+    let e = scoped_engine(
+        vec![
+            owner.clone(),
+            consumer.clone(),
+            other.clone(),
+            unscoped.clone(),
+            unrelated.clone(),
+        ],
+        providers,
+    );
+    e.list(&ctx, ListOptions::default()).await?;
+
+    let session = |provider: &str, env: &[(&str, &str)], launch: Option<Launch>| UsageScope {
+        home: "/home/test".into(),
+        env: vars(env),
+        launch,
+        kind: ScopeKind::Session {
+            provider: provider.into(),
+            model: None,
+        },
+    };
+    let global = UsageScope {
+        home: "/home/test".into(),
+        env: BTreeMap::new(),
+        launch: None,
+        kind: ScopeKind::Global,
+    };
+    let acme_launch = |env: &[(&str, &str)]| {
+        Some(Launch {
+            command: "/opt/acme/bin/acme-cli".into(),
+            args: vec!["--acp".into()],
+            env: vars(env),
+        })
+    };
+    assert_eq!(
+        owner.seen(),
+        [
+            global.clone(),
+            session(
+                "acme",
+                &[("HOME", "/home/alice"), ("ACME_CONFIG_DIR", "/acme-work")],
+                acme_launch(&[
+                    ("HOME", "/home/alice"),
+                    ("ACME_CONFIG_DIR", "/acme-work"),
+                    ("OTHER_LOCATOR", "/other-dir"),
+                    ("ACME_API_KEY", "secret-acme-key"),
+                    ("MY_SECRET", "arbitrary-secret"),
+                ]),
+            ),
+            session(
+                "acme",
+                &[],
+                acme_launch(&[("HOME", "/home/alice"), ("ACME_API_KEY", "secret-only")]),
+            ),
+        ]
+    );
+    assert_eq!(
+        consumer.seen(),
+        [
+            global.clone(),
+            session(
+                "acme",
+                &[("HOME", "/home/alice"), ("ACME_CONFIG_DIR", "/acme-work")],
+                None
+            ),
+        ]
+    );
+    assert_eq!(
+        other.seen(),
+        [
+            global.clone(),
+            session(
+                "acme",
+                &[("HOME", "/home/alice"), ("OTHER_LOCATOR", "/other-dir")],
+                None
+            ),
+        ]
+    );
+    assert_eq!(unscoped.seen(), [global.clone()]);
+    assert_eq!(unrelated.seen(), [global]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_provider_login_is_named_after_its_provider_unless_the_host_found_it_first()
+-> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let providers = Arc::new(FixedProviders::default());
+    providers.set(vec![
+        provider_env(
+            "claude",
+            "Claude (home)",
+            &[("CLAUDE_CONFIG_DIR", "/default")],
+        ),
+        provider_env("claude", "Claude (a)", &[("CLAUDE_CONFIG_DIR", "/a")]),
+        provider_env("claude", "Claude (b)", &[("CLAUDE_CONFIG_DIR", "/b")]),
+        provider_env("claude", "Claude (b again)", &[("CLAUDE_CONFIG_DIR", "/b")]),
+    ]);
+    let src = ScriptedSource::new(
+        "claude",
+        None,
+        &["claude"],
+        &["CLAUDE_CONFIG_DIR"],
+        |scope| {
+            let dir = match session_env(scope) {
+                Some((_, env)) => env.get("CLAUDE_CONFIG_DIR").cloned().unwrap_or_default(),
+                None => "/default".into(),
+            };
+            Ok(vec![UsageAccount {
+                harness: Some("Claude".into()),
+                ..account(&format!("dir-{}", &dir[1..]), json!(dir))
+            }])
+        },
+        |_| UsageReport::Error {
+            error: "expired".into(),
+        },
+    );
+    let e = scoped_engine(vec![src], providers);
+    let reports = e.list(&ctx, ListOptions::default()).await?;
+    let named: Vec<(&str, Vec<&str>)> = reports
+        .iter()
+        .map(|r| {
+            (
+                r.id.as_str(),
+                r.login_errors.iter().map(|l| l.harness.as_str()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("claude:dir-default", vec!["Claude"]),
+            ("claude:dir-a", vec!["Claude (a)"]),
+            ("claude:dir-b", vec!["Claude (b)"]),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_providers_failed_discovery_keeps_only_that_providers_last_logins() -> anyhow::Result<()>
+{
+    let ctx = ctx()?;
+    let providers = Arc::new(FixedProviders::default());
+    let work =
+        |label: &str, dir: &str| vec![provider_env("claude", label, &[("CLAUDE_CONFIG_DIR", dir)])];
+    providers.set(work("Claude (work)", "/work"));
+    let failing: Arc<Mutex<Vec<String>>> = Arc::default();
+    let f = failing.clone();
+    let src = ScriptedSource::new(
+        "claude",
+        None,
+        &["claude"],
+        &["CLAUDE_CONFIG_DIR"],
+        move |scope| {
+            let dir = match session_env(scope) {
+                Some((_, env)) => env.get("CLAUDE_CONFIG_DIR").cloned().unwrap_or_default(),
+                None => "/default".into(),
+            };
+            if f.lock().map(|f| f.contains(&dir)).unwrap_or(false) {
+                anyhow::bail!("Login store temporarily unavailable");
+            }
+            Ok(vec![account(&dir[1..], json!(dir))])
+        },
+        |_| available(),
+    );
+    let e = scoped_engine(vec![src], providers.clone());
+    let list = || async {
+        Ok::<_, anyhow::Error>(
+            ids(&e.list(&ctx, ListOptions::default()).await?)
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let fail = |dir: &str| {
+        if let Ok(mut f) = failing.lock() {
+            f.push(dir.into());
+        }
+    };
+
+    assert_eq!(list().await?, ["claude:default", "claude:work"]);
+    fail("/work");
+    assert_eq!(list().await?, ["claude:default", "claude:work"]);
+    // Renaming a provider keeps its scope.
+    providers.set(work("Claude (Work)", "/work"));
+    assert_eq!(list().await?, ["claude:default", "claude:work"]);
+    // A changed environment has no previous result to keep.
+    providers.set(work("Claude (work)", "/other"));
+    fail("/other");
+    assert_eq!(list().await?, ["claude:default"]);
+    if let Ok(mut f) = failing.lock() {
+        f.clear();
+    }
+    providers.set(work("Claude (work)", "/work"));
+    assert_eq!(list().await?, ["claude:default", "claude:work"]);
+    // The host's own failed discovery keeps the host's logins, not a removed provider's.
+    providers.set(Vec::new());
+    fail("/default");
+    assert_eq!(list().await?, ["claude:default"]);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn renaming_a_provider_keeps_its_cached_usage_and_relabels_errors() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let providers = Arc::new(FixedProviders::default());
+    let named = |label: &str| {
+        vec![provider_env(
+            "claude",
+            label,
+            &[("CLAUDE_CONFIG_DIR", "/work")],
+        )]
+    };
+    providers.set(named("Before"));
+    let up = Arc::new(Mutex::new(true));
+    let u = up.clone();
+    let src = ScriptedSource::new(
+        "claude",
+        None,
+        &["claude"],
+        &["CLAUDE_CONFIG_DIR"],
+        |scope| {
+            Ok(match session_env(scope) {
+                Some(_) => vec![account("work", json!({"path": "/work"}))],
+                None => vec![],
+            })
+        },
+        move |_| {
+            if u.lock().map(|u| *u).unwrap_or(false) {
+                available()
+            } else {
+                UsageReport::Error {
+                    error: "offline".into(),
+                }
+            }
+        },
+    );
+    let e = scoped_engine(vec![src.clone()], providers.clone());
+    let polls = || src.fetched.lock().map(|f| f.len()).unwrap_or(0);
+
+    let success = e.list(&ctx, ListOptions::default()).await?;
+    *up.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = false;
+    providers.set(named("After"));
+    let cached = e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(cached[0].report, success[0].report);
+    assert_eq!(polls(), 1);
+    let failed = e
+        .list(
+            &ctx,
+            ListOptions {
+                force: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(
+        failed[0].last_successful.as_ref().map(|l| &l.report),
+        Some(&success[0].report)
+    );
+    assert_eq!(
+        failed[0]
+            .login_errors
+            .iter()
+            .map(|l| l.harness.as_str())
+            .collect::<Vec<_>>(),
+        ["After"]
+    );
+    providers.set(named("Renamed again"));
+    let relabeled = e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(polls(), 2);
+    assert_eq!(relabeled[0].last_successful, failed[0].last_successful);
+    assert_eq!(relabeled[0].login_errors[0].harness, "Renamed again");
+    Ok(())
+}
+
+#[tokio::test]
+async fn configured_providers_come_from_the_config_for_enabled_providers() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[agents.providers.claude]
+env = { CLAUDE_CONFIG_DIR = "/work", ANTHROPIC_API_KEY = "sk" }
+
+[agents.providers.codex]
+env = { CODEX_HOME = "/codex-work" }
+
+[agents.providers.wrapped]
+command = "/opt/wrap"
+args = ["--acp"]
+
+[agents.providers.plain]
+name = "Plain"
+"#,
+    )?;
+    let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    reg.method(
+        "provider.list",
+        MethodOpts::internal("test"),
+        |_req, _p: Value| async move {
+            ApiResult::Ok(json!([
+                {"id": "claude", "name": "Claude Work", "available": true, "enabled": true},
+                {"id": "codex", "name": "Codex", "available": true, "enabled": false},
+                {"id": "wrapped", "name": "wrapped", "available": false, "enabled": true},
+                {"id": "plain", "name": "Plain", "available": true, "enabled": true},
+            ]))
+        },
+    );
+    ctx.install_registry(reg);
+
+    let daemon = vars(&[("HOME", "/home/alice"), ("CLAUDE_CONFIG_DIR", "/daemon")]);
+    let found = ConfiguredProviders
+        .provider_environments(&ctx, &daemon)
+        .await;
+    assert_eq!(
+        found,
+        [
+            ProviderEnvironment {
+                provider: "claude".into(),
+                label: "Claude Work".into(),
+                env: vars(&[
+                    ("HOME", "/home/alice"),
+                    ("CLAUDE_CONFIG_DIR", "/work"),
+                    ("ANTHROPIC_API_KEY", "sk"),
+                ]),
+                configured_env_keys: Some(vec![
+                    "ANTHROPIC_API_KEY".into(),
+                    "CLAUDE_CONFIG_DIR".into()
+                ]),
+                launch: Some(("claude".into(), vec![])),
+            },
+            ProviderEnvironment {
+                provider: "wrapped".into(),
+                label: "wrapped".into(),
+                env: daemon.clone(),
+                configured_env_keys: Some(vec![]),
+                launch: Some(("/opt/wrap".into(), vec!["--acp".into()])),
+            },
+        ],
+        "disabled (codex) and unconfigured (plain) providers have no scope"
+    );
     Ok(())
 }

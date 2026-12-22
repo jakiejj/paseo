@@ -41,6 +41,7 @@ impl UsageSource for AntigravityUsage {
             icon: Some(ICON.into()),
             provider: Some(super::ID.into()),
             providers: vec![super::ID.into()],
+            locator_env_keys: vec!["ANTIGRAVITY_HOME".into()],
             refresh: Refresh::Manual,
         }
     }

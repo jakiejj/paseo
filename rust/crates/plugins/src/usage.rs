@@ -27,14 +27,18 @@ use futures::future::{BoxFuture, Shared};
 use paseo_core::{ApiError, ApiResult, Caller, Ctx, lock};
 use paseo_plugin::UsageSource;
 use paseo_plugin::usage::{
-    ProfileTarget, ProfileUsage, ProfileUsageReport, Refresh, ScopeKind, UsageAccount, UsageReport,
-    UsageScope, UsageSourceMeta, UsageWindow,
+    Launch, ProfileTarget, ProfileUsage, ProfileUsageReport, Refresh, ScopeKind, UsageAccount,
+    UsageReport, UsageScope, UsageSourceMeta, UsageWindow,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
+
+use crate::provider_env::{
+    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, select_provider_usage_env,
+};
 
 /// Where the engine gets its sources: the plugin registry in the daemon, a fixed list in tests.
 #[async_trait::async_trait]
@@ -181,6 +185,13 @@ struct Session {
     reports: HashMap<String, Reports>,
 }
 
+/// Which scope a host listing discovered in, and where its result is kept.
+enum Slot {
+    Global,
+    Configured { key: String, harness: String },
+    Agent(String),
+}
+
 type Pending = Shared<BoxFuture<'static, ReportEntry>>;
 
 #[derive(Default)]
@@ -191,6 +202,9 @@ struct State {
     pending: HashMap<String, (u64, Pending)>,
     /// Last global discovery per source id, kept when a discovery fails.
     global: HashMap<String, Reports>,
+    /// Last discovery per configured-provider scope (`<source id>\n<scope key>`), kept when that
+    /// scope's discovery fails. Dropped once the provider's configuration changes or goes.
+    configured: HashMap<String, Reports>,
     /// Agents listed with `agent_id`; a full list rediscovers their session scopes.
     by_agent: BTreeMap<String, Session>,
     /// Every report from the last discoveries, for `ids` and `observe`.
@@ -199,6 +213,7 @@ struct State {
 
 pub struct UsageEngine {
     sources: Arc<dyn SourceSet>,
+    providers: Arc<dyn ProviderEnvironments>,
     home: PathBuf,
     env: BTreeMap<String, String>,
     timing: Timing,
@@ -210,14 +225,27 @@ pub struct UsageEngine {
 
 impl UsageEngine {
     /// `home` and `env` make the global scope: the daemon's home directory and environment.
+    /// Configured providers come from the daemon's config ([`ConfiguredProviders`]).
     pub fn new(
         sources: Arc<dyn SourceSet>,
         home: PathBuf,
         env: BTreeMap<String, String>,
         timing: Timing,
     ) -> Arc<Self> {
+        Self::with_providers(sources, Arc::new(ConfiguredProviders), home, env, timing)
+    }
+
+    /// [`UsageEngine::new`] with the configured providers from `providers`.
+    pub fn with_providers(
+        sources: Arc<dyn SourceSet>,
+        providers: Arc<dyn ProviderEnvironments>,
+        home: PathBuf,
+        env: BTreeMap<String, String>,
+        timing: Timing,
+    ) -> Arc<Self> {
         Arc::new(Self {
             sources,
+            providers,
             home,
             env,
             timing,
@@ -268,6 +296,58 @@ impl UsageEngine {
         }
     }
 
+    /// The configured-provider scopes `meta`'s source discovers, as `(state key, harness, scope)`.
+    /// A scope goes only to a source that owns the provider or lists it in `providers`, and its
+    /// `env` holds only the base locator keys and the source's `locator_env_keys`. The owner also
+    /// gets the provider's launch with its whole environment (TypeScript's `resolveHostScopes`).
+    fn configured_scopes(
+        &self,
+        meta: &UsageSourceMeta,
+        provider_envs: &[ProviderEnvironment],
+    ) -> Vec<(String, String, UsageScope)> {
+        let mut out: Vec<(String, String, UsageScope)> = Vec::new();
+        for pe in provider_envs {
+            let owner = meta.provider.as_deref() == Some(pe.provider.as_str());
+            if !owner && !meta.providers.contains(&pe.provider) {
+                continue;
+            }
+            let env = select_provider_usage_env(
+                &pe.env,
+                pe.configured_env_keys.as_deref(),
+                &meta.locator_env_keys,
+            );
+            let launch = match &pe.launch {
+                Some((command, args)) if owner => Some(Launch {
+                    command: command.clone(),
+                    args: args.clone(),
+                    env: pe.env.clone(),
+                }),
+                _ => None,
+            };
+            if env.is_none() && launch.is_none() {
+                continue;
+            }
+            let scope = UsageScope {
+                home: self.home.clone(),
+                env: env.unwrap_or_default(),
+                launch,
+                kind: ScopeKind::Session {
+                    provider: pe.provider.clone(),
+                    model: None,
+                },
+            };
+            let key = format!(
+                "{}\n{}",
+                meta.id,
+                canonical(&serde_json::to_value(&scope).unwrap_or(Value::Null))
+            );
+            if !out.iter().any(|(k, _, _)| *k == key) {
+                out.push((key, pe.label.clone(), scope));
+            }
+        }
+        out
+    }
+
     /// Discover and fetch. Every report goes to `opts.reports` and the `usage.report` topic as
     /// soon as it is ready; the returned list holds them all in source, then discovery, order.
     pub async fn list(
@@ -286,7 +366,7 @@ impl UsageEngine {
             let found = futures::future::join_all(
                 sources
                     .iter()
-                    .map(|s| self.discover(s.clone(), scope.clone(), None)),
+                    .map(|s| self.discover(s.clone(), scope.clone(), None, None)),
             )
             .await;
             let reports: HashMap<String, Reports> =
@@ -339,7 +419,7 @@ impl UsageEngine {
             let found = futures::future::join_all(
                 sources
                     .iter()
-                    .map(|s| self.discover(s.clone(), scope.clone(), None)),
+                    .map(|s| self.discover(s.clone(), scope.clone(), None, None)),
             )
             .await;
             let all: Reports = found.into_iter().flatten().collect();
@@ -385,42 +465,67 @@ impl UsageEngine {
                 }
             }
         }
+        let provider_envs = self.providers.provider_environments(ctx, &self.env).await;
         let hints = ProviderHints::new(ctx);
-        let per_source = sources.iter().map(|source| {
-            let scopes = scopes.clone();
-            let hints = &hints;
-            async move {
-                let id = source.meta().id;
-                let previous = lock(&self.state).global.get(&id).cloned();
-                let found =
-                    futures::future::join_all(scopes.iter().enumerate().map(|(i, (_, scope))| {
-                        let previous = if i == 0 { previous.clone() } else { None };
-                        self.discover(source.clone(), scope.clone(), previous)
-                    }))
-                    .await;
-                let mut merged = Reports::new();
-                {
-                    let mut st = lock(&self.state);
-                    for ((agent, _), reports) in scopes.iter().zip(&found) {
-                        merge_into(&mut merged, reports);
-                        match agent {
-                            None => {
-                                st.global.insert(id.clone(), reports.clone());
-                            }
-                            Some(a) => {
-                                if let Some(s) = st.by_agent.get_mut(a) {
-                                    s.reports.insert(id.clone(), reports.clone());
+        let mut active_configured = HashSet::new();
+        let per_source =
+            sources.iter().map(|source| {
+                // Global first, then the configured providers this source handles, then agents.
+                let meta = source.meta();
+                let mut slots: Vec<(Slot, UsageScope)> = vec![(Slot::Global, self.global_scope())];
+                for (key, harness, scope) in self.configured_scopes(&meta, &provider_envs) {
+                    active_configured.insert(key.clone());
+                    slots.push((Slot::Configured { key, harness }, scope));
+                }
+                slots.extend(scopes[1..].iter().filter_map(|(agent, scope)| {
+                    Some((Slot::Agent(agent.clone()?), scope.clone()))
+                }));
+                let hints = &hints;
+                async move {
+                    let id = meta.id;
+                    let found = {
+                        let st = lock(&self.state);
+                        slots
+                            .iter()
+                            .map(|(slot, scope)| {
+                                let (previous, harness) = match slot {
+                                    Slot::Global => (st.global.get(&id).cloned(), None),
+                                    Slot::Configured { key, harness } => {
+                                        (st.configured.get(key).cloned(), Some(harness.clone()))
+                                    }
+                                    Slot::Agent(_) => (None, None),
+                                };
+                                self.discover(source.clone(), scope.clone(), previous, harness)
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let found = futures::future::join_all(found).await;
+                    let mut merged = Reports::new();
+                    {
+                        let mut st = lock(&self.state);
+                        for ((slot, _), reports) in slots.iter().zip(&found) {
+                            merge_into(&mut merged, reports);
+                            match slot {
+                                Slot::Global => {
+                                    st.global.insert(id.clone(), reports.clone());
+                                }
+                                Slot::Configured { key, .. } => {
+                                    st.configured.insert(key.clone(), reports.clone());
+                                }
+                                Slot::Agent(a) => {
+                                    if let Some(s) = st.by_agent.get_mut(a) {
+                                        s.reports.insert(id.clone(), reports.clone());
+                                    }
                                 }
                             }
                         }
                     }
+                    let entries = self
+                        .fetch_all(merged.clone(), force, Some(hints), sink)
+                        .await;
+                    (merged, entries)
                 }
-                let entries = self
-                    .fetch_all(merged.clone(), force, Some(hints), sink)
-                    .await;
-                (merged, entries)
-            }
-        });
+            });
         let results = futures::future::join_all(per_source).await;
         let mut out = Vec::new();
         let mut known = BTreeMap::new();
@@ -433,6 +538,8 @@ impl UsageEngine {
         let mut st = lock(&self.state);
         let live: HashSet<String> = sources.iter().map(|s| s.meta().id).collect();
         st.global.retain(|id, _| live.contains(id));
+        st.configured
+            .retain(|key, _| active_configured.contains(key));
         let active: HashSet<String> = known.iter().map(|(id, k)| identity(id, k)).collect();
         st.successful.retain(|k, _| active.contains(k));
         st.failures.retain(|k, _| active.contains(k));
@@ -441,14 +548,17 @@ impl UsageEngine {
         Ok(out)
     }
 
-    /// One source in one scope. On failure the previous accounts stand (global scope only).
+    /// One source in one scope. On failure the previous accounts stand (global and
+    /// configured-provider scopes). `harness`, when given, names every login found.
     async fn discover(
         &self,
         source: Arc<dyn UsageSource>,
         scope: UsageScope,
         previous: Option<Reports>,
+        harness: Option<String>,
     ) -> Reports {
         let meta = source.meta();
+
         let res = source.discover(&scope).await.and_then(|accounts| {
             if let Some(bad) = accounts.iter().find(|a| !valid_key(&a.key)) {
                 anyhow::bail!("account key {:?} is not [A-Za-z0-9._-]{{1,128}}", bad.key);
@@ -461,7 +571,7 @@ impl UsageEngine {
                 for UsageAccount {
                     key,
                     label,
-                    harness,
+                    harness: account_harness,
                     provider,
                     input,
                 } in accounts
@@ -469,7 +579,10 @@ impl UsageEngine {
                     let login = Login {
                         scope: scope.clone(),
                         input,
-                        harness: harness.unwrap_or_else(|| meta.label.clone()),
+                        harness: harness
+                            .clone()
+                            .or(account_harness)
+                            .unwrap_or_else(|| meta.label.clone()),
                         provider,
                     };
                     let id = format!("{}:{key}", meta.id);
@@ -502,7 +615,15 @@ impl UsageEngine {
                 Some(h) => h.default_enabled(&known).await,
                 None => None,
             };
-            let mut entry = self.fetch_id(id, known, force).await;
+            let mut entry = self.fetch_id(id, &known, force).await;
+            // Polls belong to the ordered login inputs. Names belong to this discovery,
+            // including when another request started the fetch before a rename.
+            entry.source_label = known.meta.label;
+            entry.icon = known.meta.icon;
+            entry.account.label = known.label;
+            for (error, login) in entry.login_errors.iter_mut().zip(known.logins) {
+                error.harness = login.harness;
+            }
             entry.default_enabled = default_enabled;
             self.emit(&entry);
             if let Some(tx) = sink {
@@ -513,8 +634,8 @@ impl UsageEngine {
         .await
     }
 
-    async fn fetch_id(self: &Arc<Self>, id: String, known: Known, force: bool) -> ReportEntry {
-        let key = identity(&id, &known);
+    async fn fetch_id(self: &Arc<Self>, id: String, known: &Known, force: bool) -> ReportEntry {
+        let key = identity(&id, known);
         let pending = {
             let mut st = lock(&self.state);
             if !force
@@ -526,7 +647,7 @@ impl UsageEngine {
             match st.pending.get(&key) {
                 Some((_, p)) => p.clone(),
                 None if !force && known.meta.refresh == Refresh::Manual => {
-                    let mut entry = base_entry(&id, &known, iso_now());
+                    let mut entry = base_entry(&id, known, iso_now());
                     entry.report = UsageReport::NotFetched;
                     st.cache.insert(
                         key,
@@ -540,9 +661,10 @@ impl UsageEngine {
                 }
                 None => {
                     let token = self.next_pending.fetch_add(1, Ordering::Relaxed);
-                    let fallback = base_entry(&id, &known, iso_now());
+                    let fallback = base_entry(&id, known, iso_now());
                     let me = self.clone();
                     let k = key.clone();
+                    let known = known.clone();
                     let task = tokio::spawn(async move { me.run_fetch(id, known, k, token).await });
                     let p = async move {
                         task.await.unwrap_or_else(|e| ReportEntry {

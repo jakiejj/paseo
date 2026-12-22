@@ -21,6 +21,7 @@ pub mod api;
 pub mod builtin;
 pub mod config;
 pub mod external;
+pub mod provider_env;
 pub mod registry;
 pub mod usage;
 

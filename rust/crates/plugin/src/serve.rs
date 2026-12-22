@@ -223,6 +223,7 @@ mod tests {
                 icon: None,
                 provider: None,
                 providers: vec!["claude".into()],
+                locator_env_keys: Vec::new(),
                 refresh: Default::default(),
             }
         }
