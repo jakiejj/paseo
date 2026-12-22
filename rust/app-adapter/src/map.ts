@@ -412,7 +412,10 @@ export function toWorkspaceDescriptor(
     title: ws.title || null,
     archivingAt: null,
     status,
-    statusEnteredAt: null,
+    // The creation response precedes the first agent. The directory takes over on subscription.
+    statusEnteredAt: iso(activityAt ?? ws.created_at),
+    lastUserMessageAt: null,
+    waitingOn: 0,
     // Shows the setup tab; null hides it.
     setupStatus: setup ? setupStatus(setup) : null,
     activityAt: activityAt !== null ? iso(activityAt) : null,

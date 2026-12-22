@@ -3946,6 +3946,15 @@ describe("v1 mappings", () => {
     expect(rewind.supportsRewindConversation).toBe(false);
   });
 
+  it("dates a new done workspace from creation before its first prompt", () => {
+    expect(toWorkspaceDescriptor(workspace, project, "done", null)).toMatchObject({
+      statusEnteredAt: new Date(workspace.created_at).toISOString(),
+      activityAt: null,
+      lastUserMessageAt: null,
+      waitingOn: 0,
+    });
+  });
+
   it("maps an added jj workspace as a worktree whose branch is its bookmark", () => {
     const jjProject: Project = {
       id: "p1",
