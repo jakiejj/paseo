@@ -191,6 +191,13 @@ the current provider so those items dispatch first. Promoting the switch cuts th
 already on the target takes the message and its settings as a plain prompt. A switch that fails keeps
 the message and holds the queue; the reason is in the daemon log.
 
+On Paseo RS, `agent.provider.switch_many` moves many agents at once from a map of models, efforts and
+modes (`rust/crates/agents/src/fleet.rs`). A working agent gets a switch with no prompt at the front of its
+queue. It runs when the turn and all background work have ended, because the switch stops the old adapter and
+its subagents with it. Rows behind it wait for the new provider. Remove the row to cancel the switch. With
+`force` the work stops at once and the new provider is told to continue it. An agent can apply only what it
+previewed, and only after a person has written to it since the preview.
+
 The queue is saved in `$PASEO_HOME/paseo.db` ([data model](data-model.md#agent-message-queues)),
 and a message is saved before its receipt is sent. Inline images are first saved as uploads, so the
 queue holds references. An empty message is refused, and a recipient holds at most 100

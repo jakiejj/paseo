@@ -106,6 +106,7 @@ pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
     (PROVIDER_CLI_UPDATE, &[UPDATE_PROVIDER_CLI]),
     (PROVIDER_CLI_INSPECT, &[INSPECT_PROVIDER_CLI]),
     (PROVIDER_SWITCHING, &["agent.provider.switch"]),
+    (crate::fleet::CAPABILITY, &[crate::fleet::METHOD]),
     (
         PROVIDER_SUBAGENTS,
         &["agent.subagents", "agent.subagent.timeline"],
@@ -1860,6 +1861,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     model: p.model,
                     mode: p.mode,
                     options: p.options,
+                    when_settled: false,
                 };
                 a.configure(&p.id, Configuration::Apply(config)).await
             }
@@ -1890,6 +1892,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     model: p.model.filter(|m| !m.trim().is_empty()),
                     mode: p.mode.filter(|m| !m.trim().is_empty()),
                     options: p.options,
+                    when_settled: false,
                 };
                 a.switch_provider(&p.id, sw, prompt).await
             }

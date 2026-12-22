@@ -3652,6 +3652,53 @@ async fn immediate_switch_prompt_survives_a_stop_before_dispatch() -> anyhow::Re
     Ok(())
 }
 
+/// A switch waiting for a turn to end is saved: the next daemon runs it.
+#[tokio::test]
+async fn a_waiting_switch_survives_a_restart() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_path_buf();
+    write_config_with_fake2(&home, "")?;
+    let db_path = home.join("paseo.db");
+    let ctx1 = boot(&home, Db::open(&db_path)?).await?;
+    let a = call_as(
+        &ctx1,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "fake", "prompt": "hang"}),
+    )
+    .await?;
+    until("the first prompt", || {
+        !last_texts(&home, "acp.log").is_empty()
+    })
+    .await?;
+    let r = call_as(
+        &ctx1,
+        &phone(),
+        "agent.provider.switch_many",
+        json!({"from": "fake", "to": "fake2", "apply": true, "ids": [a["id"]],
+               "map": {"rules": [{"model": "m1", "to_model": "m2"}, {"to_model": "m2"}],
+                       "modes": {"default": "default"}}}),
+    )
+    .await?;
+    assert_eq!(r["agents"][0]["state"], "waiting", "{r}");
+    ctx1.cancel.cancel();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(ctx1);
+
+    let ctx2 = boot(&home, Db::open(&db_path)?).await?;
+    for _ in 0..200 {
+        let now = call_as(&ctx2, &phone(), "agent.get", json!({"id": a["id"]})).await?;
+        if now["provider"] == "fake2" && now["status"] == "idle" {
+            assert_eq!(now["model"], "m2");
+            let queue = call_as(&ctx2, &phone(), "agent.queue", json!({"id": a["id"]})).await?;
+            assert_eq!(queue, json!([]));
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("the waiting switch did not run after the restart")
+}
+
 /// A queued switch that fails goes back to the front of the queue under the
 /// same id, with no user message. Once the switch works, the prompt is sent
 /// once and its message shown once.
