@@ -285,7 +285,8 @@ pub(super) fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         "only the local daemon tracks subscriptions",
                     ));
                 }
-                track(&a, &req.ctx, p).await
+                track(&a, &req.ctx, p).await?;
+                Ok(paseo_core::Done::ok())
             }
         },
     );

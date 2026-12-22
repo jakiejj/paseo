@@ -5914,8 +5914,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         .ctx
         .call_local(
             local_namesake,
-            "agent.get",
-            json!({"id": kid.id}),
+            "agent.rename",
+            json!({"id": kid.id, "title": "x"}),
             None,
             None,
         )
@@ -6024,8 +6024,8 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     .await?;
     let forbidden = Some("forbidden".to_string());
     let them = as_agent(&e.ctx, &sibling);
-    let r = call_as(&e.ctx, &them, "agent.get", json!({"id": c.id})).await;
-    assert_eq!(r.err().map(|e| e.code), forbidden);
+    // Reading is open to every agent; changing is not.
+    call_as(&e.ctx, &them, "agent.get", json!({"id": c.id})).await?;
     let r = call_as(
         &e.ctx,
         &them,
@@ -6596,7 +6596,7 @@ fn as_agent(ctx: &Ctx, a: &Agent) -> Caller {
 }
 
 #[tokio::test]
-async fn agents_prompt_and_cancel_only_their_descendants() -> anyhow::Result<()> {
+async fn agents_prompt_any_other_agent_and_cancel_only_descendants() -> anyhow::Result<()> {
     let e = env().await?;
     let parent = e.create(Some("hi")).await?;
     e.wait(&parent.id).await?;
@@ -6613,12 +6613,14 @@ async fn agents_prompt_and_cancel_only_their_descendants() -> anyhow::Result<()>
         let p = |id: &str| json!({"id": id, "text": "go"});
         call_as(&e.ctx, &me, method, p(&kid.id)).await?;
         call_as(&e.ctx, &me, method, p(&grandkid.id)).await?;
-        let r = call_as(&e.ctx, &me, method, p(&sibling.id)).await;
-        assert_eq!(r.err().map(|e| e.code), forbidden, "{method} sibling");
         let r = call_as(&e.ctx, &me, method, p(&parent.id)).await;
         assert_eq!(r.err().map(|e| e.code), forbidden, "{method} self");
+        // Any agent may message any other, but only stop its own descendants.
+        let expected = (method == "agent.cancel").then(|| "forbidden".to_string());
+        let r = call_as(&e.ctx, &me, method, p(&sibling.id)).await;
+        assert_eq!(r.err().map(|e| e.code), expected, "{method} sibling");
         let r = call_as(&e.ctx, &as_agent(&e.ctx, &kid), method, p(&parent.id)).await;
-        assert_eq!(r.err().map(|e| e.code), forbidden, "{method} parent");
+        assert_eq!(r.err().map(|e| e.code), expected, "{method} parent");
     }
     // Clients are not restricted.
     e.call("agent.prompt", json!({"id": sibling.id, "text": "hi"}))
