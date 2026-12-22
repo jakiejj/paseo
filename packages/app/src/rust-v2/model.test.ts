@@ -328,7 +328,9 @@ describe("timelines", () => {
     ).toBe("item-3");
     expect(forkBoundaryItemId(toolOnly, { boundaryMessageId: "item-3" })).toBe("item-3");
     expect(forkBoundaryItemId(toolOnly, undefined)).toBeUndefined();
-    expect(forkBoundaryItemId(toolOnly, { boundaryCursor: { epoch: "rs", seq: 9 } })).toBeUndefined();
+    expect(
+      forkBoundaryItemId(toolOnly, { boundaryCursor: { epoch: "rs", seq: 9 } }),
+    ).toBeUndefined();
   });
 
   it("rewinds before a steered message even if an earlier tool row was updated later", () => {

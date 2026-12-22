@@ -3496,10 +3496,7 @@ class AdapterDaemonClient {
     // which waits for reconcile to read as installed, do nothing on hosts with such folders.
     const heldBack = list.skills.some((s) => s.selected && s.state === "conflict");
     return {
-      state: skillsState(
-        list.selection === null || (!current && !heldBack),
-        ops.length,
-      ),
+      state: skillsState(list.selection === null || (!current && !heldBack), ops.length),
       ops,
       available: list.skills.filter((s) => !s.retired).map((s) => s.name),
       installed: installed.map((s) => s.name),
@@ -3896,8 +3893,13 @@ class AdapterDaemonClient {
     if (removals.some((name) => !confirmed.has(name))) {
       return { ...AdapterDaemonClient.skillsStatus(list), confirmationRequired: { removals } };
     }
-    const retired = list.skills.filter((s) => s.retired && confirmed.has(s.name)).map((s) => s.name);
-    const saved = await this.call<SkillList>("skill.select", retired.length ? {...selection, confirmed_removals: retired} : selection);
+    const retired = list.skills
+      .filter((s) => s.retired && confirmed.has(s.name))
+      .map((s) => s.name);
+    const saved = await this.call<SkillList>(
+      "skill.select",
+      retired.length ? { ...selection, confirmed_removals: retired } : selection,
+    );
     return { ...AdapterDaemonClient.skillsStatus(saved), confirmationRequired: null };
   }
 

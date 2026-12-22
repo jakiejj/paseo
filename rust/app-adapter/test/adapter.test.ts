@@ -1043,38 +1043,41 @@ describe("calls", () => {
     ]);
   });
 
-  it.each(["config", "top-level"])("sends a %s tool policy as agent.create's tool_policy", async (source) => {
-    daemon.methods.set("host.info", () => ({
-      id: "host-a",
-      name: "laptop",
-      version: "0.0.0-test",
-      protocol: 1,
-      capabilities: ["tool_policy"],
-    }));
-    daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
-    const c = client();
-    await c.connect();
-    expect(c.getLastServerInfoMessage()?.features?.toolPolicyEvaluation).toBe(true);
-    const toolPolicy = {
-      preapproved: [
-        { kind: "mcp" as const, server: "paseo", tool: "speak" },
-        { kind: "tool" as const, name: "Bash" },
-      ],
-      unmatched: "deny" as const,
-      denyMessage: "Nobody is here.",
-    };
-    const settings = { provider: "claude", cwd: "/repo/", toolPolicy };
-    await c.createAgent(source === "config" ? { config: settings } : settings);
-    expect(calls("agent.create")[0].params).toEqual({
-      workspace_id: "w1",
-      provider: "claude",
-      tool_policy: {
-        preapproved: toolPolicy.preapproved,
-        unmatched: "deny",
-        deny_message: "Nobody is here.",
-      },
-    });
-  });
+  it.each(["config", "top-level"])(
+    "sends a %s tool policy as agent.create's tool_policy",
+    async (source) => {
+      daemon.methods.set("host.info", () => ({
+        id: "host-a",
+        name: "laptop",
+        version: "0.0.0-test",
+        protocol: 1,
+        capabilities: ["tool_policy"],
+      }));
+      daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
+      const c = client();
+      await c.connect();
+      expect(c.getLastServerInfoMessage()?.features?.toolPolicyEvaluation).toBe(true);
+      const toolPolicy = {
+        preapproved: [
+          { kind: "mcp" as const, server: "paseo", tool: "speak" },
+          { kind: "tool" as const, name: "Bash" },
+        ],
+        unmatched: "deny" as const,
+        denyMessage: "Nobody is here.",
+      };
+      const settings = { provider: "claude", cwd: "/repo/", toolPolicy };
+      await c.createAgent(source === "config" ? { config: settings } : settings);
+      expect(calls("agent.create")[0].params).toEqual({
+        workspace_id: "w1",
+        provider: "claude",
+        tool_policy: {
+          preapproved: toolPolicy.preapproved,
+          unmatched: "deny",
+          deny_message: "Nobody is here.",
+        },
+      });
+    },
+  );
 
   it.each([
     { preapproved: [], unmatched: "deny" as const },
@@ -4420,7 +4423,10 @@ describe("v1 mappings", () => {
     expect(ask.confirmationRequired).toEqual({ removals: ["paseo-loop"] });
     expect(calls("skill.select")).toHaveLength(0);
     const saved = await c.saveAgentSkillsSelection({ mode: "all" }, ["paseo-loop"]);
-    expect(calls("skill.select")[0].params).toEqual({mode:"all",confirmed_removals:["paseo-loop"]});
+    expect(calls("skill.select")[0].params).toEqual({
+      mode: "all",
+      confirmed_removals: ["paseo-loop"],
+    });
     expect(saved).toMatchObject({
       state: "up-to-date",
       installed: ["paseo"],
