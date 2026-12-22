@@ -4064,6 +4064,93 @@ async fn models_from_config_options() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `session/set_config_option` calls of the structured-generation
+/// session that started last: `(configId, value)`, up to its prompt.
+fn generation_sets(log: &[Value]) -> Vec<(String, String)> {
+    let start = log
+        .iter()
+        .rposition(|m| {
+            m["method"] == "session/new"
+                && m["params"]["cwd"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("paseo-llm-"))
+        })
+        .expect("a generation session");
+    log[start..]
+        .iter()
+        .take_while(|m| m["method"] != "session/prompt")
+        .filter(|m| m["method"] == "session/set_config_option")
+        .map(|m| {
+            let p = &m["params"];
+            let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+            (s(&p["configId"]), s(&p["value"]))
+        })
+        .collect()
+}
+
+/// TS names a workspace with the launched agent's model and thinking
+/// option (#13752): generation on the agent's provider runs on the agent's
+/// model and its current thinking level, else the one it was created with.
+#[tokio::test]
+async fn generation_on_the_agents_provider_uses_its_model_and_thinking_level() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    write_config_with(dir.path(), ", FAKE_ACP_CONFIG_MODELS = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let schema = json!({"type": "object", "properties": {"title": {"type": "string"}}});
+    let generate = |id: String| {
+        let (ctx, schema) = (e.ctx.clone(), schema.clone());
+        async move {
+            ctx.generate_json(Some(&id), "Name this task", "fix the login bug", schema)
+                .await
+        }
+    };
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+
+    // Created with a model and a thinking level; its session has not run.
+    let fresh: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "model": "m2",
+                   "options": {"thought_level": "high"}}),
+        )
+        .await?,
+    )?;
+    generate(fresh.id.clone()).await?;
+    assert_eq!(
+        generation_sets(&e.log()),
+        [pair("model", "m2"), pair("effort", "high")]
+    );
+
+    // A running session's level wins over the one it was created with.
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "fake", "model": "m2",
+                   "options": {"thought_level": "high"}, "prompt": "hi"}),
+        )
+        .await?,
+    )?;
+    e.wait(&a.id).await?;
+    e.call(
+        "agent.set_option",
+        json!({"id": a.id, "key": "thought_level", "value": "low"}),
+    )
+    .await?;
+    generate(a.id.clone()).await?;
+    assert_eq!(
+        generation_sets(&e.log()),
+        [pair("model", "m2"), pair("effort", "low")]
+    );
+
+    // Already on the defaults: nothing to set.
+    let plain = e.create(None).await?;
+    generate(plain.id.clone()).await?;
+    assert!(generation_sets(&e.log()).is_empty());
+    Ok(())
+}
+
 /// The session's `available_commands_update` is served by
 /// `agent.commands.list`, and to drafts of the same provider.
 #[tokio::test]

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use crate::procs;
 use crate::providers::Providers;
+use crate::runtime::{Selection, apply_selection};
 
 /// Whole call, adapter start included.
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -41,19 +42,28 @@ impl ProviderLlm for AgentProviderLlm {
         input: &str,
         schema: Value,
     ) -> ApiResult<Value> {
-        let provider = self.provider_of(agent).await?;
+        let (provider, selection) = self.selection_of(agent).await?;
         let launch = self.providers.resolve_agent(&provider).await?;
         let prompt = prompt_text(instructions, input, &schema);
         let transcripts = self.providers.transcripts_in(&provider, &launch.env);
-        let text = run(&self.ctx, &provider, &launch, transcripts, &prompt).await?;
+        let text = run(
+            &self.ctx,
+            &provider,
+            &launch,
+            transcripts,
+            selection,
+            &prompt,
+        )
+        .await?;
         parse_json(&text)
     }
 }
 
 impl AgentProviderLlm {
-    /// The agent's provider, read along the cluster route; it must be
-    /// installed here as well.
-    async fn provider_of(&self, agent: &str) -> ApiResult<String> {
+    /// The agent's provider, model and thinking level, read along the
+    /// cluster route (TS names a workspace with the launched agent's
+    /// selection). The provider must be installed here as well.
+    async fn selection_of(&self, agent: &str) -> ApiResult<(String, Selection)> {
         let (host, id) = match agent.split_once('/') {
             Some((h, id)) => (h, id),
             None => (self.ctx.host_id.as_str(), agent),
@@ -73,8 +83,49 @@ impl AgentProviderLlm {
                 "provider {provider:?} of agent {agent} is not installed on this host"
             )));
         }
-        Ok(provider)
+        let model = a["model"].as_str().map(String::from);
+        let thought_level = self.thought_level_of(host, id).await;
+        let selection = Selection {
+            model,
+            thought_level,
+            ..Selection::default()
+        };
+        Ok((provider, selection))
     }
+
+    /// The thinking level the agent's session is on, else the one it was
+    /// created with (its session has not started yet).
+    async fn thought_level_of(&self, host: &str, id: &str) -> Option<String> {
+        let live = self
+            .ctx
+            .call(
+                &Caller::Internal,
+                Some(host),
+                "agent.options.list",
+                json!({"id": id}),
+            )
+            .await
+            .ok()
+            .and_then(|v| current_thought_level(&v["options"]));
+        if live.is_some() || !self.ctx.is_local_host(Some(host)) {
+            return live;
+        }
+        crate::store::load_agent(&self.ctx, id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|loaded| loaded.options.get("thought_level").cloned())
+    }
+}
+
+/// The current value of the `thought_level` option in an `agent.options.list` reply.
+fn current_thought_level(options: &Value) -> Option<String> {
+    options
+        .as_array()?
+        .iter()
+        .find(|o| o["category"] == "thought_level")?["current"]
+        .as_str()
+        .map(String::from)
 }
 
 fn prompt_text(instructions: &str, input: &str, schema: &Value) -> String {
@@ -119,6 +170,7 @@ async fn run(
     provider: &str,
     launch: &Launch,
     transcripts: Option<(Arc<dyn Transcripts>, PathBuf)>,
+    selection: Selection,
     prompt: &str,
 ) -> ApiResult<String> {
     let dir = tempfile::Builder::new()
@@ -134,10 +186,11 @@ async fn run(
     let cwd = dir.path().to_string_lossy().to_string();
     let turn = async {
         conn.request("initialize", initialize_params()).await?;
-        let s = conn
+        let mut s = conn
             .request("session/new", json!({"cwd": cwd, "mcpServers": []}))
             .await?;
         let sid = s["sessionId"].as_str().unwrap_or_default().to_string();
+        apply_selection(&conn, &sid, &mut s, selection).await?;
         let r = conn
             .request(
                 "session/prompt",

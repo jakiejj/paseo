@@ -6140,26 +6140,12 @@ async fn probe_session(
                 .as_str()
                 .ok_or_else(|| RpcError::internal("Missing probe session id"))?
                 .to_owned();
-            let report = reported(&resp, false);
-            let opts = &mut resp["configOptions"];
-            for (kind, requested, current, cfg) in [
-                ("mode", draft.mode, report.cur_mode, report.mode_cfg),
-                ("model", draft.model, report.cur_model, report.model_cfg),
-            ] {
-                if let Some(want) = requested
-                    && current.as_ref() != Some(&want)
-                {
-                    let reply = set_value(&conn, &session, cfg.as_deref(), kind, &want).await?;
-                    after_set(opts, &reply, cfg.as_deref(), &want);
-                }
-            }
-            if let Some(want) = draft.thought_level
-                && let Some((cfg, _, current)) = config_select(opts, "thought_level")
-                && current.as_ref() != Some(&want)
-            {
-                let reply = set_value(&conn, &session, Some(&cfg), "option", &want).await?;
-                after_set(opts, &reply, Some(&cfg), &want);
-            }
+            let want = Selection {
+                mode: draft.mode,
+                model: draft.model,
+                thought_level: draft.thought_level,
+            };
+            apply_selection(&conn, &session, &mut resp, want).await?;
         }
         Ok::<_, RpcError>(resp)
     });
@@ -6684,6 +6670,45 @@ async fn set_value(
             .await
         }
     }
+}
+
+/// The mode, model and thinking level a fresh session should run with.
+#[derive(Default)]
+pub(crate) struct Selection {
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub thought_level: Option<String>,
+}
+
+/// Put a just-created session (`resp`, its `session/new` reply) on `want`,
+/// skipping what it already has, and keep `resp["configOptions"]` current.
+pub(crate) async fn apply_selection(
+    conn: &Conn,
+    session: &str,
+    resp: &mut Value,
+    want: Selection,
+) -> Result<(), RpcError> {
+    let report = reported(resp, false);
+    let opts = &mut resp["configOptions"];
+    for (kind, requested, current, cfg) in [
+        ("mode", want.mode, report.cur_mode, report.mode_cfg),
+        ("model", want.model, report.cur_model, report.model_cfg),
+    ] {
+        if let Some(want) = requested
+            && current.as_ref() != Some(&want)
+        {
+            let reply = set_value(conn, session, cfg.as_deref(), kind, &want).await?;
+            after_set(opts, &reply, cfg.as_deref(), &want);
+        }
+    }
+    if let Some(want) = want.thought_level
+        && let Some((cfg, _, current)) = config_select(opts, "thought_level")
+        && current.as_ref() != Some(&want)
+    {
+        let reply = set_value(conn, session, Some(&cfg), "option", &want).await?;
+        after_set(opts, &reply, Some(&cfg), &want);
+    }
+    Ok(())
 }
 
 /// First non-empty line, cut to `max` characters.
