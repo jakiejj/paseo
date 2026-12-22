@@ -267,6 +267,7 @@ impl Agents {
             }
         }
 
+        new.tool_policy = self.tool_policy_for(&mut new).await?;
         // The host resolves and authorizes the seed only for a new agent.
         let seed = seed.await?;
         // A failed upload must not leave an empty agent with a successful create receipt.
@@ -287,6 +288,31 @@ impl Agents {
             rt.prompt(prompt).await?;
         }
         Ok(rt.agent())
+    }
+
+    /// The tool policy a new agent runs under: its own, checked, with a parent's refusal
+    /// carried over (TS `withInheritedToolPolicy`). Only a parent on this host is read.
+    async fn tool_policy_for(&self, new: &mut NewAgent) -> ApiResult<Option<ToolPolicy>> {
+        if let Some(policy) = &mut new.tool_policy {
+            let pc = host::project_config(&self.ctx, &new.workspace_id)
+                .await
+                .unwrap_or_default();
+            // The daemon adds its own server at launch, so a request never carries it.
+            let servers: Vec<String> = std::iter::once("paseo".to_string())
+                .chain(pc.mcp.keys().cloned())
+                .collect();
+            crate::tool_policy::check(policy, &servers).map_err(ApiError::bad_request)?;
+        }
+        let parent = match new.parent.as_deref().and_then(|p| p.split_once('/')) {
+            Some((host, id)) if host == self.ctx.host_id => {
+                store::agent_tool_policy_of(&self.ctx, id).await?
+            }
+            _ => None,
+        };
+        Ok(crate::tool_policy::inherit(
+            new.tool_policy.take(),
+            parent.as_ref(),
+        ))
     }
 
     pub(crate) async fn get(&self, id: &str) -> ApiResult<Agent> {

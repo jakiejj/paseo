@@ -561,8 +561,13 @@ impl Permission {
 
     /// The CLI's `can_use_tool` answer for the runtime's reply.
     pub(super) fn answer(&self, result: &Result<Value, RpcError>) -> Value {
-        let deny =
-            json!({"behavior": "deny", "message": DENY_MESSAGE, "toolUseID": self.tool_use_id});
+        // A tool policy's refusal says what the agent is told (`crate::tool_policy`).
+        let message = result
+            .as_ref()
+            .ok()
+            .and_then(|r| r["_meta"]["paseo"]["denyMessage"].as_str())
+            .unwrap_or(DENY_MESSAGE);
+        let deny = json!({"behavior": "deny", "message": message, "toolUseID": self.tool_use_id});
         let Ok(result) = result else { return deny };
         match &self.kind {
             Kind::Tool { grant } => {

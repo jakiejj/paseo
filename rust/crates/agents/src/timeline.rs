@@ -241,6 +241,20 @@ impl Timeline {
             .or_else(|| self.excluded_data.get(tool_call_id))
     }
 
+    /// The tool name of call `tool_call_id`: the one the timeline shows (`tool_name`), else the
+    /// adapter's own `name`.
+    pub fn tool_name(&self, tool_call_id: &str) -> Option<&str> {
+        self.tool_data(tool_call_id)
+            .and_then(|d| d["tool_name"].as_str())
+            .or_else(|| self.names.get(tool_call_id).map(String::as_str))
+            .filter(|n| !n.is_empty())
+    }
+
+    /// Names of the MCP servers the session was opened with.
+    pub fn mcp_servers(&self) -> &[String] {
+        &self.mcp_servers
+    }
+
     /// Apply one ACP `update` object (the `update` field of `session/update`).
     pub fn apply(&mut self, update: &Value, now: Instant) -> Vec<Effect> {
         let kind = update

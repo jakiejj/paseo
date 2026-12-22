@@ -23,7 +23,7 @@ use paseo_core::{ApiError, ApiResult, Ctx, SubEvent, agent_ref, internal};
 use paseo_core::{agent_api, attention};
 use paseo_protocol::CollectionDelta;
 use paseo_protocol::types::{
-    Agent, AgentStatus, AttentionKind, TimelineItem, TimelineKind, Workspace,
+    Agent, AgentStatus, AttentionKind, TimelineItem, TimelineKind, ToolPolicy, Workspace,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,7 @@ use crate::seed::{RewindResult, RewindUndone};
 use crate::store;
 pub(crate) use crate::store::{Options as SessionOptions, Page};
 use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
+use crate::tool_policy;
 
 mod catalog;
 mod control;
@@ -345,7 +346,7 @@ fn turn_notices<'a>(rows: impl Iterator<Item = &'a Prompt>) -> Option<BTreeSet<S
 fn is_voice_speak(tool: &Value, tl: &Timeline) -> bool {
     const NAMES: [&str; 3] = ["mcp__paseo__speak", "speak", "paseo_speak"];
     let known = tool["toolCallId"].as_str().and_then(|id| tl.tool_data(id));
-    let mut names = vec![&tool["_meta"]["claudeCode"]["toolName"], &tool["title"]];
+    let mut names = vec![&tool["tool_name"], &tool["name"], &tool["title"]];
     if let Some(k) = known {
         names.extend([&k["tool_name"], &k["title"]]);
     }
@@ -874,6 +875,9 @@ struct State {
     /// while idle, the last) turn; `None` when a real prompt is in it, or a
     /// provider started it. TS `wasTurnTriggeredOnlyByNotificationFrom`.
     turn_notices: Option<BTreeSet<String>>,
+    /// Answers the permission requests and questions it covers before anyone
+    /// is asked (`agent.create`'s `tool_policy`, see [`crate::tool_policy`]).
+    tool_policy: Option<ToolPolicy>,
 }
 
 struct AgentRt {
@@ -1024,6 +1028,7 @@ impl AgentRt {
                 deferring: false,
                 deferred_reply_done: false,
                 voice_mode: false,
+                tool_policy: None,
                 voice_instructions: None,
                 turn_notices: None,
             }),
@@ -2848,12 +2853,15 @@ impl AgentRt {
         if live.native_codex
             && let Some(text) = res["codexProposal"].as_str()
         {
-            self.open_permission(
-                &crate::codex::plans::request(text),
-                Some(json!({"async":true,"codex_plan":true})),
-                CancellationToken::new(),
-            )
-            .await;
+            let request = crate::codex::plans::request(text);
+            if !self.policy_dismisses_plan(&request).await {
+                self.open_permission(
+                    &request,
+                    Some(json!({"async":true,"codex_plan":true})),
+                    CancellationToken::new(),
+                )
+                .await;
+            }
         }
         let reason = res
             .get("stopReason")
@@ -3700,6 +3708,26 @@ impl AgentRt {
         Ok(item)
     }
 
+    /// A tool policy that refuses unmatched requests dismisses a proposed
+    /// plan unasked: the plan shows, not approved, and no card opens.
+    async fn policy_dismisses_plan(&self, request: &Value) -> bool {
+        let mut st = self.st.lock().await;
+        let refused = tool_policy::answer(
+            st.tool_policy.as_ref(),
+            &self.requested(&st, &request["toolCall"]),
+        );
+        if !matches!(refused, Some(tool_policy::Answer::Deny(_))) || st.agent.archived {
+            return false;
+        }
+        let tool = &request["toolCall"];
+        let now = Instant::now();
+        let mut effects = st.tl.apply(tool, now);
+        effects.extend(st.tl.apply(&json!({"sessionUpdate":"tool_call_update","toolCallId":tool["toolCallId"],"status":"completed","rawOutput":{"approved":false}}), now));
+        self.apply(&mut st, effects).await;
+        tracing::info!(agent = %st.agent.id, "dismissed plan from tool policy");
+        true
+    }
+
     fn finish_plan(st: &mut State, item: &TimelineItem) -> Vec<Effect> {
         if item.data["codex_plan"] != true {
             return vec![];
@@ -3709,6 +3737,9 @@ impl AgentRt {
     }
 
     async fn ask_permission(&self, params: Value) -> Result<Value, RpcError> {
+        if let Some(reply) = self.policy_reply(&params).await {
+            return Ok(reply);
+        }
         if let Some(option) = self.auto_approval(&params).await {
             return Ok(json!({"outcome": {"outcome": "selected", "optionId": option}}));
         }
@@ -3729,22 +3760,6 @@ impl AgentRt {
     /// `autoAcceptMode`). Elicitations never come here.
     async fn auto_approval(&self, params: &Value) -> Option<String> {
         let st = self.st.lock().await;
-        if st.voice_mode
-            && is_voice_speak(&params["toolCall"], &st.tl)
-            && !(st.busy && st.cancelled)
-            && st
-                .live
-                .as_ref()
-                .is_some_and(|l| params["sessionId"].as_str() == Some(l.session_id.as_str()))
-            && let Some(option) = params["options"]
-                .as_array()?
-                .iter()
-                .find(|o| o["kind"] == "allow_once")
-                .and_then(|o| o["optionId"].as_str())
-        {
-            tracing::info!(agent = %st.agent.id, "speak approved by voice mode");
-            return Some(option.to_string());
-        }
         let auto = self.auto_accept(&st.agent.provider)?;
         let live = st.live.as_ref()?;
         if st.agent.mode.as_deref() != Some(auto.mode.id.as_str())
@@ -3768,6 +3783,113 @@ impl AgentRt {
         let option = once["optionId"].as_str()?.to_string();
         tracing::info!(agent = %st.agent.id, provider = %st.agent.provider, option = %option, mode = %auto.mode.id, "permission approved by the unattended mode");
         Some(option)
+    }
+
+    /// What `tool` (a permission request's `toolCall`) is for, as a tool
+    /// policy names tools: the name the request or its timeline call carries,
+    /// and the MCP tool the provider reads from it
+    /// (`ProviderPlugin::permission_mcp_tool`).
+    fn requested(&self, st: &State, tool: &Value) -> tool_policy::Requested {
+        let id = tool["toolCallId"].as_str().unwrap_or_default();
+        let name = [
+            &tool["tool_name"],
+            &tool["name"],
+            &tool["_meta"]["tool_name"],
+        ]
+        .into_iter()
+        .find_map(|v| v.as_str().filter(|n| !n.is_empty()))
+        .or_else(|| st.tl.tool_name(id))
+        .map(String::from);
+        let mcp = name.as_deref().and_then(|name| {
+            let cx = paseo_plugin::ToolCallContext {
+                mcp_servers: st.tl.mcp_servers(),
+            };
+            self.providers
+                .plugin(&st.agent.provider)
+                .and_then(|plugin| plugin.permission_mcp_tool(name, &cx))
+                .or_else(|| tool_policy::acp_mcp_tool(name, cx.mcp_servers))
+        });
+        tool_policy::Requested { name, mcp }
+    }
+
+    /// The reply the agent's tool policy gives `params` (a
+    /// `session/request_permission`) before anyone is asked, `None` when a
+    /// person decides (TS `answerWithToolPolicy`). It publishes nothing: no
+    /// permission item, no blocked status, no attention. An approval picks
+    /// `allow_once` (no such option leaves it to a person); a refusal picks a
+    /// reject option, or cancels when there is none, and carries the message
+    /// in `_meta.paseo.denyMessage` for adapters that can pass it on.
+    async fn policy_reply(&self, params: &Value) -> Option<Value> {
+        let st = self.st.lock().await;
+        if (st.tool_policy.is_none() && !st.voice_mode)
+            || st.agent.archived
+            || (st.busy && st.cancelled)
+            || self.ctx.cancel.is_cancelled()
+            || st
+                .live
+                .as_ref()
+                .is_some_and(|l| Some(l.session_id.as_str()) != params["sessionId"].as_str())
+        {
+            return None;
+        }
+        let requested = self.requested(&st, &params["toolCall"]);
+        let answer = if st.voice_mode
+            && (is_voice_speak(&params["toolCall"], &st.tl)
+                || requested
+                    .mcp
+                    .as_ref()
+                    .is_some_and(|m| m.server == "paseo" && m.tool == "speak"))
+        {
+            tool_policy::Answer::Allow
+        } else {
+            tool_policy::answer(st.tool_policy.as_ref(), &requested)?
+        };
+        let options = params["options"].as_array();
+        let option = |k: &str| {
+            options
+                .into_iter()
+                .flatten()
+                .find(|o| o["kind"] == k)
+                .and_then(|o| o["optionId"].as_str())
+        };
+        let reply = match &answer {
+            tool_policy::Answer::Allow => {
+                let option = option("allow_once")?;
+                json!({"outcome": {"outcome": "selected", "optionId": option}})
+            }
+            tool_policy::Answer::Deny(message) => {
+                let outcome = match option("reject_once") {
+                    Some(option) => json!({"outcome": "selected", "optionId": option}),
+                    None => cancelled_outcome(),
+                };
+                json!({"outcome": outcome, "_meta": {"paseo": {"denyMessage": message}}})
+            }
+        };
+        tracing::info!(
+            agent = %st.agent.id,
+            provider = %st.agent.provider,
+            name = ?requested.name,
+            mcp = ?requested.mcp,
+            allowed = matches!(answer, tool_policy::Answer::Allow),
+            "answered permission request from tool policy"
+        );
+        Some(reply)
+    }
+
+    /// The refusal the agent's tool policy gives a question, `None` when a
+    /// person answers it. A policy never answers a question on someone's
+    /// behalf: an approval leaves it to a person.
+    async fn policy_declines_question(&self, tool_call_id: &str) -> Option<Value> {
+        let st = self.st.lock().await;
+        let tool = json!({"toolCallId": tool_call_id});
+        let requested = self.requested(&st, &tool);
+        let tool_policy::Answer::Deny(message) =
+            tool_policy::answer(st.tool_policy.as_ref(), &requested)?
+        else {
+            return None;
+        };
+        tracing::info!(agent = %st.agent.id, provider = %st.agent.provider, name = ?requested.name, "declined question from tool policy");
+        Some(json!({"action": "decline", "_meta": {"paseo": {"denyMessage": message}}}))
     }
 
     /// Push the permission item of `params` (as `session/request_permission`
@@ -3887,6 +4009,9 @@ impl AgentRt {
             .as_str()
             .unwrap_or_default()
             .to_string();
+        if let Some(reply) = self.policy_declines_question(&tool_call_id).await {
+            return Ok(reply);
+        }
         let (agent_id, input, tool_title) = {
             let st = self.st.lock().await;
             let known = st.tl.tool_data(&tool_call_id);
@@ -5212,6 +5337,8 @@ pub struct NewAgent {
     pub create_op: Option<String>,
     pub subscriber: Option<String>,
     pub system_prompt: Option<String>,
+    /// Stored with the agent; see [`crate::tool_policy`].
+    pub tool_policy: Option<ToolPolicy>,
     /// A background agent (see [`is_background`]). Fixed at creation.
     pub background: bool,
     /// The account it acts for: the creator's ([`Caller::grant_account`]).
@@ -5466,6 +5593,7 @@ impl Agents {
             config_options,
             prompt_queue,
             system_prompt,
+            tool_policy,
         } = store::load_agent(&self.ctx, id)
             .await?
             .ok_or_else(|| ApiError::not_found(format!("no agent {id}")))?;
@@ -5484,6 +5612,7 @@ impl Agents {
             st.options = options;
             st.config_options = config_options;
             st.system_prompt = system_prompt;
+            st.tool_policy = tool_policy;
             let queue: VecDeque<Queued> = serde_json::from_str(&prompt_queue).map_err(internal)?;
             st.queue = queue.into_iter().map(Arc::new).collect();
             rt.queue_tx.send_replace(queue_list(&st.queue));
@@ -5561,6 +5690,7 @@ impl Agents {
             st.token = Some(token);
             st.options = n.options;
             st.system_prompt = n.system_prompt.clone();
+            st.tool_policy = n.tool_policy.clone();
         }
         paseo_core::lock(&self.map).insert(agent.id.clone(), rt.clone());
         if let Err(e) = insert_agent(
@@ -5569,6 +5699,7 @@ impl Agents {
             auto_title,
             n.create_op,
             n.system_prompt,
+            n.tool_policy,
             n.account,
             n.subscriber,
         )
@@ -6431,9 +6562,11 @@ async fn insert_agent(
     auto_title: bool,
     create_op: Option<String>,
     system_prompt: Option<String>,
+    tool_policy: Option<ToolPolicy>,
     account: Option<String>,
     subscriber: Option<String>,
 ) -> anyhow::Result<()> {
+    let tool_policy = tool_policy.map(|p| serde_json::to_string(&p)).transpose()?;
     let a = a.clone();
     ctx.changes
         .write(move |tx| {
@@ -6452,6 +6585,12 @@ async fn insert_agent(
                 tx.execute(
                     "UPDATE agents SET system_prompt=?2 WHERE id=?1",
                     rusqlite::params![a.id, prompt],
+                )?;
+            }
+            if let Some(policy) = &tool_policy {
+                tx.execute(
+                    "UPDATE agents SET tool_policy=?2 WHERE id=?1",
+                    rusqlite::params![a.id, policy],
                 )?;
             }
             if let Some(op) = &create_op {

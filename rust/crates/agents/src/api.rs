@@ -76,6 +76,8 @@ const DRAFT_CONTROLS: &str = "provider.controls.list";
 const PROVIDER_CONTROLS: &str = "provider_controls";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
 const PROVIDER_SWITCHING: &str = "provider_switching";
+/// `agent.create` takes `tool_policy` (TS `server_info.features.toolPolicyEvaluation`).
+const TOOL_POLICY: &str = "tool_policy";
 const PROVIDER_SUBAGENTS: &str = "provider_subagents";
 const UPDATE_TOPIC: &str = "provider.installation.update";
 pub const TOPIC_CAPABILITIES: &[(&str, &str)] = &[
@@ -107,6 +109,7 @@ pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
         &["agent.subagents", "agent.subagent.timeline"],
     ),
     (crate::origin::CAPABILITY, &["agent.origin"]),
+    (TOOL_POLICY, &["agent.create"]),
 ];
 
 #[derive(Deserialize, JsonSchema)]
@@ -176,6 +179,12 @@ pub(crate) struct CreateParams {
     /// Instructions supplied to the provider with this agent's prompts.
     #[serde(default)]
     system_prompt: Option<String>,
+    /// How the daemon answers this agent's permission requests and questions:
+    /// `preapproved` tools are allowed unasked; with `unmatched: "deny"` every
+    /// other one is refused with `deny_message`. A child of an agent that
+    /// refuses unmatched requests refuses them too.
+    #[serde(default)]
+    tool_policy: Option<paseo_protocol::types::ToolPolicy>,
     /// A `provider.profiles.set` profile of `provider`: its model, mode and
     /// options apply where this call gives none (options key by key).
     #[serde(default)]
@@ -588,6 +597,17 @@ pub(crate) async fn create_as(
         });
         (p.model, p.mode, p.options) = (chosen.model, chosen.mode, chosen.options);
     }
+    // Like the mode: approvals an agent gave its child would skip the
+    // prompts it runs under. A refusal only narrows them.
+    if caller.is_agent()
+        && p.tool_policy
+            .as_ref()
+            .is_some_and(|t| !t.preapproved.is_empty())
+    {
+        return Err(ApiError::forbidden(
+            "agents may not preapprove tools for their children",
+        ));
+    }
     if caller.is_agent() && p.options.contains_key("mode") {
         return Err(ApiError::forbidden(
             "agents may not set their children's mode through options",
@@ -655,6 +675,7 @@ pub(crate) async fn create_as(
                 options: p.options,
                 system_prompt: p.system_prompt.filter(|s| !s.trim().is_empty()),
                 subscriber,
+                tool_policy: p.tool_policy,
                 create_op: p.op,
                 background,
                 hidden,
@@ -1357,6 +1378,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
+    reg.capability(TOOL_POLICY);
 
     let a = agents.clone();
     reg.method(
@@ -1994,6 +2016,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     options: Default::default(),
                     system_prompt: None,
                     subscriber: None,
+                    tool_policy: None,
                     create_op: None,
                     background: false,
                     hidden: false,

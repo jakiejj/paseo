@@ -384,11 +384,11 @@ pub fn approval_request(session_id: &str, method: &str, params: &Value) -> Value
     let tool = match method {
         "item/commandExecution/requestApproval" => {
             let command = params["command"].as_str().unwrap_or("command");
-            json!({"title": command, "kind": "execute",
+            json!({"tool_name":"CodexBash", "title": command, "kind": "execute",
                    "rawInput": {"command": command, "cwd": params["cwd"], "reason": reason}})
         }
         "item/fileChange/requestApproval" => json!({
-            "title": reason.unwrap_or("Apply file changes"), "kind": "edit",
+            "tool_name":"CodexFileChange", "title": reason.unwrap_or("Apply file changes"), "kind": "edit",
             "rawInput": {"reason": reason, "grantRoot": params["grantRoot"]},
         }),
         _ => json!({
@@ -474,7 +474,7 @@ pub fn mcp_elicitation_request(
     let message = params["message"].as_str().unwrap_or_default();
     let mut tool = json!({
         "toolCallId": tool_call_id,
-        "title": format!("MCP approval: {server}"),
+        "tool_name":"CodexMcpElicitation", "title": format!("MCP approval: {server}"),
         "kind": "other",
         "status": "pending",
         "rawInput": {

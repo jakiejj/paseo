@@ -124,7 +124,7 @@ fn step(text: &str) -> String {
 
 pub(crate) fn request(text: &str) -> Value {
     json!({
-        "toolCall":{"sessionUpdate":"tool_call","title":"Plan","kind":"switch_mode","status":"in_progress","outlivesTurn":true,"toolCallId":paseo_core::ids::new_id("plan"),"rawInput":{"plan":text}},
+        "toolCall":{"tool_name":"CodexPlanApproval","sessionUpdate":"tool_call","title":"Plan","kind":"switch_mode","status":"in_progress","outlivesTurn":true,"toolCallId":paseo_core::ids::new_id("plan"),"rawInput":{"plan":text}},
         "options":[{"optionId":"dismiss","name":"Dismiss","kind":"reject_once"},{"optionId":"implement","name":"Implement","kind":"allow_once"}]
     })
 }

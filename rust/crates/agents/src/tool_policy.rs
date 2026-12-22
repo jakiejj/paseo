@@ -25,6 +25,32 @@ pub(crate) struct Requested {
     pub mcp: Option<McpTool>,
 }
 
+/// ACP packs the identity into the name. Separators can also occur inside a server name,
+/// so accept only one configured match (TS `parseMcpToolName`).
+pub(crate) fn acp_mcp_tool(name: &str, servers: &[String]) -> Option<McpTool> {
+    let mut found: Option<McpTool> = None;
+    for server in servers {
+        let prefixes = [
+            format!("mcp__{server}__"),
+            format!("mcp_{server}_"),
+            format!("{server}."),
+        ];
+        if let Some(tool) = prefixes
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix.as_str()).filter(|s| !s.is_empty()))
+        {
+            if found.as_ref().is_some_and(|m| &m.server != server) {
+                return None;
+            }
+            found = Some(McpTool {
+                server: server.clone(),
+                tool: tool.into(),
+            });
+        }
+    }
+    found
+}
+
 /// The policy's answer to `request`, or `None` when a person decides.
 pub(crate) fn answer(policy: Option<&ToolPolicy>, request: &Requested) -> Option<Answer> {
     let policy = policy?;
@@ -86,7 +112,7 @@ pub(crate) fn check(policy: &mut ToolPolicy, servers: &[String]) -> Result<(), S
             ToolRef::Mcp { server, tool } if server.trim().is_empty() || tool.trim().is_empty() => {
                 return Err("tool_policy: a preapproved MCP tool needs a server and a tool".into());
             }
-            ToolRef::Mcp { server, tool } if !servers.iter().any(|s| s == &*server) => {
+            ToolRef::Mcp { server, tool } if !servers.contains(server) => {
                 return Err(format!(
                     "tool_policy preapproval '{server}.{tool}' requires MCP server '{server}' in the agent's sessions"
                 ));
@@ -111,6 +137,22 @@ fn refers_to(r: &ToolRef, request: &Requested) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acp_identity_requires_one_configured_server() {
+        let servers = vec!["a".into(), "a_b".into()];
+        for name in ["mcp__a__x", "mcp_a_x", "a.x"] {
+            assert_eq!(
+                acp_mcp_tool(name, &servers),
+                Some(McpTool {
+                    server: "a".into(),
+                    tool: "x".into()
+                })
+            );
+        }
+        assert_eq!(acp_mcp_tool("mcp_a_b_x", &servers), None);
+        assert_eq!(acp_mcp_tool("mcp__unknown__x", &servers), None);
+    }
 
     fn tool(name: &str) -> ToolRef {
         ToolRef::Tool { name: name.into() }
