@@ -2,8 +2,7 @@ import type { ComposerFocusOptions } from "@/composer/model";
 
 export type QuoteReplySendAction = "default" | "alternate";
 
-/** Modifier-click uses the same alternate action as Mod+Enter in the composer. */
-export function quoteReplySendActionFromPress(event?: unknown): QuoteReplySendAction {
+function quotePressModifiers(event?: unknown) {
   const press = event as
     | {
         shiftKey?: boolean;
@@ -16,7 +15,20 @@ export function quoteReplySendActionFromPress(event?: unknown): QuoteReplySendAc
   const shiftKey = press?.shiftKey ?? press?.nativeEvent?.shiftKey ?? false;
   const metaKey = press?.metaKey ?? press?.nativeEvent?.metaKey;
   const ctrlKey = press?.ctrlKey ?? press?.nativeEvent?.ctrlKey;
-  return shiftKey || metaKey || ctrlKey ? "alternate" : "default";
+  return { shiftKey, modKey: metaKey || ctrlKey };
+}
+
+export function quoteReplySendActionFromPress(event?: unknown): QuoteReplySendAction {
+  const { shiftKey, modKey } = quotePressModifiers(event);
+  return shiftKey || modKey ? "alternate" : "default";
+}
+
+export type QuoteEmojiAction = QuoteReplySendAction | "composer";
+
+export function quoteEmojiActionFromPress(event?: unknown): QuoteEmojiAction {
+  const { shiftKey, modKey } = quotePressModifiers(event);
+  if (modKey) return "composer";
+  return shiftKey ? "alternate" : "default";
 }
 
 export type SubmitQuoteReply = (

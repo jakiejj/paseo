@@ -12,7 +12,12 @@ import {
 import { View, type StyleProp, type TextInputKeyPressEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { QuoteReplyInput } from "./quote-reply-input";
-import type { QuoteReplySendAction, QuoteSelection, SubmitQuoteReply } from "./quote";
+import type {
+  QuoteEmojiAction,
+  QuoteReplySendAction,
+  QuoteSelection,
+  SubmitQuoteReply,
+} from "./quote";
 import { createAssistantSelectionClipboardContent } from "./content.web";
 import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
 import {
@@ -355,9 +360,11 @@ export function AssistantSelectionCopySurface({
   );
 
   const handleReact = useCallback(
-    (emoji: string, sendAction?: QuoteReplySendAction) => {
+    (emoji: string, sendAction?: QuoteEmojiAction) => {
       if (!anchor?.messageId || !onReact) return;
-      if (sendAction === "alternate") {
+      if (sendAction === "composer") {
+        void onQuote?.(anchor.markdown, emoji, "composer");
+      } else if (sendAction === "alternate") {
         onReact(anchor.messageId, emoji, anchor.markdown, anchor.occurrence, sendAction);
       } else {
         onReact(anchor.messageId, emoji, anchor.markdown, anchor.occurrence);
@@ -365,7 +372,7 @@ export function AssistantSelectionCopySurface({
       window.getSelection()?.removeAllRanges();
       setAnchor(null);
     },
-    [anchor, onReact],
+    [anchor, onQuote, onReact],
   );
 
   return (

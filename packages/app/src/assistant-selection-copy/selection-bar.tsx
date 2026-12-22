@@ -5,7 +5,7 @@ import Mic from "lucide-react-native/icons/mic";
 import TextQuote from "lucide-react-native/icons/text-quote";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { QUICK_EMOJIS, quoteReplySendActionFromPress, type QuoteReplySendAction } from "./quote";
+import { QUICK_EMOJIS, quoteEmojiActionFromPress, type QuoteEmojiAction } from "./quote";
 
 /** The bar's height, for placing it against the selection. */
 export const SELECTION_BAR_HEIGHT = 32;
@@ -24,12 +24,12 @@ function EmojiButton({
   onReact,
 }: {
   emoji: string;
-  onReact: (emoji: string, sendAction?: QuoteReplySendAction) => void;
+  onReact: (emoji: string, sendAction?: QuoteEmojiAction) => void;
 }) {
   const press = useCallback(
     (event: GestureResponderEvent) => {
-      const sendAction = quoteReplySendActionFromPress(event);
-      if (sendAction === "alternate") onReact(emoji, sendAction);
+      const sendAction = quoteEmojiActionFromPress(event);
+      if (sendAction !== "default") onReact(emoji, sendAction);
       else onReact(emoji);
     },
     [emoji, onReact],
@@ -45,7 +45,7 @@ interface SelectionActionBarProps {
   /** Quote the selection. Without it no Quote action shows. */
   onQuote?: () => void;
   /** Reply with an emoji and the selection. Without it no emoji shows. */
-  onReact?: (emoji: string, sendAction?: QuoteReplySendAction) => void;
+  onReact?: (emoji: string, sendAction?: QuoteEmojiAction) => void;
   /** Quote the selection and dictate the reply. Without it no mic shows. */
   onDictate?: () => void;
 }
