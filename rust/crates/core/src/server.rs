@@ -54,6 +54,7 @@ use crate::registry::{Caller, ConnHandle, Empty, MethodInfo, MethodOpts, Registr
 use crate::{ApiResult, Ctx, internal};
 
 pub(crate) mod diagnostics;
+mod machine_kind;
 
 pub const TOKEN_COOKIE: &str = "paseo_token";
 /// The cookie's name when it is `Secure` (`[server] https`).
@@ -1811,6 +1812,8 @@ struct PingResult {
 
 #[derive(Serialize, JsonSchema)]
 struct HostInfoResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_kind: Option<&'static str>,
     id: String,
     name: String,
     version: String,
@@ -1868,6 +1871,7 @@ pub(crate) fn register_core(reg: &mut Registry) {
         |req, _: Empty| async move {
             let ctx = req.ctx;
             Ok(HostInfoResult {
+                machine_kind: machine_kind::get().await,
                 id: ctx.host_id.clone(),
                 name: ctx.host_name.clone(),
                 version: ctx.version.clone(),
