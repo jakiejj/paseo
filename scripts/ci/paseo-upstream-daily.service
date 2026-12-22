@@ -1,0 +1,11 @@
+# Daily upstream review on bakery (docs/upstream-sync.md). Installed as a user unit.
+[Unit]
+Description=Start the daily upstream review agent
+
+[Service]
+Type=oneshot
+# PATH comes from a drop-in written by scripts/ci/install.sh (the tools this host finds).
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=5min
+ExecStart=/bin/bash %h/.local/bin/upstream-watch.sh daily

@@ -1,0 +1,11 @@
+# Hourly upstream check on bakery (docs/upstream-sync.md). Installed as a user unit.
+[Unit]
+Description=Merge new upstream commits into the upstream-sync branch
+
+[Service]
+Type=oneshot
+# PATH comes from a drop-in written by scripts/ci/install.sh (the tools this host finds).
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=45min
+ExecStart=/bin/bash %h/.local/bin/upstream-watch.sh hourly

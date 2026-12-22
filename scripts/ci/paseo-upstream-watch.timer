@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for upstream commits every hour
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

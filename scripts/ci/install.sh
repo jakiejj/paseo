@@ -110,8 +110,14 @@ PY
     install -m 644 "$HERE/paseo-rs-ci.timer" "$UNIT/paseo-rs-ci.timer"
     install -m 644 "$HERE/paseo-rs-ci.service" "$UNIT/paseo-rs-ci.service"
     printf '[Service]\nEnvironment=PATH=%s\n' "$P" > "$UNIT/paseo-rs-ci.service.d/path.conf"
+    install -m 755 "$HERE/../upstream-watch.sh" "$HOME/.local/bin/upstream-watch.sh"
+    for unit in paseo-upstream-watch paseo-upstream-daily; do
+      mkdir -p "$UNIT/$unit.service.d"
+      install -m 644 "$HERE/$unit.timer" "$HERE/$unit.service" "$UNIT/"
+      cp "$UNIT/paseo-rs-ci.service.d/path.conf" "$UNIT/$unit.service.d/path.conf"
+    done
     systemctl --user daemon-reload
-    systemctl --user enable --now paseo-rs-ci.timer
-    echo "bakery: paseo-rs-ci.timer installed with PATH $P" ;;
+    systemctl --user enable --now paseo-rs-ci.timer paseo-upstream-watch.timer paseo-upstream-daily.timer
+    echo "bakery: paseo-rs-ci and paseo-upstream timers installed with PATH $P" ;;
   *) echo "unknown role $ROLE" >&2; exit 2 ;;
 esac

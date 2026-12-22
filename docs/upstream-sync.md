@@ -1,21 +1,29 @@
 # Upstream sync
 
-The fork (`jakiejj/paseo`, remote `fork`) takes in `getpaseo/paseo` main (remote `origin` on bakery, `upstream` on the M2) by merging it into fork main every day. Merge, never rebase. Published main is cited by worktrees, deploy logs and upgrade history, so a rewrite breaks them. Never force-push main.
+The fork (`jakiejj/paseo`, remote `fork`) takes in `getpaseo/paseo` main (remote `origin` on bakery, `upstream` on the M2) by merging it into the `upstream-sync` branch every hour and landing that branch on fork main once a day. Merge, never rebase. Published main is cited by worktrees, deploy logs and upgrade history, so a rewrite breaks them. Never force-push main.
 
 Keep merges small. A merge that waits a week touches 40-odd conflicted files; the fix is in what the fork keeps out of shared files, below.
 
 ## Cadence and mechanism
 
-Bakery's `upstream-sync` schedule (`sch_78e14859ecbf2a3c`) runs at 04:00 Pacific.
-The scheduled agent owns the merge, the [parity review](#continuous-parity), the RS
-ports and their regression tests. Read this runbook from `main@fork` on every run.
-Work in an [independent jj clone](#jj). The shared workspace blocks Git writes,
-including the first fetch in `scripts/upstream-sync.sh`.
+Two systemd user timers on Bakery run `scripts/upstream-watch.sh`. `scripts/ci/install.sh bakery`
+installs both.
 
-Inspect the job with `paseo-rs call schedule.list '{}' | jq '.schedules[] | select(.definition.name == "upstream-sync")'`.
-Check `paseo-rs call schedule.logs '{"id":"sch_78e14859ecbf2a3c"}'` and follow the agent
-ID in `detail`. A status of `sent` confirms dispatch only. Check the agent's result and
-pending permission requests before counting a run as complete.
+| Timer                        | What it does                                                                                                                                                                                                                                                               |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo-upstream-watch.timer` | Every hour. Stops if there is no new upstream commit. Otherwise merges fork main and upstream main into `upstream-sync`, typechecks and pushes that branch. A conflict or a failed typecheck starts one agent to fix the branch.                                           |
+| `paseo-upstream-daily.timer` | 04:00 Pacific. Starts the agent that owns the [daily run](#daily-run) on that branch: the [parity review](#continuous-parity), the RS ports with regression tests and the full checks. It asks the user before landing the branch on main, because a push to main deploys. |
+
+- Only one of these agents works at a time. While the last one runs or waits on a person, neither
+  timer starts another.
+- Failures, time limits, an agent waiting on a person and an agent over three hours send an ntfy alert.
+  The log is `~/.paseo-rs/upstream-watch/watch.log`.
+- A script starts the agents because an agent from a Paseo schedule is a
+  [background agent](agent-lifecycle.md). The app hides it, so nobody sees a permission prompt it
+  stops on. These agents run in Claude's `auto` mode and appear in the `paseo` workspace.
+- Read this runbook from `main@fork` on every run. Work in an [independent jj clone](#jj) or a fresh
+  Git clone. The shared workspace blocks Git writes, including the first fetch in
+  `scripts/upstream-sync.sh`.
 
 Bakery's GitHub token has the `workflow` scope, which pushing a merge that touches `.github/workflows/` needs. The M2's token does not, so the M2 cannot push that merge.
 
@@ -33,7 +41,7 @@ Bakery's GitHub token has the `workflow` scope, which pushing a merge that touch
    `bash scripts/ci/provider-parity.sh sync` and
    `PASEO_RS_CARGO_PROFILE=deploy npm run build:desktop:rs`.
    Fix failures before publishing. Report any remaining failure with its log path.
-4. [Check for push races](#push-races). Verify the pushed revision on fork main.
+4. Get the user's approval to land and deploy. Then [check for push races](#push-races). Verify the pushed revision on fork main.
    Reconcile the preview with `~/paseo-rs-upstream-triage.md` by upstream commit ID.
    Add missing rows once, preserve earlier decisions and keep unpublished proposals
    separate. Recover missed ranges from the original merge parents.
@@ -83,7 +91,7 @@ even when a newer group is blocked. Use the original parent revisions if main ha
 ## Merge decisions
 
 Integrate upstream behavior and preserve the fork's features. The daily agent can resolve
-and publish compatible changes after verification, regardless of the number of conflicts.
+compatible changes and publish them to `upstream-sync` after verification, regardless of the number of conflicts.
 Inventory the range by observable behavior and compare both sides before resolving.
 Use `git log --oneline fork/main..origin/main` and `git diff --stat fork/main...origin/main -- <area>`.
 
