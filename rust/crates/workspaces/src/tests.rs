@@ -875,6 +875,15 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
         &agents,
         fake_agent("agt_b1", &beta, "Refactor billing", 5, None),
     );
+    add_agent(
+        &agents,
+        fake_agent("agt_g1", &gamma, "Reparse config", 30, None),
+    );
+    add_agent(
+        &agents,
+        fake_agent("agt_g2", &gamma, "Parse logs", 20, None),
+    );
+    add_agent(&agents, fake_agent("agt_g3", &gamma, "Notes", 40, None));
     for id in &ids {
         e.call("workspace.archive", json!({"id": id})).await?;
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -911,7 +920,7 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
         row["agents"],
         json!([{"id": "agt_a2", "title": "Write docs", "provider": "claude"}])
     );
-    assert_eq!(all["workspaces"][0]["agents"], json!([]));
+    assert_eq!(all["workspaces"][0]["agents"][0]["id"], json!("agt_g3"));
 
     let cut = list(json!({"limit": 2})).await?;
     assert_eq!(ids_of(&cut), vec![gamma.clone(), beta.clone()]);
@@ -936,6 +945,20 @@ async fn archive_list_orders_limits_and_matches() -> anyhow::Result<()> {
     assert_eq!(
         mixed["workspaces"][0]["agents"],
         json!([{"id": "agt_b1", "title": "Refactor billing", "provider": "claude"}])
+    );
+    // Typos are forgiven as the app's matcher forgives them.
+    let typo = list(json!({"limit": 5, "query": "billnig"})).await?;
+    assert_eq!(ids_of(&typo), vec![beta.clone()]);
+    // Matched agents come closest first, after the latest; a word match beats an inside-word one.
+    let parse = list(json!({"limit": 5, "query": "parse"})).await?;
+    assert_eq!(ids_of(&parse), vec![gamma.clone(), alpha.clone()]);
+    let gamma_agents: Vec<Value> = parse["workspaces"][0]["agents"]
+        .as_array()
+        .map(|a| a.iter().map(|x| x["id"].clone()).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        gamma_agents,
+        vec![json!("agt_g3"), json!("agt_g2"), json!("agt_g1")]
     );
     let by_name = list(json!({"limit": 5, "query": "alpha"})).await?;
     assert_eq!(ids_of(&by_name), vec![alpha.clone()]);

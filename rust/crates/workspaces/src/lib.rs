@@ -21,6 +21,7 @@ mod setup;
 mod slug;
 mod store;
 mod suggestions;
+mod text_match;
 mod transfer;
 mod vcs;
 
@@ -1891,7 +1892,7 @@ pub struct ArchiveListParams {
     /// At most this many workspaces, 1 to 200.
     pub limit: u32,
     /// Words that must all appear in the workspace's title, project name or bookmark, or in
-    /// those together with one agent's title. Case-insensitive.
+    /// those together with one agent's title. Case-insensitive and typo-tolerant.
     #[serde(default)]
     pub query: Option<String>,
     /// Only this workspace.
@@ -1929,14 +1930,6 @@ pub struct ArchivedWorkspaceList {
     pub workspaces: Vec<ArchivedWorkspace>,
     /// The list was cut at `limit`.
     pub has_more: bool,
-}
-
-/// Every word of `words` appears in one of `fields`.
-fn matches_all(words: &[String], fields: &[&str]) -> bool {
-    let fields: Vec<String> = fields.iter().map(|f| f.to_lowercase()).collect();
-    words
-        .iter()
-        .all(|w| fields.iter().any(|f| f.contains(w.as_str())))
 }
 
 /// A workspace's agents, the one used last first: its last prompt, else its creation.
@@ -1988,20 +1981,16 @@ async fn archive_list(
         });
     }
     candidates.sort_by(|a, b| time(b).cmp(&time(a)).then_with(|| a.id.cmp(&b.id)));
-    let words: Option<Vec<String>> = p
+    let tokens = p
         .query
         .as_deref()
-        .map(|q| {
-            q.split_whitespace()
-                .map(str::to_lowercase)
-                .collect::<Vec<_>>()
-        })
-        .filter(|w| !w.is_empty());
+        .map(text_match::tokenize)
+        .unwrap_or_default();
 
     let mut out = Vec::new();
     for w in candidates {
         // Agents are read only for rows that can be returned, or to match a query.
-        if words.is_none() && out.len() == limit {
+        if tokens.is_empty() && out.len() == limit {
             return Ok(ArchivedWorkspaceList {
                 workspaces: out,
                 has_more: true,
@@ -2014,21 +2003,15 @@ async fn archive_list(
             project_name.as_str(),
             w.bookmark.as_deref().unwrap_or(""),
         ];
-        let matched: Vec<&paseo_core::agent_api::AgentView> = match &words {
-            Some(words) if !matches_all(words, &names) => {
-                let found: Vec<_> = agents
-                    .iter()
-                    .filter(|a| {
-                        let [t, p, b] = names;
-                        matches_all(words, &[t, p, b, a.title.as_str()])
-                    })
-                    .collect();
-                if found.is_empty() {
-                    continue;
-                }
-                found
-            }
-            _ => Vec::new(),
+        let matched = if tokens.is_empty() {
+            Vec::new()
+        } else {
+            let Some((_, matched)) =
+                text_match::match_archived_workspace(&tokens, &names, &agents, |a| &a.title)
+            else {
+                continue;
+            };
+            matched
         };
         if out.len() == limit {
             return Ok(ArchivedWorkspaceList {
