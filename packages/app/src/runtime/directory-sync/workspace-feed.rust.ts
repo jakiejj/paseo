@@ -1,15 +1,18 @@
 // Rust builds: the workspace directory from the subscription store (DESIGN.md D10 stage 3). The
 // `workspaces` and `projects` topics, plus the `agents`, `attention`, `terminals` and
-// `workspace.setups` topics a row's status and setup tab come from, map through
+// `workspace.setups` topics a row's status and setup tab come from, plus `heartbeats` for a host
+// that serves it (capability `heartbeat_counts`), map through
 // view-models/workspace.ts into the session store, replacing the adapter's `fetch_workspaces`
 // emulation. The agent feed (agent-feed.rust.ts) holds the same entries; the store shares them.
 
 import { subscriptions } from "@/subscriptions/store";
 import { subscriptionHostKey } from "@/subscriptions/host-key";
-import { getTopicSource } from "@/subscriptions/source";
+import { getTopicSource, type TopicSource } from "@/subscriptions/source";
 import {
   agentsTopic,
   attentionTopic,
+  HEARTBEAT_COUNTS,
+  heartbeatsTopic,
   projectsTopic,
   terminalsTopic,
   workspaceSetupsTopic,
@@ -36,6 +39,8 @@ const TOPICS: TopicDefinition<Collection<unknown>>[] = [
 
 class StoreWorkspaceFeed implements WorkspaceFeed {
   private held: (() => void)[] = [];
+  private source: TopicSource | null = null;
+  private topics = TOPICS;
   private stopWatching: (() => void) | null = null;
   /** The topic values last projected; a store change that leaves them all alone is skipped. */
   private projected: readonly unknown[] = [];
@@ -53,13 +58,14 @@ class StoreWorkspaceFeed implements WorkspaceFeed {
   }
 
   connect(client: object | null): void {
-    subscriptions.setSource(this.hostKey, client ? getTopicSource(client) : null);
+    this.source = client ? getTopicSource(client) : null;
+    subscriptions.setSource(this.hostKey, this.source);
   }
 
   async refresh(): Promise<void> {
     this.hold();
     await Promise.all(
-      TOPICS.map((topic) => subscriptions.whenLive(this.hostKey, topic, NO_PARAMS)),
+      this.topics.map((topic) => subscriptions.whenLive(this.hostKey, topic, NO_PARAMS)),
     );
     this.project(true);
   }
@@ -78,8 +84,13 @@ class StoreWorkspaceFeed implements WorkspaceFeed {
   }
 
   private hold(): void {
-    if (this.held.length > 0) return;
-    this.held = TOPICS.map((topic) => subscriptions.acquire(this.hostKey, topic, NO_PARAMS));
+    const counts = this.source?.hasCapability?.(HEARTBEAT_COUNTS) === true;
+    if (this.held.length > 0) {
+      if (counts === this.topics.includes(heartbeatsTopic)) return;
+      this.release();
+    }
+    this.topics = counts ? [...TOPICS, heartbeatsTopic] : TOPICS;
+    this.held = this.topics.map((topic) => subscriptions.acquire(this.hostKey, topic, NO_PARAMS));
     this.stopWatching = subscriptions.subscribe(() => this.project(false));
   }
 
@@ -96,8 +107,10 @@ class StoreWorkspaceFeed implements WorkspaceFeed {
     const attention = read(attentionTopic);
     const terminals = read(terminalsTopic);
     const setups = read(workspaceSetupsTopic);
+    const heartbeats = this.topics.includes(heartbeatsTopic) ? read(heartbeatsTopic) : null;
     if (!workspaces || !projects || !agents || !attention || !terminals || !setups) return;
-    const values = [workspaces, projects, agents, attention, terminals, setups];
+    if (this.topics.includes(heartbeatsTopic) && !heartbeats) return;
+    const values = [workspaces, projects, agents, attention, terminals, setups, heartbeats];
     if (!force && values.every((value, i) => value === this.projected[i])) return;
     this.projected = values;
     this.commit(
@@ -108,6 +121,7 @@ class StoreWorkspaceFeed implements WorkspaceFeed {
         attention: attention.values(),
         terminals: terminals.values(),
         setups,
+        ...(heartbeats ? { heartbeats: heartbeats.values() } : {}),
       }),
     );
   }

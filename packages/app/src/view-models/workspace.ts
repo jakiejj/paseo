@@ -11,6 +11,7 @@ import type { ProjectDescriptor, WorkspaceDescriptor } from "@/stores/session-st
 import type {
   WireAgent,
   WireAttention,
+  WireHeartbeatCount,
   WireProject,
   WireSetupSummary,
   WireTerminal,
@@ -183,6 +184,7 @@ export interface WorkspaceViewContext {
   attention: readonly WireAttention[];
   terminals: readonly WireTerminal[];
   setup: WireSetupSummary | undefined;
+  heartbeats?: ReadonlyMap<string, number>;
 }
 
 /**
@@ -240,6 +242,14 @@ export function toWorkspaceDescriptor(
     title: workspace.title || null,
     pinnedAt: null,
     labels: [],
+    ...(ctx.heartbeats
+      ? {
+          heartbeatCount: ctx.agents.reduce(
+            (sum, agent) => sum + (ctx.heartbeats?.get(agent.id) ?? 0),
+            0,
+          ),
+        }
+      : {}),
     waitingOn: ctx.agents.reduce((sum, agent) => sum + agentWaitingOn(agent), 0),
     status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
     // A workspace pick opens this tab when it needs input or the workspace has no remembered focus.
@@ -277,6 +287,7 @@ export interface WorkspaceTopics {
   attention: Iterable<WireAttention>;
   terminals: Iterable<WireTerminal>;
   setups: ReadonlyMap<string, WireSetupSummary>;
+  heartbeats?: Iterable<WireHeartbeatCount>;
 }
 
 export interface WorkspaceDirectoryView {
@@ -307,6 +318,9 @@ export function toWorkspaceDirectory(topics: WorkspaceTopics): WorkspaceDirector
     Array.from(topics.agents).filter((a) => !a.archived && !a.background),
     (a) => a.workspace_id,
   );
+  const heartbeats = topics.heartbeats
+    ? new Map(Array.from(topics.heartbeats, ({ id, count }) => [id, count] as const))
+    : undefined;
   const attention = groupBy(topics.attention, (a) => a.workspace_id);
   const terminals = groupBy(topics.terminals, (t) => t.workspace_id);
 
@@ -321,6 +335,7 @@ export function toWorkspaceDirectory(topics: WorkspaceTopics): WorkspaceDirector
         attention: attention.get(workspace.id) ?? NONE,
         terminals: terminals.get(workspace.id) ?? NONE,
         setup: topics.setups.get(workspace.id),
+        heartbeats,
       }),
     );
   }

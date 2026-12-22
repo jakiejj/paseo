@@ -1340,6 +1340,12 @@ export interface Topics {
     snapshot: T.FileContent;
     delta: T.FileContent;
   };
+  /** Active heartbeat counts by agent */
+  "heartbeats": {
+    params: T.Empty;
+    snapshot: T.HeartbeatCount[];
+    delta: T.HeartbeatCountChange;
+  };
   /** Collection of hosts with reachability */
   "hosts": {
     params: T.Empty;
@@ -1704,6 +1710,7 @@ export const TOPICS: { readonly [K in keyof Topics]: MethodMeta } = {
   "daemon.clients": { perm: "client", mcp: false, doc: "Connected clients, live: the list, then the list after each change" },
   "forge.status": { perm: "client", mcp: false, doc: "forge.status of a workspace, polled every 60 s and after each push; delta = full new status" },
   "fs.file": { perm: "agent", mcp: false, doc: "A file's content: snapshot = file.read result, delta = new content" },
+  "heartbeats": { perm: "client", mcp: false, doc: "Active heartbeat counts by agent" },
   "hosts": { perm: "client", mcp: false, doc: "Collection of hosts with reachability" },
   "jj.ops": { perm: "client", mcp: false, doc: "A project's operations: the newest 500 with labels, then an upsert per new or relabelled operation" },
   "jj.status": { perm: "client", mcp: false, doc: "A workspace's jj status: snapshot first, then the full status after every operation that touches the repo" },

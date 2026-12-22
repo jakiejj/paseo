@@ -1650,6 +1650,27 @@ export interface Heartbeat {
   prompt: string;
 }
 
+export interface HeartbeatCount {
+  count: number;
+  id: string;
+}
+
+/**
+ * [`CollectionDelta`] with a typed item: the schema of a collection topic's
+ * delta (`Registry::topic_events`). Serializes the same.
+ */
+export type HeartbeatCountChange =
+  /** Insert or replace the item with this `id`. */
+  | {
+    item: HeartbeatCount;
+    op: "upsert";
+  }
+  /** Drop the item with this `id`. */
+  | {
+    id: string;
+    op: "remove";
+  };
+
 /** The holder protocols of a holder protocol bump. */
 export interface HolderBump {
   /** The running holder's, which this daemon speaks. */

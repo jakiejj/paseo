@@ -1,5 +1,6 @@
 //! Host-local recurring prompts. The database claims a slot before dispatch so
 //! a restarted daemon cannot send the same slot twice.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod cron;
@@ -293,7 +294,64 @@ struct Run {
     agent_id: Option<String>,
 }
 
+const HEARTBEATS: &str = "heartbeats";
+
+#[derive(Serialize, JsonSchema)]
+struct HeartbeatCount {
+    id: String,
+    count: u32,
+}
+
+fn heartbeat_counts(db: &rusqlite::Connection) -> anyhow::Result<BTreeMap<String, u32>> {
+    let mut stmt = db.prepare(
+        "SELECT json_extract(target, '$.agent_id'), COUNT(*) FROM schedules
+         WHERE paused=0 AND next_at IS NOT NULL AND json_extract(target, '$.kind')='agent'
+         GROUP BY 1",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+// Publish in the schedule transaction so a reconnect can resume across a pause,
+// a final slot or restart recovery without observing an out-of-order count.
+fn publish_heartbeats(
+    tx: &mut paseo_core::changes::ChangeTx<'_>,
+    mut before: BTreeMap<String, u32>,
+) -> anyhow::Result<()> {
+    for (id, count) in heartbeat_counts(tx)? {
+        if before.remove(&id) != Some(count) {
+            tx.upsert(HEARTBEATS, &HeartbeatCount { id, count })?;
+        }
+    }
+    for id in before.keys() {
+        tx.remove(HEARTBEATS, id)?;
+    }
+    Ok(())
+}
+
 pub fn register(reg: &mut Registry) {
+    reg.capability("heartbeat_counts");
+    reg.topic::<Empty, _, _>(
+        HEARTBEATS,
+        MethodOpts::client("Active heartbeat counts by agent")
+            .permission(Permission::WorkspaceRead),
+        |req| async move {
+            let db = req.ctx.db.clone();
+            let snap = Box::pin(async move {
+                let counts = db.call(|c| heartbeat_counts(c)).await.map_err(internal)?;
+                let items = counts
+                    .into_iter()
+                    .map(|(id, count)| HeartbeatCount { id, count })
+                    .collect::<Vec<_>>();
+                serde_json::to_value(items).map_err(internal)
+            });
+            req.ctx
+                .changes
+                .subscribe(HEARTBEATS, Some(""), req.from, snap)
+                .await
+        },
+    );
+    reg.topic_events::<Vec<HeartbeatCount>, paseo_core::protocol::CollectionChange<HeartbeatCount>>(HEARTBEATS);
     reg.method(
         "schedule.create",
         MethodOpts::agent("Create or replace a recurring prompt").permission(Permission::AutomationManage).mcp(),
@@ -594,10 +652,10 @@ async fn create(ctx: &Ctx, caller: &Caller, d: Definition, heartbeat: bool) -> A
     }
     let account = caller.grant_account().map(str::to_owned);
     let (id, runs, d) = ctx
-        .db
-        .call(move |c| {
+        .changes
+        .write(move |tx| {
             let mut d = d;
-            let tx = c.transaction()?;
+            let before = heartbeat_counts(tx)?;
             let stored: Option<(String, Option<String>)> = tx
                 .query_row(
                     "SELECT definition, account_id FROM schedules WHERE name=?1 AND target=?2 AND heartbeat=?3",
@@ -635,7 +693,7 @@ async fn create(ctx: &Ctx, caller: &Caller, d: Definition, heartbeat: bool) -> A
                 params![new_id("sch"), d.name, target, heartbeat, json, next_at, account],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            tx.commit()?;
+            publish_heartbeats(tx, before)?;
             Ok(Ok((id, runs, d)))
         })
         .await
@@ -653,9 +711,9 @@ async fn create(ctx: &Ctx, caller: &Caller, d: Definition, heartbeat: bool) -> A
 /// Pausing or resuming a completed schedule is a conflict, as on TS.
 async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
     let changed = ctx
-        .db
-        .call(move |c| {
-            let tx = c.transaction()?;
+        .changes
+        .write(move |tx| {
+            let before = heartbeat_counts(tx)?;
             let row: Option<(String, Option<i64>)> = tx
                 .query_row(
                     "SELECT definition, next_at FROM schedules WHERE id=?1",
@@ -680,7 +738,7 @@ async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
                 "UPDATE schedules SET paused=?2, next_at=?3 WHERE id=?1",
                 params![id, paused, next_at],
             )?;
-            tx.commit()?;
+            publish_heartbeats(tx, before)?;
             Ok(Ok(changed))
         })
         .await
@@ -690,13 +748,16 @@ async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
 
 async fn delete(ctx: &Ctx, id: String, owner: Option<String>) -> ApiResult<Empty> {
     let changed = ctx
-        .db
-        .call(move |c| {
-            Ok(c.execute(
+        .changes
+        .write(move |tx| {
+            let before = heartbeat_counts(tx)?;
+            let removed = tx.execute(
                 "DELETE FROM schedules WHERE id=?1 AND (?2 IS NULL OR
             (heartbeat=1 AND json_extract(target, '$.agent_id')=?2))",
                 params![id, owner],
-            )?)
+            )?;
+            publish_heartbeats(tx, before)?;
+            Ok(removed)
         })
         .await
         .map_err(internal)?;
@@ -765,9 +826,9 @@ async fn record_place(ctx: &Ctx, run_id: &str, workspace_id: &str, agent_id: Opt
 
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let interrupted = ctx
-        .db
-        .call(|c| {
-            let tx = c.transaction()?;
+        .changes
+        .write(|tx| {
+            let before = heartbeat_counts(tx)?;
             let interrupted: Vec<(String, String, Option<String>, Option<String>)> = tx
                 .prepare(
                     "SELECT r.id, s.definition, p.workspace_id, p.agent_id FROM schedule_runs r
@@ -788,7 +849,7 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             )?;
             let now = now_ms();
             for (schedule_id, started_at) in slots {
-                recover_final_slot(&tx, &schedule_id, started_at, now)?;
+                recover_final_slot(tx, &schedule_id, started_at, now)?;
             }
             let missed: Vec<(String, String)> = tx
                 .prepare("SELECT id, definition FROM schedules WHERE next_at<=?1 AND paused=0")?
@@ -806,7 +867,7 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
                     params![id, next],
                 )?;
             }
-            tx.commit()?;
+            publish_heartbeats(tx, before)?;
             Ok(interrupted)
         })
         .await?;
@@ -884,7 +945,7 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
 /// The claim set `next_at` from the claim time, so stepping on from the run's
 /// start is the slot that claim would have kept.
 fn recover_final_slot(
-    tx: &rusqlite::Transaction,
+    tx: &rusqlite::Connection,
     schedule_id: &str,
     started_at: i64,
     now: i64,
@@ -926,9 +987,12 @@ struct Claim {
 }
 
 async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
-    ctx.db.call(|c| {
-        let tx = c.transaction()?;
+    ctx.changes.write(|tx| {
         let now = now_ms();
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM schedules WHERE next_at<=?1)", [now], |r| r.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        let before = heartbeat_counts(tx)?;
         tx.execute(
             "UPDATE schedules SET next_at=NULL WHERE next_at<=?1 AND
              (json_extract(definition, '$.expires_at') <= ?1 OR runs >= json_extract(definition, '$.max_runs'))",
@@ -942,7 +1006,7 @@ async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<String>>(3)?)),
         ).optional()?;
         let Some((schedule_id, definition, heartbeat, account)) = due else {
-            tx.commit()?;
+            publish_heartbeats(tx, before)?;
             return Ok(None);
         };
         let definition: Definition = serde_json::from_str(&definition)?;
@@ -953,13 +1017,13 @@ async fn claim(ctx: &Ctx) -> anyhow::Result<Option<Claim>> {
              runs=runs+1 WHERE id=?1",
             params![schedule_id, definition.cadence.next(now).ok(), definition.max_runs, definition.expires_at],
         )?;
-        prune_runs(&tx, &schedule_id)?;
-        tx.commit()?;
+        prune_runs(tx, &schedule_id)?;
+        publish_heartbeats(tx, before)?;
         Ok(Some(Claim { schedule_id, run_id, definition, heartbeat, account: acting_account(account) }))
     }).await
 }
 
-fn prune_runs(tx: &rusqlite::Transaction, schedule_id: &str) -> rusqlite::Result<()> {
+fn prune_runs(tx: &rusqlite::Connection, schedule_id: &str) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM schedule_runs WHERE schedule_id=?1 AND id NOT IN (
             SELECT id FROM schedule_runs WHERE schedule_id=?1 ORDER BY started_at DESC, id DESC LIMIT 50)",
@@ -1154,9 +1218,9 @@ async fn deliver(ctx: Ctx, run: Claim) {
         }
     };
     if let Err(error) = ctx
-        .db
-        .call(move |c| {
-            let tx = c.transaction()?;
+        .changes
+        .write(move |tx| {
+            let before = heartbeat_counts(tx)?;
             // Only a running row: one the startup sweep already marked
             // `interrupted` keeps that single final status.
             tx.execute(
@@ -1176,9 +1240,9 @@ async fn deliver(ctx: Ctx, run: Claim) {
                 )
                 .optional()?
             {
-                recover_final_slot(&tx, &run.schedule_id, started_at, now_ms())?;
+                recover_final_slot(tx, &run.schedule_id, started_at, now_ms())?;
             }
-            tx.commit()?;
+            publish_heartbeats(tx, before)?;
             Ok(())
         })
         .await

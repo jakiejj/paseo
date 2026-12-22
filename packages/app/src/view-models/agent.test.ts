@@ -107,6 +107,18 @@ describe("toAgent", () => {
     expect(toAgent(wireAgent({}), { serverId: "h1", extras }).hidden).toBe(false);
   });
 
+  it("counts heartbeats separately from tasks that keep the agent waiting", () => {
+    const extras = { pendingPermissions: [], heartbeatCount: 2 };
+    expect(toAgent(wireAgent({}), { serverId: "h1", extras })).toMatchObject({
+      backgroundWork: { count: 2, runningCount: 0, heartbeatCount: 2 },
+      waitingOn: 0,
+    });
+    expect(toAgent(wireAgent({ background_tasks: 1 }), { serverId: "h1", extras })).toMatchObject({
+      backgroundWork: { count: 3, runningCount: 1, heartbeatCount: 2 },
+      waitingOn: 1,
+    });
+  });
+
   it("carries the live background task count, as TS's backgroundWork summary", () => {
     const extras = { pendingPermissions: [] };
     const running = toAgent(wireAgent({ background_tasks: 2 }), { serverId: "h1", extras });

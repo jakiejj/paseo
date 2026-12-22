@@ -10,6 +10,7 @@ import {
   wireBackgroundWork,
   wireCloneProgress,
   wireFileContent,
+  wireHeartbeatCount,
   wireHostStatus,
   wireProject,
   wireSetupSummary,
@@ -25,6 +26,9 @@ export const projectsTopic = collectionTopic("projects", wireProject);
 /** The cluster's hosts as the subscribed host sees them; including the standalone host. */
 export const hostsTopic = collectionTopic("hosts", wireHostStatus);
 export const terminalsTopic = collectionTopic("terminals", wireTerminal);
+/** Active heartbeats per agent, for the sidebar's heartbeat count (capability `heartbeat_counts`). */
+export const HEARTBEAT_COUNTS = "heartbeat_counts";
+export const heartbeatsTopic = collectionTopic("heartbeats", wireHeartbeatCount);
 export const workspaceScriptsTopic = valueTopic(
   "workspace.scripts",
   z.array(z.string()) satisfies z.ZodType<Topics["workspace.scripts"]["snapshot"]>,

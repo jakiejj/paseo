@@ -90,6 +90,7 @@ export interface Agent {
 
 /** Fields prepared by the directory feed for the shared view. */
 export interface AgentExtras {
+  heartbeatCount?: number;
   pendingPermissions: AgentPermissionRequest[];
   /** When the turn in progress began, else the last prompt; ms since the epoch. */
   lastUserMessageAt?: number;
@@ -312,6 +313,8 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
   const caps = new Set(agent.capabilities);
   const parent = parseParentRef(agent.parent, ctx.serverId);
   const { extras, attention } = ctx;
+  const heartbeatCount = extras.heartbeatCount ?? 0;
+  const runningCount = agent.background_tasks ?? 0;
   const updatedAt = new Date(agent.updated_at);
   const lastUserMessageAt =
     extras.lastUserMessageAt === undefined ? null : new Date(extras.lastUserMessageAt);
@@ -361,8 +364,13 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
     ...(!agent.archived ? { waitingOn: agentWaitingOn(agent) } : {}),
     // As TS: the live count, left out for archived agents. It drives the waiting state and
     // the background work pill before agent.tasks answers.
-    ...(agent.background_tasks && !agent.archived
-      ? { backgroundWork: { count: agent.background_tasks } }
+    ...(!agent.archived && (runningCount || heartbeatCount)
+      ? {
+          backgroundWork: {
+            count: runningCount + heartbeatCount,
+            ...(heartbeatCount ? { runningCount, heartbeatCount } : {}),
+          },
+        }
       : {}),
     background: agent.background === true,
     hidden: agent.hidden === true,

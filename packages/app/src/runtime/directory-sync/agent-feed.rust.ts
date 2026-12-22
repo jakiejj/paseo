@@ -4,6 +4,8 @@ import { getTopicSource, type TopicSource } from "@/subscriptions/source";
 import {
   agentsTopic,
   attentionTopic,
+  HEARTBEAT_COUNTS,
+  heartbeatsTopic,
   projectsTopic,
   workspacesTopic,
 } from "@/subscriptions/topics";
@@ -24,6 +26,7 @@ const TOPICS: TopicDefinition<Collection<unknown>>[] = [
 ];
 
 class StoreAgentFeed implements AgentFeed {
+  private topics = TOPICS;
   private held: (() => void)[] = [];
   private stopWatching: (() => void) | null = null;
   private source: TopicSource | null = null;
@@ -58,7 +61,7 @@ class StoreAgentFeed implements AgentFeed {
     // agent_directory_live gates inline controls and permission decisions only.
     this.hold();
     await Promise.all(
-      TOPICS.map((topic) => subscriptions.whenLive(this.hostKey, topic, NO_PARAMS)),
+      this.topics.map((topic) => subscriptions.whenLive(this.hostKey, topic, NO_PARAMS)),
     );
     return this.project(true) ?? new Map();
   }
@@ -96,8 +99,13 @@ class StoreAgentFeed implements AgentFeed {
   }
 
   private hold(): void {
-    if (this.held.length > 0) return;
-    this.held = TOPICS.map((topic) => subscriptions.acquire(this.hostKey, topic, NO_PARAMS));
+    const counts = this.source?.hasCapability?.(HEARTBEAT_COUNTS) === true;
+    if (this.held.length > 0) {
+      if (counts === this.topics.includes(heartbeatsTopic)) return;
+      this.release();
+    }
+    this.topics = counts ? [...TOPICS, heartbeatsTopic] : TOPICS;
+    this.held = this.topics.map((topic) => subscriptions.acquire(this.hostKey, topic, NO_PARAMS));
     void this.loadModes();
     this.stopWatching = subscriptions.subscribe(() => this.project(false));
   }
@@ -114,7 +122,8 @@ class StoreAgentFeed implements AgentFeed {
     const workspaces = read(workspacesTopic);
     const projects = read(projectsTopic);
     if (!agents || !attention || !workspaces || !projects) return null;
-    const values = [agents, attention, workspaces, projects];
+    const heartbeats = this.topics.includes(heartbeatsTopic) ? read(heartbeatsTopic) : null;
+    const values = [agents, attention, workspaces, projects, heartbeats];
     if (
       !force &&
       values.length === this.projected.length &&
@@ -136,6 +145,7 @@ class StoreAgentFeed implements AgentFeed {
           project: workspace ? projects.get(workspace.project_id) : undefined,
           attention: attentionFor.get(agent.id),
           extras: {
+            heartbeatCount: heartbeats?.get(agent.id)?.count,
             lastUserMessageAt: agent.last_user_message_at,
             providerModes: this.modes.get(agent.provider),
             options: agent.controls,

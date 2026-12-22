@@ -581,6 +581,129 @@ async fn schedules_and_heartbeats_dispatch_and_record_runs() -> anyhow::Result<(
     Ok(())
 }
 
+/// As TS's background work summary `heartbeatCount`: the `heartbeats` topic counts each agent's
+/// active schedules that prompt it (heartbeats and agent-target schedules). A paused, deleted or
+/// completed one leaves the count, and a workspace-target schedule never adds to it.
+#[tokio::test]
+async fn heartbeats_topic_counts_each_agents_active_heartbeats() -> anyhow::Result<()> {
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        reg.method("agent.get", MethodOpts::agent("Find agent").permission(Permission::WorkspaceRead), |_, p: WatchParams| async move {
+            Ok(json!({
+                "id": p.id, "workspace_id": "wks_1", "provider": "fake", "title": "Target",
+                "status": "idle", "capabilities": [], "created_at": 0, "updated_at": 0, "archived": false
+            }))
+        });
+    })
+    .await?;
+    let ws: Arc<dyn paseo_core::services::WorkspaceService> = Arc::new(FakeWorkspaces);
+    ctx.services.put(ws);
+    let call = |caller, method, params| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(caller, method, params, None, None).await }
+    };
+    let owner = |agent_id: &str| Caller::Agent {
+        host: ctx.host_id.clone(),
+        agent_id: agent_id.into(),
+        workspace_id: "wks_1".into(),
+        name: agent_id.into(),
+    };
+    let hourly = json!({"type": "every", "every_ms": 3_600_000});
+    call(
+        client(),
+        "schedule.create",
+        json!({"name": "Before", "prompt": "p", "cadence": hourly, "target": {"kind": "agent", "agent_id": "agt_2"}}),
+    )
+    .await?;
+
+    let mut sub = ctx
+        .subscribe_local(client(), "heartbeats", json!({}), None)
+        .await?;
+    assert_eq!(sub.snapshot, Some(json!([{"id": "agt_2", "count": 1}])));
+    let mut next = async || -> anyhow::Result<Value> {
+        match tokio::time::timeout(Duration::from_secs(5), sub.events.next()).await? {
+            Some(paseo_core::SubEvent::Delta { delta, .. }) => Ok(delta),
+            _ => anyhow::bail!("expected a delta"),
+        }
+    };
+
+    let heartbeat = call(
+        owner("agt_1"),
+        "heartbeat.create",
+        json!({"name": "Check in", "prompt": "Send your status", "every_ms": 3_600_000}),
+    )
+    .await?;
+    assert_eq!(
+        next().await?,
+        json!({"op": "upsert", "item": {"id": "agt_1", "count": 1}})
+    );
+    let schedule = call(
+        client(),
+        "schedule.create",
+        json!({"name": "Nudge", "prompt": "p", "cadence": hourly, "target": {"kind": "agent", "agent_id": "agt_1"}}),
+    )
+    .await?;
+    assert_eq!(
+        next().await?,
+        json!({"op": "upsert", "item": {"id": "agt_1", "count": 2}})
+    );
+    // A schedule that starts a new agent in a workspace is not a heartbeat.
+    call(
+        client(),
+        "schedule.create",
+        json!({"name": "Review", "prompt": "p", "cadence": hourly,
+               "target": {"kind": "workspace", "workspace_id": "wks_1", "provider": "fake"}}),
+    )
+    .await?;
+    call(
+        client(),
+        "schedule.pause",
+        json!({"id": schedule["id"], "paused": true}),
+    )
+    .await?;
+    assert_eq!(
+        next().await?,
+        json!({"op": "upsert", "item": {"id": "agt_1", "count": 1}})
+    );
+    call(
+        client(),
+        "schedule.pause",
+        json!({"id": schedule["id"], "paused": false}),
+    )
+    .await?;
+    assert_eq!(
+        next().await?,
+        json!({"op": "upsert", "item": {"id": "agt_1", "count": 2}})
+    );
+    call(
+        owner("agt_1"),
+        "heartbeat.delete",
+        json!({"id": heartbeat["id"]}),
+    )
+    .await?;
+    assert_eq!(
+        next().await?,
+        json!({"op": "upsert", "item": {"id": "agt_1", "count": 1}})
+    );
+    call(client(), "schedule.delete", json!({"id": schedule["id"]})).await?;
+    assert_eq!(next().await?, json!({"op": "remove", "id": "agt_1"}));
+
+    // A schedule that completes (its last run claimed) leaves the count.
+    call(
+        client(),
+        "schedule.create",
+        json!({"name": "Once", "prompt": "p", "cadence": {"type": "every", "every_ms": 1000},
+               "target": {"kind": "agent", "agent_id": "agt_3"}, "max_runs": 1}),
+    )
+    .await?;
+    assert_eq!(
+        next().await?,
+        json!({"op": "upsert", "item": {"id": "agt_3", "count": 1}})
+    );
+    assert_eq!(next().await?, json!({"op": "remove", "id": "agt_3"}));
+    ctx.cancel.cancel();
+    Ok(())
+}
+
 /// Agents reach schedules over MCP as on TS: only schedules that start a new
 /// agent in a workspace (heartbeats and agent-target schedules stay hidden).
 /// Any agent reads them; changing one needs its workspace in the agent's scope.

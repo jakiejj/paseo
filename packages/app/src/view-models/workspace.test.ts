@@ -211,6 +211,53 @@ describe("waiting on background work, as TS's workspace directory", () => {
   });
 });
 
+describe("heartbeat count, as TS's workspace directory", () => {
+  const descriptor = (agents: WireAgent[], heartbeats?: { id: string; count: number }[]) =>
+    toWorkspaceDirectory({
+      workspaces: [workspace("w1")],
+      projects: [project],
+      agents,
+      attention: [],
+      terminals: [],
+      setups: new Map(),
+      ...(heartbeats ? { heartbeats } : {}),
+    }).workspaces.get("w1");
+
+  it("is the sum of its agents' active heartbeats", () => {
+    const w1 = descriptor(
+      [agent("lead", "idle"), { ...agent("helper", "idle"), parent: "host/lead" }],
+      [
+        { id: "lead", count: 2 },
+        { id: "helper", count: 1 },
+        { id: "elsewhere", count: 4 },
+      ],
+    );
+    expect(w1?.heartbeatCount).toBe(3);
+  });
+
+  it("leaves a done workspace done and waiting on nothing", () => {
+    const w1 = descriptor([agent("lead", "idle")], [{ id: "lead", count: 1 }]);
+    expect(w1?.status).toBe("done");
+    expect(w1?.waitingOn).toBe(0);
+    expect(w1?.heartbeatCount).toBe(1);
+  });
+
+  it("adds nothing for a background or archived agent", () => {
+    const w1 = descriptor(
+      [{ ...agent("classifier", "idle"), background: true }, agent("archived", "idle", true)],
+      [
+        { id: "classifier", count: 1 },
+        { id: "archived", count: 1 },
+      ],
+    );
+    expect(w1?.heartbeatCount).toBe(0);
+  });
+
+  it("is absent when the host does not report heartbeats, so the row shows no count", () => {
+    expect(descriptor([agent("lead", "idle")])).not.toHaveProperty("heartbeatCount");
+  });
+});
+
 describe("toWorkspaceDirectory", () => {
   it("projects a live rename and reset onto the project and its workspaces", () => {
     for (const custom_name of ["My fork", undefined]) {

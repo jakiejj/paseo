@@ -14,6 +14,7 @@ import type {
   Choice,
   CloneProgress,
   ConfigOption,
+  HeartbeatCount,
   HostStatus,
   OptionsList,
   OutputSnapshot,
@@ -160,6 +161,13 @@ export const wireSetupSummary = z.object({
   status: wireSetupState,
 }) satisfies z.ZodType<SetupSummary>;
 export type WireSetupSummary = z.infer<typeof wireSetupSummary>;
+
+/** One `heartbeats` topic item: how many active heartbeats prompt the agent `id`. */
+export const wireHeartbeatCount = z.object({
+  id: z.string(),
+  count: z.number(),
+}) satisfies z.ZodType<HeartbeatCount>;
+export type WireHeartbeatCount = z.infer<typeof wireHeartbeatCount>;
 
 /** One setup command of a `workspace.setup` run. */
 export const wireSetupCommand = z.object({
