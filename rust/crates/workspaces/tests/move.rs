@@ -500,8 +500,8 @@ async fn receive_rejects_a_bad_move_id_commit_or_bookmark() -> anyhow::Result<()
         ("mov_0123456789abcdef", good, "a:b"),
         ("mov_0123456789abcdef", good, "-x"),
         ("mov_0123456789abcdef", good, "a..b"),
-        ("mov_0123456789abcdef", good, "a@origin"),
-        ("mov_0123456789abcdef", good, "x\")|all()|(\""),
+        ("mov_0123456789abcdef", good, "a@{1}"),
+        ("mov_0123456789abcdef", good, "x\") | all() | (\""),
         ("mov_0123456789abcdef", good, ""),
     ];
     for (move_id, commit, bookmark) in bad {

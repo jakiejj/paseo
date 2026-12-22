@@ -90,7 +90,7 @@ paseo project ls
 paseo project trust [DIR] [--status | --revoke]   # trust the repo's .paseo/config.toml commands as they are now (see "Trust")
 paseo workspace ls [-a] [--project ID] # -a adds archived workspaces
 paseo workspace create --isolation local --path DIR [--title T]   # share the project or existing jj workspace
-paseo workspace create --project ID [--on REVSET] [--bookmark B] [--title T]   # a jj workspace
+paseo workspace create --project ID [--on BOOKMARK|REVSET] [--bookmark B] [--title T]   # a jj workspace
 paseo workspace archive <id>           # agents and terminals stop; last reference removes a daemon-made checkout
 paseo terminal ls [--workspace ID]
 paseo terminal create [--cwd DIR | --workspace ID] [--title T] [-- cmd...]

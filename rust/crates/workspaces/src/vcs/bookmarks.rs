@@ -8,6 +8,7 @@ use paseo_core::Permission;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry};
 use paseo_jj::model::Bookmark;
 use paseo_jj::push_guard;
+use paseo_jj::symbol;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -84,7 +85,9 @@ pub struct JjPushed {
 /// A bookmark name the daemon may pass to jj: not a flag, no whitespace.
 fn name(s: &str) -> ApiResult<&str> {
     let t = s.trim();
-    if t.is_empty() || t.starts_with('-') || t.chars().any(|c| c.is_whitespace() || c.is_control())
+    if t.is_empty()
+        || t.starts_with('-')
+        || t.chars().any(|c| c.is_whitespace() || c.is_ascii_control())
     {
         return Err(ApiError::bad_request(format!(
             "invalid bookmark name {s:?}"
@@ -134,7 +137,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 let mut args: Vec<String> = vec![
                     "bookmark".into(),
                     "set".into(),
-                    n.clone(),
+                    symbol::quote(&n),
                     format!("--revision={rev}"),
                 ];
                 if p.allow_backwards.unwrap_or(false) {
@@ -157,7 +160,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 let ws = &jw.ws;
                 let from = name(&p.name)?.to_string();
                 let to = name(&p.to)?.to_string();
-                write(ws, &["bookmark", "rename", &from, &to]).await?;
+                let (old, new) = (symbol::quote(&from), symbol::quote(&to));
+                write(ws, &["bookmark", "rename", &old, &new]).await?;
                 bookmark(ws, &to).await
             }
         },
@@ -176,7 +180,7 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 let jw = jj_ws(&req.ctx, &req.caller, &v, &p.workspace_id).await?;
                 let ws = &jw.ws;
                 let n = name(&p.name)?.to_string();
-                write(ws, &["bookmark", "delete", &n]).await?;
+                write(ws, &["bookmark", "delete", &symbol::exact(&n)]).await?;
                 Ok(paseo_core::Done::ok())
             }
         },
@@ -194,7 +198,8 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                 let ws = &jw.ws;
                 let n = name(&p.name)?.to_string();
                 let remote = name(&p.remote)?.to_string();
-                write(ws, &["bookmark", "track", &format!("{n}@{remote}")]).await?;
+                let from = symbol::quote_remote(&n, &remote);
+                write(ws, &["bookmark", "track", &from]).await?;
                 bookmark(ws, &n).await
             }
         },
@@ -250,9 +255,10 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                     }
                 };
                 if let Some(rev) = rev {
-                    write(ws, &["bookmark", "set", &bm, &format!("--revision={rev}")]).await?;
+                    let revision = format!("--revision={rev}");
+                    write(ws, &["bookmark", "set", &symbol::quote(&bm), &revision]).await?;
                 }
-                let push = ["git".to_string(), "push".into(), format!("--bookmark={bm}")];
+                let push = ["git".to_string(), "push".into(), format!("--bookmark={}", symbol::exact(&bm))];
                 if !p.allow_rewrite.unwrap_or(false) {
                     check_push(ws, &push).await?;
                 }

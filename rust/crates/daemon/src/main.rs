@@ -248,7 +248,7 @@ enum WorkspaceCmd {
         /// Project or existing checkout directory.
         #[arg(long)]
         path: Option<PathBuf>,
-        /// Revset of the change to start on (default: trunk()).
+        /// Bookmark or revset of the change to start on (default: trunk()).
         #[arg(long)]
         on: Option<String>,
         /// Bookmark to push (default: from the title, else a random name).

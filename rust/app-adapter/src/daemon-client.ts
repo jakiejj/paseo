@@ -412,20 +412,18 @@ interface StreamMessage {
 }
 
 /**
- * `workspace.create` refs for the new-workspace form: `on` is the revset the workspace starts from
- * (default `trunk()`), `bookmark` what push and pull requests use. Checking out a local bookmark
- * keeps pushing to it; starting on a remote one (`x@origin`) the daemon tracks itself.
+ * `workspace.create` refs for the new-workspace form: `on` is the bookmark the workspace starts
+ * from (default `trunk()`), `bookmark` what push and pull requests use. Checking out a local
+ * bookmark keeps pushing to it; starting on a remote one (`x@origin`) the daemon tracks itself.
  */
-function createRefs(source: {
-  action?: string;
-  refName?: string;
-  branchName?: string;
-  baseBranch?: string;
-}): { on?: string; bookmark?: string } {
+function createRefs(
+  source: { action?: string; refName?: string; branchName?: string; baseBranch?: string },
+  isLocal: boolean,
+): { on?: string; bookmark?: string } {
   const refs: { on?: string; bookmark?: string } = {};
   if (source.action === "checkout") {
     if (source.refName) refs.on = source.refName;
-    if (source.refName && !source.refName.includes("@")) refs.bookmark = source.refName;
+    if (source.refName && isLocal) refs.bookmark = source.refName;
     return refs;
   }
   const on = source.baseBranch ?? source.refName;
@@ -1814,6 +1812,17 @@ class AdapterDaemonClient {
     const found = await this.workspaceForCwd(cwd);
     if (!found) throw new DaemonRpcError("not_found", `No workspace at ${cwd}`);
     return found.id;
+  }
+
+  /** Whether `name` is a local bookmark. Git accepts `@`, so `a@b` can be local or `a` on `b`. */
+  private async isLocalBookmark(name: string | undefined, cwd: string | undefined) {
+    if (!name?.includes("@")) return true;
+    const workspace = cwd ? await this.workspaceForCwd(cwd) : undefined;
+    if (!workspace) return false;
+    const bookmarks = await this.call<JjBookmark[]>("jj.bookmarks", {
+      workspace_id: workspace.id,
+    });
+    return bookmarkRefs(bookmarks).some((ref) => ref.hasLocal && ref.name === name);
   }
 
   private async workspaceById(id: string): Promise<Workspace | undefined> {
@@ -3215,7 +3224,11 @@ class AdapterDaemonClient {
         projectId = opened.project.id;
         project = opened.project;
       }
-      const params: Record<string, unknown> = { project_id: projectId, ...createRefs(source) };
+      const isLocal = await this.isLocalBookmark(source.refName, source.cwd);
+      const params: Record<string, unknown> = {
+        project_id: projectId,
+        ...createRefs(source, isLocal),
+      };
       if (input.title) params.title = input.title;
       // The daemon reads the idempotency key from the params, not the envelope.
       if (input.idempotencyKey) params.op = input.idempotencyKey;

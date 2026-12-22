@@ -540,6 +540,36 @@ async fn push_a_bookmark_to_a_local_bare_remote() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The bookmark calls take names, whatever characters they hold.
+#[tokio::test]
+async fn bookmark_calls_take_any_branch_name() -> anyhow::Result<()> {
+    let (e, _, wid) = colocated().await?;
+    for name in [
+        "fix/#123-login",
+        "feat/c++",
+        "user@host",
+        "release,1",
+        "a|b",
+    ] {
+        let to = format!("{name}-2");
+        for (method, params) in [
+            ("jj.bookmark.set", json!({"name": name})),
+            ("jj.bookmark.rename", json!({"name": name, "to": to})),
+        ] {
+            let mut params = params;
+            params["workspace_id"] = json!(wid);
+            e.call(method, params)
+                .await
+                .map_err(|e| anyhow::anyhow!("{method} {name}: {}", e.message))?;
+        }
+        let params = json!({"workspace_id": wid, "name": to});
+        e.call("jj.bookmark.delete", params).await?;
+        let left = e.call("jj.bookmarks", json!({"workspace_id": wid})).await?;
+        assert!(!left.to_string().contains("-2"), "{name}: {left}");
+    }
+    Ok(())
+}
+
 /// The shim's push guard holds for `jj.git.push` too: a sideways move of the trunk bookmark
 /// is refused unless the caller asks for the rewrite.
 #[tokio::test]

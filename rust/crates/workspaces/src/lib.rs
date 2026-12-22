@@ -42,6 +42,7 @@ use paseo_core::{
     ApiError, ApiResult, Caller, Ctx, Done, Empty, MethodOpts, Registry, ScopeProvider, internal,
     project_config,
 };
+use paseo_jj::symbol;
 use paseo_protocol::MessageOrigin;
 use paseo_protocol::types::{Project, Timestamp, Workspace, WorkspaceJjInfo, WorkspaceKind};
 use schemars::JsonSchema;
@@ -293,10 +294,11 @@ pub struct CreateParams {
     /// Omit to allocate an empty managed directory.
     pub project_id: Option<String>,
     pub isolation: Option<WorkspaceIsolation>,
-    /// Revset naming one change the workspace starts on: its `@` is a new
-    /// change on top. Default `trunk()`. A remote bookmark (`feature@origin`)
-    /// is tracked, and becomes the workspace's bookmark unless `bookmark` is
-    /// given.
+    /// The bookmark, or revset naming one change, the workspace starts on: its
+    /// `@` is a new change on top. Default `trunk()`. A bookmark's exact name
+    /// needs no quotes and wins over a revset that reads the same. A remote
+    /// bookmark (`feature@origin`) is tracked, and becomes the workspace's
+    /// bookmark unless `bookmark` is given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
     /// The bookmark push and pull requests use. Default: generated from the
@@ -572,47 +574,31 @@ fn dir_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-fn check_ref(r: &str) -> ApiResult<()> {
-    if r.is_empty() || r.starts_with('-') || r.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(ApiError::bad_request(format!("invalid ref {r:?}")));
-    }
-    Ok(())
-}
-
-/// A bookmark name jj takes as a plain symbol and git as a branch (colocated
-/// repos export bookmarks as `refs/heads/*`): git's ref rules, plus no `@`,
-/// which jj reads as `name@remote`.
+/// A bookmark name git takes as a branch (colocated repos export bookmarks as
+/// `refs/heads/*`): the rules of `git check-ref-format --branch`.
 pub(crate) fn check_bookmark(b: &str) -> ApiResult<()> {
-    check_ref(b)?;
     // `HEAD` and `refs/...` would shadow git's own names in a colocated repo.
-    let bad = b == "HEAD"
+    let bad = b.is_empty()
+        || b == "@"
+        || b == "HEAD"
+        || b.starts_with('-')
         || b.starts_with("refs/")
-        || b.contains(['@', ':', '^', '~', '?', '*', '[', '\\', '"', '\''])
+        || b.contains([' ', ':', '^', '~', '?', '*', '[', '\\'])
+        || b.contains(|c: char| c.is_ascii_control())
+        || b.contains("@{")
         || b.contains("..")
         || b.contains("//")
         || b.starts_with('/')
         || b.ends_with('/')
         || b.ends_with('.')
-        || b.ends_with(".lock")
-        || b.split('/').any(|seg| seg.starts_with('.'));
+        || b.split('/')
+            .any(|seg| seg.starts_with('.') || seg.ends_with(".lock"));
     if bad {
         return Err(ApiError::bad_request(format!(
             "invalid bookmark name {b:?}"
         )));
     }
     Ok(())
-}
-
-/// `name@remote` when `on` is a plain remote bookmark symbol.
-fn remote_bookmark(on: &str) -> Option<(&str, &str)> {
-    let (name, remote) = on.rsplit_once('@')?;
-    let plain = |s: &str| {
-        !s.is_empty()
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
-    };
-    (plain(name) && plain(remote) && check_bookmark(name).is_ok()).then_some((name, remote))
 }
 
 // ---------------------------------------------------------------- projects
@@ -955,6 +941,7 @@ async fn create_workspace(
     let jj = vcs::host_jj().await?;
     let main = PathBuf::from(&project.path);
     let on = p.on.as_deref().map(str::trim).filter(|o| !o.is_empty());
+    let named = on.is_some();
     let on = on.unwrap_or("trunk()").to_string();
     if on.starts_with('-') {
         return Err(ApiError::bad_request(format!("invalid revset {on:?}")));
@@ -971,7 +958,13 @@ async fn create_workspace(
         Some(paths) => Some(check_sparse(paths)?),
         None => None,
     };
-    let commit = repo::resolve(&jj, &main, &on).await?;
+    // Starting on a remote bookmark continues it: track it, push back to it.
+    let (revset, tracked) = if named {
+        repo::start(&jj, &main, &on).await?
+    } else {
+        (on.clone(), None)
+    };
+    let commit = repo::resolve(&jj, &main, &revset).await?;
     let source = match p.from_workspace.as_deref() {
         Some(id) => {
             let src = ws_for(ctx, caller, id).await?;
@@ -1023,6 +1016,7 @@ async fn create_workspace(
         project,
         main,
         on,
+        tracked,
         commit,
         source,
         sparse,
@@ -1049,6 +1043,8 @@ struct CreateWork {
     project: Project,
     main: PathBuf,
     on: String,
+    /// The remote bookmark `on` names: its name and remote.
+    tracked: Option<(String, String)>,
     commit: String,
     source: PathBuf,
     sparse: Option<Vec<String>>,
@@ -1070,6 +1066,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         project,
         main,
         on,
+        tracked,
         commit,
         source,
         sparse,
@@ -1084,9 +1081,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         .as_deref()
         .map(str::trim)
         .filter(|b| !b.is_empty());
-    // Starting on a remote bookmark continues it: track it, push back to it.
-    let tracked = remote_bookmark(&on);
-    let given = requested.or(tracked.map(|(name, _)| name));
+    let given = requested.or(tracked.as_ref().map(|(name, _)| name.as_str()));
     // A generated name with nothing behind it is a placeholder autoname may replace.
     let auto_bookmark = given.is_none() && p.title.as_deref().is_none_or(|t| t.trim().is_empty());
     let bookmark = match given {
@@ -1151,7 +1146,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         // when it already is.
         if let Err(e) = jj
             .write(&main)
-            .run(&["bookmark", "track", &format!("{b}@{remote}")])
+            .run(&["bookmark", "track", &symbol::quote_remote(&b, &remote)])
             .await
         {
             tracing::warn!(project_id = %project.id, bookmark = %b, "bookmark track failed: {}", e.message);

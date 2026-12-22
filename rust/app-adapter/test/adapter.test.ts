@@ -4056,6 +4056,25 @@ describe("app flows", () => {
       agent: { provider: "claude", initialPrompt: "hi" },
     } as Parameters<DaemonClient["createWorkspace"]>[0]);
     expect(calls("workspace.create")[2].params).toEqual({ project_id: "p1", on: "feat@origin" });
+    // Git accepts "@" in a branch name, so a local one is continued like any other.
+    daemon.methods.set("jj.bookmarks", () => [
+      { name: "user@host", change_id: "c1", commit_id: "1", conflict: false, remotes: [] },
+    ]);
+    await c.createWorkspace({
+      source: {
+        kind: "worktree",
+        action: "checkout",
+        cwd: "/repo",
+        projectId: "p1",
+        refName: "user@host",
+      },
+      agent: { provider: "claude", initialPrompt: "hi" },
+    } as Parameters<DaemonClient["createWorkspace"]>[0]);
+    expect(calls("workspace.create")[3].params).toEqual({
+      project_id: "p1",
+      on: "user@host",
+      bookmark: "user@host",
+    });
     expect(events.map((e) => [e.kind, e.phase, e.revision, e.workspaceId, e.agentId])).toEqual([
       ["workspace", "workspace_ready", 1, "w2", null],
       ["workspace", "completed", 2, "w2", "a1"],

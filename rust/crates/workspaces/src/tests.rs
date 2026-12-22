@@ -572,7 +572,6 @@ async fn create_starts_on_a_revset_and_checks_out_sparse_paths() -> anyhow::Resu
         (json!({"on": "--help"}), "bad_request"),
         (json!({"sparse": ["../x"]}), "bad_request"),
         (json!({"sparse": []}), "bad_request"),
-        (json!({"bookmark": "a@b"}), "bad_request"),
         (json!({"bookmark": "a..b"}), "bad_request"),
     ] {
         let mut p = params.clone();
@@ -2585,6 +2584,112 @@ async fn create_on_a_remote_bookmark_tracks_it() -> anyhow::Result<()> {
         ],
     );
     assert!(tracked.contains("bar@upstream"), "{tracked}");
+    Ok(())
+}
+
+/// The names TS checks out in `git-mutation-service.test.ts`. jj reads most of them as an
+/// expression, or as another name, unless they are quoted.
+const BRANCH_NAMES: [&str; 8] = [
+    "feature",
+    "fix/#123-login",
+    "feat/c++",
+    "user@host",
+    "исправление",
+    "fix/\u{80}x",
+    "release,1",
+    "say-\"hi\"",
+];
+
+/// A workspace continues any branch git accepts: it starts on the branch and pushes back to it.
+#[tokio::test]
+async fn create_on_any_branch_name_git_accepts() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _) = e.open().await?;
+    sh(&e.repo, &["checkout", "-q", "--detach"]);
+    std::fs::write(e.repo.join("side.txt"), "x\n")?;
+    sh(&e.repo, &["add", "side.txt"]);
+    sh(&e.repo, &["commit", "-q", "-m", "side"]);
+    // What `user@host` and `feat/c++` would name if they were read as expressions.
+    for name in BRANCH_NAMES.iter().chain(&["feat/c"]) {
+        sh(&e.repo, &["branch", name]);
+    }
+    jj(&e.repo, &["git", "import"]);
+    for name in BRANCH_NAMES {
+        let w = e
+            .call(
+                "workspace.create",
+                json!({"project_id": pid, "on": name, "bookmark": name}),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("{name}: {}", e.message))?;
+        assert_eq!(w["bookmark"], json!(name));
+        let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+        assert!(dir.join("side.txt").exists(), "{name}: the branch's commit");
+
+        std::fs::write(dir.join("more.txt"), name)?;
+        jj(&dir, &["commit", "-m", "more"]);
+        let pushed = e
+            .call("jj.git.push", json!({"workspace_id": w["id"]}))
+            .await
+            .map_err(|e| anyhow::anyhow!("push {name}: {}", e.message))?;
+        assert_eq!(pushed["bookmark"], json!(name));
+        let there = sh(
+            &e.repo,
+            &["ls-remote", "origin", &format!("refs/heads/{name}")],
+        );
+        let commit = pushed["commit_id"].as_str().unwrap_or_default();
+        assert!(there.starts_with(commit), "{name}: {there}");
+    }
+    Ok(())
+}
+
+/// `name@remote` keeps meaning the remote bookmark for those names, and a revset stays a revset.
+#[tokio::test]
+async fn create_on_a_remote_branch_with_any_name_and_on_revsets() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, _) = e.open().await?;
+    for name in BRANCH_NAMES {
+        sh(
+            &e.repo,
+            &["push", "-q", "origin", &format!("main:refs/heads/{name}")],
+        );
+    }
+    jj(&e.repo, &["git", "fetch"]);
+    for name in BRANCH_NAMES {
+        let on = format!("{name}@origin");
+        let w = e
+            .call("workspace.create", json!({"project_id": pid, "on": on}))
+            .await
+            .map_err(|e| anyhow::anyhow!("{on}: {}", e.message))?;
+        assert_eq!(w["bookmark"], json!(name));
+    }
+    let tracked = jj(
+        &e.repo,
+        &[
+            "bookmark",
+            "list",
+            "--tracked",
+            "-T",
+            r#"if(remote == "origin", json(name) ++ "\n")"#,
+        ],
+    );
+    for name in BRANCH_NAMES {
+        let line = serde_json::to_string(name)?;
+        assert!(tracked.lines().any(|l| l == line), "{name}: {tracked}");
+    }
+
+    for on in [
+        "trunk()",
+        "\"main\"",
+        "main & trunk()",
+        "\"main\"@origin",
+        "main+-",
+    ] {
+        let code = e
+            .code("workspace.create", json!({"project_id": pid, "on": on}))
+            .await;
+        assert!(code.starts_with("ok "), "{on}: {code}");
+    }
     Ok(())
 }
 

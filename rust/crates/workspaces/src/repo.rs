@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use paseo_core::{ApiError, ApiResult};
-use paseo_jj::{Jj, Lane};
+use paseo_jj::{Jj, Lane, symbol};
 use paseo_protocol::types::WorkspaceJjInfo;
 use serde_json::json;
 
@@ -263,11 +263,53 @@ pub(crate) async fn rename(jj: &Jj, root: &Path, new: &str) -> ApiResult<()> {
 pub(crate) async fn bookmark_names(jj: &Jj, root: &Path) -> ApiResult<Vec<String>> {
     let out = jj
         .read(root)
-        .run(&["bookmark", "list", "--template", r#"name ++ "\n""#])
+        .run(&["bookmark", "list", "--template", r#"json(name) ++ "\n""#])
         .await?;
-    let mut names: Vec<String> = out.lines().map(str::to_string).collect();
+    let mut names: Vec<String> = out
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .map_err(paseo_core::internal)?;
     names.dedup();
     Ok(names)
+}
+
+/// What `on` of a create names: the revset, and the remote bookmark it is. A bookmark's name
+/// (a local one first, as TS) or `name@remote` is that bookmark, whatever its characters mean in
+/// a revset; anything else is a revset. `(name)` forces the revset.
+pub(crate) async fn start(
+    jj: &Jj,
+    root: &Path,
+    on: &str,
+) -> ApiResult<(String, Option<(String, String)>)> {
+    // One plain symbol means the same quoted or not.
+    let word = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_/".contains(c))
+    };
+    if on.split(['.', '-']).all(word) {
+        return Ok((on.to_string(), None));
+    }
+    let bookmarks = paseo_jj::Workspace::new(jj.clone(), root, "default")
+        .bookmarks()
+        .await?;
+    if bookmarks
+        .iter()
+        .any(|b| b.name == on && (b.change_id.is_some() || b.conflict))
+    {
+        return Ok((symbol::quote(on), None));
+    }
+    for b in bookmarks {
+        let Some(remote) = on.strip_prefix(&b.name).and_then(|r| r.strip_prefix('@')) else {
+            continue;
+        };
+        if b.remotes.iter().any(|r| r.remote == remote) {
+            let revset = symbol::quote_remote(&b.name, remote);
+            return Ok((revset, Some((b.name, remote.to_string()))));
+        }
+    }
+    Ok((on.to_string(), None))
 }
 
 /// The commit id `revset` resolves to; `bad_request` unless it names

@@ -4958,10 +4958,11 @@ export interface WorkspaceCreateParams {
   hidden?: boolean | null;
   isolation?: WorkspaceIsolation | null;
   /**
-   * Revset naming one change the workspace starts on: its `@` is a new
-   * change on top. Default `trunk()`. A remote bookmark (`feature@origin`)
-   * is tracked, and becomes the workspace's bookmark unless `bookmark` is
-   * given.
+   * The bookmark, or revset naming one change, the workspace starts on: its
+   * `@` is a new change on top. Default `trunk()`. A bookmark's exact name
+   * needs no quotes and wins over a revset that reads the same. A remote
+   * bookmark (`feature@origin`) is tracked, and becomes the workspace's
+   * bookmark unless `bookmark` is given.
    */
   on?: string | null;
   /**

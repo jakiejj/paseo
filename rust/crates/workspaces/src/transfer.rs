@@ -35,7 +35,7 @@ use paseo_core::ids::new_id;
 use paseo_core::{
     ApiError, ApiResult, Caller, Ctx, MethodOpts, Registry, SubEvent, Subscription, internal, lock,
 };
-use paseo_jj::Jj;
+use paseo_jj::{Jj, symbol};
 use paseo_protocol::types::{Project, Workspace};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -385,7 +385,7 @@ async fn move_workspace(
         .map(|c| c.commit_id)
         .filter(|c| !is_root(c));
     let bookmark_commit = match w.bookmark.as_deref() {
-        Some(b) => one(&ws, &format!("bookmarks(exact:{b:?}) & ::@"))
+        Some(b) => one(&ws, &format!("bookmarks({}) & ::@", symbol::exact(b)))
             .await
             .ok()
             .flatten()
@@ -790,7 +790,7 @@ async fn push_remote(jj: &Jj, repo: &Path, bookmark: Option<&str>) -> Option<Pus
                 "--tracked",
                 "-T",
                 r#"if(remote, remote ++ "\n", "")"#,
-                &format!("exact:{b:?}"),
+                &symbol::exact(b),
             ])
             .await
             .ok()
@@ -856,7 +856,7 @@ async fn attach_push_remote(jj: &Jj, repo: &Path, push: &PushRemote, bookmark: &
             free
         }
     };
-    let track = format!("{bookmark}@{name}");
+    let track = symbol::quote_remote(bookmark, &name);
     if let Err(e) = jj.write(repo).run(&["bookmark", "track", &track]).await {
         tracing::warn!(bookmark = %bookmark, remote = %name, "move: bookmark not tracking its remote: {}", e.message);
     }
@@ -985,7 +985,7 @@ async fn receive_inner(
     if let (Some(at), Some(name)) = (&p.bookmark_commit, &bookmark)
         && p.bookmark.as_ref() == Some(name)
         && let Err(e) =
-            crate::vcs::status::write(&ws, &["bookmark", "set", name.as_str(), "-r", at.as_str()])
+            crate::vcs::status::write(&ws, &["bookmark", "set", &symbol::quote(name), "-r", at])
                 .await
     {
         tracing::warn!(bookmark = %name, "moved bookmark not set: {}", e.message);

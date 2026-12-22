@@ -119,7 +119,11 @@ pub fn lossy_moves(report: &str, protected: &BTreeSet<String>) -> Vec<LossyMove>
         let lossy = what.starts_with("move sideways")
             || what.starts_with("move backward")
             || what.starts_with("delete");
-        if lossy && protected.contains(name) {
+        // jj quotes a name that is not a plain symbol; the project's list has it as it is.
+        let listed = || {
+            protected.contains(name) || protected.iter().any(|p| crate::symbol::quote(p) == name)
+        };
+        if lossy && listed() {
             out.push(LossyMove {
                 remote: remote.clone(),
                 bookmark: name.to_string(),
@@ -179,6 +183,13 @@ Dry-run requested, not pushing.
     #[test]
     fn feature_rewrites_pass() {
         assert!(lossy_moves(REPORT, &set(&["trunk"])).is_empty());
+    }
+
+    #[test]
+    fn a_protected_name_jj_quotes_still_matches() {
+        let report = "Changes to push to origin:\n  bookmark: \"release,1\" [move sideways from c9d26569e215 to ec4e3d34237d]\n";
+        assert_eq!(lossy_moves(report, &set(&["release,1"])).len(), 1);
+        assert_eq!(lossy_moves(report, &set(&["\"release,1\""])).len(), 1);
     }
 
     #[test]
