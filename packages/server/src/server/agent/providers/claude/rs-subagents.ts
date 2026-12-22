@@ -1,11 +1,13 @@
-// Records the subagent decisions of a Claude SDK worker session for the Rust daemon's shadow:
+// Project Claude SDK messages for the Rust holder and record the independent TS reference:
 // each SDK message and lifecycle call the task protocol source and sidechain tracker see, and
 // what TypeScript decided (child status, child history entries, and whether a finished task's
 // completion goes to the parent or to the subagent that started it). Rust replays the inputs
-// with its own port and counts how the decisions compare. TypeScript stays in charge.
+// before routing. The SDK worker retains the rich payloads for the selected history entries.
 //
 // Private text (titles, descriptions, prompts, replies, reasoning, handback reports) becomes an
 // equality-preserving label. Tool and task ids and statuses are sent as they are.
+import { z } from "zod";
+import { setImmediate } from "node:timers/promises";
 import { createHash } from "node:crypto";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentStreamEvent, AgentTimelineItem } from "../../agent-sdk-types.js";
@@ -82,6 +84,7 @@ export type SubagentDecision =
   | { kind: "delivery"; taskId: string; owner: string | null };
 
 export interface SubagentFrame {
+  routedBy?: "rust" | "fallback";
   inputs: SubagentInput[];
   expected: SubagentDecision[];
 }
@@ -155,11 +158,89 @@ function result(
   };
 }
 
+const routeSchema = z.object({
+  decisions: z.array(
+    z.discriminatedUnion("kind", [
+      z.object({
+        kind: z.literal("status"),
+        id: z.string(),
+        status: z.enum(["running", "completed", "failed", "canceled"]),
+      }),
+      z.object({ kind: z.literal("delivery"), taskId: z.string(), owner: z.string().nullable() }),
+      z.object({
+        kind: z.literal("declared"),
+        id: z.string(),
+        toolCallId: z.string().nullish(),
+        parentSubagentId: z.string().nullish(),
+      }),
+      z.object({
+        kind: z.literal("timeline"),
+        id: z.string(),
+        item: z.object({
+          type: z.string(),
+          text: z.string().optional(),
+          callId: z.string().optional(),
+          status: z.string().optional(),
+        }),
+      }),
+    ]),
+  ),
+  running: z.array(z.string()).optional(),
+  foreground: z.array(z.string()).optional(),
+});
+type Route = z.infer<typeof routeSchema>;
+
 export class ClaudeSubagentRecorder {
+  route?: Route;
+  private current?: SubagentInput;
+  private routing?: Promise<void>;
+
   private readonly labels = new Map<string, string>();
   private pending: SubagentFrame | undefined;
 
-  constructor(private readonly publish: (frame: SubagentFrame) => void) {}
+  constructor(
+    private readonly publish: (frame: SubagentFrame) => void,
+    private readonly request?: (input: SubagentInput) => Promise<unknown>,
+  ) {}
+
+  prepare(): Promise<void> | undefined {
+    const input = this.current;
+    // Streaming deltas carry no history items. Keep comparing them, without
+    // putting a round trip on every token.
+    if (
+      !this.request ||
+      input?.type !== "message" ||
+      (!input.system && !(input.parent && input.blocks?.length))
+    )
+      return;
+    this.routing = this.accept(input, this.request(input));
+    return this.routing;
+  }
+
+  // The SDK delivers control requests outside the message pump. Let preceding
+  // child frames and background inventory drain before publishing a blocked turn.
+  beforePermission(): Promise<void> | undefined {
+    if (this.request) return this.drainRoutes();
+  }
+
+  private async drainRoutes() {
+    const deadline = Date.now() + 2000;
+    await setImmediate();
+    while (this.routing && Date.now() < deadline) {
+      await this.routing;
+      await setImmediate();
+    }
+  }
+
+  private async accept(input: SubagentInput, answer: Promise<unknown>) {
+    const frame = this.pending;
+    const value = await answer;
+    this.routing = undefined;
+    if (frame !== this.pending || this.current !== input) return;
+    const parsed = routeSchema.safeParse(value);
+    if (frame) frame.routedBy = parsed.success ? "rust" : "fallback";
+    if (parsed.success) this.route = parsed.data;
+  }
 
   private label(value: string): string {
     const key = createHash("sha256").update(value).digest("hex");
@@ -190,13 +271,17 @@ export class ClaudeSubagentRecorder {
 
   /** Called with every SDK message, before the session routes it. */
   message(message: SDKMessage): void {
+    this.route = undefined;
     const input = this.project(message);
+    this.current = input;
     if (!input) return;
     this.flush();
     this.frame().inputs.push(input);
   }
 
   lifecycle(input: SubagentInput): void {
+    this.current = undefined;
+    this.route = undefined;
     this.frame().inputs.push(input);
   }
 
@@ -252,7 +337,7 @@ export class ClaudeSubagentRecorder {
     }
   }
 
-  history(id: string, item: AgentTimelineItem): void {
+  history(id: string, item: AgentTimelineItem): HistoryEntry {
     let entry: HistoryEntry;
     if (
       item.type === "user_message" ||
@@ -266,6 +351,7 @@ export class ClaudeSubagentRecorder {
       entry = { type: item.type };
     }
     this.frame().expected.push({ kind: "timeline", id, item: entry });
+    return entry;
   }
 
   delivery(taskId: string, owner: string | undefined): void {
@@ -391,7 +477,19 @@ class RecordedTaskProtocolSource extends ClaudeTaskProtocolSource {
     super(input);
   }
 
-  override observe(message: SDKMessage) {
+  private running?: Set<string>;
+  private foreground?: Set<string>;
+
+  override resolveTaskOwner(taskId: string, toolUseId?: string) {
+    const delivery = this.recorder.route?.decisions.find(
+      (d) => d.kind === "delivery" && d.taskId === taskId,
+    );
+    return delivery?.kind === "delivery"
+      ? (delivery.owner ?? undefined)
+      : super.resolveTaskOwner(taskId, toolUseId);
+  }
+
+  override observe(message: SDKMessage): SubagentObservation[] {
     const observations = super.observe(message);
     const notification =
       message.type === "system" && message.subtype === "task_notification" ? message : undefined;
@@ -400,24 +498,69 @@ class RecordedTaskProtocolSource extends ClaudeTaskProtocolSource {
     if (notification) {
       this.recorder.delivery(
         notification.task_id,
-        this.resolveTaskOwner(notification.task_id, notification.tool_use_id),
+        super.resolveTaskOwner(notification.task_id, notification.tool_use_id),
       );
     }
-    return observations;
+    const route = this.recorder.route;
+    if (!route) {
+      if (
+        message.type === "system" &&
+        ["task_started", "task_updated", "task_notification"].includes(message.subtype)
+      ) {
+        this.running = undefined;
+        this.foreground = undefined;
+      }
+      return observations;
+    }
+    if (route.running) this.running = new Set(route.running);
+    if (route.foreground) this.foreground = new Set(route.foreground);
+    const selected: SubagentObservation[] = [];
+    for (const d of route.decisions) {
+      if (d.kind === "status") selected.push(d);
+      if (d.kind === "declared") {
+        const payload = observations.find((o) => o.kind === "declared" && o.id === d.id);
+        selected.push({
+          ...payload,
+          kind: "declared",
+          id: d.id,
+          toolCallId: d.toolCallId ?? undefined,
+          parentSubagentId: d.parentSubagentId ?? undefined,
+        });
+      }
+      if (d.kind === "timeline") {
+        const payload = observations.find(
+          (o) => o.kind === "timeline" && o.item.type === d.item.type,
+        );
+        if (payload?.kind === "timeline") selected.push({ ...payload, id: d.id });
+      }
+    }
+    // Usage subtitles and workflow output files never cross the decision boundary.
+    const extra = observations.filter(
+      (o) => o.kind === "subtitle" || (notification && o.kind === "timeline"),
+    );
+    return [...extra, ...selected];
   }
 
-  override cancelRunningForegroundTasks() {
+  override cancelRunningForegroundTasks(): SubagentObservation[] {
     this.recorder.lifecycle({ type: "cancel_foreground" });
     const observations = super.cancelRunningForegroundTasks();
     this.recorder.decide(observations);
-    return observations;
+    if (!this.foreground) return observations;
+    const ids = [...this.foreground];
+    this.foreground.clear();
+    for (const id of ids) this.running?.delete(id);
+    return ids.map((id) => ({ kind: "status", id, status: "canceled" }));
   }
 
-  override failRunningTasks() {
+  override failRunningTasks(): SubagentObservation[] {
     this.recorder.lifecycle({ type: "fail_running" });
     const observations = super.failRunningTasks();
     this.recorder.decide(observations);
-    return observations;
+    if (!this.running) return observations;
+    const ids = [...this.running];
+    this.running.clear();
+    this.foreground?.clear();
+    return ids.map((id) => ({ kind: "status", id, status: "failed" }));
   }
 
   override restore(subagents: Iterable<ClaudeRestoredSubagent>) {
@@ -428,6 +571,8 @@ class RecordedTaskProtocolSource extends ClaudeTaskProtocolSource {
 
   override reset() {
     super.reset();
+    this.running = undefined;
+    this.foreground = undefined;
     // The base constructor does not reset, so the recorder is always set here.
     this.recorder.reset();
   }
@@ -443,11 +588,29 @@ class RecordedSidechainTracker extends ClaudeSidechainTracker {
 
   override handleMessage(message: SDKMessage, parentToolUseId: string): AgentStreamEvent[] {
     const events = super.handleMessage(message, parentToolUseId);
+    const history = this.recorder.route?.decisions.filter((d) => d.kind === "timeline");
+    const selected: AgentStreamEvent[] = [];
     for (const event of events) {
-      if (event.type === "provider_subagent" && event.event.type === "timeline")
-        this.recorder.history(event.event.id, event.event.item);
+      if (event.type !== "provider_subagent" || event.event.type !== "timeline") {
+        selected.push(event);
+        continue;
+      }
+      const entry = this.recorder.history(event.event.id, event.event.item);
+      if (!history) {
+        selected.push(event);
+        continue;
+      }
+      const index = history.findIndex(
+        ({ item }) =>
+          item.type === entry.type &&
+          (!("text" in entry) || entry.text === item.text) &&
+          (!("callId" in entry) || (entry.callId === item.callId && entry.status === item.status)),
+      );
+      if (index < 0) continue;
+      const [decision] = history.splice(index, 1);
+      selected.push({ ...event, event: { ...event.event, id: decision.id } });
     }
-    return events;
+    return selected;
   }
 
   override finishAll(status: "completed" | "failed" | "canceled"): AgentStreamEvent[] {

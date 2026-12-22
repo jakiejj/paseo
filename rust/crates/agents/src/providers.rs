@@ -61,6 +61,9 @@ pub struct AgentsConfig {
     /// worker's inventory). Applies while Rust decides runtime safety. Read when a session opens.
     #[serde(default)]
     pub claude_task_details: RuntimeSafetyAuthority,
+    /// Decide Claude child lifecycle, history and completion routing at session open.
+    #[serde(default)]
+    pub claude_subagents: RuntimeSafetyAuthority,
     /// How the daemon drives Claude Code: `sdk-worker` (default) or `native`, the
     /// daemon's own client for the `claude` CLI (`crate::claude_native`). A plugin or a
     /// configured `[agents.providers.claude]` command or adapter wins over it.
@@ -936,6 +939,16 @@ mod tests {
             RuntimeSafetyAuthority::Typescript
         );
         assert!(read("[agents]\nclaude_runtime_safety = \"ts\"\n").is_err());
+        let children = |body: &str| -> anyhow::Result<RuntimeSafetyAuthority> {
+            std::fs::write(dir.path().join("config.toml"), body)?;
+            let cfg: AgentsConfig = Config::load(dir.path())?.section("agents")?;
+            Ok(cfg.claude_subagents)
+        };
+        assert_eq!(children("[agents]\n")?, RuntimeSafetyAuthority::Rust);
+        assert_eq!(
+            children("[agents]\nclaude_subagents = \"typescript\"\n")?,
+            RuntimeSafetyAuthority::Typescript
+        );
         let details = |body: &str| -> anyhow::Result<RuntimeSafetyAuthority> {
             std::fs::write(dir.path().join("config.toml"), body)?;
             let cfg: AgentsConfig = Config::load(dir.path())?.section("agents")?;

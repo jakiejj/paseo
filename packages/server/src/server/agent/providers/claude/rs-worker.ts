@@ -48,7 +48,12 @@ const openParams = z.object({
     .default([]),
   _meta: z
     .object({
-      paseo: z.object({ resumeMetadata: z.record(z.string(), z.unknown()).optional() }).optional(),
+      paseo: z
+        .object({
+          rustSubagents: z.boolean().optional(),
+          resumeMetadata: z.record(z.string(), z.unknown()).optional(),
+        })
+        .optional(),
     })
     .optional(),
 });
@@ -496,6 +501,28 @@ class WorkerSession {
 }
 
 export class ClaudeWorker {
+  // The SDK pump serializes messages. Permission replies and interrupts must
+  // keep flowing while a child route is outstanding.
+  private readonly childRequests = new Map<string, (result: unknown) => void>();
+
+  private childRouter(open: z.infer<typeof openParams>, sessionId: string) {
+    if (!open._meta?.paseo?.rustSubagents) return undefined;
+    return async (input: unknown) => {
+      const id = "child-" + randomUUID();
+      const answer = new Promise<unknown>((resolve) => {
+        this.childRequests.set(id, resolve);
+      });
+      const timeout = setTimeout(() => this.childRequests.get(id)?.(null), 2000);
+      try {
+        this.send({ id, method: "_paseo/claude/subagents", params: { sessionId, input } });
+        return await answer;
+      } finally {
+        clearTimeout(timeout);
+        this.childRequests.delete(id);
+      }
+    };
+  }
+
   private live?: WorkerSession;
   private opening = false;
   private closed = false;
@@ -547,8 +574,9 @@ export class ClaudeWorker {
       try {
         const update = (body: Record<string, unknown>) =>
           this.send({ method: "session/update", params: { sessionId: id, update: body } });
-        const subagents = new ClaudeSubagentRecorder((frame) =>
-          update({ sessionUpdate: "paseo_claude_subagents", ...frame }),
+        const subagents = new ClaudeSubagentRecorder(
+          (frame) => update({ sessionUpdate: "paseo_claude_subagents", ...frame }),
+          this.childRouter(open, id),
         );
         let worker: WorkerSession | undefined;
         const runtimeSafety = new RecordedClaudeRuntimeSafety(
@@ -624,7 +652,11 @@ export class ClaudeWorker {
       const frame = frameSchema.parse(JSON.parse(line));
       id = frame.id;
       if (!frame.method) {
-        if (typeof id === "string") await this.live?.resolve(id, frame.result);
+        if (typeof id === "string") {
+          const finish = this.childRequests.get(id);
+          if (finish) finish(frame.result);
+          else await this.live?.resolve(id, frame.result);
+        }
         return;
       }
       const result = await this.request(frame.method, frame.params);
@@ -647,6 +679,7 @@ export class ClaudeWorker {
   }
   async close() {
     this.closed = true;
+    for (const finish of this.childRequests.values()) finish(null);
     await this.live?.close();
   }
 }

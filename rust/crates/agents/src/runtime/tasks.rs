@@ -140,8 +140,7 @@ pub struct DecisionComparison {
 
 /// Counts of the Rust subagent decisions checked against the TypeScript worker's, one per frame:
 /// child status (declaration and status changes), child history entries, and where a finished
-/// task's completion is delivered (the parent or the subagent that started it). TypeScript
-/// decides; a frame can disagree on more than one kind.
+/// task's completion is delivered (the parent or the subagent that started it). A frame can disagree on more than one kind.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SubagentComparison {
     pub compared: u64,

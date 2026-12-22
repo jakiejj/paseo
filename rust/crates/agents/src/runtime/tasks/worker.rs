@@ -8,10 +8,8 @@
 //! `typescript` they come from the snapshot by the task's label. With
 //! `claude_runtime_safety = "typescript"` the runtime follows the snapshot.
 //!
-//! Three shadows only count against TypeScript, which decides: permissions,
-//! from the worker's permission frames ([`permissions`]); idleness, from its
-//! activity frames ([`idle`]); and subagent decisions, from its subagent
-//! frames ([`children`]).
+//! The worker asks for child decisions before routing. Permissions, recovery
+//! and idleness remain comparisons only.
 
 mod children;
 mod idle;
@@ -296,6 +294,10 @@ impl Worker {
         }
     }
 
+    pub(in crate::runtime) fn child_decision(&self, input: &Value) -> Option<Value> {
+        paseo_core::lock(&self.inventory).children.preview(input)
+    }
+
     /// The recovery frames the worker recorded while the session opened.
     pub(in crate::runtime) fn opened(&self, frames: &Value) {
         let mut recovery = paseo_core::lock(&self.recovery);
@@ -350,7 +352,8 @@ impl Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        let c = paseo_core::lock(&self.inventory).counts();
+        let inventory = paseo_core::lock(&self.inventory);
+        let c = inventory.counts();
         let (d, i, s) = (&c.task_details, &c.idle, &c.subagents);
         tracing::info!(
             agent = %self.agent_id,
@@ -372,6 +375,8 @@ impl Drop for Worker {
             idle_matched = i.matched,
             idle_mismatched = i.mismatched,
             idle_invalid = i.invalid,
+            subagents_routed_rust = inventory.children.routed,
+            subagents_fallbacks = inventory.children.fallbacks,
             subagents_compared = s.compared,
             subagents_matched = s.matched,
             subagents_mismatched = s.mismatched,

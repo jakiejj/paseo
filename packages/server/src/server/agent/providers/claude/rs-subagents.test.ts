@@ -284,3 +284,98 @@ test("records subagent status, history and completion delivery for RS parity", a
   );
   await expect(lines.join("\n") + "\n").toMatchFileSnapshot(FIXTURE);
 });
+
+test("Rust selects status and completion owner while the comparison retains TypeScript's answers", async () => {
+  const frames: SubagentFrame[] = [];
+  const recorder = new ClaudeSubagentRecorder(
+    (f) => frames.push(f),
+    async () => ({
+      decisions: [
+        { kind: "status", id: "child", status: "failed" },
+        { kind: "delivery", taskId: "job", owner: "child" },
+      ],
+      running: [],
+      foreground: [],
+    }),
+  );
+  const source = recorder.source({});
+  const message = {
+    type: "system",
+    subtype: "task_notification",
+    task_id: "job",
+    status: "completed",
+  } as SDKMessage;
+  recorder.message(message);
+  await recorder.prepare();
+  expect(source.observe(message)).toContainEqual({ kind: "status", id: "child", status: "failed" });
+  expect(source.resolveTaskOwner("job")).toBe("child");
+  recorder.flush();
+  expect(frames[0]?.expected).toEqual([{ kind: "delivery", taskId: "job", owner: null }]);
+});
+
+test("a missing Rust answer keeps the SDK decision and records fallback", async () => {
+  const frames: SubagentFrame[] = [];
+  const recorder = new ClaudeSubagentRecorder(
+    (f) => frames.push(f),
+    async () => null,
+  );
+  const source = recorder.source({});
+  const message = {
+    type: "system",
+    subtype: "task_started",
+    task_id: "job",
+    tool_use_id: "child",
+    task_type: "local_agent",
+    subagent_type: "Explore",
+  } as SDKMessage;
+  recorder.message(message);
+  await recorder.prepare();
+  expect(source.observe(message)).toContainEqual(
+    expect.objectContaining({ kind: "declared", id: "child" }),
+  );
+  recorder.flush();
+  expect(frames[0]?.routedBy).toBe("fallback");
+});
+
+test("the Rust history route keeps the real text while the reference records the SDK owner", async () => {
+  const frames: SubagentFrame[] = [];
+  const recorder = new ClaudeSubagentRecorder(
+    (f) => frames.push(f),
+    async () => ({
+      decisions: [
+        { kind: "timeline", id: "canonical", item: { type: "assistant_message", text: "s1" } },
+      ],
+    }),
+  );
+  const tracker = recorder.tracker({
+    getToolInput: () => null,
+    isDescriptorOwnedElsewhere: () => true,
+    needsSyntheticParentToolCard: () => false,
+  });
+  const message = assistant([{ type: "text", text: "private payload" }], "alias") as SDKMessage;
+  recorder.message(message);
+  await recorder.prepare();
+  const events = tracker.handleMessage(message, "alias");
+  expect(events).toMatchObject([{ event: { id: "canonical", item: { text: "private payload" } } }]);
+  recorder.flush();
+  expect(frames[0]).toMatchObject({
+    routedBy: "rust",
+    expected: [{ kind: "timeline", id: "alias", item: { text: "s1" } }],
+  });
+  expect(JSON.stringify(frames)).not.toContain("private payload");
+});
+
+test("child text deltas stay off the request path", () => {
+  const recorder = new ClaudeSubagentRecorder(
+    () => {},
+    async () => {
+      throw new Error("unexpected request");
+    },
+  );
+  recorder.message({
+    type: "stream_event",
+    parent_tool_use_id: "child",
+    event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "chunk" } },
+  } as SDKMessage);
+  expect(recorder.prepare()).toBeUndefined();
+});

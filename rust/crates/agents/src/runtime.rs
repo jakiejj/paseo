@@ -3149,6 +3149,11 @@ impl AgentRt {
         {
             new_params["_meta"] = meta;
         }
+        if conn.sdk_worker {
+            let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
+            new_params["_meta"]["paseo"]["rustSubagents"] =
+                json!(cfg.claude_subagents == crate::providers::RuntimeSafetyAuthority::Rust);
+        }
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
                 {
@@ -5348,11 +5353,23 @@ impl Handler for AgentRt {
 
     async fn request(
         &self,
-        _conn: &Arc<Conn>,
+        conn: &Arc<Conn>,
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
         match method {
+            "_paseo/claude/subagents" if conn.sdk_worker => {
+                let st = self.st.lock().await;
+                Ok(st
+                    .live
+                    .as_ref()
+                    .filter(|live| {
+                        Arc::ptr_eq(&live.conn, conn) && params["sessionId"] == live.session_id
+                    })
+                    .and_then(Live::worker)
+                    .and_then(|worker| worker.child_decision(&params["input"]))
+                    .unwrap_or(Value::Null))
+            }
             "session/request_permission" => self.ask_permission(params).await,
             "elicitation/create" => self.ask_question(params).await,
             other => Err(RpcError::method_not_found(other)),

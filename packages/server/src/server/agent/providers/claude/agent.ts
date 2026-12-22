@@ -633,8 +633,10 @@ type ClaudeImportDescriptorResult =
 interface ClaudeWorkerLaunchOptions {
   runtimeSafety?: ClaudeRuntimeSafety;
   permissionShadow?: ClaudePermissionObserver;
-  // FORK(rs-claude-subagents): the worker records subagent decisions for the RS shadow.
+  // FORK(rs-claude-subagents): ask the holder before routing a projected SDK message.
   subagentDecisions?: {
+    prepare(): Promise<void> | undefined;
+    beforePermission(): Promise<void> | undefined;
     source(input: ClaudeTaskProtocolSourceInput): ClaudeTaskProtocolSource;
     tracker(input: ConstructorParameters<typeof ClaudeSidechainTracker>[0]): ClaudeSidechainTracker;
   };
@@ -2757,6 +2759,7 @@ class ClaudeAgentSession implements AgentSession {
   private activePaseoMcpServer: McpServer | null = null;
   private warnedSkippedExternalMcpKey: string | null = null;
   private readonly runtimeSafety: ClaudeRuntimeSafety;
+  private readonly subagentDecisions: ClaudeWorkerLaunchOptions["subagentDecisions"];
   private readonly permissionShadow: ClaudePermissionObserver | undefined;
   private readonly recovery: ClaudeRecoveryObserver | undefined;
   private readonly backgroundStops = new Map<string, (outcome: string) => void>();
@@ -2871,6 +2874,7 @@ class ClaudeAgentSession implements AgentSession {
 
   constructor(config: ClaudeAgentConfig, options: ClaudeAgentSessionOptions) {
     this.config = config;
+    this.subagentDecisions = options.subagentDecisions;
     this.runtimeSafety = options.runtimeSafety ?? new ClaudeRuntimeSafety();
     this.permissionShadow = options.permissionShadow;
     const subagents = this.trackSubagents(options.subagentDecisions);
@@ -5430,6 +5434,11 @@ class ClaudeAgentSession implements AgentSession {
       this.processingSdkMessages++;
       try {
         const backgroundWork = this.runtimeSafety.observe(message);
+        const decision = this.subagentDecisions?.prepare();
+        if (decision) {
+          await decision;
+          if (!this.ownsQuery(activeQuery)) return true;
+        }
         if (message.type === "system" && message.subtype === "task_notification")
           this.backgroundStops.get(message.task_id)?.(message.status);
         logRawMessage(message);
@@ -6657,7 +6666,16 @@ class ClaudeAgentSession implements AgentSession {
     return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
   }
 
-  private handlePermissionRequest: CanUseTool = async (
+  private handlePermissionRequest: CanUseTool = async (toolName, input, options) => {
+    const barrier = this.subagentDecisions?.beforePermission();
+    if (barrier) {
+      await barrier;
+      options.signal?.throwIfAborted();
+    }
+    return this.decidePermission(toolName, input, options);
+  };
+
+  private decidePermission: CanUseTool = async (
     toolName,
     input,
     options,

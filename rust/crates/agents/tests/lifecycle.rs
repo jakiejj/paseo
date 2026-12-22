@@ -8501,6 +8501,16 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
                             .all(|l| !l.contains(" compared=0 ") && l.contains(" mismatched=0 ")),
                     "{logs}"
                 );
+                // A shadow-only worker can agree on every frame without ever
+                // asking Rust to route a child declaration and completion.
+                assert!(
+                    summaries
+                        .iter()
+                        .any(|line| line.contains(" subagents_routed_rust=")
+                            && !line.contains(" subagents_routed_rust=0 ")
+                            && line.contains(" subagents_fallbacks=0 ")),
+                    "{logs}"
+                );
                 // Rust resolved the scripted shell's real fields and derived idle on
                 // the probes, matching the worker (any disagreement is a WARN above).
                 assert!(

@@ -1,9 +1,9 @@
-//! Shadow of the Claude worker's subagent decisions: each child's
+//! Rust implementation of the Claude worker's subagent decisions: each child's
 //! declaration and status, the entries its history gains, and whether a
 //! finished task's completion is delivered to the parent or to the subagent
 //! that started it. Port of `subagents/live-source.ts` and
 //! `sidechain-tracker.ts`, fed the inputs `rs-subagents.ts` records with the
-//! worker's decisions. TypeScript stays in charge; this only counts.
+//! worker's decisions. The worker requests a decision before routing and sends its own answer afterwards.
 //! Presentation (model, effort and usage subtitles) and workflow results read
 //! from output files are not compared.
 
@@ -125,7 +125,7 @@ struct Handback {
     report: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, serde::Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -153,7 +153,7 @@ enum Decision {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, serde::Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -194,14 +194,14 @@ fn task_status(raw: Option<&str>) -> Option<&'static str> {
 }
 
 /// The sidechain tracker's view of one child's frames.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Side {
     /// Tool calls awaiting results: name, and whether the call carried input.
     running: HashMap<String, (String, bool)>,
     completed: HashSet<String>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct State {
     by_task: HashMap<String, String>,
     canonical: HashMap<String, String>,
@@ -222,10 +222,51 @@ struct State {
 pub(super) struct Children {
     state: State,
     counts: SubagentComparison,
+    pub(super) routed: u64,
+    pub(super) fallbacks: u64,
 }
 
 impl Children {
+    // Only the subsequent comparison commits state. A timeout, cancellation or a
+    // late answer must never apply a frame twice or disturb the reference replay.
+    pub(super) fn preview(&self, input: &Value) -> Option<Value> {
+        let input = Input::deserialize(input).ok()?;
+        let mut next = self.state.clone();
+        let lifecycle = matches!(
+            input,
+            Input::Message {
+                system: Some(_),
+                ..
+            }
+        );
+        let decisions = next.apply(input);
+        let mut result = serde_json::json!({"decisions": decisions});
+        if lifecycle {
+            let running: Vec<_> = next
+                .declared
+                .iter()
+                .filter(|id| next.status.get(*id) == Some(&RUNNING))
+                .collect();
+            let foreground: Vec<_> = running
+                .iter()
+                .copied()
+                .filter(|id| !next.backgrounded.contains(*id))
+                .collect();
+            result["running"] = serde_json::json!(running);
+            result["foreground"] = serde_json::json!(foreground);
+        }
+        Some(result)
+    }
+
     pub(super) fn compare(&mut self, update: &Value) {
+        match update["routedBy"].as_str() {
+            Some("rust") => self.routed += 1,
+            Some("fallback") => {
+                self.fallbacks += 1;
+                tracing::warn!("Claude subagents: decision unavailable, used TypeScript");
+            }
+            _ => {}
+        }
         let Ok(frame) = Frame::deserialize(update) else {
             self.counts.invalid += 1;
             tracing::warn!("invalid Claude subagent frame");
@@ -696,6 +737,10 @@ fn counts_each_frame_by_kind() {
     let started = json!({"type": "message", "kind": "system", "system": {
         "subtype": "task_started", "taskId": "t1", "toolId": "c1", "taskType": "local_agent",
         "skipTranscript": false}});
+    let answer = children.preview(&started).expect("start decision");
+    assert_eq!(answer["foreground"], json!(["c1"]));
+    assert_eq!(answer["decisions"][0]["toolCallId"], "c1");
+    assert!(!children.running());
     children.compare(&json!({"inputs": [started], "expected": [
         {"kind": "declared", "id": "c1", "toolCallId": "c1"}]}));
     assert!(children.running());

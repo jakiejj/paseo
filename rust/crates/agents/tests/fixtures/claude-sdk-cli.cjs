@@ -64,6 +64,25 @@ rl.on("line", (s) => {
       plugins: [],
     });
     if (JSON.stringify(x.message.content).includes("worker-approval")) {
+      // The first worker is reloaded at the approval. Exercise child routing
+      // before that boundary so its summary proves the holder answered.
+      if (!value("--resume")) {
+        send({
+          type: "system",
+          subtype: "task_started",
+          task_id: "smoke-child",
+          task_type: "local_agent",
+          tool_use_id: "child-call",
+          description: "Inspect",
+          prompt: "Inspect",
+        });
+        send({
+          type: "system",
+          subtype: "task_updated",
+          task_id: "smoke-child",
+          patch: { status: "completed" },
+        });
+      }
       // The resumed CLI reannounces an outstanding job before it needs input.
       send({
         type: "system",
