@@ -553,6 +553,19 @@ fn compact_page(name: &str, result: &mut Value) {
             }
         }
         if agents {
+            if let Some(Value::String(model)) = row.remove("model")
+                && !model.is_empty()
+                && let Some(Value::String(provider)) = row.get_mut("provider")
+            {
+                provider.push('/');
+                provider.push_str(&model);
+            }
+            if let Some(Value::Object(labels)) = row.get_mut("labels") {
+                labels.retain(|key, _| !key.starts_with("paseo.open-agent-tab."));
+                if labels.is_empty() {
+                    row.remove("labels");
+                }
+            }
             row.retain(|k, _| {
                 matches!(
                     k.as_str(),
@@ -659,6 +672,22 @@ mod tests {
         assert_eq!(
             page,
             json!({"agents":[{"agentId":"a","status":"blocked","requiresAttention":true}],"totalCount":25,"hasMore":true})
+        );
+    }
+
+    #[test]
+    fn discovery_compacts_models_and_hides_open_tab_labels() {
+        let mut page = json!({"agents":[
+            {"id":"a","provider":"codex","model":"gpt-5.4","labels":{"role":"researcher","paseo.open-agent-tab.client-1":"true"}},
+            {"id":"b","provider":"other","labels":{"paseo.open-agent-tab.client-2":"true"}}
+        ]});
+        compact_page("list_agents", &mut page);
+        assert_eq!(
+            page["agents"],
+            json!([
+                {"agentId":"a","provider":"codex/gpt-5.4","labels":{"role":"researcher"}},
+                {"agentId":"b","provider":"other"}
+            ])
         );
     }
 
