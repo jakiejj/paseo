@@ -806,6 +806,14 @@ impl Providers {
                 if cat.modes.is_empty() {
                     cat.modes = p.fallback.modes.clone();
                 }
+                // Probes and live sessions share this catalog, including entries cached on disk.
+                if let Some(plugin) = &p.plugin {
+                    for mode in &mut cat.modes {
+                        if let Some(icon) = plugin.mode_icon(&mode.id) {
+                            mode.icon = Some(icon.into());
+                        }
+                    }
+                }
                 let mut default_mode = None;
                 if let Some(auto) = p.plugin.as_ref().and_then(|p| p.auto_accept_mode()) {
                     if auto.mode.is_default {

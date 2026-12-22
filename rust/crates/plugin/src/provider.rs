@@ -309,6 +309,11 @@ pub trait ProviderPlugin: Send + Sync {
         None
     }
 
+    /// Icon for an ACP mode, including modes learned before the plugin was upgraded.
+    fn mode_icon(&self, _id: &str) -> Option<&'static str> {
+        None
+    }
+
     /// An unattended mode that approves `allow_once` permission requests (TS `autoAcceptMode`);
     /// none by default.
     fn auto_accept_mode(&self) -> Option<AutoAcceptMode> {

@@ -517,8 +517,8 @@ async fn antigravity_full_access_mode() -> anyhow::Result<()> {
     assert_eq!(
         modes,
         json!([
-            {"id": "default", "name": "Default"},
-            {"id": "plan", "name": "Plan"},
+            {"id": "default", "name": "Default", "icon": "Shield"},
+            {"id": "plan", "name": "Plan", "icon": "ShieldEllipsis"},
             {"id": "full-access", "name": "Full access",
              "description": "Approve tool requests without asking.", "is_default": true,
              "icon": "ShieldOff", "color_tier": "dangerous"},

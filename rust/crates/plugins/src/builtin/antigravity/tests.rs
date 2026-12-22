@@ -558,3 +558,11 @@ fn keeps_turns_open_for_background_tools_but_not_daemons_or_recurring_schedules(
     )));
     assert!(open(Call::new("anything", "other", Value::Null)));
 }
+
+#[test]
+fn native_mode_icons() {
+    let p = provider();
+    assert_eq!(p.mode_icon("accept-edits"), Some("ShieldPlus"));
+    assert_eq!(p.mode_icon("auto"), Some("ShieldAlert"));
+    assert_eq!(p.mode_icon("unknown-future"), None);
+}

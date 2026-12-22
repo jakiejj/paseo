@@ -159,6 +159,16 @@ impl ProviderPlugin for Antigravity {
         Some(LOAD_REPLAY_QUIET)
     }
 
+    fn mode_icon(&self, id: &str) -> Option<&'static str> {
+        match id {
+            "default" => Some("Shield"),
+            "plan" => Some("ShieldEllipsis"),
+            "accept-edits" => Some("ShieldPlus"),
+            "auto" => Some("ShieldAlert"),
+            _ => None,
+        }
+    }
+
     /// Full access, the default: agy runs in its `default` mode and the daemon approves its
     /// `allow_once` requests (TS `autoAcceptMode`). Its questions are still asked.
     fn auto_accept_mode(&self) -> Option<AutoAcceptMode> {
