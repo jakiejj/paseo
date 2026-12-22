@@ -210,6 +210,31 @@ struct St {
 }
 
 impl St {
+    fn accept_work(&mut self, thread: Option<&Value>, turn: Option<&Value>, item: &Value) {
+        // Pre-prompt compaction and hook context can precede a rejected input.
+        if !item.is_object()
+            || ["id", "type"]
+                .iter()
+                .any(|key| item.get(*key).is_some_and(|v| !v.is_string()))
+            || matches!(
+                item["type"].as_str(),
+                Some("contextCompaction" | "hookPrompt")
+            )
+        {
+            return;
+        }
+        let Some(current) = self.thread.as_deref() else {
+            return;
+        };
+        let Some(t) = self.turn.as_mut() else { return };
+        let Some(id) = t.started.as_deref() else {
+            return;
+        };
+        if thread.is_some_and(|v| v == current) && turn.is_none_or(|v| v == id) {
+            t.prompt = PromptOutcome::Accepted;
+        }
+    }
+
     // Same choices as codex-feature-definitions.ts. The catalog can name
     // Fast "priority", and 0.156+ accepts Flex without advertising it.
     fn speed_tiers(&self) -> Vec<(&str, &str)> {
@@ -274,6 +299,14 @@ struct Turn {
     // Bind echoed input to the next message at item start, before its first delta.
     consumed: Vec<String>,
     answers: HashMap<String, Vec<String>>,
+    prompt: PromptOutcome,
+}
+
+// One native turn can contain accepted input and rejected follow-ups in either order.
+enum PromptOutcome {
+    Unobserved,
+    Accepted,
+    Rejected(String),
 }
 
 impl Turn {
@@ -290,6 +323,7 @@ impl Turn {
             proposal: None,
             consumed: Vec::new(),
             answers: HashMap::new(),
+            prompt: PromptOutcome::Unobserved,
         }
     }
 }
@@ -978,10 +1012,15 @@ impl Inner {
         };
         self.turn_changed.notify_waiters();
         let Some(t) = t else { return };
-        let res = match turn["status"].as_str() {
-            Some("interrupted") => Ok(json!({"stopReason": "cancelled"})),
-            Some("failed") => Err(failed_turn(&turn["error"], t.error)),
-            Some("completed") if !t.cancel && self.st().modes.enabled => {
+        let res = match (turn["status"].as_str(), t.prompt) {
+            (Some("interrupted"), _) => Ok(json!({"stopReason": "cancelled"})),
+            (Some("failed"), _) => Err(failed_turn(&turn["error"], t.error)),
+            (_, PromptOutcome::Rejected(reason)) => Err(RpcError::internal(if reason.is_empty() {
+                DEFAULT_HOOK_REJECTION.to_owned()
+            } else {
+                reason
+            })),
+            (Some("completed"), _) if !t.cancel && self.st().modes.enabled => {
                 Ok(json!({"stopReason":"end_turn","codexProposal":t.proposal}))
             }
             _ => Ok(json!({"stopReason": "end_turn"})),
@@ -1149,6 +1188,35 @@ impl Handler for AppSide {
                 .is_some_and(|id| i.st().thread.as_deref() == Some(id))
         {
             i.terminals.observe(app, method, &params);
+        }
+        // Plan items can be consumed by proposal handling below.
+        match method {
+            "item/started" | "item/completed" => i.st().accept_work(
+                params.get("threadId"),
+                params.get("turnId"),
+                &params["item"],
+            ),
+            "codex/event/item_started" | "codex/event/item_completed" => {
+                let msg = &params["msg"];
+                if matches!(
+                    msg["type"].as_str(),
+                    Some("item_started" | "item_completed")
+                ) {
+                    let field = |camel: &str, snake: &str| {
+                        params
+                            .get(camel)
+                            .or_else(|| params.get(snake))
+                            .or_else(|| msg.get(camel))
+                            .or_else(|| msg.get(snake))
+                    };
+                    i.st().accept_work(
+                        field("threadId", "thread_id"),
+                        field("turnId", "turn_id"),
+                        &msg["item"],
+                    );
+                }
+            }
+            _ => {}
         }
         if i.st().proposal(method, &params) {
             return;
@@ -1430,15 +1498,24 @@ impl Inner {
         }
         let feedback = parts.join("\n\n");
         {
-            let st = self.st();
+            let mut st = self.st();
             let Some(thread) = st.thread.as_deref() else {
                 return;
             };
-            let Some(id) = st.turn.as_ref().and_then(|t| t.started.as_deref()) else {
+            if params["threadId"] != thread {
+                return;
+            }
+            let Some(t) = st.turn.as_mut() else { return };
+            let Some(id) = t.started.as_deref() else {
                 return;
             };
-            if params["threadId"] != thread || params["turnId"] != id {
+            if params["turnId"] != id {
                 return;
+            }
+            match &t.prompt {
+                PromptOutcome::Accepted => {}
+                PromptOutcome::Rejected(reason) if !reason.is_empty() => {}
+                _ => t.prompt = PromptOutcome::Rejected(feedback.clone()),
             }
         }
         let message = if feedback.is_empty() {

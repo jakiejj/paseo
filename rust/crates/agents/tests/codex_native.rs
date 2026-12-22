@@ -1834,3 +1834,172 @@ async fn unrelated_hooks_neither_show_nor_fail_the_turn() -> anyhow::Result<()> 
     }
     Ok(())
 }
+
+fn accepts_input(thread: &str, turn: &str) -> [Value; 2] {
+    item(
+        thread,
+        json!(turn),
+        json!({"type":"userMessage","id":"accepted-input",
+          "content":[{"type":"text","text":"Accepted prompt"}]}),
+    )
+}
+
+/// TS "fails a fully $status manager run and permits a corrected submission".
+#[tokio::test]
+async fn a_fully_rejected_prompt_fails_and_a_corrected_one_runs() -> anyhow::Result<()> {
+    let reason = "Remove the disallowed text and retry.";
+    for (status, kind) in [("blocked", "feedback"), ("stopped", "stop")] {
+        let e = env().await?;
+        let (a, errors) = scripted(&e, vec![rejects(status, kind, reason)]).await?;
+        assert_eq!(a.status, AgentStatus::Error, "{status}");
+        // The hook's notification, then the failed turn's error.
+        assert_eq!(errors, [reason, reason], "{status}");
+        e.call("agent.prompt", json!({"id": a.id, "text": "corrected"}))
+            .await?;
+        let again = e.wait(&a.id).await?;
+        assert_eq!(again.status, AgentStatus::Idle, "{status}");
+        let items = e.items(&a.id).await?;
+        assert!(
+            texts(&items, TimelineKind::AssistantMessage).contains(&"echo: corrected".into()),
+            "{status}"
+        );
+    }
+    Ok(())
+}
+
+/// TS "provides an actionable failure when the blocking hook has no feedback".
+#[tokio::test]
+async fn a_rejection_without_feedback_fails_with_an_actionable_message() -> anyhow::Result<()> {
+    let e = env().await?;
+    let notify = vec![hook(
+        "@THREAD@",
+        json!("@TURN@"),
+        "userPromptSubmit",
+        "blocked",
+        json!([]),
+    )];
+    let (a, errors) = scripted(&e, notify).await?;
+    assert_eq!(a.status, AgentStatus::Error);
+    assert_eq!(errors, [DEFAULT_HOOK_REJECTION, DEFAULT_HOOK_REJECTION]);
+    Ok(())
+}
+
+/// TS "retains the first supplied rejection reason".
+#[tokio::test]
+async fn a_rejected_turn_fails_with_the_first_supplied_reason() -> anyhow::Result<()> {
+    for (first, second, expected) in [
+        ("First reason", "", "First reason"),
+        ("", "Later reason", "Later reason"),
+        ("First reason", "Later reason", "First reason"),
+    ] {
+        let e = env().await?;
+        let notify = vec![
+            rejects("stopped", "stop", first),
+            rejects("stopped", "stop", second),
+        ];
+        let (a, errors) = scripted(&e, notify).await?;
+        assert_eq!(a.status, AgentStatus::Error);
+        assert_eq!(
+            errors.last().map(String::as_str),
+            Some(expected),
+            "{errors:?}"
+        );
+    }
+    Ok(())
+}
+
+/// TS "keeps an accepted input successful when rejected input arrives $order it".
+#[tokio::test]
+async fn accepted_input_keeps_a_turn_with_a_rejection_successful() -> anyhow::Result<()> {
+    for accept_first in [false, true] {
+        let e = env().await?;
+        let reject = rejects("blocked", "feedback", "Rejected follow-up");
+        let accept = accepts_input("@THREAD@", "@TURN@").to_vec();
+        let notify = if accept_first {
+            [accept, vec![reject]].concat()
+        } else {
+            [vec![reject], accept].concat()
+        };
+        let (a, errors) = scripted(&e, notify).await?;
+        assert_eq!(a.status, AgentStatus::Idle, "accept first: {accept_first}");
+        assert_eq!(errors, ["Rejected follow-up"]);
+    }
+    Ok(())
+}
+
+/// TS "preserves native $status outcomes after a rejected prompt".
+#[tokio::test]
+async fn native_turn_outcomes_win_over_a_rejection() -> anyhow::Result<()> {
+    let e = env().await?;
+    let reject = || vec![rejects("blocked", "feedback", "Rejected prompt")];
+    let failure = json!({"message": "Native failure"});
+    let (a, errors) = scripted_as(&e, reject(), "failed", failure).await?;
+    assert_eq!(a.status, AgentStatus::Error);
+    assert_eq!(errors.len(), 2);
+    assert!(errors[1].starts_with("Native failure"), "{errors:?}");
+
+    let e = env().await?;
+    let (a, errors) = scripted_as(&e, reject(), "interrupted", Value::Null).await?;
+    assert_eq!(a.status, AgentStatus::Idle);
+    assert_eq!(errors, ["Rejected prompt"]);
+    let items = e.items(&a.id).await?;
+    assert_eq!(
+        of_kind(&items, TimelineKind::TurnEnd)[0].data["reason"],
+        "cancelled"
+    );
+    Ok(())
+}
+
+/// TS "does not count foreign input as accepted work" and "does not count
+/// pre-prompt $housekeeping as accepted task work".
+#[tokio::test]
+async fn foreign_input_and_housekeeping_are_not_accepted_work() -> anyhow::Result<()> {
+    let compaction = json!({"type": "contextCompaction", "id": "pre-prompt-compaction"});
+    let context = json!({"type": "hookPrompt", "id": "hook-context",
+        "fragments": [{"text": "Housekeeping context", "hookRunId": "hook-run"}]});
+    let cases: [(&str, Vec<Value>); 4] = [
+        (
+            "older turn",
+            accepts_input("@THREAD@", "older-turn").to_vec(),
+        ),
+        (
+            "child thread",
+            accepts_input("child-thread", "@TURN@").to_vec(),
+        ),
+        (
+            "compaction",
+            item("@THREAD@", json!("@TURN@"), compaction).to_vec(),
+        ),
+        (
+            "hook context",
+            item("@THREAD@", json!("@TURN@"), context).to_vec(),
+        ),
+    ];
+    for (name, before) in cases {
+        let e = env().await?;
+        let notify = [
+            before,
+            vec![rejects("blocked", "feedback", "Rejected prompt")],
+        ]
+        .concat();
+        let (a, errors) = scripted(&e, notify).await?;
+        assert_eq!(a.status, AgentStatus::Error, "{name}");
+        assert_eq!(errors, ["Rejected prompt", "Rejected prompt"], "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn rejection_does_not_override_an_item_without_a_turn_id() -> anyhow::Result<()> {
+    for event in [
+        json!(["item/started", {"threadId":"@THREAD@", "item":{"type":"userMessage"}}]),
+        json!(["codex/event/item_completed", {"msg":{"thread_id":"@THREAD@", "type":"item_completed","item":{"type":"agentMessage"}}}]),
+    ] {
+        let e = env().await?;
+        let (a, errors) =
+            scripted(&e, vec![event, rejects("blocked", "feedback", "Rejected")]).await?;
+        assert_eq!(a.status, AgentStatus::Idle);
+        assert_eq!(errors, ["Rejected"]);
+    }
+    Ok(())
+}
