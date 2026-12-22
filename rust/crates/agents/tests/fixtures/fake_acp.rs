@@ -120,7 +120,9 @@ fn log(msg: &Value) {
             .append(true)
             .open(path)
     {
-        let _ = writeln!(f, "{msg}");
+        // Discovery and the live session append to the same log. Formatting
+        // directly into the file interleaves their JSON tokens.
+        let _ = f.write_all(format!("{msg}\n").as_bytes());
     }
 }
 
