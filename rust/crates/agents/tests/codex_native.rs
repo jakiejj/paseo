@@ -1674,3 +1674,163 @@ async fn context_usage_tracks_last_turn_across_compaction() -> anyhow::Result<()
     assert_eq!(snapshot[0]["last_usage"]["contextWindowMaxTokens"], 10000);
     Ok(())
 }
+
+// ----- UserPromptSubmit hook rejections (TS "Codex prompt hook rejection") -----
+
+const DEFAULT_HOOK_REJECTION: &str = "Prompt rejected by a UserPromptSubmit hook.";
+
+/// A `hook/completed` notification for the fake's `script:` mode.
+fn hook(thread: &str, turn: Value, event: &str, status: &str, entries: Value) -> Value {
+    json!(["hook/completed", {"threadId": thread, "turnId": turn,
+        "run": {"eventName": event, "status": status, "entries": entries}}])
+}
+
+/// A blocked or stopped `userPromptSubmit` hook on the running turn.
+fn rejects(status: &str, kind: &str, text: &str) -> Value {
+    hook(
+        "@THREAD@",
+        json!("@TURN@"),
+        "userPromptSubmit",
+        status,
+        json!([{"kind": kind, "text": text}]),
+    )
+}
+
+/// An item's start and completion.
+fn item(thread: &str, turn: Value, item: Value) -> [Value; 2] {
+    let params = json!({"threadId": thread, "turnId": turn, "item": item});
+    [
+        json!(["item/started", params]),
+        json!(["item/completed", params]),
+    ]
+}
+
+fn says(text: &str) -> [Value; 2] {
+    item(
+        "@THREAD@",
+        json!("@TURN@"),
+        json!({"type": "agentMessage", "id": "m-accepted", "text": text}),
+    )
+}
+
+fn script(notify: Vec<Value>, status: &str, error: Value) -> String {
+    format!(
+        "script:{}",
+        json!({"notify": notify, "status": status, "error": error})
+    )
+}
+
+/// Run a scripted turn; the finished agent and its error messages.
+async fn scripted(e: &Env, notify: Vec<Value>) -> anyhow::Result<(Agent, Vec<String>)> {
+    scripted_as(e, notify, "completed", Value::Null).await
+}
+
+async fn scripted_as(
+    e: &Env,
+    notify: Vec<Value>,
+    status: &str,
+    error: Value,
+) -> anyhow::Result<(Agent, Vec<String>)> {
+    let a = e.create(&script(notify, status, error)).await?;
+    let done = e.wait(&a.id).await?;
+    let items = e.items(&a.id).await?;
+    let errors = of_kind(&items, TimelineKind::Error)
+        .iter()
+        .map(|i| i.data["message"].as_str().unwrap_or_default().to_string())
+        .collect();
+    Ok((done, errors))
+}
+
+/// TS "shows a $status queued follow-up without failing accepted work in the same turn".
+#[tokio::test]
+async fn a_rejected_follow_up_shows_without_failing_accepted_work() -> anyhow::Result<()> {
+    for (status, kind) in [("blocked", "feedback"), ("stopped", "stop")] {
+        let e = env().await?;
+        let mut notify = vec![
+            hook(
+                "@THREAD@",
+                json!("@TURN@"),
+                "userPromptSubmit",
+                "completed",
+                json!([]),
+            ),
+            rejects(status, kind, "Follow-up rejected"),
+        ];
+        notify.extend(says("Accepted work completed"));
+        let (a, errors) = scripted(&e, notify).await?;
+        assert_eq!(a.status, AgentStatus::Idle, "{status}");
+        assert_eq!(errors, ["Follow-up rejected"], "{status}");
+        let items = e.items(&a.id).await?;
+        assert_eq!(
+            texts(&items, TimelineKind::AssistantMessage),
+            ["Accepted work completed"]
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn hook_feedback_is_trimmed_and_joined_or_uses_the_fallback() -> anyhow::Result<()> {
+    let e = env().await?;
+    let mut notify = vec![
+        hook(
+            "@THREAD@",
+            json!("@TURN@"),
+            "userPromptSubmit",
+            "blocked",
+            json!([]),
+        ),
+        hook(
+            "@THREAD@",
+            json!("@TURN@"),
+            "userPromptSubmit",
+            "stopped",
+            json!([
+                {"kind":"feedback","text":" first "}, {"kind":"context","text":"hidden"},
+                {"kind":"stop","text":" "}, {"kind":"error","text":" second "}
+            ]),
+        ),
+        hook(
+            "@THREAD@",
+            json!("@TURN@"),
+            "userPromptSubmit",
+            "blocked",
+            json!([{"kind":"feedback"}]),
+        ),
+    ];
+    notify.extend(says("Accepted"));
+    let (_, errors) = scripted(&e, notify).await?;
+    assert_eq!(errors, [DEFAULT_HOOK_REJECTION, "first\n\nsecond"]);
+    Ok(())
+}
+
+/// TS "does not fail the foreground turn for an unrelated hook".
+#[tokio::test]
+async fn unrelated_hooks_neither_show_nor_fail_the_turn() -> anyhow::Result<()> {
+    for (event, status, turn, thread) in [
+        ("preToolUse", "blocked", json!("@TURN@"), "@THREAD@"),
+        ("userPromptSubmit", "completed", json!("@TURN@"), "@THREAD@"),
+        ("userPromptSubmit", "failed", json!("@TURN@"), "@THREAD@"),
+        (
+            "userPromptSubmit",
+            "blocked",
+            json!("older-turn"),
+            "@THREAD@",
+        ),
+        ("userPromptSubmit", "blocked", Value::Null, "@THREAD@"),
+        (
+            "userPromptSubmit",
+            "blocked",
+            json!("@TURN@"),
+            "child-thread",
+        ),
+    ] {
+        let e = env().await?;
+        let entries = json!([{"kind": "feedback", "text": "Unrelated feedback"}]);
+        let case = format!("{event} {status} {turn} {thread}");
+        let (a, errors) = scripted(&e, vec![hook(thread, turn, event, status, entries)]).await?;
+        assert_eq!(a.status, AgentStatus::Idle, "{case}");
+        assert!(errors.is_empty(), "{case}: {errors:?}");
+    }
+    Ok(())
+}

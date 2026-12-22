@@ -45,6 +45,7 @@ const MAX_PAGES: usize = 100;
 /// for the app-server to exit (TS `APP_SERVER_*_SHUTDOWN_TIMEOUT_MS`).
 const FORCE_GRACE: Duration = Duration::from_secs(2);
 const FORCE_EXIT_WAIT: Duration = Duration::from_secs(2);
+const DEFAULT_HOOK_REJECTION: &str = "Prompt rejected by a UserPromptSubmit hook.";
 
 async fn initialize_app(app: &Conn) -> Result<Value, RpcError> {
     let init = app
@@ -1176,6 +1177,7 @@ impl Handler for AppSide {
                     }})).await;
                 }
             }
+            "hook/completed" => i.hook_completed(&params).await,
             "turn/started" => {
                 if let Some(id) = params["turn"]["id"].as_str() {
                     i.turn_named(id, true);
@@ -1404,6 +1406,48 @@ impl Inner {
             }))
             .await;
         }
+    }
+
+    async fn hook_completed(&self, params: &Value) {
+        let run = &params["run"];
+        if run["eventName"] != "userPromptSubmit"
+            || !matches!(run["status"].as_str(), Some("blocked" | "stopped"))
+        {
+            return;
+        }
+        let Some(entries) = run["entries"].as_array() else {
+            return;
+        };
+        let mut parts = Vec::new();
+        for entry in entries {
+            let (Some(kind), Some(text)) = (entry["kind"].as_str(), entry["text"].as_str()) else {
+                return;
+            };
+            let text = text.trim();
+            if matches!(kind, "feedback" | "stop" | "error") && !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        let feedback = parts.join("\n\n");
+        {
+            let st = self.st();
+            let Some(thread) = st.thread.as_deref() else {
+                return;
+            };
+            let Some(id) = st.turn.as_ref().and_then(|t| t.started.as_deref()) else {
+                return;
+            };
+            if params["threadId"] != thread || params["turnId"] != id {
+                return;
+            }
+        }
+        let message = if feedback.is_empty() {
+            DEFAULT_HOOK_REJECTION
+        } else {
+            &feedback
+        };
+        self.update(json!({"sessionUpdate":"paseo_error", "message":message}))
+            .await;
     }
 
     async fn item(&self, item: &Value, started: bool) {

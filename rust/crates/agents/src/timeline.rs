@@ -288,6 +288,12 @@ impl Timeline {
             "user_message_chunk" => self.chunk(TimelineKind::UserMessage, update, now),
             "tool_call" | "tool_call_update" => self.tool(update),
             "plan" => self.plan(update),
+            // An adapter can report an error without ending the running turn.
+            "paseo_error" => self.push(
+                TimelineKind::Error,
+                json!({"message": update["message"]}),
+                true,
+            ),
             _ => vec![],
         }
     }

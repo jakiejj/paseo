@@ -26,6 +26,10 @@
 //!   until `thread/backgroundTerminals/terminate`
 //! - contains "fail": the turn fails with error "boom"
 //! - contains "crash": exits with "boom" on stderr
+//! - starts with "script:": the JSON after it, `{"notify": [[method,
+//!   params]], "status", "error"?}`, with `@THREAD@` and `@TURN@` standing
+//!   for the thread and turn ids: sends the notifications, then completes
+//!   the turn with that status
 //! - with `$FAKE_CODEX_USAGE_LIMIT`, any text: the turn fails as Codex does
 //!   on an exhausted account (`codexErrorInfo: usageLimitExceeded`)
 //! - anything else: reasoning, a streamed `echo: <text>`, a `ls` command
@@ -169,6 +173,16 @@ impl Fake {
                     json!({"threadId":thread,"tokenUsage":usage}),
                 );
             }
+        }
+        if let Some(script) = text.strip_prefix("script:") {
+            let script = script.replace("@THREAD@", &th).replace("@TURN@", &turn);
+            let script: Value = serde_json::from_str(&script).unwrap();
+            for n in script["notify"].as_array().into_iter().flatten() {
+                notify(n[0].as_str().unwrap(), n[1].clone());
+            }
+            let status = script["status"].as_str().unwrap_or("completed");
+            self.complete(&turn, status, script["error"].clone());
+            return;
         }
         for line in include_str!("codex-plan-compaction.jsonl").lines() {
             let case: Value = serde_json::from_str(line).unwrap();
