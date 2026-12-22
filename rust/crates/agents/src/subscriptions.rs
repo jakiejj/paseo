@@ -343,35 +343,52 @@ async fn root_work(agents: &Agents, id: &str, excluded: &BTreeSet<String>) -> bo
     w.queued.iter().any(real)
 }
 
-/// TS `canWatchReachWork` over the agent's own subscriptions on this host:
-/// one of its targets, or theirs, still works. `visited` breaks cycles.
-fn awaits<'a>(
+/// TS `canWatchReachWork`: count each direct target once, regardless of
+/// how many paths from it reach active agents. Break cycles per path.
+fn reaches_work<'a>(
     agents: &'a Agents,
     ctx: &'a Ctx,
     id: &'a str,
-    visited: BTreeSet<String>,
+    visited: &'a BTreeSet<String>,
 ) -> BoxFuture<'a, bool> {
     async move {
-        let Ok(rows) = by_subscriber(ctx, &agent_ref(&ctx.host_id, id)).await else {
+        let target = agent_ref(&ctx.host_id, id);
+        if visited.contains(&target) {
             return false;
-        };
-        for r in rows {
-            let target = agent_ref(&ctx.host_id, &r.target);
-            if visited.contains(&target) {
-                continue;
-            }
-            if root_work(agents, &r.target, &visited).await {
-                return true;
-            }
-            let mut next = visited.clone();
-            next.insert(target);
-            if awaits(agents, ctx, &r.target, next).await {
-                return true;
-            }
         }
-        false
+        if root_work(agents, id, visited).await {
+            return true;
+        }
+        let mut next = visited.clone();
+        next.insert(target);
+        awaits(agents, ctx, id, next).await
     }
     .boxed()
+}
+
+async fn awaits(agents: &Agents, ctx: &Ctx, id: &str, visited: BTreeSet<String>) -> bool {
+    let Ok(rows) = by_subscriber(ctx, &agent_ref(&ctx.host_id, id)).await else {
+        return false;
+    };
+    for r in rows {
+        if reaches_work(agents, ctx, &r.target, &visited).await {
+            return true;
+        }
+    }
+    false
+}
+
+async fn waiting_on(agents: &Agents, ctx: &Ctx, agent: &Agent) -> ApiResult<usize> {
+    let me = agent_ref(&ctx.host_id, &agent.id);
+    let rows = by_subscriber(ctx, &me).await?;
+    let visited = BTreeSet::from([me]);
+    let mut count = agent.background_tasks as usize;
+    for r in rows {
+        if reaches_work(agents, ctx, &r.target, &visited).await {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// Human finish alerts wait for subscribed agents only. An agent's own
@@ -557,6 +574,7 @@ async fn notify(
     let prompt = Prompt {
         text,
         images: vec![],
+        uploaded_images: Vec::new(),
         sender: from.title.clone(),
         source: Some(Source {
             host: host.to_owned(),
@@ -671,6 +689,12 @@ pub(crate) async fn recheck(agents: &Agents, ctx: &Ctx) {
 }
 
 async fn on_event(agents: Arc<Agents>, ev: AgentEvent) {
+    // A normal turn boundary precedes queue admission and agent.finished.
+    // Rechecking here can wake a lead's parent before the child's report
+    // has even entered the lead's queue. Cancellation has no agent.finished.
+    if ev.kind == "agent.turn_finished" && ev.data["reason"] != "cancelled" {
+        return;
+    }
     let ctx = agents.ctx.clone();
     let Some(target) = ev.data["agent_id"].as_str().map(str::to_owned) else {
         return;
@@ -882,6 +906,9 @@ struct SubscriptionView {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<AgentStatus>,
+    /// Background tasks plus subscribed agents with work on this host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_waiting_on: Option<usize>,
     /// Made by `agent.create` for the agent's parent.
     bound_to_parent: bool,
     created_at: Timestamp,
@@ -907,7 +934,12 @@ fn subscriber_of(caller: &Caller) -> ApiResult<String> {
 
 async fn view(agents: &Agents, ctx: &Ctx, r: Row) -> SubscriptionView {
     let agent = agents.get(&r.target).await.ok();
+    let target_waiting_on = match &agent {
+        Some(agent) => waiting_on(agents, ctx, agent).await.ok(),
+        None => None,
+    };
     SubscriptionView {
+        target_waiting_on,
         title: agent.as_ref().map(title_of),
         status: agent.map(|a| a.status),
         agent: r.target,

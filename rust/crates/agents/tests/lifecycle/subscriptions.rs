@@ -261,12 +261,19 @@ async fn an_agent_subscribes_to_and_unsubscribes_from_a_peer() -> anyhow::Result
 /// lead handled the child's notice.
 #[tokio::test]
 async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()> {
-    let e = env().await?;
+    let dir = tempfile::tempdir()?;
+    super::write_config_with(dir.path(), ", FAKE_ACP_STEERING = \"1\"")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
     let root = create(&e, &phone(), json!({})).await?;
     let lead = create(&e, &as_agent(&e.ctx, &root), json!({})).await?;
     let child = create(&e, &as_agent(&e.ctx, &lead), json!({"title":"Worker"})).await?;
 
-    prompt(&e, &child.id, "slow").await?;
+    prompt(&e, &child.id, "hang").await?;
+    super::until("child started", || {
+        e.log().iter().any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
     prompt(&e, &lead.id, "plan").await?;
     // The lead's own turn ends first: the root hears nothing yet.
     wait(&e, &lead.id).await?;
@@ -278,12 +285,30 @@ async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()
             .contains(&(super::AttentionKind::AgentFinished, lead.id.clone()))
     );
 
+    let waiting = call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, &root),
+        "agent.subscription.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(waiting[0]["target_waiting_on"], 1);
+    e.call("agent.steer", json!({"id":child.id,"text":"finish"}))
+        .await?;
     wait(&e, &child.id).await?;
     let to_lead = wait_notices(&e.ctx, &lead.id, 1).await?;
     assert_eq!(to_lead.len(), 1, "{to_lead:?}");
     let to_root = wait_notices(&e.ctx, &root.id, 1).await?;
     assert_eq!(to_root.len(), 1, "{to_root:?}");
     assert_eq!(to_root[0].1, agent_ref(&e.ctx, &lead));
+    let settled = call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, &root),
+        "agent.subscription.list",
+        json!({}),
+    )
+    .await?;
+    assert_eq!(settled[0]["target_waiting_on"], 0);
     // The lead's last turn answered the child's notice.
     assert!(
         to_root[0].2.contains("<agent-response>\nDone."),
