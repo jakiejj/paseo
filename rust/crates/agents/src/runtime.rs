@@ -534,6 +534,7 @@ impl Queued {
             && self.p.origin.as_ref().is_none_or(|o| o.kind == "device")
             && !self.p.sender.starts_with("thread:")
             && !self.p.sender.starts_with("schedule:")
+            && !self.p.sender.starts_with("change-request:")
     }
 
     /// Take the first compatible dispatch group of a promoted FIFO prefix,
@@ -5412,11 +5413,14 @@ impl Agents {
     /// `user_message`, e.g. `thread:thr_1`). Never interrupts: it is sent
     /// right away when the agent is idle, else after the queue ahead of it.
     /// Returns the prompt id (for `agent.queue.promote` / `agent.queue.remove`).
+    /// With `op`, a retry returns the first call's prompt id (`agent.prompt`'s
+    /// receipts) instead of queueing the text again.
     pub async fn queue_prompt(
         &self,
         agent_id: &str,
         text: String,
         sender: &str,
+        op: Option<&str>,
     ) -> ApiResult<String> {
         let prompt = Prompt {
             text,
@@ -5427,7 +5431,7 @@ impl Agents {
             switch: None,
             origin: paseo_core::origin::current(),
         };
-        let res = self.prompt(agent_id, prompt, None).await?;
+        let res = self.prompt(agent_id, prompt, op).await?;
         Ok(res.prompt)
     }
 

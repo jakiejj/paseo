@@ -68,6 +68,9 @@ struct QueuePromptParams {
     text: String,
     /// Label shown in `agent.queue` and on the user item (`schedule:<name>`).
     sender: String,
+    /// Idempotency key: a retry returns the first call's prompt id.
+    #[serde(default)]
+    op: Option<String>,
 }
 
 /// Why the front answers the agent runtime's other methods and topics with
@@ -578,7 +581,7 @@ impl Front {
                     let prompt = holder
                         .controller()
                         .await?
-                        .queue_prompt(&p.id, p.text, &p.sender)
+                        .queue_prompt(&p.id, p.text, &p.sender, p.op)
                         .await
                         .map_err(holder_error)?;
                     Ok::<_, ApiError>(serde_json::json!({ "prompt": prompt }))

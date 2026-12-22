@@ -197,6 +197,11 @@ impl H {
     async fn update(&self, url: &str, s: ChangeRequestSnapshot) {
         self.w.apply(url, None, s).await;
     }
+    /// A crash: the old service is gone without `close`, and its timers with it.
+    fn crash(self) -> (Arc<FakeAgents>, Arc<MemStore>) {
+        self.w.cancel.cancel();
+        (self.agents, self.store)
+    }
 }
 
 async fn advance(d: Duration) {
@@ -326,6 +331,245 @@ async fn a_restored_terminal_update_is_withdrawn_by_any_form_of_its_url() -> any
         advance(Duration::from_secs(32)).await;
         assert!(h.agents.dispatch().is_empty(), "after {elapsed}s");
     }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_queues_buffered_digests_and_a_restart_neither_loses_nor_repeats_them()
+-> anyhow::Result<()> {
+    let h = fresh();
+    h.w.start().await;
+    h.w.subscribe("first", URL).await?;
+    h.w.subscribe("second", GITLAB).await?;
+    h.update(
+        URL,
+        snap(status(|s| {
+            s.head_sha = "new-head".into();
+            s.checks_state = CheckState::Passed;
+        })),
+    )
+    .await;
+    h.update(
+        GITLAB,
+        snap(status(|s| s.state = ChangeRequestState::Merged)),
+    )
+    .await;
+    advance(Duration::from_secs(29)).await;
+    assert!(h.agents.queued().is_empty());
+    h.w.close().await;
+    let queued = h.agents.queued();
+    assert_eq!(texts_for(&queued, "first").len(), 1);
+    assert!(texts_for(&queued, "first")[0].contains("Checks passed on new-head."));
+    assert!(texts_for(&queued, "second")[0].contains("Change request merged."));
+    // The open watch stays saved, without a digest; the merged one is gone.
+    let saved = lock(&h.store.records).clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].group.url, URL);
+    assert_eq!(saved[0].pending_digest, None);
+
+    let (agents, store) = (h.agents.clone(), h.store.clone());
+    agents.dispatch();
+    let h = harness(&agents, &store);
+    h.fail.store(true, Ordering::SeqCst);
+    h.w.start().await;
+    let r = h.w.subscribe("first", URL).await?;
+    assert_eq!(
+        (r.head_sha.as_str(), r.subscribed, r.stale),
+        ("new-head", true, true)
+    );
+    advance(Duration::from_secs(32)).await;
+    assert!(h.agents.queued().is_empty());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_crash_mid_window_recovers_the_digests_once() -> anyhow::Result<()> {
+    let h = fresh();
+    h.w.start().await;
+    h.w.subscribe("first", URL).await?;
+    h.w.subscribe("second", GITLAB).await?;
+    let check_url = "https://github.com/owner/repo/actions/runs/99";
+    let review = format!("{URL}#pullrequestreview-1");
+    h.update(
+        URL,
+        ChangeRequestSnapshot {
+            status: status(|s| {
+                s.checks_state = CheckState::Failed;
+                s.checks = vec![CheckItem {
+                    url: Some(check_url.into()),
+                    ..check("99", "ci", CheckState::Failed)
+                }];
+            }),
+            activity: vec![Activity {
+                id: "review-1".into(),
+                kind: ActivityKind::Review,
+                url: review.clone(),
+                updated_at: None,
+                message: None,
+            }],
+        },
+    )
+    .await;
+    h.update(
+        GITLAB,
+        snap(status(|s| s.state = ChangeRequestState::Merged)),
+    )
+    .await;
+    advance(Duration::from_secs(10)).await;
+    assert!(h.agents.queued().is_empty());
+
+    let (agents, store) = h.crash();
+    let h = harness(&agents, &store);
+    h.w.start().await;
+    advance(Duration::from_secs(3)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    assert!(texts_for(&turns, "first")[0].contains(check_url));
+    assert!(texts_for(&turns, "first")[0].contains(&review));
+    assert!(texts_for(&turns, "second")[0].contains("Change request merged."));
+    let saved = lock(&store.records).clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].group.url, URL);
+    assert_eq!(saved[0].pending_digest, None);
+
+    // A later restart does not repeat them.
+    h.w.close().await;
+    let h = harness(&agents, &store);
+    h.w.start().await;
+    advance(Duration::from_secs(32)).await;
+    assert!(h.agents.dispatch().is_empty());
+    Ok(())
+}
+
+/// TS: "deduplicates a recovered digest when a crash happened after enqueue
+/// and before clearing disk" and "does not repeat a digest after restart when
+/// dispatch completed before clearing pendingDigest on disk".
+#[tokio::test(start_paused = true)]
+async fn a_digest_queued_before_a_crash_is_not_queued_again() -> anyhow::Result<()> {
+    let h = fresh();
+    h.w.start().await;
+    h.w.subscribe("first", URL).await?;
+    h.update(URL, snap(status(|s| s.checks_state = CheckState::Passed)))
+        .await;
+    let before_handoff = lock(&h.store.records).clone();
+    assert!(before_handoff[0].pending_digest.is_some());
+    advance(Duration::from_secs(32)).await;
+    assert_eq!(h.agents.dispatch().len(), 1);
+    let (agents, store) = h.crash();
+    // The write that cleared the digest was lost.
+    *lock(&store.records) = before_handoff;
+
+    let h = harness(&agents, &store);
+    h.w.start().await;
+    advance(Duration::from_secs(32)).await;
+    assert!(h.agents.dispatch().is_empty());
+    assert_eq!(lock(&store.records)[0].pending_digest, None);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn withdrawn_and_archived_digests_are_not_recovered() -> anyhow::Result<()> {
+    let h = fresh();
+    h.w.start().await;
+    for a in ["withdrawn", "archived-offline", "active"] {
+        h.w.subscribe(a, URL).await?;
+    }
+    h.update(URL, snap(status(|s| s.state = ChangeRequestState::Merged)))
+        .await;
+    h.w.unsubscribe("withdrawn", URL).await?;
+    let (agents, store) = h.crash();
+    lock(&agents.inactive).insert("archived-offline".into());
+    let h = harness(&agents, &store);
+    h.w.start().await;
+    advance(Duration::from_secs(3)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].agent, "active");
+    assert!(turns[0].text.contains("Change request merged."));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reopened_change_request_keeps_the_earlier_close_update() -> anyhow::Result<()> {
+    let h = fresh();
+    h.w.start().await;
+    h.w.subscribe("agent-a", URL).await?;
+    h.update(URL, snap(status(|s| s.state = ChangeRequestState::Closed)))
+        .await;
+    assert!(!h.w.observing(URL).await);
+    h.w.subscribe("agent-b", URL).await?;
+    h.update(URL, snap(status(|s| s.checks_state = CheckState::Passed)))
+        .await;
+    h.w.unsubscribe("agent-b", URL).await?;
+    let (agents, store) = h.crash();
+    let h = harness(&agents, &store);
+    h.w.start().await;
+    advance(Duration::from_secs(3)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].agent, "agent-a");
+    assert!(turns[0].text.contains("Change request closed."));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn digests_that_cannot_be_queued_at_close_stay_saved() -> anyhow::Result<()> {
+    let h = fresh();
+    h.w.start().await;
+    h.w.subscribe("first", URL).await?;
+    h.update(URL, snap(status(|s| s.checks_state = CheckState::Passed)))
+        .await;
+    h.agents.closed.store(true, Ordering::SeqCst);
+    h.w.close().await;
+    assert!(h.agents.queued().is_empty());
+    let (agents, store) = (h.agents.clone(), h.store.clone());
+    agents.closed.store(false, Ordering::SeqCst);
+    let h = harness(&agents, &store);
+    h.w.start().await;
+    advance(Duration::from_secs(3)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].text.contains("Checks passed on aaa."));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_recovered_digest_for_an_unknown_forge_is_retried() -> anyhow::Result<()> {
+    let unknown = "https://future.example.com/team/repo/cr/5";
+    let store = Arc::new(MemStore::default());
+    *lock(&store.records) = vec![Record {
+        group: Group {
+            forge: "futureforge".into(),
+            url: unknown.into(),
+            snapshot: initial(),
+            seen_activity: vec![],
+            activity_updated_at: Revisions::new(),
+            watchers: vec![Watcher {
+                agent_id: "future-agent".into(),
+                started_at: None,
+            }],
+        },
+        pending_digest: Some(PendingDigest {
+            id: "future-digest-1".into(),
+            recipients: vec![Recipient {
+                agent_id: "future-agent".into(),
+                events: vec!["Checks passed on aaa.".into()],
+            }],
+        }),
+    }];
+    let agents = Arc::new(FakeAgents::default());
+    agents.fail_enqueues.store(1, Ordering::SeqCst);
+    let h = harness(&agents, &store);
+    h.w.start().await;
+    assert!(h.agents.queued().is_empty());
+    advance(Duration::from_secs(31)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].text.contains("Checks passed on aaa."));
+    let saved = lock(&store.records).clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].group.forge, "futureforge");
+    assert_eq!(saved[0].pending_digest, None);
     Ok(())
 }
 
@@ -460,5 +704,34 @@ async fn concurrent_subscribers_share_the_first_read_and_poller() -> anyhow::Res
     assert_eq!(h.reads.load(Ordering::SeqCst), 1);
     advance(EVERY + Duration::from_secs(1)).await;
     assert_eq!(h.reads.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn withdrawing_after_a_failed_rewrite_clears_the_saved_terminal_digest() -> anyhow::Result<()>
+{
+    for at_start in [false, true] {
+        let h = fresh();
+        h.w.start().await;
+        h.w.subscribe("first", URL).await?;
+        h.update(URL, snap(status(|s| s.state = ChangeRequestState::Closed)))
+            .await;
+        h.store.fail.store(true, Ordering::SeqCst);
+        let h = if at_start {
+            let (agents, store) = h.crash();
+            let restored = harness(&agents, &store);
+            restored.w.start().await;
+            restored
+        } else {
+            advance(Duration::from_secs(32)).await;
+            h
+        };
+        assert_eq!(h.agents.queued().len(), 1);
+        assert_eq!(lock(&h.store.records).len(), 1);
+        h.store.fail.store(false, Ordering::SeqCst);
+        assert!(h.w.unsubscribe("first", URL).await?.removed);
+        assert!(lock(&h.store.records).is_empty());
+        assert!(h.agents.queued().is_empty());
+    }
     Ok(())
 }

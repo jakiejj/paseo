@@ -625,6 +625,9 @@ pub async fn local_connect(config: &Config) -> Option<Client> {
 /// most [`SHUTDOWN_TIMEOUT`] for the agents. An attached agent session
 /// holder is only released: its agents and providers keep running.
 pub async fn shutdown(ctx: &Ctx) {
+    // Before the agents go: buffered change-request updates are queued to them.
+    #[cfg(feature = "forge")]
+    paseo_forge::shutdown(ctx).await;
     ctx.cancel.cancel();
     #[cfg(unix)]
     if let Some(holder) = ctx.services.get::<holder_fixture::Front>() {

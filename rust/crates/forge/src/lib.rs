@@ -895,7 +895,8 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     });
 
     if let Some(w) = ctx.services.get::<watches::Watches>() {
-        // Restores the saved watches.
+        // Restores the saved watches and queues the digests a restart
+        // interrupted.
         w.start().await;
     }
 
@@ -965,6 +966,21 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+/// Daemon shutdown: queue the change-request digests still buffered, so
+/// they reach the agents now rather than at the next start.
+pub async fn shutdown(ctx: &Ctx) {
+    if let Some(w) = ctx.services.get::<watches::Watches>() {
+        if tokio::time::timeout(Duration::from_secs(5), w.close())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                "change request digests not queued within 5s; they are queued at the next start"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

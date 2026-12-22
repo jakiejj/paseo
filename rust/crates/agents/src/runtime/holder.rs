@@ -216,6 +216,11 @@ enum Request {
         /// it ignores the field, and its user message records an unknown sender.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<MessageOrigin>,
+
+        /// Idempotency key; a holder that predates it ignores the field and
+        /// queues a retry again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        op: Option<String>,
     },
     /// `agent.create`'s parameters after the daemon's workspace check
     /// ([`authorize_create`]).
@@ -262,7 +267,8 @@ impl Request {
             | Self::TokenActive { .. } => true,
             Self::Prompt { op_key, .. } => op_key.is_some(),
             Self::Create { params, .. } => params.get("op").is_some_and(|op| op.is_string()),
-            Self::Respond { .. } | Self::QueuePrompt { .. } => false,
+            Self::QueuePrompt { op, .. } => op.is_some(),
+            Self::Respond { .. } => false,
         }
     }
 
@@ -270,6 +276,7 @@ impl Request {
     fn label(&self) -> String {
         let op = match self {
             Self::Prompt { op_key, .. } => op_key.clone(),
+            Self::QueuePrompt { op, .. } => op.clone(),
             Self::Create { params, .. } => params
                 .get("op")
                 .and_then(|op| op.as_str())
@@ -784,9 +791,14 @@ async fn serve_controller(
                 text,
                 sender,
                 origin,
+                op,
             } => Response::Queued(match *admission.read().await {
                 stop::Admission::Open => {
-                    origin::scope(origin, agents.queue_prompt(&id, text, &sender)).await
+                    origin::scope(
+                        origin,
+                        agents.queue_prompt(&id, text, &sender, op.as_deref()),
+                    )
+                    .await
                 }
                 _ => Err(stop::admission_closed()),
             }),
@@ -1019,19 +1031,21 @@ impl Controller {
         self.exchange(Request::TokenActive { id: id.into() }).await
     }
 
-    /// Forward `agent.queue_prompt`; returns the queued prompt's id. Not
-    /// sent again after a loss: it has no op.
+    /// Forward `agent.queue_prompt`; returns the queued prompt's id. Sent
+    /// again after a loss only with an `op`.
     pub async fn queue_prompt(
         &mut self,
         id: &str,
         text: String,
         sender: &str,
+        op: Option<String>,
     ) -> anyhow::Result<String> {
         self.exchange(Request::QueuePrompt {
             id: id.into(),
             text,
             sender: sender.into(),
             origin: origin::current(),
+            op,
         })
         .await
     }
@@ -1407,6 +1421,17 @@ mod tests {
                 text: "t".into(),
                 sender: "schedule:s".into(),
                 origin: None,
+                op: None,
+            }
+            .idempotent()
+        );
+        assert!(
+            Request::QueuePrompt {
+                id: "a".into(),
+                text: "t".into(),
+                sender: "change-request:u".into(),
+                origin: None,
+                op: Some("op-1".into()),
             }
             .idempotent()
         );

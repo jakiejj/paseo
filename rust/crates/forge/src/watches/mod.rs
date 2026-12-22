@@ -6,7 +6,10 @@
 //! One poller per change request serves every agent watching it. Updates
 //! for each agent coalesce for [`DIGEST_WINDOW`] into one message, queued
 //! through the agent's normal queue (sent once its turn ends). The watches
-//! are saved on each change.
+//! and every buffered digest are saved on each change, so a restart, or a
+//! crash mid-window, resumes them: a recovered digest is queued at start.
+//! Each digest is queued with an `op` key, so one queued before a crash is
+//! not queued again after it.
 
 pub mod describe;
 pub mod github;
@@ -209,17 +212,50 @@ fn digest_text(url: &str, events: &[String]) -> String {
 fn build_records(
     groups: &[Group],
     unrestored: &[Group],
-    _windows: &[(String, Window)],
+    windows: &[(String, Window)],
 ) -> Vec<Record> {
-    groups
+    let digest = |url: &str| {
+        windows
+            .iter()
+            .find(|(u, w)| u == url && !w.recipients.is_empty())
+            .map(|(_, w)| PendingDigest {
+                id: w.id.clone(),
+                recipients: w
+                    .recipients
+                    .iter()
+                    .map(|(agent_id, events)| Recipient {
+                        agent_id: agent_id.clone(),
+                        events: events.clone(),
+                    })
+                    .collect(),
+            })
+    };
+    let mut records = Vec::new();
+    let mut persisted = HashSet::new();
+    for g in groups
         .iter()
         .filter(|g| !g.watchers.is_empty())
         .chain(unrestored)
-        .map(|g| Record {
+    {
+        persisted.insert(g.url.clone());
+        records.push(Record {
             group: g.clone(),
-            pending_digest: None,
-        })
-        .collect()
+            pending_digest: digest(&g.url),
+        });
+    }
+    for (url, w) in windows {
+        if w.recipients.is_empty() || persisted.contains(url) {
+            continue;
+        }
+        records.push(Record {
+            group: Group {
+                watchers: Vec::new(),
+                ..w.group.clone()
+            },
+            pending_digest: digest(url),
+        });
+    }
+    records
 }
 
 /// Add `changes` for each watcher to the digest open for the change request,
@@ -443,6 +479,27 @@ impl Watches {
                 st,
                 &[url.to_string()],
                 "could not save a change request digest handoff",
+            )
+            .await;
+        }
+    }
+
+    async fn flush_all(&self, st: &mut State) {
+        if st.windows.is_empty() && st.stale_digest_urls.is_empty() {
+            return;
+        }
+        let mut flushed = Vec::new();
+        let urls: Vec<String> = st.windows.iter().map(|(u, _)| u.clone()).collect();
+        for url in urls {
+            if self.flush_window(st, &url, false).await {
+                flushed.push(url);
+            }
+        }
+        if !flushed.is_empty() || !st.stale_digest_urls.is_empty() {
+            self.persist_flushed(
+                st,
+                &flushed,
+                "could not save the change request digest flush",
             )
             .await;
         }
@@ -864,7 +921,7 @@ impl Watches {
         Ok(())
     }
 
-    /// Restore the saved watches:
+    /// Restore the saved watches: queue the digests a restart interrupted,
     /// drop archived agents, and start polling.
     pub async fn start(&self) {
         let mut st = self.st.lock().await;
@@ -879,10 +936,11 @@ impl Watches {
         let mut active_cache: HashMap<String, bool> = HashMap::new();
         let mut dirty = false;
         let mut active = Vec::new();
-        let flushed = Vec::new();
+        let mut recovered: Vec<(String, Window)> = Vec::new();
+        let mut flushed = Vec::new();
         for Record {
             group,
-            pending_digest: _,
+            pending_digest,
         } in records
         {
             let mut watchers = Vec::new();
@@ -895,6 +953,49 @@ impl Watches {
             }
             dirty |= group.snapshot.state != ChangeRequestState::Open
                 || watchers.len() != group.watchers.len();
+            if let Some(digest) = pending_digest {
+                let mut recipients = Vec::new();
+                let mut changed = false;
+                for r in digest.recipients {
+                    if r.events.is_empty()
+                        || !self.cached_active(&mut active_cache, &r.agent_id).await
+                    {
+                        changed = true;
+                        continue;
+                    }
+                    recipients.push((r.agent_id, r.events));
+                }
+                let (handled, failed) = if recipients.is_empty() {
+                    (0, Vec::new())
+                } else {
+                    self.enqueue_recipients(&group.url, &digest.id, &recipients)
+                        .await
+                };
+                if changed || recipients.is_empty() || handled > 0 || failed.is_empty() {
+                    dirty = true;
+                    flushed.push(group.url.clone());
+                }
+                if !failed.is_empty() {
+                    let generation = st.next();
+                    recovered.push((
+                        group.url.clone(),
+                        Window {
+                            id: if handled > 0 {
+                                new_id("crd")
+                            } else {
+                                digest.id
+                            },
+                            due: Instant::now() + DIGEST_WINDOW,
+                            recipients: failed,
+                            group: Group {
+                                watchers: Vec::new(),
+                                ..group.clone()
+                            },
+                            generation,
+                        },
+                    ));
+                }
+            }
             if watchers.is_empty() {
                 continue;
             }
@@ -907,6 +1008,10 @@ impl Watches {
             }
         }
         st.groups = active.clone();
+        for (url, w) in recovered {
+            self.schedule(&url, w.due, w.generation);
+            st.windows.push((url, w));
+        }
         if dirty {
             self.persist_flushed(
                 &mut st,
@@ -932,7 +1037,7 @@ impl Watches {
         a
     }
 
-    /// Stop polling.
+    /// Stop polling and queue every buffered digest now (daemon shutdown).
     pub async fn close(&self) {
         let mut st = self.st.lock().await;
         st.closed = true;
@@ -940,6 +1045,7 @@ impl Watches {
         for url in urls {
             stop_observing(&mut st, &url);
         }
+        self.flush_all(&mut st).await;
     }
 
     #[cfg(test)]
@@ -1006,7 +1112,7 @@ impl WatchHost for AgentsHost {
         }
     }
 
-    async fn enqueue(&self, agent_id: &str, url: &str, _op: &str, text: &str) -> ApiResult<()> {
+    async fn enqueue(&self, agent_id: &str, url: &str, op: &str, text: &str) -> ApiResult<()> {
         let _: serde_json::Value = self
             .ctx
             .call_internal(
@@ -1015,7 +1121,7 @@ impl WatchHost for AgentsHost {
                     "id": agent_id,
                     "text": text,
                     "sender": format!("{SENDER_PREFIX}{url}"),
-
+                    "op": op,
                 }),
             )
             .await?;

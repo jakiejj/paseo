@@ -1923,6 +1923,35 @@ async fn queue_prompt_labels_the_sender() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A change-request watch retries a digest with the same `op` after a
+/// restart: the retry returns the first prompt id and queues nothing more.
+#[tokio::test]
+async fn queue_prompt_with_an_op_queues_once() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("slow please")).await?;
+    let queue = |op: &str| {
+        e.ctx.call_local(
+            Caller::Internal,
+            "agent.queue_prompt",
+            json!({
+                "id": a.id,
+                "text": "Checks passed on aaa.",
+                "sender": "change-request:https://github.com/o/r/pull/1",
+                "op": op,
+            }),
+            None,
+            None,
+        )
+    };
+    let first = queue("change-request-digest:d1:a").await?;
+    let again = queue("change-request-digest:d1:a").await?;
+    assert_eq!(first["prompt"], again["prompt"]);
+    let q = e.call("agent.queue", json!({"id": a.id})).await?;
+    assert_eq!(q.as_array().map(Vec::len), Some(1), "{q}");
+    assert_ne!(q[0]["editable"], true);
+    Ok(())
+}
+
 #[tokio::test]
 async fn consecutive_thread_notifications_share_one_turn() -> anyhow::Result<()> {
     let e = env().await?;

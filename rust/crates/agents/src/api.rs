@@ -295,6 +295,10 @@ struct QueuePromptParams {
     text: String,
     /// Label shown in `agent.queue` and on the user item (e.g. `thread:<id>`).
     sender: String,
+    /// Idempotency key: a retried call with the same `op` returns the first
+    /// call's prompt id instead of queueing again.
+    #[serde(default)]
+    op: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1528,7 +1532,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: QueuePromptParams| {
             let a = a.clone();
             async move {
-                let prompt = a.queue_prompt(&p.id, p.text, &p.sender).await?;
+                let prompt = a
+                    .queue_prompt(&p.id, p.text, &p.sender, p.op.as_deref())
+                    .await?;
                 ApiResult::<QueuePromptResult>::Ok(QueuePromptResult { prompt })
             }
         },
