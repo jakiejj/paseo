@@ -827,7 +827,7 @@ export interface Methods {
   };
   /** Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched */
   "project.remove": {
-    params: T.IdParams;
+    params: T.ArchiveParams;
     result: T.Done;
   };
   /** Set the project display name or clear it with null */
@@ -1182,8 +1182,13 @@ export interface Methods {
   };
   /** Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout. */
   "workspace.archive": {
-    params: T.IdParams;
+    params: T.ArchiveParams;
     result: T.Workspace;
+  };
+  /** Check running agents, managed checkouts and plugin warnings for a set of workspaces */
+  "workspace.archive.inspect": {
+    params: T.InspectArchiveParams;
+    result: T.ArchiveInspection;
   };
   /** Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query` */
   "workspace.archive.list": {
@@ -1679,6 +1684,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "voice.start": { perm: "client", mcp: false, doc: "Voice mode with an agent: stream microphone PCM on the returned channel; events carry speech state, transcripts and audio until voice.stop" },
   "voice.stop": { perm: "client", mcp: false, doc: "End a voice session; its voice.start call returns" },
   "workspace.archive": { perm: "agent", mcp: true, doc: "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout." },
+  "workspace.archive.inspect": { perm: "client", mcp: false, doc: "Check running agents, managed checkouts and plugin warnings for a set of workspaces" },
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
   "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished." },

@@ -90,6 +90,9 @@ impl UsageSource for Source {
 struct Fake;
 
 impl Plugin for Fake {
+    fn workspace_archive_before(&self) -> Option<Arc<dyn paseo_plugin::ArchiveCheck>> {
+        Some(Arc::new(Fake))
+    }
     fn info(&self) -> PluginInfo {
         PluginInfo {
             id: "fake".into(),
@@ -109,4 +112,17 @@ async fn main() -> anyhow::Result<()> {
         tokio::time::sleep(d).await;
     }
     paseo_plugin::serve(Arc::new(Fake)).await
+}
+
+#[paseo_plugin::async_trait]
+impl paseo_plugin::ArchiveCheck for Fake {
+    async fn check(
+        &self,
+        workspace: &paseo_plugin::ArchiveWorkspace,
+    ) -> anyhow::Result<Vec<paseo_plugin::ArchiveWarning>> {
+        Ok(vec![paseo_plugin::ArchiveWarning {
+            message: format!("{} is live", workspace.id),
+            code: None,
+        }])
+    }
 }

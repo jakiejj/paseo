@@ -63,6 +63,8 @@ pub fn init_with(
         .put(Arc::new(ProviderPlugins(plugins.enabled_providers())));
     ctx.services
         .put(Arc::new(SpeechEngines(plugins.enabled_speech_engines())));
+    ctx.services
+        .put::<dyn paseo_plugin::ArchiveChecks>(plugins.clone());
     let source: Arc<dyn ProviderPluginSource> = plugins.clone();
     ctx.services.put(source);
 

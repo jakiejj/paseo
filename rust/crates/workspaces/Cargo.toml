@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 paseo-core.workspace = true
+paseo-plugin.workspace = true
 paseo-protocol.workspace = true
 paseo-jj.workspace = true
 anyhow.workspace = true

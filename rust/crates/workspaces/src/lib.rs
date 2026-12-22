@@ -1,5 +1,6 @@
 //! Projects, workspaces, jj, diffs and files (spec §3, docs/jj.md). Method names: API.md.
 
+mod archive;
 mod auto_archive;
 mod caches;
 mod clone;
@@ -1309,7 +1310,7 @@ pub(crate) async fn verify_landed(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
 }
 
 pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
-    archive_as(ctx, &Caller::Internal, id).await
+    archive_as(ctx, &Caller::Internal, id, Some(true)).await
 }
 
 /// Archived first, so the terminals and agents crates refuse new work in it;
@@ -1321,14 +1322,24 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
 /// the cleanup runs again. The first archive of a workspace jj forgot outside
 /// Paseo leaves its directory, which may hold the only copy of the edits made
 /// since ([`forgotten`]); archiving it again is that cleanup, and removes it.
-async fn archive_as(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
+async fn archive_as(
+    ctx: &Ctx,
+    caller: &Caller,
+    id: &str,
+    force: Option<bool>,
+) -> ApiResult<Workspace> {
     let project_id = store::workspace(ctx, id).await?.project_id;
     let _checkout = create_lock(&project_id).lock_owned().await;
-    archive_locked(ctx, caller, id).await
+    archive_locked(ctx, caller, id, force).await
 }
 
 /// [`archive_as`] for a caller that already holds the project's [`create_lock`].
-pub(crate) async fn archive_locked(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
+pub(crate) async fn archive_locked(
+    ctx: &Ctx,
+    caller: &Caller,
+    id: &str,
+    force: Option<bool>,
+) -> ApiResult<Workspace> {
     let before = store::workspace(ctx, id).await?;
     if let Caller::Agent {
         workspace_id,
@@ -1373,6 +1384,7 @@ pub(crate) async fn archive_locked(ctx: &Ctx, caller: &Caller, id: &str) -> ApiR
     if caller.is_agent() {
         check_agent_cleanup(ctx, &before).await?;
     }
+    archive::guard(ctx, &before, force).await?;
     let w = if before.archived {
         before
     } else {
@@ -2322,17 +2334,19 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         MethodOpts::client(
             "Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched",
         ).permission(Permission::WorkspaceManage),
-        |req, p: IdParams| async move {
+        |req, p: archive::ArchiveParams| async move {
             let project = store::project(&req.ctx, &p.id).await?;
             tracing::info!(project_id = %p.id, path = %project.path, "project remove started");
             let res = async {
+                let _checkout=create_lock(&p.id).lock_owned().await;
                 let workspaces = store::workspaces(&req.ctx, Some(p.id.clone()), None).await?;
                 // Check the entire project before stopping even the first workspace.
                 for w in &workspaces {
                     nested::guard(&req.ctx, w, &req.caller).await?;
                 }
+                archive::guard_project(&req.ctx,&workspaces,p.force).await?;
                 for w in workspaces {
-                    archive_workspace(&req.ctx, &w.id).await?;
+                    archive_locked(&req.ctx, &Caller::Internal, &w.id,Some(true)).await?;
                 }
                 store::remove_project(&req.ctx, &p.id).await
             }
@@ -2476,12 +2490,23 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             nested::inspect(&req.ctx, &w).await
         },
     );
+    reg.capability("workspace_archive_warnings");
+    reg.method(
+        "workspace.archive.inspect",
+        MethodOpts::client(
+            "Check running agents, managed checkouts and plugin warnings for a set of workspaces",
+        )
+        .permission(Permission::WorkspaceRead),
+        |req, p: archive::InspectArchiveParams| async move {
+            archive::inspect(&req.ctx, &p.workspace_ids, true).await
+        },
+    );
     reg.method(
         "workspace.archive",
         MethodOpts::agent(
             "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout.",
         ).permission(Permission::WorkspaceManage).mcp(),
-        |req, p: IdParams| async move { archive_as(&req.ctx, &req.caller, &p.id).await },
+        |req, p: archive::ArchiveParams| async move { archive_as(&req.ctx, &req.caller, &p.id,p.force).await },
     );
     reg.capability("workspace_multiplicity");
     reg.capability("background_workspaces");

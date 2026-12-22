@@ -69,6 +69,8 @@ import type {
   SetVoiceModeResponseMessage,
   UsageReportEntry,
   WorkspaceDescriptorPayload,
+  WorkspaceArchiveWarning,
+  ProjectRemoveBlockedWorkspace,
   WorkspaceRecoveryState,
 } from "@getpaseo/protocol/messages";
 import type {
@@ -585,6 +587,32 @@ function promptWithAttachments(text: string, attachments: readonly unknown[] | u
   ]
     .filter((part) => part.length > 0)
     .join("\n\n");
+}
+
+export class ProjectRemoveBlockedError extends Error {
+  readonly projectId: string;
+  readonly blocked: ProjectRemoveBlockedWorkspace[];
+  readonly removedWorkspaceIds: string[];
+
+  constructor(
+    message: string,
+    input: {
+      projectId: string;
+      blocked: ProjectRemoveBlockedWorkspace[];
+      removedWorkspaceIds: string[];
+    },
+  ) {
+    super(message);
+    this.name = "ProjectRemoveBlockedError";
+    this.projectId = input.projectId;
+    this.blocked = input.blocked;
+    this.removedWorkspaceIds = input.removedWorkspaceIds;
+  }
+}
+
+interface ArchiveRow {
+  workspace_id: string;
+  warnings: WorkspaceArchiveWarning[];
 }
 
 function historyCursor(token: string | undefined) {
@@ -1210,6 +1238,9 @@ class AdapterDaemonClient {
         workspaceSortTimes: true,
         // workspace.unarchive brings back the archive's agents; see undoWorkspaceArchive.
         workspaceArchiveUndo: true,
+        ...(info.capabilities.includes("workspace_archive_warnings")
+          ? { workspaceArchiveWarnings: true }
+          : {}),
         // workspace.archive.list feeds the sidebar's Archived dock; see listArchivedWorkspaces.
         ...(info.capabilities.includes("workspace_archive_list")
           ? { workspaceArchiveList: true }
@@ -2814,12 +2845,38 @@ class AdapterDaemonClient {
   }
 
   /** `project.remove`; the files stay. The removed workspaces are the project's, listed first. */
-  async removeProject(projectId: string, _requestId?: string) {
+  private archiveParams(id: string, force?: boolean) {
+    return this.getLastServerInfoMessage()?.features?.workspaceArchiveWarnings
+      ? { id, force: force === true }
+      : { id };
+  }
+
+  async removeProject(
+    projectId: string,
+    options?: string | { requestId?: string; force?: boolean },
+  ) {
     const listed = await this.call<Workspace[]>("workspace.list", {});
     const removedWorkspaceIds = listed
       .filter((ws) => ws.project_id === projectId)
       .map((ws) => ws.id);
-    await this.call("project.remove", { id: projectId });
+    try {
+      await this.call(
+        "project.remove",
+        this.archiveParams(projectId, typeof options === "object" && options.force),
+      );
+    } catch (error) {
+      if (!(error instanceof DaemonRpcError)) throw error;
+      const blocked = (error.data as { blocked?: ArchiveRow[] } | undefined)?.blocked;
+      if (!blocked?.length) throw error;
+      throw new ProjectRemoveBlockedError(error.message, {
+        projectId,
+        removedWorkspaceIds: [],
+        blocked: blocked.map(({ workspace_id, warnings }) => ({
+          workspaceId: workspace_id,
+          warnings,
+        })),
+      });
+    }
     return { removedWorkspaceIds };
   }
 
@@ -2966,15 +3023,46 @@ class AdapterDaemonClient {
     }
   }
 
-  async archiveWorkspace(workspaceId: string, requestId?: string) {
-    // The archive cascades to the workspace's agents; the daemon records which, for unarchive.
-    const archived = await this.call<Workspace | null>("workspace.archive", { id: workspaceId });
+  async inspectWorkspaceArchive(
+    workspaceIds: readonly string[],
+    requestId?: string,
+  ): Promise<Outbound<"workspace.archive.inspect.response">["payload"]> {
+    if (!this.getLastServerInfoMessage()?.features?.workspaceArchiveWarnings)
+      throw new Error("Update the host to inspect workspace archive warnings");
+    const { results } = await this.call<{ results: (ArchiveRow & { error: string | null })[] }>(
+      "workspace.archive.inspect",
+      { workspace_ids: workspaceIds },
+    );
     return {
       requestId: this.requestId(requestId),
-      workspaceId,
-      archivedAt: new Date(archived?.archived_at ?? Date.now()).toISOString(),
+      results: results.map(({ workspace_id, warnings, error }) => ({
+        workspaceId: workspace_id,
+        warnings,
+        error,
+      })),
       error: null,
     };
+  }
+
+  async archiveWorkspace(
+    workspaceId: string,
+    requestId?: string,
+    options?: { force?: boolean },
+  ): Promise<Outbound<"archive_workspace_response">["payload"]> {
+    const base = { requestId: this.requestId(requestId), workspaceId };
+    try {
+      const archived = await this.call<Workspace>(
+        "workspace.archive",
+        this.archiveParams(workspaceId, options?.force),
+      );
+      return { ...base, archivedAt: iso(archived.archived_at ?? Date.now()), error: null };
+    } catch (error) {
+      if (!(error instanceof DaemonRpcError)) throw error;
+      const warnings = (error.data as { warnings?: WorkspaceArchiveWarning[] } | undefined)
+        ?.warnings;
+      if (!warnings?.length) throw error;
+      return { ...base, archivedAt: null, error: error.message, warnings };
+    }
   }
 
   /** The Archived dock; latest archive first. Gated on `features.workspaceArchiveList`. */

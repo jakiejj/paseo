@@ -92,7 +92,7 @@ pub(crate) async fn archive_if_finished(ctx: &Ctx, id: &str) -> ApiResult<()> {
         tracing::debug!(workspace_id = %w.id, "auto-archive: kept, {why}");
         return Ok(());
     }
-    archive_locked(ctx, &Caller::Internal, &w.id).await?;
+    archive_locked(ctx, &Caller::Internal, &w.id, Some(false)).await?;
     tracing::info!(workspace_id = %w.id, path = %w.path, "auto-archive: archived finished agent workspace");
     Ok(())
 }

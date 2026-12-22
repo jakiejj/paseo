@@ -237,3 +237,18 @@ async fn idle_plugin_stops_and_starts_again() -> anyhow::Result<()> {
     ext.stop().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn archive_warning_external_plugin() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ext = External::new("fake", spec(&[]), dir.path(), fast());
+    let response = ext
+        .call(
+            "workspace.archive.before",
+            json!({"workspace":{"id":"w","project_id":"p","cwd":"/repo","name":"repo"}}),
+        )
+        .await?;
+    assert_eq!(response, json!({"warnings":[{"message":"w is live"}]}));
+    ext.stop().await;
+    Ok(())
+}

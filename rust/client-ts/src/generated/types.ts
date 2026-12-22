@@ -375,6 +375,16 @@ export interface ArchiveCursor {
   workspace_id: string;
 }
 
+export interface ArchiveInspection {
+  results: ArchiveInspectionEntry[];
+}
+
+export interface ArchiveInspectionEntry {
+  error: string | null;
+  warnings: WorkspaceArchiveWarning[];
+  workspace_id: string;
+}
+
 export interface ArchiveListParams {
   /** Continue strictly after this row in newest-first order. */
   before?: ArchiveCursor | null;
@@ -389,6 +399,12 @@ export interface ArchiveListParams {
   query?: string | null;
   /** Only this workspace. */
   workspace_id?: string | null;
+}
+
+export interface ArchiveParams {
+  /** Omitted by legacy clients that cannot confirm built-in warnings. */
+  force?: boolean | null;
+  id: string;
 }
 
 export interface ArchivedWorkspace {
@@ -1824,6 +1840,10 @@ export interface InputParams {
    */
   data: string;
   id: string;
+}
+
+export interface InspectArchiveParams {
+  workspace_ids: string[];
 }
 
 export interface InspectProviderCliParams {
@@ -4567,6 +4587,11 @@ export interface WaitResult {
   timed_out: boolean;
 }
 
+export interface WarningPlugin {
+  id: string;
+  name: string;
+}
+
 export interface WebCodeResult {
   /** Open `/login?code=<code>` within 5 minutes; it sets the cookie once. */
   code: string;
@@ -4633,6 +4658,13 @@ export interface Workspace {
   populate?: Populate;
   project_id: string;
   title: string;
+}
+
+export interface WorkspaceArchiveWarning {
+  code?: string;
+  message: string;
+  params?: Record<string, number>;
+  plugin?: WarningPlugin;
 }
 
 /** One build cache a workspace create looked at (docs/workspace-caches.md). */

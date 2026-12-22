@@ -13,6 +13,7 @@ export {
   DaemonClient,
   DaemonConnectionError,
   DaemonRpcError,
+  ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
   supportsUsageReports,
   type DaemonClientConfig,
@@ -181,7 +182,17 @@ export function createPaseoApi(
       ref: unavailable("workspaces.ref"),
       open: rejected("workspaces.open"),
       create: rejected("workspaces.create"),
-      archive: rejected("workspaces.archive"),
+      archive: (
+        workspace: string | { id: string },
+        options?: string | { force?: boolean; requestId?: string },
+      ) => {
+        const resolved = typeof options === "string" ? { requestId: options } : options;
+        return client.archiveWorkspace(
+          typeof workspace === "string" ? workspace : workspace.id,
+          resolved?.requestId,
+          { force: resolved?.force },
+        );
+      },
       subscribe: unavailable("workspaces.subscribe"),
     },
     providers: {

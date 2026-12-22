@@ -2684,6 +2684,7 @@ dependencies = [
  "paseo-cluster",
  "paseo-core",
  "paseo-jj",
+ "paseo-plugin",
  "paseo-protocol",
  "percent-encoding",
  "reflink-copy",

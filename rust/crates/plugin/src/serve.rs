@@ -3,6 +3,7 @@
 //! Methods (daemon → plugin):
 //!
 //! - `initialize {}` → [`InitializeResult`]
+//! - `workspace.archive.before {workspace}` → `{warnings}`
 //! - `usage.discover {source, scope}` → `[UsageAccount]`
 //! - `usage.fetch {source, scope, input}` → `UsageReport`
 //!
@@ -38,6 +39,8 @@ pub struct InitializeResult {
 pub struct Contributes {
     #[serde(default)]
     pub usage_sources: Vec<UsageSourceMeta>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_archive_before: bool,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +98,7 @@ where
             .map(|s| (s.meta().id, s))
             .collect(),
     );
+    let archive = plugin.workspace_archive_before();
     let (tx, mut rx) = mpsc::channel::<Value>(64);
     let write = tokio::spawn(async move {
         let mut writer = writer;
@@ -126,8 +130,16 @@ where
             }
         };
         let (plugin, sources, tx) = (plugin.clone(), sources.clone(), tx.clone());
+        let archive = archive.clone();
         tasks.spawn(async move {
-            let result = handle(&*plugin, &sources, &req.method, req.params).await;
+            let result = handle(
+                &*plugin,
+                archive.as_deref(),
+                &sources,
+                &req.method,
+                req.params,
+            )
+            .await;
             // Notifications (no id) get no answer.
             if let Some(id) = req.id {
                 let _ = tx.send(reply(id, result)).await;
@@ -172,6 +184,7 @@ fn to_value(v: impl Serialize) -> Result<Value, RpcError> {
 
 async fn handle(
     plugin: &dyn Plugin,
+    archive: Option<&dyn crate::ArchiveCheck>,
     sources: &HashMap<String, Arc<dyn UsageSource>>,
     method: &str,
     p: Value,
@@ -183,8 +196,20 @@ async fn handle(
             usage_sources.sort_by(|a, b| a.id.cmp(&b.id));
             to_value(InitializeResult {
                 info: plugin.info(),
-                contributes: Contributes { usage_sources },
+                contributes: Contributes {
+                    usage_sources,
+                    workspace_archive_before: archive.is_some(),
+                },
             })
+        }
+        "workspace.archive.before" => {
+            let hook = archive.ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "No archive hook"))?;
+            let workspace = params(p["workspace"].clone())?;
+            let warnings = hook
+                .check(&workspace)
+                .await
+                .map_err(|e| RpcError::new(SOURCE_ERROR, e.to_string()))?;
+            Ok(json!({"warnings":warnings}))
         }
         "usage.discover" => {
             let p: DiscoverParams = params(p)?;

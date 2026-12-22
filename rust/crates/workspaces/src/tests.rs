@@ -3361,3 +3361,168 @@ async fn workspace_list_queries_and_pages_and_get_defaults_to_the_callers_worksp
     assert_eq!(err.map(|e| e.code), Some("bad_request".into()));
     Ok(())
 }
+
+#[tokio::test]
+async fn archive_warning_dirty_checkout() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (pid, main) = e.open().await?;
+    let w = e
+        .call(
+            "workspace.create",
+            json!({"project_id":pid,"bookmark":"dirty"}),
+        )
+        .await?;
+    let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    std::fs::write(dir.join("edit"), "unsnapshotted\n")?;
+    let result = e
+        .call(
+            "workspace.archive.inspect",
+            json!({"workspace_ids":[main,w["id"],"missing"]}),
+        )
+        .await?;
+    assert_eq!(result["results"][0]["warnings"], json!([]));
+    let warnings = &result["results"][1]["warnings"];
+    assert_eq!(warnings[0]["code"], "worktree.uncommitted_changes");
+    assert_eq!(warnings[0]["params"]["files"], 1);
+    assert_eq!(warnings[0]["params"]["additions"], 1);
+    assert!(result["results"][2]["error"].is_string());
+    let peer = e
+        .call(
+            "workspace.create_local",
+            json!({"project_id":pid,"path":dir}),
+        )
+        .await?;
+    let one = e
+        .call(
+            "workspace.archive.inspect",
+            json!({"workspace_ids":[peer["id"]]}),
+        )
+        .await?;
+    assert_eq!(one["results"][0]["warnings"], json!([]));
+    let both = e
+        .call(
+            "workspace.archive.inspect",
+            json!({"workspace_ids":[peer["id"],w["id"]]}),
+        )
+        .await?;
+    assert_eq!(both["results"][0]["warnings"], *warnings);
+    assert_eq!(both["results"][1]["warnings"], *warnings);
+    e.call("workspace.archive", json!({"id":peer["id"],"force":false}))
+        .await?;
+    let blocked = e
+        .call("workspace.archive", json!({"id":w["id"],"force":false}))
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.data.unwrap_or_default()["warnings"], *warnings);
+    assert!(dir.exists());
+    e.call("workspace.archive", json!({"id":w["id"],"force":true}))
+        .await?;
+    assert!(!dir.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_warning_running_agents() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (pid, id) = e.open().await?;
+    let mut running = fake_agent("a", &json!(id), "busy", 1, None);
+    running["status"] = json!("running");
+    add_agent(&agents, running);
+    add_agent(&agents, fake_agent("b", &json!(id), "idle", 2, None));
+    let params = json!({"id":id,"force":false});
+    let blocked = e.call("workspace.archive", params).await.unwrap_err();
+    let warnings = blocked.data.unwrap_or_default()["warnings"].clone();
+    assert_eq!(warnings[0]["code"], "agents.running");
+    assert_eq!(warnings[0]["params"]["count"], 1);
+    let error = e
+        .call("project.remove", json!({"id":pid,"force":false}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.data.unwrap_or_default()["blocked"],
+        json!([{"workspace_id":id,"warnings":warnings}])
+    );
+    assert_eq!(e.call("workspace.list", json!({})).await?[0]["id"], id);
+    e.call("project.remove", json!({"id":pid,"force":true}))
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_warning_plugins() -> anyhow::Result<()> {
+    use paseo_plugin::{ArchiveCheck, ArchiveChecks, ArchiveWarning, ArchiveWorkspace, PluginInfo};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Checks(Arc<AtomicUsize>);
+    struct Guard(Arc<AtomicUsize>, &'static str);
+    #[async_trait]
+    impl ArchiveChecks for Checks {
+        async fn enabled(&self) -> Vec<(PluginInfo, Arc<dyn ArchiveCheck>)> {
+            ["preview", "broken", "invalid"]
+                .into_iter()
+                .map(|id| {
+                    (
+                        PluginInfo {
+                            id: id.into(),
+                            name: format!("{id} guard"),
+                            version: "1".into(),
+                        },
+                        Arc::new(Guard(self.0.clone(), id)) as Arc<dyn ArchiveCheck>,
+                    )
+                })
+                .collect()
+        }
+    }
+    #[async_trait]
+    impl ArchiveCheck for Guard {
+        async fn check(&self, w: &ArchiveWorkspace) -> anyhow::Result<Vec<ArchiveWarning>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if self.1 == "broken" {
+                anyhow::bail!("unavailable");
+            }
+            Ok(vec![ArchiveWarning {
+                code: Some("preview.live".into()),
+                message: if self.1 == "invalid" {
+                    " ".into()
+                } else {
+                    format!("{} is live", w.id)
+                },
+            }])
+        }
+    }
+    let e = env().await?;
+    let (pid, id) = e.open().await?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    e.ctx
+        .services
+        .put::<dyn ArchiveChecks>(Arc::new(Checks(calls.clone())));
+    let result = e
+        .call("workspace.archive.inspect", json!({"workspace_ids":[id]}))
+        .await?;
+    let warnings = &result["results"][0]["warnings"];
+    assert_eq!(
+        warnings[0],
+        json!({"message":format!("{id} is live"),"code":"preview.live","plugin":{"id":"preview","name":"preview guard"}})
+    );
+    assert_eq!(warnings[1]["code"], "check_failed");
+    assert_eq!(warnings[2]["code"], "check_failed");
+    let blocked = e
+        .call("workspace.archive", json!({"id":id}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        blocked.message,
+        format!("preview guard: {id} is live (+2 more warnings)")
+    );
+    assert_eq!(blocked.data.unwrap_or_default()["warnings"], *warnings);
+    assert_eq!(
+        e.code("project.remove", json!({"id":pid})).await,
+        "conflict"
+    );
+    assert_eq!(e.call("workspace.list", json!({})).await?[0]["id"], id);
+    e.call("workspace.archive", json!({"id":id,"force":true}))
+        .await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 9);
+    Ok(())
+}

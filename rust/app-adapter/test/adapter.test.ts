@@ -1683,6 +1683,46 @@ describe("archived workspaces", () => {
     });
   });
 
+  it("maps archive warnings, blocked results and forced retries", async () => {
+    advertise(["workspace_archive_warnings"]);
+    const warnings = [{ message: "Preview is live", plugin: { id: "preview", name: "Preview" } }];
+    const row = { workspace_id: "w1", warnings };
+    daemon.methods.set("workspace.archive.inspect", () => ({ results: [{ ...row, error: null }] }));
+    daemon.methods.set("workspace.archive", (params) => {
+      if (!params.force) throw new FakeError("conflict", "Preview: Preview is live", { warnings });
+      return { ...workspace, archived: true, archived_at: 10 };
+    });
+    daemon.methods.set("project.remove", (params) => {
+      if (!params.force) throw new FakeError("conflict", "Blocked", { blocked: [row] });
+      return { ok: true };
+    });
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.workspaceArchiveWarnings).toBe(true);
+    await expect(c.inspectWorkspaceArchive(["w1"])).resolves.toMatchObject({
+      results: [{ workspaceId: "w1", warnings, error: null }],
+      error: null,
+    });
+    expect(calls("workspace.archive.inspect")[0].params).toEqual({ workspace_ids: ["w1"] });
+    await expect(c.archiveWorkspace("w1")).resolves.toMatchObject({
+      archivedAt: null,
+      warnings,
+      error: "Preview: Preview is live",
+    });
+    expect(calls("workspace.archive")[0].params).toEqual({ id: "w1", force: false });
+    await expect(c.archiveWorkspace("w1", undefined, { force: true })).resolves.toMatchObject({
+      error: null,
+    });
+    await expect(c.removeProject("p1")).rejects.toMatchObject({
+      name: "ProjectRemoveBlockedError",
+      blocked: [{ workspaceId: "w1", warnings }],
+      removedWorkspaceIds: [],
+    });
+    await expect(c.removeProject("p1", { force: true })).resolves.toMatchObject({
+      removedWorkspaceIds: ["w1"],
+    });
+  });
+
   it("dates an archive by the daemon's archived_at", async () => {
     const archivedAt = Date.UTC(2026, 11, 9, 8, 30, 0);
     daemon.methods.set("workspace.archive", () => ({

@@ -99,6 +99,7 @@ struct Builtin {
     info: PluginInfo,
     sources: Vec<Arc<dyn UsageSource>>,
     providers: Vec<Arc<dyn ProviderPlugin>>,
+    archive: Option<Arc<dyn paseo_plugin::ArchiveCheck>>,
     speech: Vec<Arc<dyn SpeechEngine>>,
 }
 
@@ -161,6 +162,7 @@ impl Plugins {
                 sources: p.usage_sources(),
                 providers: p.providers(),
                 speech: p.speech_engines(),
+                archive: p.workspace_archive_before(),
             })
             .collect();
         let ids: BTreeSet<String> = builtins.iter().map(|b| b.info.id.clone()).collect();
@@ -491,5 +493,54 @@ impl ProviderPluginSource for Plugins {
     async fn enabled(&self) -> Result<Vec<Arc<dyn ProviderPlugin>>, String> {
         self.refresh().await.map_err(|e| e.message)?;
         Ok(self.enabled_providers())
+    }
+}
+
+#[async_trait::async_trait]
+impl paseo_plugin::ArchiveChecks for Plugins {
+    async fn enabled(&self) -> Vec<(PluginInfo, Arc<dyn paseo_plugin::ArchiveCheck>)> {
+        let mut hooks: Vec<_> = self
+            .builtins
+            .iter()
+            .filter(|b| self.is_enabled(&b.info.id))
+            .filter_map(|b| Some((b.info.clone(), b.archive.clone()?)))
+            .collect();
+        let external = self
+            .externals()
+            .into_iter()
+            .filter(|ext| self.is_enabled(&ext.id));
+        let loaded = futures::future::join_all(external.map(|ext| async move {
+            let meta = ext.meta().await.ok()?;
+            meta.contributes
+                .workspace_archive_before
+                .then_some((meta.info, ext as Arc<dyn paseo_plugin::ArchiveCheck>))
+        }))
+        .await;
+        hooks.extend(loaded.into_iter().flatten());
+        hooks.sort_by(|a, b| a.0.id.cmp(&b.0.id));
+        hooks
+    }
+}
+
+#[async_trait::async_trait]
+impl paseo_plugin::ArchiveCheck for External {
+    async fn check(
+        &self,
+        workspace: &paseo_plugin::ArchiveWorkspace,
+    ) -> anyhow::Result<Vec<paseo_plugin::ArchiveWarning>> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            warnings: Vec<paseo_plugin::ArchiveWarning>,
+        }
+        let value = self
+            .call(
+                "workspace.archive.before",
+                serde_json::json!({"workspace":workspace}),
+            )
+            .await?;
+        let result: Response = serde_json::from_value(value).map_err(|e| {
+            anyhow::anyhow!("workspace.archive.before returned an invalid result ({e})")
+        })?;
+        Ok(result.warnings)
     }
 }
