@@ -164,7 +164,7 @@ impl Pool {
         let (disk, memory) = self.capacity()?;
         println!(
             "{}",
-            serde_json::json!({"root":self.root,"limits":self.limits,"busy":busy,"availableMiB":memory,"availableGiB":disk,"waiting":self.waiters()?.len(),"cargo24h":crate::builds::summary(self)})
+            serde_json::json!({"root":self.root,"limits":self.limits,"busy":busy,"availableMiB":memory,"availableGiB":disk,"waiting":self.waiters()?.len(),"cargo24h":crate::builds::summary(self),"snapshots":crate::seed::list(self)})
         );
         Ok(())
     }
