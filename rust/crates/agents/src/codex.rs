@@ -205,7 +205,7 @@ struct St {
     output: HashMap<String, (String, Instant)>,
     /// Commands and file changes the user denied, by item id, until Codex
     /// settles them as `declined` (TS `deniedItemErrors`).
-    denied: HashSet<String>,
+    denied: HashMap<String, String>,
 }
 
 impl St {
@@ -1234,7 +1234,10 @@ impl Handler for AppSide {
                     && items::picked(&outcome) == Some("decline")
                     && let Some(item) = params["itemId"].as_str()
                 {
-                    i.st().denied.insert(item.to_owned());
+                    let message = outcome["_meta"]["paseo"]["denyMessage"]
+                        .as_str()
+                        .unwrap_or(items::DENIED);
+                    i.st().denied.insert(item.to_owned(), message.to_owned());
                 }
                 Ok(items::approval_reply(
                     method,
@@ -1447,15 +1450,19 @@ impl Inner {
                         st.fg_procs.insert(p.to_string());
                     }
                 }
-                let denied = !started && {
+                let denied = if started {
+                    None
+                } else {
                     let mut st = self.st();
                     st.output.remove(id);
                     st.denied.remove(id)
                 };
                 if let Some(mut u) = items::tool_call(item, started) {
                     // Codex settles a declined item without a reason; keep the denial's.
-                    if denied && u["status"] == "failed" {
-                        u["rawOutput"]["message"] = json!(items::DENIED);
+                    if let Some(message) = denied
+                        && u["status"] == "failed"
+                    {
+                        u["rawOutput"]["message"] = json!(message);
                     }
                     self.update(u).await;
                 }

@@ -795,6 +795,30 @@ async fn deny_pending(e: &Env, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn tool_policy_keeps_the_refusal_on_a_declined_command_or_patch() -> anyhow::Result<()> {
+    for prompt in ["deny me", "deny me a patch"] {
+        let e = env().await?;
+        let a: Agent = serde_json::from_value(
+            e.call(
+                "agent.create",
+                json!({
+                    "workspace_id": WS, "provider":"codex", "prompt":prompt,
+                    "tool_policy":{"preapproved":[], "unmatched":"deny", "deny_message":"Skip it."}
+                }),
+            )
+            .await?,
+        )?;
+        assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
+        let items = e.items(&a.id).await?;
+        assert!(of_kind(&items, TimelineKind::Permission).is_empty());
+        let calls = of_kind(&items, TimelineKind::ToolCall);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].data["error"], "Skip it.", "{prompt}");
+    }
+    Ok(())
+}
+
 /// TS: "denying a $kind leaves one failed row". Codex settles the declined item without a
 /// reason, so the row keeps the denial's.
 #[tokio::test]

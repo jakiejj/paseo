@@ -322,6 +322,22 @@ test("Claude worker reports and resumes with the prompt snapshot receipt for TS 
   });
 });
 
+test("Claude worker keeps a tool policy's refusal message", () => {
+  const request = permissionRequest("test", {
+    id: "bash",
+    provider: "claude",
+    kind: "tool",
+    name: "Bash",
+    input: { command: "ls" },
+  });
+  expect(
+    request.answer({
+      outcome: { outcome: "selected", optionId: "reject_once" },
+      _meta: { paseo: { denyMessage: "Skip it." } },
+    }),
+  ).toEqual({ behavior: "deny", message: "Skip it." });
+});
+
 test("Claude worker maps multi-select and custom answers by question text, declining empty replies", () => {
   const request = permissionRequest("test", {
     id: "ask",
@@ -342,6 +358,9 @@ test("Claude worker maps multi-select and custom answers by question text, decli
     }),
   ).toEqual({ behavior: "allow", updatedInput: { answers: { "Which?": "One, Two, Three" } } });
   expect(request.answer({ action: "cancel" })).toEqual({ behavior: "deny" });
+  expect(
+    request.answer({ action: "decline", _meta: { paseo: { denyMessage: "Skip it." } } }),
+  ).toEqual({ behavior: "deny", message: "Skip it." });
 });
 
 test("Claude worker steers the live query and requests normal delivery when idle", async () => {

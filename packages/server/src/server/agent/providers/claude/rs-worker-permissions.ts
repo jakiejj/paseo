@@ -18,7 +18,16 @@ interface Request {
   answer(result: unknown): AgentPermissionResponse;
 }
 
-const deny: AgentPermissionResponse = { behavior: "deny" };
+const policyRefusal = z.object({
+  _meta: z.object({ paseo: z.object({ denyMessage: z.string().min(1) }) }),
+});
+
+function refusal(result: unknown): AgentPermissionResponse {
+  const parsed = policyRefusal.safeParse(result);
+  return parsed.success
+    ? { behavior: "deny", message: parsed.data._meta.paseo.denyMessage }
+    : { behavior: "deny" };
+}
 
 const bashGrant = z.strictObject({
   type: z.literal("addRules"),
@@ -86,7 +95,7 @@ export function permissionRequest(sessionId: string, request: AgentPermissionReq
             content: z.record(z.string(), z.union([z.string(), z.array(z.string())])),
           })
           .safeParse(result);
-        if (!accepted.success) return deny;
+        if (!accepted.success) return refusal(result);
         const { content } = accepted.data;
         const answers: Record<string, string> = {};
         for (const [index, q] of questions.entries()) {
@@ -99,7 +108,7 @@ export function permissionRequest(sessionId: string, request: AgentPermissionReq
         }
         return Object.keys(answers).length
           ? { behavior: "allow", updatedInput: { answers } }
-          : deny;
+          : refusal(result);
       },
     };
   }
@@ -138,14 +147,14 @@ export function permissionRequest(sessionId: string, request: AgentPermissionReq
       const choice = z
         .object({ outcome: z.object({ outcome: z.literal("selected"), optionId: z.string() }) })
         .safeParse(result);
-      if (!choice.success) return deny;
+      if (!choice.success) return refusal(result);
       if (grant && choice.data.outcome.optionId === "allow_for_session") {
         return { behavior: "allow", updatedPermissions: [grant] };
       }
       const action = actions.find((a) => a.id === choice.data.outcome.optionId);
       return action?.behavior === "allow"
         ? { behavior: "allow", selectedActionId: action.id }
-        : deny;
+        : refusal(result);
     },
   };
 }

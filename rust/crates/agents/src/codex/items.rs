@@ -373,8 +373,7 @@ pub fn approval_options(session: bool) -> Value {
     Value::Array(o)
 }
 
-/// A denied command's or file change's failure (TS `respondToPermission`'s
-/// default; a Paseo denial carries no message of its own).
+/// Default for a denied command or file change without a policy message.
 pub const DENIED: &str = "Permission denied";
 
 /// The ACP permission request for a Codex approval request.
