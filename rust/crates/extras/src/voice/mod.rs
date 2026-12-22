@@ -163,6 +163,14 @@ fn activity(kind: &str, content: &str, metadata: Option<Value>) -> Value {
     v
 }
 
+/// Check the turn and take a playback token under the same lock. Otherwise a
+/// barge-in between those steps could let a reply play over the user.
+#[derive(Default)]
+struct Playback {
+    abort: CancellationToken,
+    turn_ended: Option<CancellationToken>,
+}
+
 struct Session {
     id: String,
     agent: String,
@@ -178,11 +186,9 @@ struct Session {
     /// The user was told about a speech-to-text fallback this session.
     stt_fell_back: AtomicBool,
     stop: CancellationToken,
-    /// Cancelled on barge-in and abort; replaced when the next utterance has words.
-    abort: Mutex<CancellationToken>,
+    playback: Mutex<Playback>,
     playbacks: Mutex<HashMap<String, oneshot::Sender<()>>>,
     closed_audio: Mutex<HashMap<String, Instant>>,
-    speech_in_progress: AtomicBool,
     prompted: AtomicBool,
 }
 
@@ -201,8 +207,27 @@ impl Session {
             .await
     }
 
-    fn abort_token(&self) -> CancellationToken {
-        paseo_core::lock(&self.abort).clone()
+    fn renew_abort(&self) {
+        std::mem::take(&mut paseo_core::lock(&self.playback).abort).cancel();
+    }
+
+    fn end_user_turn(&self) {
+        if let Some(ended) = paseo_core::lock(&self.playback).turn_ended.take() {
+            ended.cancel();
+        }
+    }
+
+    async fn wait_to_speak(&self) -> CancellationToken {
+        loop {
+            let ended = {
+                let playback = paseo_core::lock(&self.playback);
+                match &playback.turn_ended {
+                    Some(ended) => ended.clone(),
+                    None => return playback.abort.clone(),
+                }
+            };
+            ended.cancelled().await;
+        }
     }
 
     fn remember_closed(&self, audio_id: String) {
@@ -237,7 +262,7 @@ impl Session {
 
     /// Stop playback and the agent's turn (`handleAbort`).
     async fn abort(&self) {
-        self.abort_token().cancel();
+        self.renew_abort();
         self.cancel_playbacks();
         if let Err(e) = self.interrupt_agent().await {
             self.emit(
@@ -294,9 +319,17 @@ impl Session {
     }
 
     async fn on_speech_started(&self) {
+        let started = {
+            let mut playback = paseo_core::lock(&self.playback);
+            let started = playback.turn_ended.is_none();
+            playback
+                .turn_ended
+                .get_or_insert_with(CancellationToken::new);
+            started
+        };
         self.emit("voice_input_state", json!({"isSpeaking": true}))
             .await;
-        if !self.speech_in_progress.swap(true, Ordering::SeqCst) {
+        if started {
             self.abort().await;
         }
     }
@@ -335,7 +368,7 @@ impl Session {
                 (transcript, took)
             }
             Err(e) => {
-                self.speech_in_progress.store(false, Ordering::SeqCst);
+                self.end_user_turn();
                 tracing::warn!(session = %self.id, "voice transcription failed: {e:#}");
                 self.emit(
                     "activity_log",
@@ -375,21 +408,17 @@ impl Session {
         tracing::info!(session = %self.id, chars = text.chars().count(), "voice transcription");
         self.emit("transcription_result", payload).await;
         if text.is_empty() {
-            self.speech_in_progress.store(false, Ordering::SeqCst);
+            self.end_user_turn();
             return;
         }
-        {
-            let mut abort = paseo_core::lock(&self.abort);
-            abort.cancel();
-            *abort = CancellationToken::new();
-        }
+        self.renew_abort();
         let mut meta = json!({"duration": duration});
         if let Some(l) = &t.language {
             meta["language"] = l.clone().into();
         }
         self.emit("activity_log", activity("transcript", &text, Some(meta)))
             .await;
-        self.speech_in_progress.store(false, Ordering::SeqCst);
+        self.end_user_turn();
         let first = !self.prompted.swap(true, Ordering::SeqCst);
         let prompt = spoken_prompt(&text, first);
         let sent = self
@@ -430,7 +459,12 @@ impl Session {
     /// Barge-in ends it early without an error.
     async fn speak(&self, text: &str) -> ApiResult<()> {
         let parts = segments::split(text).map_err(ApiError::bad_request)?;
-        let abort = self.abort_token();
+        // Dropping the caller also drops this wait. No detached task can play it later.
+        let abort = tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => return Ok(()),
+            abort = self.wait_to_speak() => abort,
+        };
         let closed = || ApiError::unavailable("Session closed");
         let mut queue = parts.into_iter();
         let mut inflight = FuturesOrdered::new();
@@ -709,8 +743,8 @@ impl Drop for Registration {
     fn drop(&mut self) {
         let s = &self.session;
         s.stop.cancel();
-        s.abort_token().cancel();
-        // Waiting `speak` calls see `stop` and answer "Session closed".
+        paseo_core::lock(&s.playback).abort.cancel();
+        // Calls waiting for playback acknowledgement see `stop` and answer "Session closed".
         paseo_core::lock(&s.playbacks).clear();
         paseo_core::lock(&self.voice.sessions).remove(&s.id);
         let mine = {
@@ -907,10 +941,9 @@ impl Voice {
             fell_back: AtomicBool::new(false),
             stt_fell_back: AtomicBool::new(false),
             stop: CancellationToken::new(),
-            abort: Mutex::new(CancellationToken::new()),
+            playback: Mutex::default(),
             playbacks: Mutex::new(HashMap::new()),
             closed_audio: Mutex::new(HashMap::new()),
-            speech_in_progress: AtomicBool::new(false),
             prompted: AtomicBool::new(false),
         });
         let order = self.agent_mode.lock().await;

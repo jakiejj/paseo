@@ -1693,6 +1693,8 @@ async fn transcripts_mock(texts: Vec<(u64, &'static str)>) -> anyhow::Result<Str
 
 struct Talk {
     _dir: tempfile::TempDir,
+    ctx: Ctx,
+    session: Value,
     agent: Agent,
     client: Arc<Client>,
     channel: u16,
@@ -1720,6 +1722,8 @@ async fn talk(agent: FakeAgent, texts: Vec<(u64, &'static str)>) -> anyhow::Resu
         .ok_or_else(|| anyhow::anyhow!("no channel"))?;
     Ok(Talk {
         _dir: dir,
+        ctx,
+        session: started["session"].clone(),
         agent,
         client,
         channel,
@@ -1786,5 +1790,120 @@ async fn speaking_again_drops_the_unfinished_transcript() -> anyhow::Result<()> 
     while let Ok(e) = t.rx.try_recv() {
         assert_ne!(e.event, "transcription_result", "{:?}", e.data);
     }
+    Ok(())
+}
+
+impl Talk {
+    /// The agent's `voice.speak`, running in the background.
+    fn speak(&self, text: &str) -> tokio::task::JoinHandle<Result<Value, ApiError>> {
+        let (ctx, text) = (self.ctx.clone(), text.to_string());
+        tokio::spawn(async move {
+            ctx.call(&agent_caller(), None, "voice.speak", json!({"text": text}))
+                .await
+        })
+    }
+
+    /// Quiet, then speech long enough for the detector to hear the user start talking.
+    async fn start_talking(&mut self) -> anyhow::Result<()> {
+        let mut audio = tone(500, 0.0005);
+        audio.extend(tone(1500, 0.3));
+        upload(&self.client, self.channel, &audio).await?;
+        assert_eq!(
+            next_event(&mut self.rx, "voice_input_state").await?,
+            json!({"isSpeaking": true})
+        );
+        Ok(())
+    }
+
+    /// No `audio_output` arrives within `ms`.
+    async fn assert_silent_for(&mut self, ms: u64) {
+        let heard =
+            next_event_within(&mut self.rx, "audio_output", Duration::from_millis(ms)).await;
+        assert!(heard.is_err(), "audio played: {heard:?}");
+    }
+}
+
+/// TS `plays a speak call made after a turn that ended with an empty transcript`: barge-in
+/// cancels only the playback in flight, so a turn with no words does not mute later speech.
+#[tokio::test]
+async fn speak_plays_after_a_turn_with_an_empty_transcript() -> anyhow::Result<()> {
+    let agent = FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    };
+    let mut t = talk(agent, vec![(0, "")]).await?;
+    upload(&t.client, t.channel, &spoken()).await?;
+    assert_eq!(
+        next_event(&mut t.rx, "transcription_result").await?["text"],
+        ""
+    );
+    let speak = t.speak("A worker report.");
+    next_event(&mut t.rx, "audio_output").await?;
+    assert!(!speak.is_finished(), "speak waits for playback");
+    Ok(())
+}
+
+/// TS `holds a speak call that arrives while the user is talking until the turn ends`.
+#[tokio::test]
+async fn speak_during_the_users_turn_plays_when_it_ends() -> anyhow::Result<()> {
+    let agent = FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    };
+    let mut t = talk(agent, vec![(0, "what did the worker find")]).await?;
+    t.start_talking().await?;
+    let speak = t.speak("A worker report.");
+    t.assert_silent_for(500).await;
+    assert!(
+        !speak.is_finished(),
+        "speak waits for the user's turn to end"
+    );
+    upload(&t.client, t.channel, &tone(1500, 0.0005)).await?;
+    assert_eq!(
+        next_event(&mut t.rx, "transcription_result").await?["text"],
+        "what did the worker find"
+    );
+    next_event(&mut t.rx, "audio_output").await?;
+    assert!(!speak.is_finished(), "speak waits for playback");
+    Ok(())
+}
+
+/// TS `drops a held speak call when voice mode is turned off during the user's turn`.
+#[tokio::test]
+async fn a_held_speak_is_dropped_when_voice_mode_stops() -> anyhow::Result<()> {
+    let agent = FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    };
+    let mut t = talk(agent, vec![(0, "never sent")]).await?;
+    t.start_talking().await?;
+    let speak = t.speak("A late report.");
+    t.assert_silent_for(300).await;
+    assert!(!speak.is_finished(), "speak must still be held");
+    t.client
+        .call("voice.stop", json!({"session": t.session}), None)
+        .await?;
+    let r = tokio::time::timeout(Duration::from_secs(5), speak).await???;
+    assert_eq!(r, json!({"ok": true}));
+    t.assert_silent_for(300).await;
+    Ok(())
+}
+
+/// Cancelling the caller drops its future, even while the user's turn is still open.
+#[tokio::test]
+async fn a_held_speak_is_cancelled_by_its_caller() -> anyhow::Result<()> {
+    let agent = FakeAgent {
+        status: "idle".into(),
+        ..FakeAgent::default()
+    };
+    let mut t = talk(agent, vec![(0, "done")]).await?;
+    t.start_talking().await?;
+    let speak = t.speak("A cancelled report.");
+    t.assert_silent_for(300).await;
+    speak.abort();
+    assert!(matches!(speak.await, Err(e) if e.is_cancelled()));
+    upload(&t.client, t.channel, &tone(1500, 0.0005)).await?;
+    next_event(&mut t.rx, "transcription_result").await?;
+    t.assert_silent_for(300).await;
     Ok(())
 }
