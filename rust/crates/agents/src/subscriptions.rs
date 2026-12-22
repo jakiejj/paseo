@@ -380,6 +380,21 @@ fn awaits<'a>(
     .boxed()
 }
 
+/// Human finish alerts wait for subscribed agents only. An agent's own
+/// background tasks still allow the human alert (#13128).
+pub(crate) async fn awaiting_children(ctx: &Ctx, id: &str) -> bool {
+    let Some(agents) = ctx.services.get::<Agents>() else {
+        return false;
+    };
+    awaits(
+        &agents,
+        ctx,
+        id,
+        BTreeSet::from([agent_ref(&ctx.host_id, id)]),
+    )
+    .await
+}
+
 /// TS `isTargetSettledForWatch`.
 async fn settled(agents: &Agents, ctx: &Ctx, r: &Row) -> bool {
     let mut visited = BTreeSet::from([r.subscriber.clone()]);
@@ -548,10 +563,16 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
     if w.agent.archived || w.agent.status == AgentStatus::Error {
         return;
     }
-    if w.busy || !settled(agents, ctx, r).await {
+    if !settled(agents, ctx, r).await {
         if !r.pending {
             update(ctx, &r.id, None, true).await;
         }
+        return;
+    }
+    // A running turn excluded above can only contain the subscriber's
+    // own notices. Its eventual outcome may still be an error or a real
+    // prompt may steer it, so do not consume its token early.
+    if w.busy {
         return;
     }
     let token = settled_token(&w.agent);

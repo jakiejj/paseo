@@ -4338,7 +4338,8 @@ impl AgentRt {
 
     async fn archive_locked(&self, mut st: tokio::sync::MutexGuard<'_, State>) -> ApiResult<Agent> {
         // TS `onAgentClosed`'s `wasActive`: a turn, queued prompts or a permission.
-        let was_active = st.busy
+        let was_active = st.agent.background_tasks > 0
+            || st.busy
             || st.provider_turn.is_some()
             || !st.queue.is_empty()
             || !st.perm_items.is_empty();
@@ -4370,6 +4371,8 @@ impl AgentRt {
                 .try_with(Clone::clone)
                 .ok()
                 .flatten();
+            let was_active =
+                was_active || crate::subscriptions::awaiting_children(&self.ctx, &agent.id).await;
             crate::subscriptions::archived(agents, agent.clone(), was_active, actor).await;
         }
         Ok(agent)
@@ -6970,6 +6973,11 @@ async fn raise_attention(
 ) {
     let workspace_background =
         !agent_background && ctx.workspace(ws).await.is_ok_and(|w| w.background);
+    if kind == AttentionKind::AgentFinished
+        && crate::subscriptions::awaiting_children(ctx, id).await
+    {
+        return;
+    }
     if raises_attention(agent_background, workspace_background) {
         attention::raise_for_agent(ctx, kind, id, ws, title).await;
     }

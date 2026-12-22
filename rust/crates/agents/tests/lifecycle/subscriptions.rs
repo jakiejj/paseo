@@ -272,6 +272,11 @@ async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()
     wait(&e, &lead.id).await?;
     paseo_core::agent_api::settled(&e.ctx, paseo_agents::SUBSCRIPTIONS_LISTENER).await?;
     assert!(notices(&e.ctx, &root.id).await?.is_empty());
+    assert!(
+        !super::attention(&e.ctx)
+            .await?
+            .contains(&(super::AttentionKind::AgentFinished, lead.id.clone()))
+    );
 
     wait(&e, &child.id).await?;
     let to_lead = wait_notices(&e.ctx, &lead.id, 1).await?;
@@ -455,6 +460,37 @@ async fn a_busy_subscriber_gets_a_queued_notice_and_create_retry_respects_unsubs
     )
     .await?;
     assert_eq!(receipt["subscribed"], false);
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+/// Two agents subscribed to each other: a turn made only of one's notice is
+/// not reported back to it, so they do not wake each other forever.
+#[tokio::test]
+async fn mutual_subscribers_do_not_loop_on_each_others_notices() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = create(&e, &phone(), json!({})).await?;
+    let b = create(&e, &phone(), json!({})).await?;
+    subscribe(&e, &a, &b).await?;
+    subscribe(&e, &b, &a).await?;
+
+    prompt(&e, &a.id, "start").await?;
+    wait(&e, &a.id).await?;
+    let to_b = wait_notices(&e.ctx, &b.id, 1).await?;
+    assert_eq!(to_b.len(), 1, "{to_b:?}");
+    wait(&e, &b.id).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    paseo_core::agent_api::settled(&e.ctx, "agent_subscriptions").await?;
+    assert!(
+        notices(&e.ctx, &a.id).await?.is_empty(),
+        "b's notice-only turn reported back to a"
+    );
+    // A real prompt to b still reaches a.
+    prompt(&e, &b.id, "real work").await?;
+    wait(&e, &b.id).await?;
+    let to_a = wait_notices(&e.ctx, &a.id, 1).await?;
+    assert_eq!(to_a.len(), 1, "{to_a:?}");
+    assert!(to_a[0].2.contains("Done."), "{to_a:?}");
     e.ctx.cancel.cancel();
     paseo_agents::shutdown(&e.ctx).await;
     Ok(())
