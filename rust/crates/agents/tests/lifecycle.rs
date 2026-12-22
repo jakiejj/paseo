@@ -6982,6 +6982,58 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn directory_counts_workers_only_while_the_lead_waits() -> anyhow::Result<()> {
+    let e = env().await?;
+    let lead = e.create(None).await?;
+    let worker = e.create(Some("hang")).await?;
+    until("worker running", || {
+        e.log().iter().any(|m| m["method"] == "session/prompt")
+    })
+    .await?;
+    let mut directory = e
+        .ctx
+        .subscribe_local(phone(), "agents", Value::Null, None)
+        .await?;
+    let mut next = async || -> anyhow::Result<Value> {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), directory.events.next()).await? {
+                Some(SubEvent::Delta { delta, .. }) if delta["item"]["id"] == lead.id => {
+                    return Ok(delta["item"]["awaited_agents"].clone());
+                }
+                Some(_) => continue,
+                None => anyhow::bail!("directory closed"),
+            }
+        }
+    };
+    let wait = e.ctx.call_local(
+        agent_caller(&e, &lead.id),
+        "agent.wait",
+        json!({"id":worker.id}),
+        None,
+        None,
+    );
+    tokio::pin!(wait);
+    tokio::select! {
+        result = &mut wait => anyhow::bail!("wait ended early: {result:?}"),
+        count = next() => assert_eq!(count?, 1),
+    }
+    let snapshot = e
+        .ctx
+        .subscribe_local(phone(), "agents", Value::Null, None)
+        .await?
+        .snapshot
+        .unwrap_or_default();
+    assert!(snapshot.as_array().is_some_and(|rows| {
+        rows.iter()
+            .any(|row| row["id"] == lead.id && row["awaited_agents"] == 1)
+    }));
+    e.call("agent.cancel", json!({"id":worker.id})).await?;
+    wait.await?;
+    assert!(next().await?.is_null());
+    Ok(())
+}
+
 fn agent_caller(e: &Env, id: &str) -> Caller {
     Caller::Agent {
         name: "agent".into(),

@@ -1827,7 +1827,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         )
         .permission(Permission::WorkspaceRead)
         .mcp(),
-        move |_req, p: WaitParams| {
+        move |req, p: WaitParams| {
             let a = a.clone();
             async move {
                 open(&a, &p.id).await?;
@@ -1835,7 +1835,15 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     .timeout_ms
                     .map(Duration::from_millis)
                     .unwrap_or(DEFAULT_WAIT);
-                a.wait(&p.id, timeout).await
+                let caller = match &req.caller {
+                    Caller::Agent { host, agent_id, .. }
+                        if req.ctx.is_local_host(Some(host)) && agent_id != &p.id =>
+                    {
+                        Some(agent_id.as_str())
+                    }
+                    _ => None,
+                };
+                a.wait_for_agent(&p.id, timeout, caller).await
             }
         },
     );

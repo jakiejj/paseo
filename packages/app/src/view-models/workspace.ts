@@ -16,7 +16,7 @@ import type {
   WireTerminal,
   WireWorkspace,
 } from "@/subscriptions/wire";
-import { agentStatus, workspacePlacement } from "./agent";
+import { agentStatus, agentWaitingOn, workspacePlacement } from "./agent";
 import { isAddedWorkspace, isVcsProject, isVcsWorkspace, workspaceBookmark } from "./workspace-vcs";
 
 export type WorkspaceStatus = WorkspaceDescriptor["status"];
@@ -116,6 +116,7 @@ export function workspaceStatus(
         {
           status: agent.status === "starting" ? "running" : agentStatus(agent.status),
           pendingPermissionCount: agent.status === "blocked" || pending.has(agent.id) ? 1 : 0,
+          waitingOn: agentWaitingOn(agent),
           requiresAttention: reason != null,
           attentionReason: reason,
         },
@@ -239,6 +240,7 @@ export function toWorkspaceDescriptor(
     title: workspace.title || null,
     pinnedAt: null,
     labels: [],
+    waitingOn: ctx.agents.reduce((sum, agent) => sum + agentWaitingOn(agent), 0),
     status: workspaceStatus(ctx.agents, ctx.attention, ctx.terminals),
     // A workspace pick opens this tab when it needs input or the workspace has no remembered focus.
     latestTab: landingTab,

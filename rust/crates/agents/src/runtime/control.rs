@@ -9,6 +9,55 @@ use crate::commands::SlashCommand;
 use crate::search::{self, SearchHit};
 use crate::seed::{self, Seed};
 
+// RS callers block on agent.wait. A dropped RPC ends the wait too. Overlapping
+// calls for the same worker contribute once until the last call leaves.
+struct AgentWait {
+    lead: Arc<AgentRt>,
+    target: String,
+}
+
+impl AgentWait {
+    async fn begin(lead: Arc<AgentRt>, target: &str) -> Self {
+        let mut st = lead.st.lock().await;
+        let wait = Self {
+            lead: lead.clone(),
+            target: target.to_owned(),
+        };
+        let refs = st.awaited_agents.entry(target.to_owned()).or_default();
+        *refs += 1;
+        if *refs == 1 {
+            Self::publish(&lead, &st).await;
+        }
+        wait
+    }
+
+    async fn publish(lead: &AgentRt, st: &State) {
+        if !st.deleted {
+            let row = AgentDirectoryRow::live(st, st.agent.clone());
+            if let Err(error) = lead.ctx.changes.upsert(AGENTS_TOPIC, &row).await {
+                tracing::warn!("could not publish awaited agent count: {error}");
+            }
+        }
+    }
+}
+
+impl Drop for AgentWait {
+    fn drop(&mut self) {
+        let lead = self.lead.clone();
+        let target = self.target.clone();
+        tokio::spawn(async move {
+            let mut st = lead.st.lock().await;
+            if let Some(refs) = st.awaited_agents.get_mut(&target) {
+                *refs -= 1;
+                if *refs == 0 {
+                    st.awaited_agents.remove(&target);
+                    AgentWait::publish(&lead, &st).await;
+                }
+            }
+        });
+    }
+}
+
 #[derive(PartialEq, Eq, Hash)]
 pub(super) enum Operation {
     Create(String),
@@ -469,8 +518,26 @@ impl Agents {
         self.runtime(id).await?.rename(title).await
     }
 
-    pub(crate) async fn wait(&self, id: &str, timeout: Duration) -> ApiResult<Agent> {
-        Ok(self.runtime(id).await?.wait(Some(timeout)).await)
+    pub(crate) async fn wait_for_agent(
+        &self,
+        id: &str,
+        timeout: Duration,
+        caller: Option<&str>,
+    ) -> ApiResult<Agent> {
+        let target = self.runtime(id).await?;
+        let _wait = if !timeout.is_zero()
+            && matches!(
+                target.agent().status,
+                AgentStatus::Running | AgentStatus::Starting
+            )
+            && let Some(caller) = caller
+            && let Ok(lead) = self.runtime(caller).await
+        {
+            Some(AgentWait::begin(lead, id).await)
+        } else {
+            None
+        };
+        Ok(target.wait(Some(timeout)).await)
     }
 
     pub(crate) async fn timeline(&self, id: &str, page: Page) -> ApiResult<store::TimelinePage> {
@@ -562,9 +629,13 @@ impl Agents {
     ) -> ApiResult<paseo_core::Subscription> {
         let agents = self.clone();
         let snapshot = Box::pin(async move {
+            let mut awaited = HashMap::new();
             let mut pending = HashMap::new();
             for rt in agents.all() {
                 let st = rt.st.lock().await;
+                if !st.awaited_agents.is_empty() {
+                    awaited.insert(st.agent.id.clone(), st.awaited_agents.len());
+                }
                 if !st.perm_items.is_empty() {
                     pending.insert(st.agent.id.clone(), AgentRt::permission_rows(&st, true));
                 }
@@ -574,7 +645,10 @@ impl Agents {
                 .into_iter()
                 .map(|(agent, config)| {
                     let permissions = pending.remove(&agent.id).unwrap_or_default();
-                    AgentDirectoryRow::new(agent, &config, permissions)
+                    let count = awaited.remove(&agent.id);
+                    let mut row = AgentDirectoryRow::new(agent, &config, permissions);
+                    row.awaited_agents = count;
+                    row
                 })
                 .collect::<Vec<_>>();
             serde_json::to_value(rows).map_err(internal)

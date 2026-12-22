@@ -304,6 +304,10 @@ function sessionMetrics(agent: WireAgent): Agent["sessionMetrics"] {
   }));
 }
 
+export function agentWaitingOn(agent: WireAgent): number {
+  return (agent.background_tasks ?? 0) + (agent.awaited_agents ?? 0);
+}
+
 export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
   const caps = new Set(agent.capabilities);
   const parent = parseParentRef(agent.parent, ctx.serverId);
@@ -354,6 +358,7 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
     attentionReason: attention?.reason ?? null,
     attentionTimestamp: attention?.at ?? null,
     archivedAt: agent.archived ? updatedAt : null,
+    ...(!agent.archived ? { waitingOn: agentWaitingOn(agent) } : {}),
     // As TS: the live count, left out for archived agents. It drives the waiting state and
     // the background work pill before agent.tasks answers.
     ...(agent.background_tasks && !agent.archived

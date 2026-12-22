@@ -110,12 +110,15 @@ describe("toAgent", () => {
   it("carries the live background task count, as TS's backgroundWork summary", () => {
     const extras = { pendingPermissions: [] };
     const running = toAgent(wireAgent({ background_tasks: 2 }), { serverId: "h1", extras });
+    expect(running.waitingOn).toBe(2);
+    expect(toAgent(wireAgent({ awaited_agents: 3 }), { serverId: "h1", extras }).waitingOn).toBe(3);
     expect(running.backgroundWork).toEqual({ count: 2 });
     expect(toAgent(wireAgent({}), { serverId: "h1", extras }).backgroundWork).toBeUndefined();
     const archived = toAgent(wireAgent({ background_tasks: 1, archived: true }), {
       serverId: "h1",
       extras,
     });
+    expect(archived.waitingOn).toBeUndefined();
     expect(archived.backgroundWork).toBeUndefined();
   });
 

@@ -214,6 +214,7 @@ export interface AgentCreateParams {
 /** Client-only projection. Keep tool arguments off the agent-facing list and get methods. */
 export interface AgentDirectoryRow {
   archived: boolean;
+  awaited_agents?: number;
   /**
    * A background agent: hidden from default listings, and it raises no attention. Fixed at
    * creation. Its workspace's flag also makes it background. Absent when false.

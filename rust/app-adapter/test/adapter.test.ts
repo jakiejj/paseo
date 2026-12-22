@@ -3500,6 +3500,7 @@ describe("background work", () => {
   });
 
   it("counts the agent's background tasks on its snapshot, except when archived", () => {
+    expect(toAgentSnapshot({ ...agent("a1"), background_tasks: 2 }).waitingOn).toBe(2);
     expect(toAgentSnapshot({ ...agent("a1"), background_tasks: 2 }).backgroundWork).toEqual({
       count: 2,
     });

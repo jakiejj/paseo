@@ -342,6 +342,7 @@ export const wireAgent = parses<AgentDirectoryRow>()(
       .optional(),
     // Background tasks the live session runs (agent.tasks); absent when none.
     background_tasks: z.number().optional(),
+    awaited_agents: z.number().optional(),
   }),
 );
 export type WireAgent = z.infer<typeof wireAgent>;

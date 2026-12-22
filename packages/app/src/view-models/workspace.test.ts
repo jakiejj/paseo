@@ -142,6 +142,75 @@ describe("workspaceStatus", () => {
   });
 });
 
+describe("waiting on background work, as TS's workspace directory", () => {
+  const busy = (id: string, status: WireAgent["status"], tasks: number): WireAgent => ({
+    ...agent(id, status),
+    background_tasks: tasks,
+  });
+  const descriptor = (agents: WireAgent[], items: WireAttention[] = []) =>
+    toWorkspaceDirectory({
+      workspaces: [workspace("w1")],
+      projects: [project],
+      agents,
+      attention: items,
+      terminals: [],
+      setups: new Map(),
+    }).workspaces.get("w1");
+
+  it("treats background work as waiting without changing foreground status", () => {
+    const finished = { ...attention("agent_finished"), target: "root" };
+    expect(descriptor([busy("root", "idle", 1)], [finished])?.status).toBe("waiting");
+  });
+
+  it("counts only awaited workers alongside tasks", () => {
+    const lead = { ...busy("lead", "idle", 1), awaited_agents: 2 };
+    expect(descriptor([lead])).toMatchObject({ status: "waiting", waitingOn: 3 });
+    expect(descriptor([{ ...lead, background_tasks: 0 }])).toMatchObject({
+      status: "waiting",
+      waitingOn: 2,
+    });
+  });
+
+  it("sums waitingOn over its agents, a running one included", () => {
+    const w1 = descriptor([
+      busy("lead", "idle", 2),
+      busy("builder", "running", 1),
+      { ...busy("helper", "idle", 4), parent: "lead" },
+    ]);
+    expect(w1?.status).toBe("running");
+    expect(w1?.waitingOn).toBe(7);
+  });
+
+  it("adds nothing to waitingOn for a background or archived agent", () => {
+    const w1 = descriptor([
+      busy("lead", "idle", 1),
+      { ...busy("classifier", "idle", 5), background: true },
+      { ...busy("archived", "idle", 5), archived: true },
+    ]);
+    expect(w1?.waitingOn).toBe(1);
+  });
+
+  it("has waitingOn 0 with nothing to wait on", () => {
+    const w1 = descriptor([agent("lead", "idle")]);
+    expect(w1?.waitingOn).toBe(0);
+    expect(w1?.status).toBe("done");
+  });
+
+  it("lets a running turn outrank background work in the same workspace", () => {
+    expect(descriptor([busy("waiting", "idle", 1), agent("running", "running")])?.status).toBe(
+      "running",
+    );
+  });
+
+  it("lets a same-workspace subagent with background work make its parent's workspace waiting", () => {
+    const w1 = descriptor([
+      agent("parent", "idle"),
+      { ...busy("child", "idle", 1), parent: "host/parent" },
+    ]);
+    expect(w1?.status).toBe("waiting");
+  });
+});
+
 describe("toWorkspaceDirectory", () => {
   it("projects a live rename and reset onto the project and its workspaces", () => {
     for (const custom_name of ["My fork", undefined]) {

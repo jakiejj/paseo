@@ -798,6 +798,7 @@ struct State {
     /// The running turn's first Stop.
     stop: Option<StopMark>,
     last_active: Instant,
+    awaited_agents: HashMap<String, usize>,
     /// Unanswered permission items by our request id.
     perm_items: HashMap<String, TimelineItem>,
     /// Last timeline revision handed out (see `TimelineItem::rev`).
@@ -968,6 +969,7 @@ impl AgentRt {
                 provider_turn: None,
                 stop: None,
                 last_active: Instant::now(),
+                awaited_agents: HashMap::new(),
                 perm_items: HashMap::new(),
                 rev: last_rev,
                 logged: HashMap::new(),
@@ -6266,6 +6268,8 @@ pub(crate) struct AgentDirectoryRow {
     agent: Agent,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     controls: Vec<ConfigOption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    awaited_agents: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pending_permissions: Vec<PendingPermission>,
 }
@@ -6279,15 +6283,18 @@ impl AgentDirectoryRow {
         Self {
             agent,
             controls,
+            awaited_agents: None,
             pending_permissions,
         }
     }
     fn live(st: &State, agent: Agent) -> Self {
-        Self::new(
+        let mut row = Self::new(
             agent,
             &st.config_options,
             AgentRt::permission_rows(st, true),
-        )
+        );
+        row.awaited_agents = (!st.awaited_agents.is_empty()).then_some(st.awaited_agents.len());
+        row
     }
 }
 
