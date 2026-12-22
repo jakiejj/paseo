@@ -20,6 +20,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use paseo_core::Permission;
+use paseo_core::ctx::ScopeWatch;
 use paseo_core::{ApiError, ApiResult, MethodOpts, Registry, internal, lock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,7 @@ pub struct DownloadToken {
 }
 
 struct Grant {
+    scope: ScopeWatch,
     root: PathBuf,
     rel: String,
     expires: Instant,
@@ -65,7 +67,7 @@ struct Grant {
 pub(crate) struct Tokens(Mutex<HashMap<String, Grant>>);
 
 impl Tokens {
-    fn issue(&self, root: PathBuf, rel: String) -> String {
+    fn issue(&self, root: PathBuf, rel: String, scope: ScopeWatch) -> String {
         let token = paseo_core::ids::secret(24);
         let now = Instant::now();
         let mut all = lock(&self.0);
@@ -73,6 +75,7 @@ impl Tokens {
         all.insert(
             token.clone(),
             Grant {
+                scope,
                 root,
                 rel,
                 expires: now + TOKEN_TTL,
@@ -85,7 +88,7 @@ impl Tokens {
     fn consume(&self, token: &str) -> Option<Grant> {
         lock(&self.0)
             .remove(token)
-            .filter(|g| g.expires > Instant::now())
+            .filter(|g| g.expires > Instant::now() && !g.scope.invalidated())
     }
 }
 
@@ -264,6 +267,7 @@ pub(crate) fn register(reg: &mut Registry) {
         move |req, p: TokenParams| {
             let tokens = tokens.clone();
             async move {
+                let scope=req.ctx.watch_session_scope();
                 let (w, path) = resolve_file_target(
                     &req.ctx,
                     &req.caller,
@@ -281,7 +285,7 @@ pub(crate) fn register(reg: &mut Registry) {
                 })
                 .await
                 .map_err(internal)??;
-                let token = tokens.issue(root, rel.clone());
+                let token = tokens.issue(root, rel.clone(),scope);
                 Ok(DownloadToken {
                     url: format!("{DOWNLOAD_PATH}?token={token}"),
                     token,
@@ -374,10 +378,10 @@ mod tests {
     #[test]
     fn tokens_are_single_use_and_expire() {
         let t = Tokens::default();
-        let a = t.issue("/r".into(), "a".into());
+        let a = t.issue("/r".into(), "a".into(), Default::default());
         assert!(t.consume(&a).is_some());
         assert!(t.consume(&a).is_none());
-        let b = t.issue("/r".into(), "b".into());
+        let b = t.issue("/r".into(), "b".into(), Default::default());
         if let Some(g) = lock(&t.0).get_mut(&b) {
             g.expires = Instant::now();
         }

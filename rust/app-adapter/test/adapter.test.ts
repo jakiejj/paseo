@@ -1,6 +1,10 @@
 import { isLocalDaemonUrl } from "../src/inflate";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from "vitest";
-import { DaemonAuthenticationError, DaemonClient } from "../src/daemon-client";
+import {
+  DaemonAuthenticationError,
+  DaemonClient,
+  type ImplementedClientMethod,
+} from "../src/daemon-client";
 import type { DaemonClientsSnapshot } from "@getpaseo/protocol/daemon-clients";
 import { Connection, deviceKindOf } from "../src/connection";
 import { DaemonRpcError } from "../src/errors";
@@ -418,6 +422,65 @@ describe("connection", () => {
 describe("access accounts", () => {
   const owner = { id: "owner", service: false, label: "Owner", avatarRevision: null };
 
+  it("exposes access through the SDK and releases its directory listener", async () => {
+    const status = { policy: { mode: "protected" }, currentAccount: owner };
+    const directory = { accounts: [owner] };
+    const invitation = { id: "inv_1" };
+    daemon.methods.set("access.status.get", () => status);
+    daemon.methods.set("access.accounts.list", () => directory);
+    daemon.topics.set("access.accounts", { snapshot: () => directory });
+    daemon.methods.set("access.account.update", (p) => ({ account: { ...owner, label: p.label } }));
+    for (const kind of ["account", "credential", "invitation"]) {
+      daemon.methods.set(`access.${kind}.revoke`, () => ({ revoked: true }));
+    }
+    daemon.methods.set("access.invitation.create", () => ({ invitation, token: "secret" }));
+    daemon.methods.set("access.invitation.list", () => ({ invitations: [invitation] }));
+    daemon.methods.set("daemon.clients.list", () => ({ sessions: [] }));
+    daemon.methods.set("access.session.evict", () => ({ evicted: 1 }));
+    daemon.methods.set("access.session.set_scope", (p) => ({ ...p, updated: true }));
+    const c = client();
+    await c.connect();
+    const api = createPaseoApi(c);
+    const { access } = api;
+    expect(await access.status()).toEqual(status);
+    expect(await access.accounts.list()).toEqual(directory);
+    const heard: unknown[] = [];
+    const stop = access.accounts.observe((value) => heard.push(value));
+    await until(() => heard.length === 1);
+    daemon.publish("access.accounts", {}, { accounts: [] });
+    await until(() => heard.length === 2);
+    stop();
+    daemon.publish("access.accounts", {}, directory);
+    expect(await access.accounts.update("owner", { label: "Mo" })).toEqual({
+      ...owner,
+      label: "Mo",
+    });
+    expect(heard).toEqual([directory, { accounts: [] }]);
+    expect(await access.accounts.revoke("acc")).toEqual({ revoked: true });
+    expect(await access.credentials.revoke("cred")).toEqual({ revoked: true });
+    expect(
+      await access.invitations.create({ targetKind: "existing_account", targetAccountId: "owner" }),
+    ).toEqual({ invitation, token: "secret" });
+    expect(await access.invitations.list()).toEqual([invitation]);
+    expect(await access.invitations.revoke("inv_1")).toEqual({ revoked: true });
+    expect(await access.sessions.list()).toEqual([]);
+    expect(await access.sessions.evict({ sessionId: "7" })).toEqual({ evicted: 1 });
+    const scope = { workspaceIds: ["w"] };
+    expect(await access.sessions.setScope("7", scope)).toEqual({
+      sessionId: "7",
+      updated: true,
+      scope,
+    });
+    expect(calls("access.session.set_scope")[0].params).toEqual({ sessionId: "7", scope });
+    expect(await c.setAccessSessionScope("8", null, "r")).toEqual({
+      requestId: "r",
+      sessionId: "8",
+      scope: null,
+      updated: true,
+    });
+    await api.dispose();
+  });
+
   it("maps each access call to the RS method with the TS payload", async () => {
     daemon.methods.set("access.status.get", () => ({
       policy: { mode: "protected", relayRequiresAuth: true, updatedAt: "2026-01-01T00:00:00.000Z" },
@@ -465,6 +528,11 @@ describe("access accounts", () => {
     });
     expect(calls("access.account.avatar.set")[0].params).toEqual({ source: upload });
     expect(await c.getAccessAccountAvatar("acc_1")).toMatchObject({ avatar: null });
+    const { accounts } = createPaseoApi(c).access;
+    expect(await accounts.getAvatar("acc_1")).toMatchObject({ avatar: null });
+    expect(await accounts.setAvatar({ source: upload })).toMatchObject({
+      avatarRevision: "custom:abc",
+    });
   });
 
   it("maps the Hub's external accounts and the policy to the RS methods", async () => {
@@ -847,7 +915,9 @@ describe("calls", () => {
   });
 
   it("accounts for every public client member, including inherited members", () => {
-    expectTypeOf<(typeof OLD_CLIENT_METHODS)[number]>().toEqualTypeOf<keyof OldDaemonClient>();
+    expectTypeOf<
+      (typeof OLD_CLIENT_METHODS)[number] | (ImplementedClientMethod & keyof OldDaemonClient)
+    >().toEqualTypeOf<keyof OldDaemonClient>();
     const c = client();
     for (const name of OLD_CLIENT_METHODS) expect(name in c, name).toBe(true);
     expect(c.helloRejection).toBeNull();
@@ -880,9 +950,7 @@ describe("calls", () => {
     const hosts = api.hosts.observe();
     await expect(hosts.ready).rejects.toMatchObject(failure);
     await hosts.release();
-    await expect(api.access.status()).rejects.toMatchObject(failure);
-    const ignore = () => undefined;
-    expect(() => api.access.accounts.observe(ignore)).toThrow(/not supported/);
+
     await api.dispose();
   });
 });

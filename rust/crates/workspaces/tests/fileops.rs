@@ -1195,3 +1195,62 @@ async fn clients_read_files_outside_workspaces_but_not_daemon_state() -> anyhow:
     assert_eq!(read["text"], "ok");
     Ok(())
 }
+
+#[tokio::test]
+async fn session_scope_filters_directories_and_checks_resolved_file_targets() -> anyhow::Result<()>
+{
+    use paseo_core::clients::{ClientRegistry, Identity};
+    use std::sync::Arc;
+    let e = Setup {
+        git: false,
+        files: &[("note", "ok")],
+        ..Setup::default()
+    }
+    .build_with(paseo_core::access::register)
+    .await?;
+    let (project, workspace) = e.open().await?;
+    let second = tempfile::tempdir()?;
+    std::fs::write(second.path().join("note"), "outside")?;
+    e.call("project.open", json!({"path":second.path()}))
+        .await?;
+    let registry = Arc::new(ClientRegistry::default());
+    e.ctx.services.put(registry.clone());
+    let id = registry.allocate();
+    let guard = registry.register_as(
+        id,
+        Identity {
+            principal: "test",
+            account_id: Some("owner"),
+            credential_id: None,
+        },
+        &Default::default(),
+        "local socket",
+    );
+    let session = e.ctx.for_connection(&guard);
+    let owner = client();
+    let call = |method: &'static str, params| session.call(&owner, None, method, params);
+    let prior = session.watch_session_scope();
+    call(
+        "access.session.set_scope",
+        json!({"sessionId":id.to_string(),"scope":{
+            "projectIds":[project],"workspaceIds":[workspace],"pathPrefixes":[e.repo]
+        }}),
+    )
+    .await?;
+    assert!(prior.invalidated());
+    assert!(!session.watch_session_scope().invalidated());
+    for (method, expected) in [("workspace.list", &workspace), ("project.list", &project)] {
+        let rows = call(method, json!({})).await?;
+        assert_eq!(rows.as_array().map(Vec::len), Some(1));
+        assert_eq!(rows[0]["id"], expected.as_str());
+    }
+    assert_eq!(
+        call("file.read", json!({"cwd":e.repo,"path":"note"})).await?["text"],
+        "ok"
+    );
+    for path in [second.path().join("note"), e.repo.join("../note")] {
+        let res = call("file.read", json!({"cwd":e.repo,"path":path})).await;
+        assert!(matches!(res,Err(e) if e.code=="forbidden"));
+    }
+    Ok(())
+}

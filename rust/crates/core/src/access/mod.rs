@@ -11,7 +11,9 @@
 
 pub mod avatar;
 pub mod invitations;
+pub(crate) mod session_scope;
 mod store;
+use session_scope::SessionScope;
 
 pub(crate) use store::add_external_identity;
 
@@ -208,6 +210,28 @@ pub struct CredentialParams {
 pub struct CredentialRevokeResult {
     pub credential_id: String,
     pub revoked: bool,
+}
+
+// Required on the wire, but null is a valid value.
+fn nullable_scope(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    generator.subschema_for::<Option<SessionScope>>()
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetScopeParams {
+    session_id: String,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schemars(schema_with = "nullable_scope")]
+    scope: Option<SessionScope>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SetScopeResult {
+    session_id: String,
+    updated: bool,
+    scope: Option<SessionScope>,
 }
 
 /// Exactly one of `sessionId` (from `daemon.clients.list`) or `accountId`.
@@ -987,6 +1011,35 @@ pub fn register(reg: &mut Registry) {
         .permission(Permission::DaemonRead),
         |req, p: CredentialParams| async move {
             revoke_credential(&req.ctx, &req.caller, &p.credential_id).await
+        },
+    );
+    reg.method(
+        "access.session.set_scope",
+        MethodOpts::client("Narrow a live session's projects, workspaces and path prefixes")
+            .permission(Permission::AccessManage),
+        |req, mut p: SetScopeParams| async move {
+            if p.session_id.is_empty() {
+                return Err(ApiError::bad_request("Missing sessionId"));
+            }
+            if let Some(scope) = &mut p.scope {
+                scope.normalize()?;
+            }
+            let actor = Actor::of(&req.ctx, &req.caller).await?;
+            let updated = match req.ctx.services.get::<ClientRegistry>() {
+                Some(registry) => {
+                    registry.set_scope(&p.session_id, p.scope.clone(), |session| {
+                        actor.require_owner_to_touch_owner(
+                            session.account_id.as_deref().unwrap_or(OWNER_ACCOUNT),
+                        )
+                    })?
+                }
+                None => false,
+            };
+            Ok(SetScopeResult {
+                session_id: p.session_id,
+                updated,
+                scope: p.scope,
+            })
         },
     );
     reg.method(

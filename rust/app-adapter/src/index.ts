@@ -5,7 +5,7 @@
 import { DaemonClient } from "./daemon-client";
 import { failedOwned } from "./owned";
 import { notSupported } from "./errors";
-import type { PaseoApi } from "./old-client";
+import type { PaseoApi as UpstreamApi } from "./old-client";
 
 export {
   AgentProviderSwitchError,
@@ -57,7 +57,15 @@ export {
   ArchivedWorkspaceHead,
 } from "@getpaseo/protocol/sync/resources";
 
-export type { PaseoApi };
+// Upstream exposes avatars only on DaemonClient.
+export type PaseoApi = UpstreamApi & {
+  access: {
+    accounts: {
+      getAvatar: DaemonClient["getAccessAccountAvatar"];
+      setAvatar: DaemonClient["setAccessAccountAvatar"];
+    };
+  };
+};
 
 // This SDK is used by JS plugins and reverse host links, neither of which
 // exist on RS. Preserve return shapes so a caller can report the failure
@@ -74,10 +82,18 @@ function unavailable(path: string) {
 
 export function createPaseoApi(
   client: DaemonClient,
-  _scopeOptions?: { signal?: AbortSignal },
+  scopeOptions?: { signal?: AbortSignal },
 ): PaseoApi {
+  const subscriptions = new Set<ReturnType<DaemonClient["observeAccessAccounts"]>>();
+  const dispose = async () => {
+    scopeOptions?.signal?.removeEventListener("abort", dispose);
+    const pending = [...subscriptions];
+    subscriptions.clear();
+    await Promise.all(pending.map((sub) => sub.release()));
+  };
+  scopeOptions?.signal?.addEventListener("abort", dispose, { once: true });
   return {
-    dispose: async () => {},
+    dispose,
     observeEvents: () => failedOwned(notSupported("PaseoApi observeEvents")),
     hosts: {
       list: () => client.listHosts(),
@@ -89,25 +105,60 @@ export function createPaseoApi(
     },
     authentication: client.authentication,
     access: {
-      status: rejected("access.status"),
+      status: async () => {
+        const result = await client.getAccessStatus();
+        return { policy: result.policy, currentAccount: result.currentAccount };
+      },
       setPolicy: async (input) => (await client.setAccessPolicy(input)).policy,
       accounts: {
-        list: rejected("access.accounts.list"),
-        observe: unavailable("access.accounts.observe"),
+        list: () => client.listAccessAccounts(),
+        getAvatar: client.getAccessAccountAvatar.bind(client),
+        setAvatar: client.setAccessAccountAvatar.bind(client),
+        observe: (listener) => {
+          const sub = client.observeAccessAccounts(listener);
+          subscriptions.add(sub);
+          return () => {
+            subscriptions.delete(sub);
+            void sub.release();
+          };
+        },
         upsertExternal: async (input) => (await client.upsertExternalAccessAccount(input)).account,
-        update: rejected("access.accounts.update"),
-        revoke: rejected("access.accounts.revoke"),
+        update: async (accountId, { permissions, ...patch }) =>
+          (
+            await client.updateAccessAccount({
+              accountId,
+              ...patch,
+              ...(permissions !== undefined ? { permissions: [...permissions] } : {}),
+            })
+          ).account,
+        revoke: async (accountId) => ({
+          revoked: (await client.revokeAccessAccount(accountId)).revoked,
+        }),
       },
-      credentials: { revoke: rejected("access.credentials.revoke") },
+      credentials: {
+        revoke: async (credentialId) => ({
+          revoked: (await client.revokeAccessCredential(credentialId)).revoked,
+        }),
+      },
       invitations: {
-        create: rejected("access.invitations.create"),
-        list: rejected("access.invitations.list"),
-        revoke: rejected("access.invitations.revoke"),
+        create: async (input) => {
+          const created = await client.createAccessInvitation(input);
+          return { invitation: created.invitation, token: created.token };
+        },
+        list: async () => (await client.listAccessInvitations()).invitations,
+        revoke: async (invitationId) => ({
+          revoked: (await client.revokeAccessInvitation(invitationId)).revoked,
+        }),
       },
       sessions: {
-        list: rejected("access.sessions.list"),
-        evict: rejected("access.sessions.evict"),
-        setScope: rejected("access.sessions.setScope"),
+        list: async (options) => (await client.listConnectedClients(options)).sessions,
+        evict: async (target) => ({
+          evicted: (await client.evictAccessSessions(target)).evicted,
+        }),
+        setScope: async (sessionId, scope) => {
+          const result = await client.setAccessSessionScope(sessionId, scope);
+          return { sessionId: result.sessionId, updated: result.updated, scope: result.scope };
+        },
       },
     },
     agents: {

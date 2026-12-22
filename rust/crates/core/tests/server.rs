@@ -3112,3 +3112,197 @@ async fn the_access_policy_needs_access_manage_and_stays_protected() -> anyhow::
     assert_eq!(err.code, code::BAD_REQUEST);
     Ok(())
 }
+
+struct ScopeSession {
+    ctx: Ctx,
+    caller: Caller,
+    id: String,
+    _guard: paseo_core::clients::ConnectionGuard,
+}
+
+impl ScopeSession {
+    fn new(ctx: &Ctx, caller: Caller) -> anyhow::Result<Self> {
+        use paseo_core::clients::{ClientRegistry, Identity};
+        let registry = ctx
+            .services
+            .get::<ClientRegistry>()
+            .ok_or_else(|| anyhow::anyhow!("missing registry"))?;
+        let id = registry.allocate();
+        let guard = registry.register_as(
+            id,
+            Identity {
+                principal: caller.name(),
+                account_id: caller.account_id(),
+                credential_id: None,
+            },
+            &Hello::default(),
+            "local socket",
+        );
+        Ok(Self {
+            ctx: ctx.for_connection(&guard),
+            caller,
+            id: id.to_string(),
+            _guard: guard,
+        })
+    }
+
+    async fn call(&self, method: &str, params: Value) -> paseo_core::ApiResult<Value> {
+        self.ctx.call(&self.caller, None, method, params).await
+    }
+}
+
+fn scope_context() -> anyhow::Result<Ctx> {
+    let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    paseo_core::access::register(&mut reg);
+    ctx.services
+        .put(Arc::new(paseo_core::clients::ClientRegistry::default()));
+    reg.method(
+        "workspace.get",
+        paseo_core::MethodOpts::client("test workspace")
+            .permission(paseo_core::Permission::WorkspaceRead),
+        |_req, p: Value| async move { Ok(p) },
+    );
+    reg.method(
+        "agent.get",
+        paseo_core::MethodOpts::client("test agent")
+            .permission(paseo_core::Permission::WorkspaceRead),
+        |_req, p: Value| async move { Ok(json!({"workspace_id":p["id"]})) },
+    );
+    reg.method(
+        "agent.prompt",
+        paseo_core::MethodOpts::client("test prompt")
+            .permission(paseo_core::Permission::WorkspaceWrite),
+        |_req, p: Value| async move { Ok(p) },
+    );
+    reg.method(
+        "agent.list",
+        paseo_core::MethodOpts::client("test agent list")
+            .permission(paseo_core::Permission::WorkspaceRead),
+        |_req, _: Value| async move { Ok(json!([{"workspace_id":"w1"},{"workspace_id":"w2"}])) },
+    );
+    ctx.install_registry(reg);
+    Ok(ctx)
+}
+
+#[tokio::test]
+async fn session_scope_narrows_only_this_connection_and_cannot_widen() -> anyhow::Result<()> {
+    let ctx = scope_context()?;
+    let owner = ScopeSession::new(&ctx, Caller::client("owner"))?;
+    let other = ScopeSession::new(&ctx, owner.caller.clone())?;
+    let id = &owner.id;
+    let set = |scope: Value| json!({"sessionId":id,"scope":scope});
+    let get = json!({"id":"w2"});
+    owner.call("workspace.get", get.clone()).await?;
+    let result = owner
+        .call(
+            "access.session.set_scope",
+            set(json!({"workspaceIds":["w1","w1"]})),
+        )
+        .await?;
+    assert_eq!(
+        result,
+        json!({"updated":true,"sessionId":id,"scope":{"workspaceIds":["w1"]}})
+    );
+    forbidden(owner.call("workspace.get", get.clone()).await)?;
+    owner.call("workspace.get", json!({"id":"w1"})).await?;
+    other.call("workspace.get", get).await?;
+    for scope in [Value::Null, json!({}), json!({"workspaceIds":["w1","w2"]})] {
+        forbidden(owner.call("access.session.set_scope", set(scope)).await)?;
+    }
+    owner
+        .call("access.session.set_scope", set(json!({"workspaceIds":[]})))
+        .await?;
+    forbidden(owner.call("workspace.get", json!({"id":"w1"})).await)?;
+    owner.call("access.status.get", json!({})).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_scope_uses_eviction_authority() -> anyhow::Result<()> {
+    use paseo_core::Permission::*;
+    let ctx = scope_context()?;
+    let owner = ScopeSession::new(&ctx, Caller::client("owner"))?;
+    let account = |account_id: String, permissions: &[paseo_core::Permission]| {
+        ScopeSession::new(
+            &ctx,
+            Caller::Client {
+                name: account_id.clone(),
+                account_id,
+                grants: Some(grants(permissions)),
+            },
+        )
+    };
+    let perms = &[DaemonRead, AccessManage];
+    let manager = account(
+        ctx.auth.create_account("Manager", grants(perms)).await?,
+        perms,
+    )?;
+    let viewer = account(
+        ctx.auth.create_account("Viewer", grants(VIEWER)).await?,
+        VIEWER,
+    )?;
+    let method = "access.session.set_scope";
+    let set = |c: &ScopeSession| json!({"sessionId":c.id,"scope":{"projectIds":[]}});
+    forbidden(viewer.call(method, set(&viewer)).await)?;
+    forbidden(manager.call(method, set(&owner)).await)?;
+    assert_eq!(manager.call(method, set(&viewer)).await?["updated"], true);
+    forbidden(viewer.call("workspace.get", json!({"id":"w1"})).await)?;
+    assert_eq!(owner.call(method, set(&manager)).await?["updated"], true);
+    assert_eq!(
+        owner
+            .call(method, json!({"sessionId":"gone","scope":null}))
+            .await?["updated"],
+        false
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_scope_checks_agent_workspace_before_dispatch_and_filters_lists()
+-> anyhow::Result<()> {
+    let ctx = scope_context()?;
+    let owner = ScopeSession::new(&ctx, Caller::client("owner"))?;
+    owner
+        .call(
+            "access.session.set_scope",
+            json!({"sessionId":owner.id,"scope":{"workspaceIds":["w1"]}}),
+        )
+        .await?;
+    for name in ["agent.get", "agent.prompt"] {
+        owner.call(name, json!({"id":"w1"})).await?;
+        forbidden(
+            owner
+                .call(name, json!({"id":"w2","workspace_id":"w1"}))
+                .await,
+        )?;
+    }
+    assert_eq!(
+        owner.call("agent.list", json!({})).await?,
+        json!([{"workspace_id":"w1"}])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn session_scope_requires_explicit_nullable_scope_and_checks_prefix_boundaries()
+-> anyhow::Result<()> {
+    let ctx = scope_context()?;
+    let owner = ScopeSession::new(&ctx, Caller::client("owner"))?;
+    let method = "access.session.set_scope";
+    for params in [
+        json!({"sessionId":owner.id}),
+        json!({"sessionId":owner.id,"scope":{"projectIds":null}}),
+        json!({"sessionId":owner.id,"scope":{"pathPrefixes":[""]}}),
+    ] {
+        assert!(matches!(owner.call(method,params).await,Err(e) if e.code==code::BAD_REQUEST));
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().canonicalize()?;
+    let set = |part: &str| json!({"sessionId":owner.id,"scope":{"pathPrefixes":[path.join(part)],"projectIds":["prj"]}});
+    owner.call(method, set("repo")).await?;
+    forbidden(owner.call(method, set("repo-other")).await)?;
+    owner.call(method, set("repo/src")).await?;
+    forbidden(owner.call(method, set("repo")).await)?;
+    Ok(())
+}

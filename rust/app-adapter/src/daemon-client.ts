@@ -33,6 +33,8 @@ import type {
   AccessMode,
   AccessPolicySetResponse,
   AccessSessionEvictResponse,
+  AccessSessionSetScopeResponse,
+  SessionScope,
   AccessStatusGetResponse,
 } from "@getpaseo/protocol/access";
 import type { LocalSpeechModel } from "@getpaseo/protocol/speech/rpc-schemas";
@@ -2428,6 +2430,14 @@ class AdapterDaemonClient {
     return this.access("access.account.avatar.get", { accountId }, requestId);
   }
 
+  setAccessSessionScope(
+    sessionId: string,
+    scope: SessionScope | null,
+    requestId?: string,
+  ): Promise<AccessSessionSetScopeResponse["payload"]> {
+    return this.access("access.session.set_scope", { sessionId, scope }, requestId);
+  }
+
   evictAccessSessions(
     target: { sessionId: string } | { accountId: string },
     requestId?: string,
@@ -4243,6 +4253,7 @@ installUnsupported(AdapterDaemonClient.prototype);
  * old-client member with its old signature. Those are installed at runtime by
  * ./unsupported and fail with "not supported by this host".
  */
+export type ImplementedClientMethod = keyof AdapterDaemonClient;
 export interface DaemonClient
   extends AdapterDaemonClient, Omit<OldDaemonClient, keyof AdapterDaemonClient> {}
 export const DaemonClient = AdapterDaemonClient as unknown as {

@@ -65,6 +65,11 @@ export interface Methods {
     params: T.EvictParams;
     result: T.EvictResult;
   };
+  /** Narrow a live session's projects, workspaces and path prefixes */
+  "access.session.set_scope": {
+    params: T.SetScopeParams;
+    result: T.SetScopeResult;
+  };
   /** Your account and its permissions, and the access policy */
   "access.status.get": {
     params: T.Empty;
@@ -1125,7 +1130,7 @@ export interface Methods {
     params: T.Empty;
     result: T.TokenInfo[];
   };
-  /** Revoke a token by id or name */
+  /** Revoke a token by id or name; managers other than the owner reach only other accounts' devices */
   "token.revoke": {
     params: T.TokenRevokeParams;
     result: T.TokenRevokeResult;
@@ -1444,6 +1449,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "access.invitation.revoke": { perm: "client", mcp: false, doc: "Consume a pending invitation so it can no longer be redeemed" },
   "access.policy.set": { perm: "client", mcp: false, doc: "Change the access policy; RS always requires a token, so it can only stay protected" },
   "access.session.evict": { perm: "client", mcp: false, doc: "Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect" },
+  "access.session.set_scope": { perm: "client", mcp: false, doc: "Narrow a live session's projects, workspaces and path prefixes" },
   "access.status.get": { perm: "client", mcp: false, doc: "Your account and its permissions, and the access policy" },
   "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },
   "agent.btw.close": { perm: "client", mcp: false, doc: "Close a side chat and discard its fork" },
@@ -1656,7 +1662,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "thread.wait": { perm: "agent", mcp: true, doc: "Wait for posts after `after_seq` (or the timeout); returns them" },
   "token.issue": { perm: "client", mcp: false, doc: "Issue a client token for a device" },
   "token.list": { perm: "client", mcp: false, doc: "List tokens" },
-  "token.revoke": { perm: "client", mcp: false, doc: "Revoke a token by id or name" },
+  "token.revoke": { perm: "client", mcp: false, doc: "Revoke a token by id or name; managers other than the owner reach only other accounts' devices" },
   "token.web_code": { perm: "client", mcp: false, doc: "One-time browser login code for a new client token" },
   "usage.features.record": { perm: "client", mcp: false, doc: "Count UI feature uses reported by a client" },
   "usage.features.report": { perm: "client", mcp: false, doc: "Feature and RPC use counts, all-time or for the last N days" },

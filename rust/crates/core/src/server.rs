@@ -1122,6 +1122,10 @@ async fn serve_admitted(
     let listed = registry
         .zip(session)
         .map(|(registry, id)| registry.register_as(id, identity, &hello, peer));
+    let ctx = listed
+        .as_ref()
+        .map(|guard| ctx.for_connection(guard))
+        .unwrap_or(ctx);
     let evicted = listed.as_ref().map(|l| l.evicted()).unwrap_or_default();
     let compressed = codec.is_some();
     let (out_tx, out_rx) = mpsc::channel::<Out>(1024);
@@ -1712,6 +1716,7 @@ fn handle(
     if let Some(topic) = m.sub {
         let (ctx2, caller2, out2, st2) = (ctx.clone(), caller.clone(), out.clone(), state.clone());
         let task = tokio::spawn(async move {
+            let mut scope = ctx2.watch_session_scope();
             let sub = match ctx2
                 .subscribe(&caller2, m.host.as_deref(), &topic, m.params, m.from)
                 .await
@@ -1723,6 +1728,11 @@ fn handle(
                     return;
                 }
             };
+            if scope.invalidated() {
+                let _ = out2.send(Out::msg(ServerMsg::resync(id))).await;
+                crate::lock(&st2).subs.remove(&id);
+                return;
+            }
             let lease = sub.binary.then(|| crate::lock(&st2).open_channel(id));
             if let Some(l) = lease
                 && out2.send(Out::OpenChannel(l)).await.is_err()
@@ -1743,7 +1753,11 @@ fn handle(
                 return;
             }
             let mut events = sub.events;
-            while let Some(ev) = events.next().await {
+            while let Some(ev) = tokio::select! {
+                biased;
+                _ = scope.changed() => Some(SubEvent::Resync),
+                ev = events.next() => ev,
+            } {
                 let o = match ev {
                     SubEvent::Delta { seq, delta } => Out::msg(ServerMsg::delta(id, seq, delta)),
                     SubEvent::Bytes(b) => match lease {

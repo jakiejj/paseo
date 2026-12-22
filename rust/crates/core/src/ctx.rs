@@ -9,6 +9,7 @@ use futures::StreamExt;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::access::session_scope::{LiveScope, SessionScope};
 use crate::auth::Auth;
 use crate::changes::ChangeLog;
 use crate::config::Config;
@@ -125,7 +126,26 @@ pub struct CtxInner {
 }
 
 #[derive(Clone)]
-pub struct Ctx(Arc<CtxInner>);
+pub struct Ctx(Arc<CtxInner>, Option<LiveScope>);
+
+/// The scope under which a subscription or download token was opened.
+#[derive(Default)]
+pub struct ScopeWatch(Option<tokio::sync::watch::Receiver<Option<Arc<SessionScope>>>>);
+
+impl ScopeWatch {
+    pub fn invalidated(&self) -> bool {
+        self.0.as_ref().is_some_and(|rx| rx.borrow().has_changed())
+    }
+
+    pub(crate) async fn changed(&mut self) {
+        match &mut self.0 {
+            Some(rx) => {
+                let _ = rx.changed().await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
 
 /// A [`Ctx`] that does not keep it alive: for a hook the context itself
 /// holds, such as [`crate::auth::Auth::on_account_changed`].
@@ -134,7 +154,7 @@ pub struct WeakCtx(std::sync::Weak<CtxInner>);
 
 impl WeakCtx {
     pub fn upgrade(&self) -> Option<Ctx> {
-        self.0.upgrade().map(Ctx)
+        self.0.upgrade().map(|inner| Ctx(inner, None))
     }
 }
 
@@ -146,6 +166,23 @@ impl Deref for Ctx {
 }
 
 impl Ctx {
+    /// Bind dispatch to this socket's live ceiling. Clones see subsequent changes.
+    pub fn for_connection(&self, connection: &crate::clients::ConnectionGuard) -> Self {
+        Self(self.0.clone(), Some(connection.scope.clone()))
+    }
+
+    fn session_scope(&self) -> Option<Arc<SessionScope>> {
+        self.1.as_ref().and_then(|scope| scope.borrow().clone())
+    }
+
+    pub fn has_session_scope(&self) -> bool {
+        self.session_scope().is_some()
+    }
+
+    pub fn watch_session_scope(&self) -> ScopeWatch {
+        ScopeWatch(self.1.as_ref().map(LiveScope::subscribe))
+    }
+
     pub fn downgrade(&self) -> WeakCtx {
         WeakCtx(Arc::downgrade(&self.0))
     }
@@ -169,27 +206,30 @@ impl Ctx {
             crate::protocol::BUILD_REVISION,
         );
         let usage = crate::usage::Usage::open(&config.home);
-        let ctx = Ctx(Arc::new(CtxInner {
-            config,
-            db,
-            changes,
-            auth,
-            events,
-            services: Services::default(),
-            scopes: Scopes::default(),
-            host_id,
-            host_name,
-            version,
-            version_label,
-            cancel: CancellationToken::new(),
-            usage,
-            ws_calls: Default::default(),
-            registry: OnceLock::new(),
-            router: OnceLock::new(),
-            presence: Mutex::new(HashMap::new()),
-            web_codes: Mutex::new(HashMap::new()),
-            listening: Mutex::new(Vec::new()),
-        }));
+        let ctx = Ctx(
+            Arc::new(CtxInner {
+                config,
+                db,
+                changes,
+                auth,
+                events,
+                services: Services::default(),
+                scopes: Scopes::default(),
+                host_id,
+                host_name,
+                version,
+                version_label,
+                cancel: CancellationToken::new(),
+                usage,
+                ws_calls: Default::default(),
+                registry: OnceLock::new(),
+                router: OnceLock::new(),
+                presence: Mutex::new(HashMap::new()),
+                web_codes: Mutex::new(HashMap::new()),
+                listening: Mutex::new(Vec::new()),
+            }),
+            None,
+        );
         Ok(ctx)
     }
 
@@ -249,6 +289,12 @@ impl Ctx {
                 .call_local(caller.clone(), method, params, None, None)
                 .await;
         }
+        // Cluster forwards carry grants but cannot encode resource ceilings.
+        if self.has_session_scope() {
+            return Err(ApiError::forbidden(
+                "Cannot forward a resource-scoped session",
+            ));
+        }
         let host = host.unwrap_or_default();
         match self.router() {
             Some(r) => r.call(host, caller, method, params).await,
@@ -298,6 +344,14 @@ impl Ctx {
         }
         self.check_permission(&caller, m.opts.permission, method)
             .await?;
+        let scope = self
+            .session_scope()
+            .filter(|_| !matches!(caller, Caller::Internal));
+        if let Some(scope) = &scope {
+            scope
+                .check_call(self, method, m.opts.permission, &params)
+                .await?;
+        }
         // Cancel the Mac CI alert before dispatch: the holder can be busy or
         // stalled, and waiting for the prompt receipt can outlast the dialog.
         #[cfg(any(target_os = "macos", debug_assertions))]
@@ -316,7 +370,7 @@ impl Ctx {
             self.usage
                 .bump(&format!("rpc:{}:{method}", caller.kind()), 1);
         }
-        (m.handler)(
+        let mut result = (m.handler)(
             Req {
                 ctx: self.clone(),
                 caller,
@@ -324,7 +378,11 @@ impl Ctx {
             },
             params,
         )
-        .await
+        .await?;
+        if let Some(scope) = scope {
+            scope.filter_result(self, method, &mut result).await?;
+        }
+        Ok(result)
     }
 
     pub async fn subscribe(
@@ -339,6 +397,12 @@ impl Ctx {
             return self
                 .subscribe_local(caller.clone(), topic, params, from)
                 .await;
+        }
+        // Cluster forwards carry grants but cannot encode resource ceilings.
+        if self.has_session_scope() {
+            return Err(ApiError::forbidden(
+                "Cannot forward a resource-scoped session",
+            ));
         }
         let host = host.unwrap_or_default();
         match self.router() {
@@ -375,6 +439,14 @@ impl Ctx {
         }
         self.check_permission(&caller, t.opts.permission, topic)
             .await?;
+        if self.has_session_scope()
+            && !matches!(caller, Caller::Internal)
+            && !SessionScope::unrestricted(t.opts.permission)
+        {
+            return Err(ApiError::forbidden(format!(
+                "Cannot observe {topic} within a session scope"
+            )));
+        }
         let mut sub = (t.handler)(SubReq {
             ctx: self.clone(),
             caller,
@@ -402,7 +474,13 @@ impl Ctx {
             Some(id) => self.auth.account_permissions(id).await.map_err(internal)?,
             None => None,
         };
-        crate::permissions::authority(caller, account)
+        let held = crate::permissions::authority(caller, account)?;
+        Ok(match self.session_scope() {
+            Some(scope) if !matches!(caller, Caller::Internal) => {
+                held.intersection(scope.ceiling())
+            }
+            _ => held,
+        })
     }
 
     /// Refuse `caller` unless it holds `required` for method or topic `name`
@@ -424,6 +502,12 @@ impl Ctx {
     /// non-agents always pass; an agent passes for its own workspace, or when a
     /// [`crate::scope::ScopeProvider`] says it owns `workspace_id`.
     pub async fn allows_workspace(&self, caller: &Caller, workspace_id: &str) -> bool {
+        if !matches!(caller, Caller::Internal)
+            && let Some(scope) = self.session_scope()
+            && !scope.allows_workspace(self, workspace_id).await
+        {
+            return false;
+        }
         if caller.allows_workspace(&self.host_id, workspace_id) {
             return true;
         }
@@ -446,7 +530,7 @@ impl Ctx {
     }
 
     /// Keep only the items whose workspace (on this host) `caller` may touch,
-    /// by [`Ctx::allows_workspace`]. Non-agents keep everything; each distinct
+    /// by [`Ctx::allows_workspace`]. Unscoped clients keep everything. Each distinct
     /// workspace is checked once.
     pub async fn retain_in_scope<T>(
         &self,
@@ -454,7 +538,7 @@ impl Ctx {
         items: &mut Vec<T>,
         workspace_of: impl Fn(&T) -> &str,
     ) {
-        if !caller.is_agent() {
+        if !caller.is_agent() && self.session_scope().is_none() {
             return;
         }
         let mut allowed: HashMap<String, bool> = HashMap::new();

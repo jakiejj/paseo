@@ -1,6 +1,6 @@
 # Accounts and shared state on Paseo RS
 
-Paseo RS has one user today: every device token gets full access on every cluster host. The TypeScript daemon has accounts, permissions and invitations ([permissions](permissions.md)). This doc is the plan for reaching parity without a migration later, and it records which state is shared and which is per device.
+Paseo RS checks account grants on every host. The app still uses the connected-clients view until the security review clears `daemonAccounts`. See [permissions](permissions.md) for the shared authority model.
 
 ## What TS does
 
@@ -161,7 +161,13 @@ The issuer can grant only permissions it holds, and only the owner can target th
 - `access.session.evict { accountId | sessionId }` closes connections with 4401 and revokes nothing, so the device can reconnect. `sessionId` is the connection id that the connected-clients list reports. Only the owner evicts the owner's sessions or a session without an account (a cluster peer link, an agent).
 - `access.account.update` changes cut the account's open sessions, which reconnect under the new grants ([routed authority](#routed-authority)).
 
-**Wire mapping.** RS registers the TS names without the `.request` suffix (`access.status.get`, `access.accounts.list`, whose `observe` is the `access.accounts` topic, `access.account.update`, `access.account.revoke`, `access.credential.revoke`, `access.invitation.create`, `access.invitation.list`, `access.invitation.revoke`, `access.session.evict`). It also takes and returns the TS payloads field for field, so the adapter's access methods only rename the method. Report the credential's `alg` as `ed25519` and `publicKeyB64` as an empty string: the app then names the current device through the connected-clients list. `access.status.get` reports the policy as `protected`. RS always requires a token. Avatars are files as in TS, and `avatarRevision` is derived from the image. `token.issue` and `token.web_code` issue to the caller's own account. Otherwise anyone with `access.manage` could mint owner tokens.
+**Session scope.** Use `access.session.set_scope` with the session id from the welcome or connected-clients list. As for eviction, you need `access.manage` even for your own session. Only the owner may target an owner session or a connection without an account. A missing session returns `updated: false`.
+
+A scope limits one connection. Omit a dimension to leave it unrestricted, or pass an empty array to match nothing. A workspace must match one entry in each supplied dimension (`projectIds`, `workspaceIds`, `pathPrefixes`). Each change must retain or narrow every existing restriction. You cannot clear a restriction with `null`. Reconnecting starts a new session under the account's grants.
+
+RS checks targets on the receiving connection before calling the agent holder and filters directory results. A change invalidates open subscriptions and unspent download tokens issued on that connection. Cluster forwarding carries permissions only, so scoped connections cannot forward calls or subscriptions. Resource operations without a scope check are denied.
+
+**Wire mapping.** RS uses the TS names without `.request` and the same payloads. The adapter maps the access SDK, including directory observation and session scope, to `DaemonClient`. It exposes avatar reads and writes through `access.accounts.getAvatar` and `setAvatar` as well as the client methods. Report the credential's `alg` as `ed25519` and `publicKeyB64` as an empty string: the app then names the current device through the connected-clients list. `access.status.get` reports the policy as `protected`. RS always requires a token. Avatars are files as in TS, and `avatarRevision` is derived from the image. `token.issue` and `token.web_code` issue to the caller's own account. Otherwise anyone with `access.manage` could mint owner tokens.
 
 **Cluster.** Invitations stay on the issuing host. The account and token a redemption creates replicate under [routed authority](#routed-authority), which also refuses the first non-`owner` account while an older member is live. A redemption that would create it fails the same way, before `consumed_at` is set. An issuer revoked on another host kills its invitations once the account entry arrives, because redemption checks the issuer's local copy.
 

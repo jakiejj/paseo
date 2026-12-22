@@ -1,4 +1,4 @@
-// Every public method of the old DaemonClient (packages/client/src/daemon-client.ts).
+// Public methods of the old DaemonClient (packages/client/src/daemon-client.ts).
 // Methods the adapter does not implement are installed from this list so app
 // code that calls them gets a clear "not supported by this host" error.
 export const OLD_CLIENT_METHODS = [
@@ -71,7 +71,6 @@ export const OLD_CLIENT_METHODS = [
   "duplicateFileEntry",
   "enablePlugin",
   "ensureConnected",
-  "evictAccessSessions",
   "fetchAgent",
   "fetchAgentHistory",
   "fetchAgentTimeline",
@@ -245,7 +244,6 @@ export const OLD_CLIENT_METHODS = [
   "sendVoiceAudioChunk",
   "setAccessAccountAvatar",
   "setAccessPolicy",
-  "setAccessSessionScope",
   "setAgentFeature",
   "setAgentMetadata",
   "setAgentMode",
@@ -297,7 +295,6 @@ export const OLD_CLIENT_METHODS = [
   "updateProvider",
   "updateWorkspaceLabel",
   "uploadFile",
-  "upsertExternalAccessAccount",
   "validateBranch",
   "waitForAgentUpsert",
   "waitForFinish",

@@ -12,6 +12,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::Permission;
+use crate::access::session_scope::{LiveScope, SessionScope};
 use crate::registry::{Empty, MethodOpts, Registry};
 use crate::{ApiError, ApiResult};
 
@@ -116,6 +117,7 @@ struct Live {
     session: ClientSession,
     /// Fires when `access.session.evict` closes this connection.
     evict: CancellationToken,
+    scope: LiveScope,
 }
 
 /// Who a connection authenticated as, for [`ClientRegistry::register_as`].
@@ -154,6 +156,7 @@ pub struct ConnectionGuard {
     registry: Arc<ClientRegistry>,
     id: u64,
     evict: CancellationToken,
+    pub(crate) scope: LiveScope,
 }
 
 impl ConnectionGuard {
@@ -229,12 +232,14 @@ impl ClientRegistry {
             ip_source: (!local && observed_ip(peer).is_some()).then(|| "direct".into()),
         };
         let evict = CancellationToken::new();
+        let scope = tokio::sync::watch::channel(None).0;
         if let Ok(mut live) = self.live.lock() {
             live.insert(
                 id,
                 Live {
                     session,
                     evict: evict.clone(),
+                    scope: scope.clone(),
                 },
             );
         }
@@ -243,7 +248,33 @@ impl ClientRegistry {
             registry: self.clone(),
             id,
             evict,
+            scope,
         }
+    }
+
+    /// Check and replace under one lock so racing managers cannot widen a scope.
+    pub(crate) fn set_scope(
+        &self,
+        id: &str,
+        next: Option<SessionScope>,
+        authorize: impl FnOnce(&ClientSession) -> ApiResult<()>,
+    ) -> ApiResult<bool> {
+        let live = crate::lock(&self.live);
+        let Some(target) = live.values().find(|l| l.session.session_id == id) else {
+            return Ok(false);
+        };
+        authorize(&target.session)?;
+        let old = target.scope.borrow().clone();
+        let next = next.filter(|s| s != &SessionScope::default());
+        if let Some(old) = old.as_ref()
+            && !next.as_ref().is_some_and(|s| s.narrows(old))
+        {
+            return Err(ApiError::forbidden("Cannot widen a session scope"));
+        }
+        if old.as_deref() != next.as_ref() {
+            target.scope.send_replace(next.map(Arc::new));
+        }
+        Ok(true)
     }
 
     /// Close every connection `select` picks with 4401 (`access.session.evict`). Nothing is

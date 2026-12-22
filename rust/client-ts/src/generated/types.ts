@@ -3501,6 +3501,12 @@ export interface SessionProviderError {
   provider: string;
 }
 
+export interface SessionScope {
+  pathPrefixes?: string[];
+  projectIds?: string[];
+  workspaceIds?: string[];
+}
+
 export interface SessionsParams {
   cwd?: string | null;
   /** Default 20. */
@@ -3509,6 +3515,17 @@ export interface SessionsParams {
   provider?: string | null;
   /** Sessions run in this workspace's directory. Give this or `cwd`. */
   workspace_id?: string | null;
+}
+
+export interface SetScopeParams {
+  scope: SessionScope | null;
+  sessionId: string;
+}
+
+export interface SetScopeResult {
+  scope: SessionScope | null;
+  sessionId: string;
+  updated: boolean;
 }
 
 export interface SetupCommand {

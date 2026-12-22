@@ -349,7 +349,7 @@ async fn resolve_read_target(
     caller: &Caller,
     p: &FileReadParams,
 ) -> ApiResult<(PathBuf, String)> {
-    if caller.is_agent() || p.workspace_id.is_some() {
+    if caller.is_agent() || ctx.has_session_scope() || p.workspace_id.is_some() {
         let (w, path) = resolve_file_target(
             ctx,
             caller,
