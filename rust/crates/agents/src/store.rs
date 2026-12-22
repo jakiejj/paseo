@@ -428,6 +428,27 @@ pub async fn save_resume_metadata(ctx: &Ctx, id: &str, meta: &ResumeMetadata) ->
         .map_err(internal)
 }
 
+/// Provider switches retain the outgoing session on the system item, including
+/// switches made before native archive synchronization was available.
+pub(crate) async fn previous_sessions(ctx: &Ctx, id: &str) -> ApiResult<Vec<(String, String)>> {
+    let id = id.to_owned();
+    ctx.db
+        .call(move |c| {
+            let mut query = c.prepare(
+                "SELECT json_extract(data, '$.provider_switch.from_provider'),
+                    json_extract(data, '$.provider_switch.from_session_id')
+             FROM timeline_items WHERE agent_id=?1 AND kind='system'
+               AND json_type(data, '$.provider_switch.from_session_id')='text'
+               AND json_type(data, '$.provider_switch.from_provider')='text'
+             ORDER BY idx",
+            )?;
+            let rows = query.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(internal)
+}
+
 /// The metadata to resume `session_id` of `provider` with, if the adapter reported any for it.
 pub async fn resume_metadata_for(
     ctx: &Ctx,

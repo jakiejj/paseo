@@ -519,6 +519,13 @@ impl Fake {
                     json!({"data":[{"id":turn,"items":[{"type":"userMessage","content":[{"type":"text","text":text}]}],"status":"completed"}],"nextCursor":next}),
                 )
             }
+            Some("thread/archive" | "thread/unarchive") => {
+                if std::fs::read_to_string("missing-thread").is_ok_and(|s| p["threadId"] == s) {
+                    send(&json!({"id": id, "error": {"code": -32000, "message": "thread gone"}}));
+                } else {
+                    reply(&id, json!({}));
+                }
+            }
             Some("thread/resume") if std::path::Path::new("fail-resume").exists() => {
                 send(
                     &json!({"id": id, "error": {"code": -32000, "message": "cannot read thread"}}),

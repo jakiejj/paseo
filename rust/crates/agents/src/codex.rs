@@ -46,6 +46,93 @@ const MAX_PAGES: usize = 100;
 const FORCE_GRACE: Duration = Duration::from_secs(2);
 const FORCE_EXIT_WAIT: Duration = Duration::from_secs(2);
 
+async fn initialize_app(app: &Conn) -> Result<Value, RpcError> {
+    let init = app
+            .request(
+                "initialize",
+                json!({
+                    "clientInfo": {"name": "paseo", "title": "Paseo", "version": env!("CARGO_PKG_VERSION")},
+                    "capabilities": {"experimentalApi": true},
+                }),
+            )
+            .await?;
+    app.notify("initialized", json!({})).await?;
+    Ok(init)
+}
+
+pub(crate) async fn one_shot<T, F: Future<Output = anyhow::Result<T>>>(
+    launch: &paseo_plugin::ProviderLaunch,
+    cwd: &Path,
+    run: impl FnOnce(Arc<Conn>) -> F,
+) -> anyhow::Result<T> {
+    let conn = Conn::spawn_process(&crate::btw::codex::launch(launch), cwd, Arc::new(Quiet))?;
+    let result = async {
+        initialize_app(&conn).await?;
+        run(conn.clone()).await
+    }
+    .await;
+    conn.kill().await;
+    result
+}
+
+pub(crate) struct Archive;
+
+#[async_trait]
+impl paseo_plugin::SessionArchive for Archive {
+    async fn set_archived(
+        &self,
+        launch: &paseo_plugin::ProviderLaunch,
+        cwd: &Path,
+        session_id: &str,
+        archived: bool,
+    ) -> anyhow::Result<()> {
+        one_shot(launch, cwd, |conn| async move {
+            let params = json!({"threadId": session_id});
+            if archived {
+                conn.request("thread/archive", params).await?;
+            } else if let Err(err) = conn.request("thread/unarchive", params.clone()).await {
+                // An already active thread also has no archived rollout. Verify it still exists.
+                if !err.message.contains(&format!(
+                    "no archived rollout found for thread id {session_id}"
+                )) || conn.request("thread/read", params).await.is_err()
+                {
+                    return Err(err.into());
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+}
+
+/// The side of the one-shot app-server: it answers no requests and keeps no state.
+struct Quiet;
+
+#[async_trait]
+impl Handler for Quiet {
+    async fn notification(&self, _conn: &Arc<Conn>, _method: &str, _params: Value) {}
+
+    async fn request(
+        &self,
+        _conn: &Arc<Conn>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        if method.ends_with("/requestApproval") {
+            return Ok(crate::codex::items::approval_reply(
+                method,
+                &params,
+                Some("decline"),
+            ));
+        }
+        Err(RpcError::internal(format!(
+            "{method} is not used by a one-shot request"
+        )))
+    }
+
+    async fn closed(&self, _conn: &Arc<Conn>) {}
+}
+
 /// Start `codex app-server` and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
     let inner = Arc::new(Inner::default());
@@ -476,16 +563,7 @@ impl Handler for AcpSide {
 impl Inner {
     async fn initialize(&self) -> Result<Value, RpcError> {
         let app = self.app()?;
-        let init = app
-            .request(
-                "initialize",
-                json!({
-                    "clientInfo": {"name": "paseo", "title": "Paseo", "version": env!("CARGO_PKG_VERSION")},
-                    "capabilities": {"experimentalApi": true},
-                }),
-            )
-            .await?;
-        app.notify("initialized", json!({})).await?;
+        let init = initialize_app(app).await?;
         self.st().supports_flex = init["userAgent"]
             .as_str()
             .and_then(paseo_plugin::version::parse_semver_triplet)
@@ -599,7 +677,8 @@ impl Inner {
         self.adopt(&resp);
         self.restore(&resp);
         if let Some(name) = resp["thread"]["name"].as_str() {
-            self.update(json!({"sessionUpdate": "session_info_update", "title": name})).await;
+            self.update(json!({"sessionUpdate": "session_info_update", "title": name}))
+                .await;
         }
         for (item, in_flight) in items::history(&resp["thread"]) {
             for u in items::replay(item, in_flight) {

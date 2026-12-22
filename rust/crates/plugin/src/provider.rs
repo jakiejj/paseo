@@ -155,6 +155,18 @@ pub struct RewindFork {
     pub prompt: String,
 }
 
+/// Synchronize a provider's native session with the chat's archive state.
+#[async_trait]
+pub trait SessionArchive: Send + Sync {
+    async fn set_archived(
+        &self,
+        launch: &ProviderLaunch,
+        cwd: &std::path::Path,
+        session_id: &str,
+        archived: bool,
+    ) -> anyhow::Result<()>;
+}
+
 /// Native rewind: the provider forks its session just before a prompt and returns the fork's id.
 /// The original session is left intact, so an undo can resume it. Providers without this fall
 /// back to rewinding through Paseo's transcript seed.
@@ -264,6 +276,11 @@ pub trait ProviderPlugin: Send + Sync {
 
     /// The background tasks of this provider's sessions; none by default.
     fn background_tasks(&self) -> Option<Arc<dyn crate::BackgroundTasks>> {
+        None
+    }
+
+    /// Providers with a native archive can mirror archive and restore operations.
+    fn session_archive(&self) -> Option<Arc<dyn SessionArchive>> {
         None
     }
 

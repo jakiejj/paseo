@@ -11,7 +11,7 @@ use crate::acp::NativeSpawn;
 
 use paseo_plugin::{
     BackgroundTasks, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
-    SessionRewind, SideConversations, Transcripts, VerifiedVersions,
+    SessionArchive, SessionRewind, SideConversations, Transcripts, VerifiedVersions,
 };
 
 fn verified(adapter: &str, cli: &str) -> Option<VerifiedVersions> {
@@ -180,6 +180,10 @@ impl ProviderPlugin for Codex {
         } else {
             verified("@agentclientprotocol/codex-acp 2.12.1", "0.172.0")
         }
+    }
+
+    fn session_archive(&self) -> Option<Arc<dyn SessionArchive>> {
+        Some(Arc::new(crate::codex::Archive))
     }
 
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {

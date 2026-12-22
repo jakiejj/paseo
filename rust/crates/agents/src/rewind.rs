@@ -9,14 +9,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use paseo_plugin::{RewindFork, SessionRewind};
 use serde_json::{Value, json};
 
-use crate::acp::{Conn, Handler, RpcError};
+use crate::acp::{Conn, RpcError};
 
 /// The text of a prompt line of a Claude transcript: a user message with text, not a tool result
 /// and not a sub-agent's.
@@ -139,29 +138,15 @@ pub(crate) struct CodexRewind;
 #[async_trait]
 impl SessionRewind for CodexRewind {
     async fn fork_before_prompt(&self, f: &RewindFork) -> anyhow::Result<String> {
-        let conn = Conn::spawn_process(
-            &crate::btw::codex::launch(&f.launch),
-            &f.cwd,
-            Arc::new(Quiet),
-        )?;
-        let out = codex_fork(&conn, f).await;
-        conn.kill().await;
-        out
+        crate::codex::one_shot(&f.launch, &f.cwd, |conn| async move {
+            codex_fork(&conn, f).await
+        })
+        .await
     }
 }
 
-async fn codex_fork(conn: &Arc<Conn>, f: &RewindFork) -> anyhow::Result<String> {
+async fn codex_fork(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
     let rpc = |e: RpcError| anyhow!("codex app-server: {e}");
-    conn.request(
-        "initialize",
-        json!({
-            "clientInfo": {"name": "paseo", "title": "Paseo", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"experimentalApi": true},
-        }),
-    )
-    .await
-    .map_err(rpc)?;
-    conn.notify("initialized", json!({})).await.map_err(rpc)?;
     let before = codex_target(conn, f).await?;
     let model = f
         .model
@@ -231,34 +216,6 @@ async fn codex_target(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
         }
         query["cursor"] = json!(cursor);
     }
-}
-
-/// The side of the one-shot app-server: it answers no requests and keeps no state.
-struct Quiet;
-
-#[async_trait]
-impl Handler for Quiet {
-    async fn notification(&self, _conn: &Arc<Conn>, _method: &str, _params: Value) {}
-
-    async fn request(
-        &self,
-        _conn: &Arc<Conn>,
-        method: &str,
-        params: Value,
-    ) -> Result<Value, RpcError> {
-        if method.ends_with("/requestApproval") {
-            return Ok(crate::codex::items::approval_reply(
-                method,
-                &params,
-                Some("decline"),
-            ));
-        }
-        Err(RpcError::internal(format!(
-            "{method} is not used by a rewind"
-        )))
-    }
-
-    async fn closed(&self, _conn: &Arc<Conn>) {}
 }
 
 #[cfg(test)]

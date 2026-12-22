@@ -1128,6 +1128,50 @@ async fn import_thread(name: Option<&str>, history: bool) -> anyhow::Result<(Env
     Ok((e, a))
 }
 
+#[tokio::test]
+async fn import_keeps_native_archive_in_sync_across_switches() -> anyhow::Result<()> {
+    let (e, a) = import_thread(None, true).await?;
+    let id = &a.id;
+    for provider in ["fake", "codex"] {
+        e.call(
+            "agent.provider.switch",
+            json!({"id": id, "provider": provider, "prompt": "next"}),
+        )
+        .await?;
+        let switched = e.wait(id).await?;
+        assert_eq!(switched.provider, provider);
+        assert_eq!(switched.status, AgentStatus::Idle);
+    }
+    let ids = |method| {
+        sent(&e.log(), method)
+            .into_iter()
+            .map(|m| m["params"]["threadId"].clone())
+            .collect::<Vec<_>>()
+    };
+    e.call("agent.archive", json!({"id": id})).await?;
+    assert_eq!(ids("thread/archive"), ["thread-1", "thread-named"]);
+    // A previous session can disappear while the chat is archived.
+    std::fs::write(e.dir.path().join("repo/missing-thread"), "thread-named")?;
+    e.call("agent.unarchive", json!({"id": id})).await?;
+    assert_eq!(ids("thread/unarchive"), ["thread-1", "thread-named"]);
+    assert_eq!(
+        e.call("agent.get", json!({"id": id})).await?["archived"],
+        false
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn import_keeps_chat_archived_when_current_restore_fails() -> anyhow::Result<()> {
+    let (e, a) = import_thread(None, true).await?;
+    let params = json!({"id": a.id});
+    std::fs::write(e.dir.path().join("repo/missing-thread"), "thread-named")?;
+    e.call("agent.archive", params.clone()).await?;
+    assert!(e.call("agent.unarchive", params.clone()).await.is_err());
+    assert_eq!(e.call("agent.get", params).await?["archived"], true);
+    Ok(())
+}
+
 /// TS codex-app-server-agent "imports the native Codex thread name" and agent-manager
 /// "imports a Codex thread title and retains local renames on reload": the thread's
 /// trimmed name wins over its first prompt; a blank or missing name falls back to it.

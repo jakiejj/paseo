@@ -4178,6 +4178,65 @@ impl AgentRt {
         Ok(st.agent.clone())
     }
 
+    async fn sync_native_session(
+        &self,
+        agent: &Agent,
+        provider: &str,
+        session: &str,
+        archived: bool,
+    ) -> ApiResult<()> {
+        let Some(sync) = self
+            .providers
+            .plugin(provider)
+            .and_then(|p| p.session_archive())
+        else {
+            return Ok(());
+        };
+        let launch = self.providers.resolve(provider)?;
+        let ws = self.ctx.workspace(&agent.workspace_id).await?;
+        let cwd = Self::run_dir(agent, &ws.path);
+        sync.set_archived(
+            &crate::providers::plugin_launch(&launch),
+            Path::new(&cwd),
+            session,
+            archived,
+        )
+        .await
+        .map_err(|e| {
+            ApiError::unavailable(format!(
+                "could not change archive state for {provider} session {session}: {e}"
+            ))
+        })
+    }
+
+    async fn sync_native_archive(&self, agent: &Agent, archived: bool) -> ApiResult<()> {
+        if let Some(session) = &agent.session_id
+            && let Err(e) = self
+                .sync_native_session(agent, &agent.provider, session, archived)
+                .await
+        {
+            if !archived {
+                return Err(e);
+            }
+            tracing::warn!(agent = %agent.id, "could not archive native session: {e}");
+        }
+        // Missing files from a former provider must never prevent restoring the chat.
+        match store::previous_sessions(&self.ctx, &agent.id).await {
+            Ok(previous) => {
+                for (provider, session) in previous {
+                    if let Err(e) = self
+                        .sync_native_session(agent, &provider, &session, archived)
+                        .await
+                    {
+                        tracing::warn!(agent = %agent.id, %provider, %session, archived, "could not sync previous session: {e}");
+                    }
+                }
+            }
+            Err(e) => tracing::warn!(agent = %agent.id, "could not read previous sessions: {e}"),
+        }
+        Ok(())
+    }
+
     /// This agent only; [`Agents::archive`] also archives its children.
     async fn archive(&self) -> ApiResult<Agent> {
         self.archive_locked(self.st.lock().await).await
@@ -4198,6 +4257,7 @@ impl AgentRt {
         })
         .await;
         let agent = st.agent.clone();
+        self.sync_native_archive(&agent, true).await?;
         drop(st);
         tracing::info!(agent = %agent.id, provider = %agent.provider, "agent archived");
         self.ctx
@@ -4302,6 +4362,7 @@ impl AgentRt {
     pub async fn unarchive(&self) -> ApiResult<Agent> {
         let mut st = self.st.lock().await;
         if st.agent.archived {
+            self.sync_native_archive(&st.agent, false).await?;
             self.update(&mut st, |a| {
                 a.archived = false;
                 a.status = AgentStatus::Idle;
