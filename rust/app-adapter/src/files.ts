@@ -76,7 +76,7 @@ function toFileReadResult(input: {
     path,
     kind: fileKind(content, mime),
     modifiedAt: isoTime(content.mtime),
-  };
+  } as const;
   if (content.not_modified) {
     if (!content.revision) throw new Error("Missing file revision");
     if (maxBytes && content.size > maxBytes) throw new Error("File is too large to display");

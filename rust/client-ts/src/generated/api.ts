@@ -750,6 +750,41 @@ export interface Methods {
     params: T.JjBookmarksParams;
     result: T.WorkspaceJj;
   };
+  /** List MCP credentials and pending approvals */
+  "mcp_server.access.list": {
+    params: unknown;
+    result: unknown;
+  };
+  /** Create a single-use MCP approval code */
+  "mcp_server.approval_codes.create": {
+    params: unknown;
+    result: unknown;
+  };
+  /** Approve or deny an MCP sign-in */
+  "mcp_server.approvals.decide": {
+    params: unknown;
+    result: unknown;
+  };
+  /** Update external MCP settings */
+  "mcp_server.configure": {
+    params: unknown;
+    result: unknown;
+  };
+  /** Revoke an external MCP credential */
+  "mcp_server.credentials.revoke": {
+    params: unknown;
+    result: unknown;
+  };
+  /** External MCP endpoint and authentication settings */
+  "mcp_server.get_status": {
+    params: unknown;
+    result: unknown;
+  };
+  /** Issue one app a bearer token */
+  "mcp_server.tokens.create": {
+    params: unknown;
+    result: unknown;
+  };
   /** Notification settings of this host: enabled, ntfy topic and server */
   "notify.config.get": {
     params: T.Empty;
@@ -1642,6 +1677,13 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "jj.op.revert": { perm: "client", mcp: false, doc: "Undo one operation (`jj op revert`), keeping everything after it" },
   "jj.op.unlabel": { perm: "client", mcp: false, doc: "Remove a checkpoint's label; the operation stays in the op log" },
   "jj.status": { perm: "agent", mcp: true, doc: "A workspace's working copy, stack, changed files, conflicts and bookmark; reads only, so files not yet snapshotted are missing" },
+  "mcp_server.access.list": { perm: "client", mcp: false, doc: "List MCP credentials and pending approvals" },
+  "mcp_server.approval_codes.create": { perm: "client", mcp: false, doc: "Create a single-use MCP approval code" },
+  "mcp_server.approvals.decide": { perm: "client", mcp: false, doc: "Approve or deny an MCP sign-in" },
+  "mcp_server.configure": { perm: "client", mcp: false, doc: "Update external MCP settings" },
+  "mcp_server.credentials.revoke": { perm: "client", mcp: false, doc: "Revoke an external MCP credential" },
+  "mcp_server.get_status": { perm: "client", mcp: false, doc: "External MCP endpoint and authentication settings" },
+  "mcp_server.tokens.create": { perm: "client", mcp: false, doc: "Issue one app a bearer token" },
   "notify.config.get": { perm: "client", mcp: false, doc: "Notification settings of this host: enabled, ntfy topic and server" },
   "notify.config.set": { perm: "client", mcp: false, doc: "Turn notifications on or off and set the ntfy topic or server, here and on every reachable cluster host" },
   "notify.subscribe_url": { perm: "client", mcp: false, doc: "ntfy subscribe URLs for this host's topic, for a QR code or link" },

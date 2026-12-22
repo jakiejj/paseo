@@ -295,6 +295,8 @@ pub fn migrations() -> Vec<&'static paseo_core::db::Migrations> {
     all.push(&paseo_forge::MIGRATIONS);
     #[cfg(feature = "cluster")]
     all.push(&paseo_cluster::MIGRATIONS);
+    #[cfg(feature = "mcp")]
+    all.push(&paseo_mcp::MIGRATIONS);
     all
 }
 

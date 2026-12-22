@@ -798,3 +798,193 @@ async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<(
     s.ctx.cancel.cancel();
     Ok(())
 }
+
+async fn manage(s: &Server, method: &str, params: Value) -> paseo_core::ApiResult<Value> {
+    s.ctx
+        .call_local(
+            paseo_core::Caller::client("owner").with_grants(Some(paseo_core::PermissionSet::ALL)),
+            method,
+            params,
+            None,
+            None,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn app_token_is_mcp_only_limited_and_revocable() -> anyhow::Result<()> {
+    let s = start_with(|reg| {
+        for (name, permission) in [
+            ("agent.cancel", Permission::WorkspaceWrite),
+            ("heartbeat.create", Permission::WorkspaceRead),
+        ] {
+            reg.method(
+                name,
+                MethodOpts::agent("Test restricted tool")
+                    .permission(permission)
+                    .mcp(),
+                |_, _: Empty| async { Ok(Done::ok()) },
+            );
+        }
+    })
+    .await?;
+    let status = manage(&s, "mcp_server.get_status", json!({})).await?;
+    assert_eq!(status["status"]["enabled"], false);
+    manage(&s, "mcp_server.configure", json!({"enabled":true})).await?;
+    let grant = manage(
+        &s,
+        "mcp_server.tokens.create",
+        json!({"label":"reader","permissions":["workspace.read"]}),
+    )
+    .await?;
+    let token = grant["token"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("no token"))?;
+    assert!(token.starts_with("pmcp_"));
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {token}").parse()?);
+    assert!(
+        paseo_core::server::authenticate(&s.ctx, &headers, None)
+            .await
+            .is_err()
+    );
+    let list = s.rpc(token, "tools/list", json!({})).await?;
+    assert_eq!(tool_names(&list), ["agent_wait"]);
+    let ok = s
+        .rpc(
+            token,
+            "tools/call",
+            json!({"name":"agent_wait","arguments":{"timeout_ms":20}}),
+        )
+        .await?;
+    assert_eq!(ok["result"]["isError"], false);
+    for name in [
+        "agent_cancel",
+        "heartbeat_create",
+        "mcp_server_tokens_create",
+    ] {
+        let denied = s
+            .rpc(
+                token,
+                "tools/call",
+                json!({"name":name,"arguments":{"host":"remote"}}),
+            )
+            .await?;
+        assert_eq!(denied["error"]["code"], -32602);
+    }
+    let access = manage(&s, "mcp_server.access.list", json!({})).await?;
+    assert!(!access.to_string().contains(token));
+    assert!(access["credentials"][0]["lastUsedAt"].is_string());
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+    let (_, device) = s.ctx.auth.issue_client("existing").await?;
+    manage(&s, "mcp_server.configure", json!({"enabled":false})).await?;
+    assert_eq!(s.post(token, body.clone()).await?.status(), 404);
+    assert_eq!(s.post(&device, body.clone()).await?.status(), 200);
+    manage(&s, "mcp_server.configure", json!({"enabled":true})).await?;
+    assert_eq!(s.post(token, body.clone()).await?.status(), 200);
+    let revoked = manage(
+        &s,
+        "mcp_server.credentials.revoke",
+        json!({"credentialId":grant["credential"]["id"]}),
+    )
+    .await?;
+    assert_eq!(revoked["revoked"], true);
+    assert_eq!(s.post(token, body).await?.status(), 401);
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_grants_cannot_exceed_the_grantor() -> anyhow::Result<()> {
+    let s = start().await?;
+    let limited =
+        paseo_core::Caller::client("limited").with_grants(Some(paseo_core::PermissionSet::of(&[
+            Permission::AccessManage,
+        ])));
+    for (method, p) in [
+        (
+            "mcp_server.tokens.create",
+            json!({"permissions":["workspace.write"],"label":"no"}),
+        ),
+        (
+            "mcp_server.configure",
+            json!({"auth":{"defaultPermissions":["workspace.write"]}}),
+        ),
+        ("mcp_server.configure", json!({"enabled":true})),
+    ] {
+        let r = s
+            .ctx
+            .call_local(limited.clone(), method, p, None, None)
+            .await;
+        assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
+    }
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_a", "wks_a").await?;
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("authorization", format!("Bearer {agent}").parse()?);
+    let caller = paseo_core::server::authenticate(&s.ctx, &headers, None)
+        .await
+        .map_err(|_| anyhow::anyhow!("agent auth"))?;
+    assert!(
+        s.ctx
+            .call_local(caller, "mcp_server.access.list", json!({}), None, None)
+            .await
+            .is_err()
+    );
+    s.ctx.cancel.cancel();
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_mcp_rejects_browser_origins_and_ignores_cookies() -> anyhow::Result<()> {
+    let s = start().await?;
+    let body = json!({"id":1,"jsonrpc":"2.0","method":"tools/list"});
+    let url = format!("{}/agents", s.url);
+    let request = || s.http.post(&url).json(&body);
+    assert_eq!(request().send().await?.status(), 404);
+    manage(
+        &s,
+        "mcp_server.configure",
+        json!({"enabled":true,"auth":{"oauth":true},"publicUrl":"https://app.example"}),
+    )
+    .await?;
+    let challenge = request()
+        .header("x-forwarded-host", "app.example")
+        .send()
+        .await?;
+    assert_eq!(challenge.status(), 401);
+    assert!(
+        challenge.headers()["www-authenticate"]
+            .to_str()?
+            .contains("https://app.example/.well-known/oauth-protected-resource")
+    );
+    let (_, device) = s.ctx.auth.issue_client("phone").await?;
+    assert_eq!(request().bearer_auth(&device).send().await?.status(), 401);
+    manage(&s,"mcp_server.configure",json!({"auth":{"bearerTokens":false,"oauth":false,"defaultPermissions":["workspace.read"]}})).await?;
+    assert_eq!(
+        request()
+            .header("Origin", "http://localhost")
+            .send()
+            .await?
+            .status(),
+        403
+    );
+    let list: Value = request()
+        .bearer_auth("pmcp_unknown")
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(tool_names(&list), ["agent_wait"]);
+    let list: Value = s
+        .http
+        .post(&s.url)
+        .header("cookie", format!("paseo_token={device}"))
+        .json(&body)
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(tool_names(&list), ["agent_wait"]);
+    s.ctx.cancel.cancel();
+    Ok(())
+}

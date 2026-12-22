@@ -6,6 +6,17 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
+hex.workspace = true
+hmac = "0.12"
+if-addrs = "0.14"
+rand.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+sha2.workspace = true
+subtle = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+url = "2"
 paseo-core.workspace = true
 anyhow.workspace = true
 axum.workspace = true
@@ -18,7 +29,6 @@ paseo-agents.workspace = true
 async-trait.workspace = true
 reqwest.workspace = true
 schemars.workspace = true
-serde.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

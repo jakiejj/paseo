@@ -6,6 +6,7 @@ import {
   type ImplementedClientMethod,
 } from "../src/daemon-client";
 import type { DaemonClientsSnapshot } from "@getpaseo/protocol/daemon-clients";
+import type { DaemonPermission } from "@getpaseo/protocol/messages";
 import { Connection, deviceKindOf } from "../src/connection";
 import { DaemonRpcError } from "../src/errors";
 import {
@@ -1140,6 +1141,112 @@ describe("calls", () => {
     await hosts.release();
 
     await api.dispose();
+  });
+});
+
+describe("external MCP server", () => {
+  it("does not send sign-in requests to token-only hosts", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["mcp_server"],
+    }));
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features).toMatchObject({
+      mcpServer: true,
+      mcpServerOAuth: false,
+    });
+    await expect(c.createMcpServerApprovalCode([])).rejects.toMatchObject({ code: "unsupported" });
+    expect(calls("mcp_server.approval_codes.create")).toHaveLength(0);
+  });
+
+  it("maps host capabilities and keeps the settings and sign-in prompt current", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["mcp_server", "mcp_server_oauth"],
+    }));
+    const status = {
+      enabled: true,
+      tunnel: null,
+      publicUrl: null,
+      mcpUrls: [],
+      auth: { bearerTokens: true, oauth: true, defaultPermissions: [] },
+    };
+    let credentials: Json[] = [];
+    let approvals: Json[] = [{ id: "pending" }];
+    daemon.methods.set("mcp_server.get_status", () => ({ status }));
+    daemon.methods.set("mcp_server.access.list", () => ({ credentials, approvals }));
+    daemon.methods.set("mcp_server.configure", (patch) => ({
+      status: Object.assign(status, patch),
+    }));
+    daemon.methods.set("mcp_server.tokens.create", (params) => {
+      const credential = { id: "token", ...params };
+      credentials = [credential];
+      return { credential, token: "secret" };
+    });
+    daemon.methods.set("mcp_server.credentials.revoke", ({ credentialId }) => {
+      expect(credentialId).toBe("token");
+      credentials = [];
+      return { revoked: true };
+    });
+    daemon.methods.set("mcp_server.approvals.decide", ({ approvalId }) => {
+      expect(approvalId).toBe("pending");
+      approvals = [];
+      return {};
+    });
+    const code = { code: "12345-67890", expiresAt: "2026-12-01T00:00:00Z" };
+    daemon.methods.set("mcp_server.approval_codes.create", () => code);
+
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features).toMatchObject({
+      mcpServer: true,
+      mcpServerOAuth: true,
+    });
+    await expect(c.listTunnelProviders("id")).resolves.toEqual({ requestId: "id", providers: [] });
+    const server = c.observeMcpServerStatus();
+    const access = c.observeMcpServerAccess();
+    await expect(server.ready).resolves.toMatchObject({ status });
+    await expect(access.ready).resolves.toMatchObject({ credentials, approvals });
+
+    let count = 0;
+    let pending = 1;
+    access.subscribe({
+      snapshot(value) {
+        count = value.credentials.length;
+        pending = value.approvals?.length ?? 0;
+      },
+      update() {},
+    });
+    const publicUrl = "https://example.com/mcp";
+    await expect(c.configureMcpServer({ publicUrl })).resolves.toMatchObject({ publicUrl });
+    const permissions: DaemonPermission[] = ["daemon.read", "workspace.read"];
+    const input = { label: "app", permissions };
+    await expect(c.createMcpServerToken(input)).resolves.toEqual({
+      credential: { id: "token", ...input },
+      token: "secret",
+    });
+    await until(() => count === 1);
+    await expect(c.revokeMcpServerCredential("token")).resolves.toBe(true);
+    await until(() => count === 0);
+    await c.decideMcpServerApproval({
+      approvalId: "pending",
+      decision: "approve",
+      permissions,
+    });
+    await until(() => pending === 0);
+    await expect(c.createMcpServerApprovalCode(permissions)).resolves.toEqual(code);
+    await access.release();
+    await server.release();
+    const reads = calls("mcp_server.access.list").length;
+    await c.createMcpServerToken(input);
+    expect(calls("mcp_server.access.list")).toHaveLength(reads);
   });
 });
 

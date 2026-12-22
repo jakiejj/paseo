@@ -4,6 +4,14 @@ The MCP Server gives clients outside Paseo, such as Claude Code, Codex, or a scr
 
 Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/src/mcp-server/` (Settings and setup guides), and `packages/protocol/src/mcp-server.ts` (wire schemas and access presets). The public guide is [public-docs/mcp.md](../public-docs/mcp.md#external-mcp-server).
 
+## Paseo RS
+
+RS uses the same Settings page and stores app credentials separately from device tokens. The daemon checks each tool against the app’s grant and the issuing account’s current permissions. Revoking the credential blocks the next request. Disabling an authentication method suspends its credentials until you enable it again.
+
+RS keeps agent and device Bearer access on `/mcp` even when external access is off. `/mcp/agents` accepts only external clients. Neither route accepts a browser cookie as proof of identity. Turning off both authentication methods while external access is enabled gives anonymous clients the default grant.
+
+For remote OAuth, configure an HTTPS origin and route only the MCP and OAuth paths through your reverse proxy. RS has no managed tunnel provider. Pending approvals and unused authorization codes expire on daemon restart. The tunnel instructions below apply to the TypeScript daemon.
+
 ## Addresses and tunnel isolation
 
 The MCP Server mounts its routes directly on the daemon's HTTP server: `POST /mcp` (for example `http://127.0.0.1:6767/mcp`), plus OAuth discovery and `/oauth/*` while sign-in is on. On the main daemon server, `/mcp/agents` aliases the same handler (`COMPAT(legacyExternalMcpPath)`) for older client configurations while internal agents use `/_internal/mcp/agents`. The daemon's own `daemon.listen` address decides which local and LAN interfaces accept these routes.

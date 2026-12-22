@@ -58,6 +58,8 @@ import type {
   CreationSnapshot,
   ForgeSearchRequest,
   GitHubSearchRequest,
+  McpServerAccess,
+  McpServerStatus,
   MutableDaemonConfig,
   MutableDaemonConfigPatch,
   PluginLogEntry,
@@ -449,6 +451,14 @@ function bookmarkRefs(
     }
   }
   return refs;
+}
+
+function mcpServerFeatures(capabilities: readonly string[]): {
+  mcpServer?: true;
+  mcpServerOAuth?: boolean;
+} {
+  if (!capabilities.includes("mcp_server")) return {};
+  return { mcpServer: true, mcpServerOAuth: capabilities.includes("mcp_server_oauth") };
 }
 
 /** `background_workspaces` covers background workspaces and background agents together. */
@@ -1204,6 +1214,7 @@ class AdapterDaemonClient {
         },
       },
       features: {
+        ...mcpServerFeatures(info.capabilities),
         ...(info.capabilities.includes("github.search") ? { forgeSearch: true } : {}),
         ...(info.capabilities.includes("native_plugin_management")
           ? { nativePluginManagement: true }
@@ -2500,6 +2511,140 @@ class AdapterDaemonClient {
         closed: (error) => ctl.fail(error),
       },
     );
+    return ctl.subscription;
+  }
+
+  // ---------------------------------------------------------------- external MCP server
+
+  async listTunnelProviders(
+    requestId?: string,
+  ): ReturnType<OldDaemonClient["listTunnelProviders"]> {
+    // RS serves local and custom URLs but has no tunnel providers.
+    return { requestId: this.requestId(requestId), providers: [] };
+  }
+
+  private requireMcpServer(oauth = false): void {
+    const features = this.serverInfo?.features;
+    if (!features?.mcpServer || (oauth && !features.mcpServerOAuth)) {
+      throw notSupported(oauth ? "MCP server sign-in" : "MCP server");
+    }
+  }
+
+  private mcpSignInEnabled = false;
+  private readonly mcpRefresh = {
+    status: new Set<() => void>(),
+    access: new Set<() => void>(),
+  };
+
+  private rememberMcpStatus(status: McpServerStatus): McpServerStatus {
+    const enabled = status.enabled && status.auth.oauth === true;
+    if (this.mcpSignInEnabled !== enabled) {
+      this.mcpSignInEnabled = enabled;
+      for (const refresh of this.mcpRefresh.access) refresh();
+    }
+    return status;
+  }
+
+  async getMcpServerStatus(): Promise<McpServerStatus> {
+    this.requireMcpServer();
+    const { status } = await this.call<{ status: McpServerStatus }>("mcp_server.get_status", {});
+    return this.rememberMcpStatus(status);
+  }
+
+  async configureMcpServer(
+    patch: Parameters<OldDaemonClient["configureMcpServer"]>[0],
+  ): Promise<McpServerStatus> {
+    this.requireMcpServer();
+    const { status } = await this.call<{ status: McpServerStatus }>("mcp_server.configure", patch);
+    for (const refresh of this.mcpRefresh.status) refresh();
+    return this.rememberMcpStatus(status);
+  }
+
+  async listMcpServerAccess(): Promise<McpServerAccess> {
+    this.requireMcpServer();
+    return this.call("mcp_server.access.list", {});
+  }
+
+  async createMcpServerToken(
+    input: Parameters<OldDaemonClient["createMcpServerToken"]>[0],
+  ): ReturnType<OldDaemonClient["createMcpServerToken"]> {
+    this.requireMcpServer();
+    const result = await this.call<Awaited<ReturnType<OldDaemonClient["createMcpServerToken"]>>>(
+      "mcp_server.tokens.create",
+      input,
+    );
+    for (const refresh of this.mcpRefresh.access) refresh();
+    return result;
+  }
+
+  async revokeMcpServerCredential(credentialId: string): Promise<boolean> {
+    this.requireMcpServer();
+    const { revoked } = await this.call<{ revoked: boolean }>("mcp_server.credentials.revoke", {
+      credentialId,
+    });
+    for (const refresh of this.mcpRefresh.access) refresh();
+    return revoked;
+  }
+
+  async decideMcpServerApproval(
+    input: Parameters<OldDaemonClient["decideMcpServerApproval"]>[0],
+  ): Promise<void> {
+    this.requireMcpServer(true);
+    await this.call("mcp_server.approvals.decide", input);
+    for (const refresh of this.mcpRefresh.access) refresh();
+  }
+
+  async createMcpServerApprovalCode(
+    permissions: Parameters<OldDaemonClient["createMcpServerApprovalCode"]>[0],
+  ): ReturnType<OldDaemonClient["createMcpServerApprovalCode"]> {
+    this.requireMcpServer(true);
+    return this.call("mcp_server.approval_codes.create", { permissions });
+  }
+
+  observeMcpServerStatus(): OwnedSubscription<{ status: McpServerStatus }> {
+    return this.observeMcpServer("status", async () => ({
+      status: await this.getMcpServerStatus(),
+    }));
+  }
+
+  observeMcpServerAccess(): OwnedSubscription<McpServerAccess> {
+    return this.observeMcpServer("access", () => this.listMcpServerAccess());
+  }
+
+  // The global approval prompt observes every host. Only poll frequently while
+  // sign-in is enabled, and refresh immediately after local settings changes.
+  private observeMcpServer<T>(
+    kind: "status" | "access",
+    read: () => Promise<T>,
+  ): OwnedSubscription<T> {
+    if (!this.serverInfo?.features?.mcpServer) return failedOwned(notSupported("MCP server"));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let previous: string | undefined;
+    let generation = 0;
+    const ctl = this.own<T>(() => {
+      clearTimeout(timer);
+      this.mcpRefresh[kind].delete(refresh);
+    });
+    const refresh = async () => {
+      clearTimeout(timer);
+      const current = ++generation;
+      try {
+        const value = await read();
+        if (ctl.released || current !== generation) return;
+        const serialized = JSON.stringify(value);
+        if (serialized !== previous) ctl.snapshot(value);
+        previous = serialized;
+      } catch (error) {
+        if (ctl.released || current !== generation) return;
+        previous = undefined;
+        ctl.fail(error);
+      }
+      if (!ctl.released && current === generation) {
+        timer = setTimeout(refresh, kind === "access" && this.mcpSignInEnabled ? 3000 : 60000);
+      }
+    };
+    this.mcpRefresh[kind].add(refresh);
+    void refresh();
     return ctl.subscription;
   }
 

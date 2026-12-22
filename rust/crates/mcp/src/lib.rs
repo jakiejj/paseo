@@ -14,17 +14,22 @@
 //! The call then runs on that cluster host through `ctx.call`, as the same
 //! caller, so an agent can delegate work to another machine (D11).
 
+mod access;
+mod oauth;
+mod store;
+use access::Identity;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use futures::StreamExt;
 use paseo_core::protocol::BUILD_VERSION;
-use paseo_core::registry::{Caller, permitted};
+use paseo_core::registry::permitted;
 use paseo_core::{Ctx, Registry};
 use serde_json::{Map, Value, json};
+pub use store::MIGRATIONS;
 
 /// Newest first; an unknown requested version gets the newest.
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -50,26 +55,27 @@ const INVALID_PARAMS: i64 = -32602;
 /// Register the `/mcp` HTTP route. Only POST is routed; axum answers other
 /// methods (GET, DELETE) with 405.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
+    store::init(ctx).await?;
+    access::register(reg);
+    reg.http(oauth::routes(ctx));
     reg.http(
         axum::Router::new()
             .route("/mcp", post(handle_post))
+            .route("/mcp/agents", post(handle_post))
             .with_state(ctx.clone()),
     );
     Ok(())
 }
 
-async fn handle_post(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) -> Response {
-    let caller = match paseo_core::server::authenticate(&ctx, &headers, None).await {
-        Ok(c) => c,
-        Err(mut r) => {
-            if r.status() == axum::http::StatusCode::UNAUTHORIZED {
-                r.headers_mut().insert(
-                    axum::http::header::WWW_AUTHENTICATE,
-                    axum::http::HeaderValue::from_static("Bearer error=\"invalid_token\""),
-                );
-            }
-            return *r;
-        }
+async fn handle_post(
+    State(ctx): State<Ctx>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let caller = match access::authenticate(&ctx, &headers, uri.path() == "/mcp/agents").await {
+        Ok(identity) => identity,
+        Err(r) => return *r,
     };
     if let Some(v) = headers.get(VERSION_HEADER) {
         let v = v.to_str().unwrap_or_default();
@@ -136,7 +142,7 @@ fn progress_token(m: &Value) -> Option<Value> {
 
 /// Run one call as an SSE stream: `notifications/progress` every 10 seconds,
 /// then the reply. The call runs inside the stream, so a client that hangs up cancels it.
-fn progress_stream(ctx: Ctx, caller: Caller, msg: Value, token: Value) -> Response {
+fn progress_stream(ctx: Ctx, caller: Identity, msg: Value, token: Value) -> Response {
     let call = Box::pin(async move { handle_message(&ctx, &caller, msg).await });
     let start = tokio::time::Instant::now() + PROGRESS_INTERVAL;
     let mut ticks = tokio::time::interval_at(start, PROGRESS_INTERVAL);
@@ -191,7 +197,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// Handle one JSON-RPC message. `None` for notifications and client responses.
-async fn handle_message(ctx: &Ctx, caller: &Caller, msg: Value) -> Option<Value> {
+async fn handle_message(ctx: &Ctx, caller: &Identity, msg: Value) -> Option<Value> {
     let Value::Object(mut m) = msg else {
         return Some(rpc_error(
             Value::Null,
@@ -272,11 +278,11 @@ fn tool_name(method: &str) -> String {
 }
 
 /// Tools the caller may actually call: an agent never sees client-only methods.
-fn list_tools(ctx: &Ctx, caller: &Caller) -> Vec<Value> {
+fn list_tools(ctx: &Ctx, caller: &Identity) -> Vec<Value> {
     ctx.registry()
         .methods
         .values()
-        .filter(|m| m.opts.mcp && permitted(caller, m.opts.perm))
+        .filter(|m| caller.exposes(m) && permitted(&caller.caller, m.opts.perm))
         .flat_map(|m| {
             let name = tool_name(&m.name);
             let schema = tool_schema(&m.params_schema);
@@ -368,7 +374,7 @@ fn input_schema(schema: &Value) -> Value {
     Value::Object(s)
 }
 
-async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (i64, String)> {
+async fn call_tool(ctx: &Ctx, caller: &Identity, params: Value) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -379,7 +385,8 @@ async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (
         .methods
         .values()
         .find(|m| {
-            m.opts.mcp && (tool_name(&m.name) == name || legacy_list_name(&m.name) == Some(name))
+            caller.exposes(m)
+                && (tool_name(&m.name) == name || legacy_list_name(&m.name) == Some(name))
         })
         .map(|m| {
             (
@@ -412,7 +419,10 @@ async fn call_tool(ctx: &Ctx, caller: &Caller, params: Value) -> Result<Value, (
         *data = decode_terminal_escapes(data);
     }
     Ok(
-        match ctx.call(caller, host.as_deref(), &method, args).await {
+        match ctx
+            .call(&caller.caller, host.as_deref(), &method, args)
+            .await
+        {
             Ok(mut v) => {
                 if matches!(name, "list_agents" | "list_workspaces") {
                     compact_page(name, &mut v);
