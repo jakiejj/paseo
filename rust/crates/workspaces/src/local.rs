@@ -14,6 +14,25 @@ pub(super) async fn create(ctx: &Ctx, p: LocalParams) -> ApiResult<Workspace> {
         .await
         .map_err(|e| ApiError::from_io(&e))?;
     let canonical = root.to_string_lossy().into_owned();
+    if managed::contains(ctx, &root).await {
+        if p.project_id.is_some() || !root.is_dir() {
+            return Err(ApiError::bad_request(
+                "expected a managed directory without a project",
+            ));
+        }
+        return managed::create(
+            ctx,
+            &Caller::Internal,
+            managed::Directory {
+                path: Some(root),
+                title: p.title,
+                op: p.op,
+                hidden: false,
+                background: false,
+            },
+        )
+        .await;
+    }
     let project_id = match p.project_id {
         Some(id) => id,
         None => {

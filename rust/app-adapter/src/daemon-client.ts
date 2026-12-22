@@ -1150,6 +1150,9 @@ class AdapterDaemonClient {
         ...(info.capabilities.includes("native_plugin_management")
           ? { nativePluginManagement: true }
           : {}),
+        ...(info.capabilities.includes("projectless_workspaces")
+          ? { projectlessWorkspaces: true }
+          : {}),
         ...(info.capabilities.includes("workspace_multiplicity")
           ? { workspaceMultiplicity: true, checkoutWorktreeList: true }
           : {}),
@@ -1805,7 +1808,7 @@ class AdapterDaemonClient {
     const agent = await this.agentById(agentId);
     if (!agent) return null;
     const ws = await this.workspaceById(agent.workspace_id);
-    const project = ws ? await this.projectById(ws.project_id) : undefined;
+    const project = ws?.project_id ? await this.projectById(ws.project_id) : undefined;
     return this.agentEntry(
       agent,
       new Map(ws ? [[ws.id, ws]] : []),
@@ -2903,7 +2906,19 @@ class AdapterDaemonClient {
     const rid = this.requestId(requestId ?? input.requestId);
     let workspace: Workspace;
     let project: Project | undefined;
-    if (
+    if (input.source.kind === "managed_directory") {
+      if (!this.getLastServerInfoMessage()?.features?.projectlessWorkspaces) {
+        throw new DaemonRpcError(
+          "unsupported",
+          "Managed directories are not supported by this host",
+        );
+      }
+      workspace = await this.createWorkspaceRequest({
+        isolation: "managed",
+        title: input.title,
+        op: input.idempotencyKey,
+      });
+    } else if (
       input.source.kind === "directory" &&
       this.getLastServerInfoMessage()?.features?.workspaceMultiplicity
     ) {
@@ -2916,7 +2931,7 @@ class AdapterDaemonClient {
         },
         "workspace.create_local",
       );
-      project = await this.projectById(workspace.project_id);
+      if (workspace.project_id) project = await this.projectById(workspace.project_id);
     } else if (input.source.kind === "directory") {
       const opened = await this.conn.call<{ project: Project; workspace: Workspace }>(
         "project.open",
@@ -2933,12 +2948,6 @@ class AdapterDaemonClient {
       }
     } else {
       const source = input.source;
-      if (source.kind === "managed_directory") {
-        throw new DaemonRpcError(
-          "unsupported",
-          "Managed directories are not supported by this host",
-        );
-      }
       let projectId = source.projectId;
       if (!projectId) {
         if (!source.cwd) throw new DaemonRpcError("bad_request", "A jj workspace needs a project");
@@ -3099,8 +3108,8 @@ class AdapterDaemonClient {
     return {
       workspaces: result.workspaces.map((row) => ({
         workspaceId: row.workspace_id,
-        projectId: row.project_id,
-        projectName: row.project_name,
+        projectId: row.project_id || null,
+        projectName: row.project_id ? row.project_name : null,
         name: row.name,
         branch: row.bookmark,
         archivedAt: new Date(row.archived_at).toISOString(),

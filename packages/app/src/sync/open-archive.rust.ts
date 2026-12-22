@@ -83,7 +83,7 @@ function workspaceHead(
 ) {
   // The cut must agree with workspace.archive.list's exclusive (time, id) cursor.
   const candidates = Array.from(workspaces.values())
-    .filter((w) => w.archived && projects.has(w.project_id))
+    .filter((w) => w.archived && (!w.project_id || projects.has(w.project_id)))
     .sort((a, b) => {
       const byTime = archiveTime(b) - archiveTime(a);
       if (byTime !== 0 || a.id === b.id) return byTime;
@@ -110,8 +110,8 @@ function workspaceHead(
     if (visible.length > AGENTS_PER_WORKSPACE) complete = false;
     return {
       workspaceId: w.id,
-      projectId: w.project_id,
-      projectName: projects.get(w.project_id)!.name,
+      projectId: w.project_id || null,
+      projectName: projects.get(w.project_id)?.name ?? null,
       name: w.title,
       branch: w.bookmark ?? null,
       background: w.background === true,

@@ -225,16 +225,16 @@ export function toWorkspaceDescriptor(
   const landingTab = workspaceLandingTab(ctx.agents, ctx.terminals, ctx.attention);
   return {
     id: workspace.id,
-    projectId: workspace.project_id,
-    projectDisplayName: project?.name || baseName(projectPath),
+    projectId: workspace.project_id || null,
+    projectDisplayName: workspace.project_id ? project?.name || baseName(projectPath) : null,
     projectCustomName: project?.custom_name ?? null,
     projectCustomIconRevision: null,
-    projectRootPath: projectPath,
+    projectRootPath: workspace.project_id ? projectPath : null,
     workspaceDirectory: workspace.path,
     ...(worktree ? { worktreeSlug: baseName(workspace.path) } : {}),
     // Shows the setup tab; null hides it.
     setupStatus: ctx.setup ? setupStatus(ctx.setup.status) : null,
-    projectKind: isGit ? "git" : "directory",
+    projectKind: workspace.project_id ? (isGit ? "git" : "directory") : null,
     workspaceKind: workspaceKind(worktree, isGit),
     background: workspace.background === true,
     hidden: workspace.hidden === true,
@@ -271,7 +271,7 @@ export function toWorkspaceDescriptor(
         }
       : null,
     githubRuntime: null,
-    project: workspacePlacement(workspace, project),
+    project: workspacePlacement(workspace, project) ?? undefined,
     autoArchiveOnMerge: workspace.auto_archive_on_merge ?? false,
     favorite: workspace.favorite === true,
     ...(workspace.origin

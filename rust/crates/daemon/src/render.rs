@@ -149,7 +149,11 @@ pub fn render(view: View, v: &Value) -> String {
                 };
                 vec![
                     s(&w["id"]),
-                    s(&w["project_id"]),
+                    if w["project_id"] == "" {
+                        "No project".into()
+                    } else {
+                        s(&w["project_id"])
+                    },
                     kind,
                     s(&w["bookmark"]),
                     s(&w["title"]),

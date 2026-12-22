@@ -239,12 +239,12 @@ enum WorkspaceCmd {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Create a workspace in a shared directory or a new jj checkout.
+    /// Create an empty managed directory, a shared directory workspace or a jj checkout.
     Create {
-        #[arg(long, required_unless_present = "path")]
+        #[arg(long)]
         project: Option<String>,
-        #[arg(long, default_value = "jj", value_parser = clap::builder::PossibleValuesParser::new([clap::builder::PossibleValue::new("local"), clap::builder::PossibleValue::new("jj").alias("worktree")]))]
-        isolation: String,
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new([clap::builder::PossibleValue::new("managed"),clap::builder::PossibleValue::new("local"), clap::builder::PossibleValue::new("jj").alias("worktree")]))]
+        isolation: Option<String>,
         /// Project or existing checkout directory.
         #[arg(long)]
         path: Option<PathBuf>,
@@ -1806,7 +1806,20 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 bookmark,
                 title,
             } => {
-                if isolation == "local" {
+                if isolation.as_deref() == Some("managed")
+                    || (isolation.is_none() && project.is_none() && path.is_none())
+                {
+                    anyhow::ensure!(
+                        project.is_none() && path.is_none() && on.is_none() && bookmark.is_none(),
+                        "managed isolation cannot take --project, --path, --on or --bookmark"
+                    );
+                    api.show(
+                        View::Workspace,
+                        "workspace.create",
+                        json!({"isolation":"managed","title":title}),
+                    )
+                    .await?
+                } else if isolation.as_deref() == Some("local") {
                     anyhow::ensure!(
                         on.is_none() && bookmark.is_none(),
                         "--on and --bookmark require a new jj workspace"
@@ -2443,6 +2456,8 @@ mod tests {
     #[test]
     fn workspace_isolation_uses_jj_terminology() -> anyhow::Result<()> {
         let args = ["paseo", "workspace", "create"];
+        Cli::try_parse_from(args)?;
+        Cli::try_parse_from(args.into_iter().chain(["--isolation", "managed"]))?;
         for value in ["jj", "local", "worktree"] {
             Cli::try_parse_from(
                 args.into_iter()

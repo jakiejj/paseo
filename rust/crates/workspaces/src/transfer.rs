@@ -957,7 +957,7 @@ async fn receive_inner(
         cfg,
         &caller,
         CreateParams {
-            project_id: project.id.clone(),
+            project_id: Some(project.id.clone()),
             on: Some(p.commit.clone()),
             bookmark: bookmark.clone(),
             title: Some(p.title.clone()),

@@ -10,6 +10,7 @@ mod fileops;
 mod files;
 mod git;
 mod local;
+mod managed;
 mod nested;
 pub mod populate;
 mod project_icon;
@@ -278,9 +279,19 @@ pub struct InspectParams {
     pub workspace_id: Option<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceIsolation {
+    Managed,
+    Jj,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CreateParams {
-    pub project_id: String,
+    /// Omit to allocate an empty managed directory.
+    pub project_id: Option<String>,
+    pub isolation: Option<WorkspaceIsolation>,
     /// Revset naming one change the workspace starts on: its `@` is a new
     /// change on top. Default `trunk()`. A remote bookmark (`feature@origin`)
     /// is tracked, and becomes the workspace's bookmark unless `bookmark` is
@@ -612,6 +623,11 @@ pub async fn open_project(ctx: &Ctx, path: &str) -> ApiResult<Opened> {
     if !canon.is_dir() {
         return Err(ApiError::bad_request(format!("{path} is not a directory")));
     }
+    if managed::contains(ctx, &canon).await {
+        return Err(ApiError::bad_request(
+            "Cannot add a Paseo-managed workspace directory as a project",
+        ));
+    }
     // A subdirectory opens its repo: every workspace command runs at the root.
     match repo::find(&canon).await {
         repo::Found::Main { root } => open_top(ctx, &root, true).await,
@@ -856,7 +872,25 @@ async fn create_workspace(
     caller: &Caller,
     p: CreateParams,
 ) -> ApiResult<Workspace> {
-    let project = store::project(ctx, &p.project_id).await?;
+    match (&p.isolation, &p.project_id) {
+        (Some(WorkspaceIsolation::Managed), Some(_)) => {
+            return Err(ApiError::bad_request(
+                "managed isolation cannot specify a project",
+            ));
+        }
+        (Some(WorkspaceIsolation::Jj), None) => {
+            return Err(ApiError::bad_request("jj isolation requires a project"));
+        }
+        (_, None)
+            if p.on.is_some()
+                || p.bookmark.is_some()
+                || p.sparse.is_some()
+                || p.from_workspace.is_some() =>
+        {
+            return Err(ApiError::bad_request("checkout options require a project"));
+        }
+        _ => {}
+    }
     // Agents may branch off the project they work in, nothing else. Their
     // workspace lives on their own host, so that is the only host where this
     // can be checked: routed here from another host, refuse.
@@ -874,7 +908,10 @@ async fn create_workspace(
             ));
         }
         let own = ws_for(ctx, caller, workspace_id).await?;
-        if own.project_id != project.id {
+        if p.project_id
+            .as_ref()
+            .is_some_and(|id| id != &own.project_id)
+        {
             return Err(ApiError::forbidden(
                 "agents may only create workspaces in their own project",
             ));
@@ -895,6 +932,21 @@ async fn create_workspace(
     }
     let background = inherit_background(p.background, caller_agent_bg, caller_workspace_bg);
     let hidden = default_hidden(p.hidden, caller);
+    let Some(project_id) = p.project_id.as_deref() else {
+        return managed::create(
+            ctx,
+            caller,
+            managed::Directory {
+                path: None,
+                title: p.title,
+                op: p.op,
+                background,
+                hidden,
+            },
+        )
+        .await;
+    };
+    let project = store::project(ctx, project_id).await?;
     jj_project(&project)?;
     let jj = vcs::host_jj().await?;
     let main = PathBuf::from(&project.path);
@@ -1381,7 +1433,10 @@ pub(crate) async fn archive_locked(
     if before.archived && !leftover {
         return Ok(before);
     }
-    if before.created_by_daemon && !has_checkout_peer(ctx, &before).await? {
+    if before.kind == WorkspaceKind::Added
+        && before.created_by_daemon
+        && !has_checkout_peer(ctx, &before).await?
+    {
         nested::guard(ctx, &before, caller).await?;
     }
     if caller.is_agent() {
@@ -1429,8 +1484,8 @@ pub(crate) async fn archive_locked(
         }
     }
     vcs::ops::forget_workspace(ctx, id).await;
-    let project = store::project(ctx, &w.project_id).await?;
     if w.kind == WorkspaceKind::Added && w.created_by_daemon && !has_checkout_peer(ctx, &w).await? {
+        let project = store::project(ctx, &w.project_id).await?;
         if first && forgotten(&project, &w).await? {
             tracing::info!(workspace_id = %id, path = %w.path, "jj forgot the workspace outside Paseo; its directory stays until it is archived again");
         } else {
@@ -1596,6 +1651,9 @@ async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> Ap
                 w.path
             ),
         });
+    }
+    if w.project_id.is_empty() {
+        return Ok(Recovery::InPlace);
     }
     let project = store::project(ctx, &w.project_id).await?;
     if forgotten(&project, w).await? {
@@ -2106,7 +2164,7 @@ async fn archive_list(
     let mut candidates: Vec<Workspace> = store::workspaces(ctx, None, Some(true))
         .await?
         .into_iter()
-        .filter(|w| projects.contains_key(&w.project_id))
+        .filter(|w| w.project_id.is_empty() || projects.contains_key(&w.project_id))
         .filter(|w| p.workspace_id.as_ref().is_none_or(|id| id == &w.id))
         .filter(|w| p.include_background == Some(true) || !w.background)
         .collect();
@@ -2469,7 +2527,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let c = cfg.clone();
     reg.method(
         "workspace.create",
-        MethodOpts::agent("Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished.").permission(Permission::WorkspaceManage).mcp(),
+        MethodOpts::agent("Create an empty directory with isolation managed (omit project_id), or a jj workspace in your project with project_id and optional on (default trunk()).").permission(Permission::WorkspaceManage).mcp(),
         move |req, p: CreateParams| {
             let c = c.clone();
             async move { create_workspace(&req.ctx, &c, &req.caller, p).await }
@@ -2512,6 +2570,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         |req, p: archive::ArchiveParams| async move { archive_as(&req.ctx, &req.caller, &p.id,p.force).await },
     );
     reg.capability("workspace_multiplicity");
+    reg.capability("projectless_workspaces");
     reg.capability("background_workspaces");
     // `hidden` on workspaces and agents, with `workspace.hidden.set` and `agent.hidden.set`.
     reg.capability("hidden_items");

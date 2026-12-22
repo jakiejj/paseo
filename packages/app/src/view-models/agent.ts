@@ -236,7 +236,8 @@ function workspaceCheckout(
 export function workspacePlacement(
   workspace: WireWorkspace,
   project: WireProject | undefined,
-): ProjectPlacementPayload {
+): ProjectPlacementPayload | null {
+  if (!workspace.project_id) return null;
   const isGit = isVcsWorkspace(workspace, project);
   const projectPath = project?.path ?? workspace.path;
   return {

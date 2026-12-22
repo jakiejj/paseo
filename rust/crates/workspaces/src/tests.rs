@@ -3602,3 +3602,149 @@ async fn archive_warning_plugins() -> anyhow::Result<()> {
     assert_eq!(calls.load(Ordering::SeqCst), 9);
     Ok(())
 }
+
+#[tokio::test]
+async fn projectless_managed_directory() -> anyhow::Result<()> {
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    let input = json!({"isolation":"managed","title":"Parser spike","op":"once"});
+    let a = e.call("workspace.create", input.clone()).await?;
+    let b = e.call("workspace.create", json!({})).await?;
+    assert_ne!(a["id"], b["id"]);
+    assert_eq!(a, e.call("workspace.create", input).await?);
+    let path = e
+        .ctx
+        .config
+        .home
+        .join("workspaces")
+        .join(a["id"].as_str().unwrap());
+    assert_eq!(a["path"], json!(path));
+    assert_eq!(a["title"], "Parser spike");
+    assert_eq!(a["project_id"], "");
+    assert_eq!(std::fs::read_dir(&path)?.count(), 0);
+    assert_eq!(
+        e.call("workspace.list", json!({}))
+            .await?
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(e.call("project.open", json!({"path":path})).await.is_err());
+    let nested = path.join("nested");
+    std::fs::create_dir(&nested)?;
+    let sibling = e
+        .call("workspace.create_local", json!({"path":nested}))
+        .await?;
+    assert_eq!(sibling["project_id"], "");
+    assert_eq!(e.call("project.list", json!({})).await?, json!([]));
+    let id = json!({"id":a["id"]});
+    e.call("workspace.archive", id.clone()).await?;
+    assert!(nested.exists());
+    let archive = e
+        .call(
+            "workspace.archive.list",
+            json!({"query":"Parser","limit":10}),
+        )
+        .await?;
+    assert_eq!(archive["workspaces"][0]["workspace_id"], a["id"]);
+    assert_eq!(e.call("workspace.unarchive", id).await?["id"], a["id"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn projectless_rejects_checkout_options() -> anyhow::Result<()> {
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    for key in ["project_id", "path", "on", "bookmark", "from_workspace"] {
+        assert_eq!(
+            e.code(
+                "workspace.create",
+                json!({"isolation":"managed", (key):"bad"})
+            )
+            .await,
+            "bad_request"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn projectless_agent_scope_and_visibility() -> anyhow::Result<()> {
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    let (project, main) = e.open().await?;
+    let caller = common::agent(&e, "creator", &main);
+    let managed = e
+        .call_as(
+            caller.clone(),
+            "workspace.create",
+            json!({"isolation":"managed"}),
+        )
+        .await?;
+    assert_eq!(managed["title"], "New workspace");
+    assert_eq!(managed["hidden"], true);
+    assert!(
+        e.call_as(caller, "workspace.get", json!({"id": managed["id"]}))
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        e.call("workspace.list", json!({"project_id":project}))
+            .await?
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        e.call_as(
+            common::agent(&e, "other", &main),
+            "workspace.get",
+            json!({"id":managed["id"]})
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn projectless_rolls_back_failed_insert() -> anyhow::Result<()> {
+    let e = Setup {
+        git: false,
+        jj: false,
+        ..Setup::default()
+    }
+    .build()
+    .await?;
+    e.ctx.db.call(|c| {
+        c.execute_batch("CREATE TRIGGER fail_insert BEFORE INSERT ON workspaces BEGIN SELECT RAISE(ABORT, 'no space'); END;")?;
+        Ok(())
+    }).await?;
+    let err = e
+        .call("workspace.create", json!({"isolation":"managed"}))
+        .await
+        .unwrap_err();
+    assert!(err.message.contains("no space"), "{}", err.message);
+    assert_eq!(
+        std::fs::read_dir(e.ctx.config.home.join("workspaces"))?.count(),
+        0
+    );
+    Ok(())
+}

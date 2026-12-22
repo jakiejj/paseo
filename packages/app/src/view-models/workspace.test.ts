@@ -660,3 +660,36 @@ describe("workspaceLandingTab", () => {
     expect(descriptor?.status).toBe("running");
   });
 });
+
+it("groups managed workspace rows without fabricating a project after git init", () => {
+  for (const branch of [undefined, "main"]) {
+    const directory = toWorkspaceDirectory({
+      workspaces: [workspace("scratch", { project_id: "", branch, title: "Parser spike" })],
+      projects: [],
+      agents: [],
+      terminals: [],
+      attention: [],
+      setups: new Map(),
+    });
+    expect(directory.workspaces.get("scratch")?.project).toBeUndefined();
+    expect(directory.workspaces.get("scratch")).toMatchObject({
+      projectId: null,
+      projectDisplayName: null,
+      projectRootPath: null,
+      projectKind: null,
+      workspaceKind: branch ? "local_checkout" : "directory",
+      gitRuntime: branch ? { currentBranch: branch } : null,
+    });
+    const groups = buildWorkspaceStructure({
+      sessions: [
+        {
+          serverId: "host",
+          projects: directory.projects.values(),
+          workspaces: directory.workspaces.values(),
+        },
+      ],
+    });
+    expect(groups.projects).toEqual([]);
+    expect(groups.unownedWorkspaceKeys).toHaveLength(1);
+  }
+});

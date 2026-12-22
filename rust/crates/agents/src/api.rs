@@ -1008,7 +1008,7 @@ async fn authorize_child_workspace(
     if host == &ctx.host_id {
         let target = ctx.workspace(workspace_id).await?;
         let mine = ctx.workspace(own).await?;
-        if mine.project_id == target.project_id {
+        if !mine.project_id.is_empty() && mine.project_id == target.project_id {
             return Ok(());
         }
     }

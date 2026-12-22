@@ -1687,7 +1687,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.archive.inspect": { perm: "client", mcp: false, doc: "Check running agents, managed checkouts and plugin warnings for a set of workspaces" },
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
-  "workspace.create": { perm: "agent", mcp: true, doc: "Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished." },
+  "workspace.create": { perm: "agent", mcp: true, doc: "Create an empty directory with isolation managed (omit project_id), or a jj workspace in your project with project_id and optional on (default trunk())." },
   "workspace.create_local": { perm: "client", mcp: false, doc: "Create a separate workspace at a project checkout" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.hidden.set": { perm: "client", mcp: false, doc: "Hide a workspace from the app's sidebar, or show it again (`Workspace.hidden`). Lists still return it." },

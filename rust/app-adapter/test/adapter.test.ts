@@ -5492,3 +5492,44 @@ describe("background", () => {
     expect(c.supportsBackgroundWorkspaces()).toBe(false);
   });
 });
+
+it("creates a managed directory without project placement", async () => {
+  daemon.methods.set("host.info", () => ({
+    id: "host-a",
+    name: "laptop",
+    version: "test",
+    protocol: 1,
+    capabilities: ["projectless_workspaces"],
+  }));
+  daemon.methods.set("workspace.create", () => ({
+    ...workspace,
+    project_id: "",
+    kind: "main",
+    jj: undefined,
+    bookmark: undefined,
+    title: "Parser spike",
+  }));
+  const c = client();
+  await c.connect();
+  await until(() => c.getLastServerInfoMessage() != null);
+  expect(c.getLastServerInfoMessage()?.features?.projectlessWorkspaces).toBe(true);
+  const result = await c.createWorkspace({
+    source: { kind: "managed_directory" },
+    title: "Parser spike",
+    idempotencyKey: "managed",
+  });
+  expect(calls("workspace.create")[0].params).toEqual({
+    isolation: "managed",
+    title: "Parser spike",
+    op: "managed",
+  });
+  expect(result.workspace?.project).toBeUndefined();
+  expect(result.workspace).toMatchObject({
+    projectId: null,
+    projectRootPath: null,
+    projectDisplayName: null,
+    projectKind: null,
+    workspaceKind: "directory",
+  });
+  expect(calls("project.open")).toHaveLength(0);
+});

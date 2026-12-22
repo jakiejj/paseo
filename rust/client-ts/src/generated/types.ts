@@ -4723,6 +4723,7 @@ export interface WorkspaceCreateParams {
    * workspace.
    */
   hidden?: boolean | null;
+  isolation?: WorkspaceIsolation | null;
   /**
    * Revset naming one change the workspace starts on: its `@` is a new
    * change on top. Default `trunk()`. A remote bookmark (`feature@origin`)
@@ -4735,7 +4736,8 @@ export interface WorkspaceCreateParams {
    * workspace the first call made instead of making another.
    */
   op?: string | null;
-  project_id: string;
+  /** Omit to allocate an empty managed directory. */
+  project_id?: string | null;
   /**
    * Check out only these paths (directories or files, relative to the
    * root); default everything.
@@ -4749,6 +4751,8 @@ export interface WorkspaceHiddenSetParams {
   hidden: boolean;
   id: string;
 }
+
+export type WorkspaceIsolation = "managed" | "jj";
 
 export interface WorkspaceJj {
   /** Local Git destinations at subscription time, only when include_remotes is set. */

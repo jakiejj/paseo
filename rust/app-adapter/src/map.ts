@@ -349,7 +349,11 @@ function workspaceBookmark(ws: Workspace): string | null {
   return ws.bookmark ?? null;
 }
 
-export function toPlacement(ws: Workspace, project: Project | undefined): ProjectPlacementPayload {
+export function toPlacement(
+  ws: Workspace,
+  project: Project | undefined,
+): ProjectPlacementPayload | null {
+  if (!ws.project_id) return null;
   const isGit = inRepo(ws, project);
   const projectPath = project?.path ?? ws.path;
   const worktree = ws.kind !== "main";
@@ -398,15 +402,15 @@ export function toWorkspaceDescriptor(
   const isGit = inRepo(ws, project);
   return {
     id: ws.id,
-    projectId: ws.project_id,
+    projectId: ws.project_id || null,
     projectCustomName: project?.custom_name ?? null,
-    projectDisplayName: project?.name ?? baseName(projectPath),
-    projectRootPath: projectPath,
+    projectDisplayName: ws.project_id ? (project?.name ?? baseName(projectPath)) : null,
+    projectRootPath: ws.project_id ? projectPath : null,
     workspaceDirectory: ws.path,
     ...(ws.kind !== "main" ? { worktreeSlug: baseName(ws.path) } : {}),
     ...(ws.background ? { background: true } : {}),
     ...(ws.hidden ? { hidden: true } : {}),
-    projectKind: isGit ? "git" : "directory",
+    projectKind: ws.project_id ? (isGit ? "git" : "directory") : null,
     workspaceKind: workspaceKind(ws, isGit),
     name: ws.title || workspaceBookmark(ws) || baseName(ws.path),
     title: ws.title || null,
@@ -423,7 +427,7 @@ export function toWorkspaceDescriptor(
     scripts: [],
     gitRuntime: isGit ? { currentBranch: workspaceBookmark(ws) } : null,
     githubRuntime: null,
-    project: toPlacement(ws, project),
+    project: toPlacement(ws, project) ?? undefined,
   } as WorkspaceDescriptorPayload;
 }
 
