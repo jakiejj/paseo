@@ -1636,7 +1636,12 @@ async fn native_rewind_counts_messages_steered_together_as_one_prompt() -> anyho
     e.prompt(&a.id, "after").await?;
     let items = e.items(&a.id).await?;
     assert_eq!(user_texts(&items), ["hang", "a", "please finish", "after"]);
-    let kept = rev_of_turn_end(&items, 0);
+    // The steered turn may end just before or just after its steered rows are saved.
+    let after = items
+        .iter()
+        .position(|i| i.kind == TimelineKind::UserMessage && i.data["text"] == "after")
+        .ok_or_else(|| anyhow::anyhow!("no later prompt"))?;
+    let kept = items[after - 1].rev;
     let res = e
         .call("agent.rewind", json!({"id": a.id, "rev": kept}))
         .await?;
