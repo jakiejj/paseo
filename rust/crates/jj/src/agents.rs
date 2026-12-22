@@ -29,9 +29,32 @@ pub fn workspace_root(start: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-/// The agents the daemon last recorded in the workspace at `root`. Empty
-/// when the file is missing.
+const CREATOR_FILE: &str = "paseo-creator";
+
+/// The creator's adapter stays in its original checkout. Keep this separate
+/// from the list the holder replaces whenever a local adapter starts or stops.
+pub fn write_creator(root: &Path, agent: &str, home: &Path) -> std::io::Result<()> {
+    std::fs::write(
+        root.join(".jj").join(CREATOR_FILE),
+        serde_json::to_vec(&(agent, home))?,
+    )
+}
+
+/// Include only the creator from the original checkout, and only while live.
 pub fn read_agents(root: &Path) -> Vec<String> {
+    let mut ids = local_agents(root);
+    if let Ok(bytes) = std::fs::read(root.join(".jj").join(CREATOR_FILE))
+        && let Ok((id, home)) = serde_json::from_slice::<(String, PathBuf)>(&bytes)
+        && !ids.contains(&id)
+        && local_agents(&home).contains(&id)
+    {
+        ids.push(id);
+        ids.sort();
+    }
+    ids
+}
+
+fn local_agents(root: &Path) -> Vec<String> {
     std::fs::read_to_string(root.join(".jj").join(AGENTS_FILE))
         .unwrap_or_default()
         .lines()

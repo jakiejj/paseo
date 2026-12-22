@@ -896,6 +896,7 @@ async fn create_workspace(
     // Agents may branch off the project they work in, nothing else. Their
     // workspace lives on their own host, so that is the only host where this
     // can be checked: routed here from another host, refuse.
+    let mut creator_root = None;
     let (mut caller_agent_bg, mut caller_workspace_bg) = (false, false);
     if let Caller::Agent {
         workspace_id,
@@ -918,6 +919,7 @@ async fn create_workspace(
                 "agents may only create workspaces in their own project",
             ));
         }
+        creator_root = Some(PathBuf::from(own.path));
         caller_workspace_bg = own.background;
         // A caller agent that cannot be read (gone, or no agents service) is not background;
         // that must not stop the workspace from being created.
@@ -1012,6 +1014,7 @@ async fn create_workspace(
         None => paseo_core::origin::current(),
     };
     let work = CreateWork {
+        creator_root,
         origin,
         ctx: ctx.clone(),
         cfg: cfg.clone(),
@@ -1036,6 +1039,7 @@ async fn create_workspace(
 
 /// What a create needs once its name is held, owned so the create can finish without its caller.
 struct CreateWork {
+    creator_root: Option<PathBuf>,
     /// Who asked for the workspace.
     origin: Option<MessageOrigin>,
     ctx: Ctx,
@@ -1057,6 +1061,7 @@ struct CreateWork {
 
 async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
     let CreateWork {
+        creator_root,
         origin,
         ctx,
         cfg,
@@ -1122,7 +1127,14 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
             clean: p.from_workspace.is_none(),
         },
     )
-    .await;
+    .await
+    .and_then(|populate| {
+        if let (Caller::Agent { agent_id, .. }, Some(home)) = (&caller, creator_root) {
+            paseo_jj::agents::write_creator(&path, agent_id, &home)
+                .map_err(paseo_core::internal)?;
+        }
+        Ok(populate)
+    });
     let populate = match added {
         Ok(populate) => populate,
         Err(e) => {

@@ -1578,6 +1578,16 @@ async fn agent_workspace_cleanup() -> anyhow::Result<()> {
         )
         .await?;
     let dir = PathBuf::from(w["path"].as_str().unwrap_or_default());
+    use paseo_jj::agents::{is_shared, read_agents, write_agents};
+    write_agents(&e.repo, &["creator".into(), "other".into()])?;
+    assert_eq!(read_agents(&dir), ["creator"]);
+    assert!(read_agents(Path::new(device["path"].as_str().unwrap())).is_empty());
+    write_agents(&dir, &["child".into()])?;
+    assert!(is_shared(&dir));
+    write_agents(&e.repo, &["other".into()])?;
+    assert_eq!(read_agents(&dir), ["child"]);
+    write_agents(&dir, &[])?;
+    write_agents(&e.repo, &[])?;
     let archive = |who: &str| {
         e.ctx.call_local(
             caller(who),
