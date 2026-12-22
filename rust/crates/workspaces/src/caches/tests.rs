@@ -418,6 +418,16 @@ fn project_layer_reads_workspace_caches_from_paseo_json() {
     let npm = eff.rules.iter().find(|r| r.name == "npm").unwrap();
     assert!(!npm.enabled);
     assert_eq!(npm.source, Layer::Project);
+    fs::write(
+        p.join("paseo.json"),
+        "\u{feff}{\"workspaceCaches\":{\"budgetMs\":900}}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        project_layer(p).budget_ms,
+        Some(900),
+        "a UTF-8 byte order mark is skipped"
+    );
     fs::write(p.join("paseo.json"), "{ not json").unwrap();
     assert_eq!(
         project_layer(p),

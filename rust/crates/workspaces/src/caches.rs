@@ -152,7 +152,9 @@ pub fn project_layer(project: &Path) -> CachesFile {
             return CachesFile::default();
         }
     };
-    let doc: serde_json::Value = match serde_json::from_str(&text) {
+    // Editors on Windows may start the file with a UTF-8 byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let doc: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
         Err(e) => {
             tracing::warn!(

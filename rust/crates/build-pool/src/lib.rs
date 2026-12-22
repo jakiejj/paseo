@@ -318,6 +318,8 @@ fn inherited(pool: &Pool) -> Result<bool> {
     Ok(false)
 }
 fn recipe_section(text: &str) -> Result<Option<serde_json::Value>> {
+    // Editors on Windows may start the file with a UTF-8 byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut json: serde_json::Value = serde_json::from_str(text)?;
     Ok(json
         .as_object_mut()
@@ -542,6 +544,13 @@ pub async fn run(args: &Args) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recipes_are_read_from_a_file_saved_with_a_byte_order_mark() -> Result<()> {
+        let section = recipe_section("\u{feff}{\"buildPool\":{\"recipes\":{}}}\n")?;
+        assert_eq!(section, Some(serde_json::json!({"recipes": {}})));
+        Ok(())
+    }
+
     #[test]
     fn host_recipes_only_replace_missing_or_explicitly_superseded_definitions() -> Result<()> {
         let tmp = tempfile::tempdir()?;
