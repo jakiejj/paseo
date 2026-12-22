@@ -1173,6 +1173,26 @@ test("options follow the selected model, and a custom model stays selected", asy
   ]);
 });
 
+// The manifest cases of models.test.ts, as the worker offers them.
+test.each([
+  ["gateway/claude-opus-5-5[1m]", ["default", "low", "medium", "high", "xhigh", "max"]],
+  ["proxy/claude-opus-5-5", ["default", "low", "medium", "high", "xhigh", "max"]],
+  ["gateway/claude-haiku-4-5", ["default", "low", "medium", "high", "max"]],
+])("a gateway-prefixed model has the manifest's thinking options: %s", async (model, expected) => {
+  const { start } = await probeWorker([], async () => ({ models: [] }));
+  const session = await start().request("session/load", {
+    ...SESSION,
+    sessionId: randomUUID(),
+    _meta: { paseo: { resumeMetadata: { model } } },
+  });
+  expect(session.models.currentModelId).toBe(model);
+  expect(optionValues(session, "effort")).toEqual(expected);
+  if (expected.includes("xhigh")) {
+    const effort = session.configOptions.find(({ id }) => id === "effort");
+    expect(JSON.stringify(effort)).toContain("Extra High");
+  }
+});
+
 test("slow discovery does not hold a session open, and its models arrive during the turn", async () => {
   let answer!: (models: Awaited<ReturnType<typeof discoverClaudeModels>>) => void;
   const discover = vi.fn(

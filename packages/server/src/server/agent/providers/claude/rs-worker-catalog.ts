@@ -18,6 +18,7 @@ import {
   removeAbandonedClaudeDiscoveryDirs,
   waitForExitingClaudeModelDiscoveries,
 } from "./model-discovery.js";
+import { findClaudeManifestEntry, isListedClaudeModel } from "./model-manifest.js";
 import { resolveClaudeCatalogRuntimeModelId } from "./models.js";
 import { claudeConfigDir } from "./project-dir.js";
 
@@ -153,7 +154,9 @@ export class ClaudeWorkerCatalog {
   thinkingOptions(selected: string | null | undefined): readonly AgentSelectOption[] {
     const id = selected ?? "default";
     const target = this.targets.get(id) ?? id;
-    const known = resolveClaudeCatalogRuntimeModelId(target, this.models);
+    // As in the TS catalog, a gateway's "provider/claude-..." model is not the first-party one.
+    const prefixed = isListedClaudeModel(target) && !findClaudeManifestEntry(target);
+    const known = prefixed ? target : resolveClaudeCatalogRuntimeModelId(target, this.models);
     const model =
       this.models.find((candidate) => candidate.id === known) ??
       (id === "default" ? this.models.find((candidate) => candidate.isDefault) : undefined);
