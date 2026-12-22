@@ -291,7 +291,7 @@ async fn concurrent_lists_share_one_fetch_and_accounts_dedupe() -> anyhow::Resul
 }
 
 /// One account whose next report the test sets; counts fetches.
-struct ScriptedSource {
+struct TimedSource {
     id: &'static str,
     cache_ttl_ms: Option<u64>,
     next: Mutex<UsageReport>,
@@ -299,7 +299,7 @@ struct ScriptedSource {
     fetches: AtomicUsize,
 }
 
-impl ScriptedSource {
+impl TimedSource {
     fn new(id: &'static str, cache_ttl_ms: Option<u64>) -> Arc<Self> {
         Arc::new(Self {
             id,
@@ -320,7 +320,7 @@ impl ScriptedSource {
 }
 
 #[async_trait::async_trait]
-impl UsageSource for ScriptedSource {
+impl UsageSource for TimedSource {
     fn meta(&self) -> UsageSourceMeta {
         UsageSourceMeta {
             id: self.id.into(),
@@ -329,6 +329,7 @@ impl UsageSource for ScriptedSource {
             provider: None,
             providers: vec![],
             refresh: Refresh::Automatic,
+            locator_env_keys: Vec::new(),
             cache_ttl_ms: self.cache_ttl_ms,
         }
     }
@@ -415,8 +416,8 @@ async fn read_one(
 #[tokio::test(start_paused = true)]
 async fn a_source_ttl_overrides_the_engine_ttl_for_that_source_only() -> anyhow::Result<()> {
     let ctx = ctx()?;
-    let fast = ScriptedSource::new("fast", None);
-    let slow = ScriptedSource::new("slow", Some(900_000));
+    let fast = TimedSource::new("fast", None);
+    let slow = TimedSource::new("slow", Some(900_000));
     let e = UsageEngine::new(
         Arc::new(StaticSources(vec![
             fast.clone() as Arc<dyn UsageSource>,
@@ -459,7 +460,7 @@ async fn a_source_ttl_overrides_the_engine_ttl_for_that_source_only() -> anyhow:
 async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without_a_fetch()
 -> anyhow::Result<()> {
     let ctx = ctx()?;
-    let src = ScriptedSource::new("claude", Some(15 * 60_000));
+    let src = TimedSource::new("claude", Some(15 * 60_000));
     let e = engine_of(src.clone());
     let start = tokio::time::Instant::now();
     let t0 = paseo_core::ids::now_ms();
@@ -578,7 +579,7 @@ async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without
 #[tokio::test(start_paused = true)]
 async fn an_error_without_retry_at_shows_at_once_even_with_a_reading() -> anyhow::Result<()> {
     let ctx = ctx()?;
-    let src = ScriptedSource::new("claude", None);
+    let src = TimedSource::new("claude", None);
     let e = engine_of(src.clone());
     read_one(&e, &ctx, false).await?;
     tokio::time::advance(Duration::from_secs(300)).await;
@@ -608,7 +609,7 @@ async fn an_error_without_retry_at_shows_at_once_even_with_a_reading() -> anyhow
 #[tokio::test(start_paused = true)]
 async fn an_error_is_not_fetched_again_before_its_retry_at() -> anyhow::Result<()> {
     let ctx = ctx()?;
-    let src = ScriptedSource::new("claude", None);
+    let src = TimedSource::new("claude", None);
     let e = engine_of(src.clone());
     let start = tokio::time::Instant::now();
     let (limited, _) = rate_limited(paseo_core::ids::now_ms(), 10);
@@ -629,7 +630,7 @@ async fn an_error_is_not_fetched_again_before_its_retry_at() -> anyhow::Result<(
 #[tokio::test(start_paused = true)]
 async fn the_grace_timer_streams_the_error_with_no_poll() -> anyhow::Result<()> {
     let ctx = ctx()?;
-    let src = ScriptedSource::new("claude", Some(15 * 60_000));
+    let src = TimedSource::new("claude", Some(15 * 60_000));
     let e = engine_of(src.clone());
     let start = tokio::time::Instant::now();
     let t0 = paseo_core::ids::now_ms();
@@ -661,7 +662,7 @@ async fn the_grace_timer_streams_the_error_with_no_poll() -> anyhow::Result<()> 
 #[tokio::test(start_paused = true)]
 async fn the_grace_timer_leaves_a_refresh_in_flight_alone() -> anyhow::Result<()> {
     let ctx = ctx()?;
-    let src = ScriptedSource::new("claude", Some(15 * 60_000));
+    let src = TimedSource::new("claude", Some(15 * 60_000));
     let e = engine_of(src.clone());
     let start = tokio::time::Instant::now();
     let t0 = paseo_core::ids::now_ms();
@@ -696,7 +697,7 @@ async fn the_grace_timer_leaves_a_refresh_in_flight_alone() -> anyhow::Result<()
 #[tokio::test(start_paused = true)]
 async fn observations_preserve_the_backoff_and_update_the_last_reading() -> anyhow::Result<()> {
     let ctx = ctx()?;
-    let src = ScriptedSource::new("meter", None);
+    let src = TimedSource::new("meter", None);
     let e = engine_of(src.clone());
     read_one(&e, &ctx, false).await?;
     src.answer(rate_limited(paseo_core::ids::now_ms(), 50).0);
@@ -716,7 +717,7 @@ async fn observations_preserve_the_backoff_and_update_the_last_reading() -> anyh
     Ok(())
 }
 
-fn engine_of(src: Arc<ScriptedSource>) -> Arc<UsageEngine> {
+fn engine_of(src: Arc<TimedSource>) -> Arc<UsageEngine> {
     UsageEngine::new(
         Arc::new(StaticSources(vec![src as Arc<dyn UsageSource>])),
         "/home/test".into(),
@@ -1082,6 +1083,7 @@ impl ScriptedSource {
                 provider: owner.map(Into::into),
                 providers: providers.iter().map(|p| p.to_string()).collect(),
                 locator_env_keys: locators.iter().map(|p| p.to_string()).collect(),
+                cache_ttl_ms: None,
                 refresh: Refresh::Automatic,
             },
             discover: Box::new(discover),
@@ -1377,6 +1379,7 @@ async fn configured_scopes_go_only_to_matching_sources_with_only_locator_env() -
         kind: ScopeKind::Session {
             provider: provider.into(),
             model: None,
+            offline: false,
         },
     };
     let global = UsageScope {
