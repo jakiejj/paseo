@@ -62,7 +62,9 @@ pub const SOCKET: &str = "s";
 /// permission for every method, and serves `agent.account.changed`. A daemon
 /// never runs beside an older holder, whose agents would act for the owner
 /// whoever started them.
-pub const PROTOCOL: u32 = 14;
+/// 15: the daemon retries `agent.queue_prompt` with an operation key. Older
+/// holders ignore the key and could deliver the same watch update twice.
+pub const PROTOCOL: u32 = 15;
 
 /// The holder protocol this process speaks: [`PROTOCOL`], or, in a
 /// `holder-fault` build, `PASEO_HOLDER_FAULT_PROTOCOL`, so a test can deploy
@@ -1358,7 +1360,7 @@ mod tests {
         assert_eq!(
             (PROTOCOL, interface),
             (
-                14,
+                15,
                 vec![
                     "agent.account.changed",
                     "agent.archive",
