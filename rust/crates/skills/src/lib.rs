@@ -33,6 +33,17 @@ pub struct SkillsConfig {
 }
 
 impl SkillsConfig {
+    fn retirement_roots(&self) -> Vec<PathBuf> {
+        let mut roots = self.targets();
+        // Older TS versions also installed into the dedicated Codex root.
+        if self.targets.is_none()
+            && let Some(home) = dirs::home_dir()
+        {
+            roots.push(home.join(".codex/skills"));
+        }
+        roots
+    }
+
     pub fn targets(&self) -> Vec<PathBuf> {
         let home = dirs::home_dir().unwrap_or_default();
         match &self.targets {
@@ -96,6 +107,10 @@ pub struct SkillInfo {
     pub custom: bool,
     pub selected: bool,
     pub state: SkillState,
+    /// A skill Paseo no longer ships ([`RETIRED`]) with a copy still
+    /// installed; never selected, removed only with confirmation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
@@ -107,6 +122,15 @@ pub struct SkillsStatus {
     /// Failures from the last apply (one per target and skill); omitted when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SelectParams {
+    #[serde(flatten)]
+    selection: Selection,
+    /// Only the names confirmed in this save. Never persisted in the selection.
+    #[serde(default)]
+    confirmed_removals: Vec<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -132,6 +156,15 @@ pub struct Skills {
 }
 
 const SELECTION_KEY: &str = "skills.selection";
+
+/// TS LEGACY_SKILL_NAMES. Older installs can predate both daemons' manifests.
+const RETIRED: &[&str] = &[
+    "paseo-chat",
+    "paseo-epic",
+    "paseo-loop",
+    "paseo-orchestrate",
+    "paseo-orchestrator",
+];
 
 /// Register methods, store the service.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
@@ -163,7 +196,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         MethodOpts::client(
             "Save which skills to install ({mode:\"all\"} or {mode:\"custom\",skills}) and install them; deselected ones are removed",
         ).permission(Permission::DaemonManage),
-        move |_req, sel: Selection| {
+        move |_req, sel: SelectParams| {
             let st = st.clone();
             async move { st.select(sel).await }
         },
@@ -228,8 +261,8 @@ impl Skills {
         }
     }
 
-    async fn select(&self, sel: Selection) -> ApiResult<SkillsStatus> {
-        let sel = match sel {
+    async fn select(&self, params: SelectParams) -> ApiResult<SkillsStatus> {
+        let sel = match params.selection {
             Selection::All => Selection::All,
             Selection::Custom { skills } => {
                 let names: BTreeSet<String> = skills.into_iter().map(|s| s.trim().into()).collect();
@@ -254,7 +287,9 @@ impl Skills {
                 tracing::info!(skills = ?skills, "skills selection saved: custom")
             }
         }
-        let errors = self.apply_locked(Some(sel)).await?;
+        let errors = self
+            .apply_locked(Some(sel), params.confirmed_removals)
+            .await?;
         drop(_g);
         self.status(errors).await
     }
@@ -333,7 +368,7 @@ impl Skills {
         tracing::info!(skill = %name, url = %shown, dest = %dest.display(), "skill added");
         let sel = self.selection().await.map_err(internal)?;
         let errors = if sel.is_some() {
-            self.apply_locked(sel).await?
+            self.apply_locked(sel, vec![]).await?
         } else {
             vec![]
         };
@@ -345,23 +380,37 @@ impl Skills {
         let _g = self.lock.lock().await;
         self.save_selection(None).await.map_err(internal)?;
         tracing::info!("skills uninstall: selection cleared");
-        let errors = self.apply_locked(None).await?;
+        let errors = self.apply_locked(None, vec![]).await?;
         drop(_g);
         self.status(errors).await
     }
 
     /// Converge the targets on `sel` (`None` = nothing installed). Returns per-item failures.
+    /// Retired skills' copies are left for the user to confirm removing.
     pub async fn apply(&self, sel: Option<Selection>) -> ApiResult<Vec<String>> {
         let _g = self.lock.lock().await;
-        self.apply_locked(sel).await
+        self.apply_locked(sel, vec![]).await
     }
 
-    async fn apply_locked(&self, sel: Option<Selection>) -> ApiResult<Vec<String>> {
+    async fn apply_locked(
+        &self,
+        sel: Option<Selection>,
+        confirmed: Vec<String>,
+    ) -> ApiResult<Vec<String>> {
+        let roots = self.cfg.retirement_roots();
         let targets = self.cfg.targets();
         let source = Some(self.source.clone());
-        tokio::task::spawn_blocking(move || converge(&targets, source.as_deref(), sel.as_ref()))
-            .await
-            .map_err(internal)
+        tokio::task::spawn_blocking(move || {
+            converge(
+                &targets,
+                source.as_deref(),
+                sel.as_ref(),
+                &roots,
+                &confirmed,
+            )
+        })
+        .await
+        .map_err(internal)
     }
 
     async fn catalog(&self) -> ApiResult<Vec<catalog::Skill>> {
@@ -373,12 +422,14 @@ impl Skills {
 
     pub async fn status(&self, errors: Vec<String>) -> ApiResult<SkillsStatus> {
         let selection = self.selection().await.map_err(internal)?;
+        let roots = self.cfg.retirement_roots();
         let targets = self.cfg.targets();
         let source = Some(self.source.clone());
         let sel = selection.clone();
         let skills = tokio::task::spawn_blocking(move || {
-            catalog::load(source.as_deref())
-                .skills
+            let catalog = catalog::load(source.as_deref()).skills;
+            let retired = retired_copies(&roots, &catalog);
+            let mut skills: Vec<SkillInfo> = catalog
                 .into_iter()
                 .map(|s| SkillInfo {
                     state: state(&targets, &s),
@@ -386,8 +437,19 @@ impl Skills {
                     name: s.name,
                     description: s.description,
                     custom: s.custom,
+                    retired: false,
                 })
-                .collect()
+                .collect();
+            skills.extend(retired.into_iter().map(|name| SkillInfo {
+                name,
+                description: String::new(),
+                custom: false,
+                selected: false,
+                state: SkillState::Installed,
+                retired: true,
+            }));
+            skills.sort_by(|a, b| a.name.cmp(&b.name));
+            skills
         })
         .await
         .map_err(internal)?;
@@ -584,6 +646,46 @@ async fn clone_into(
     }
 }
 
+/// [`RETIRED`] names outside the current catalog.
+fn retired_names<'a>(catalog: &'a [catalog::Skill]) -> impl Iterator<Item = &'static str> + 'a {
+    RETIRED
+        .iter()
+        .copied()
+        .filter(|name| !catalog.iter().any(|s| s.name == *name))
+}
+
+fn retired_copies(targets: &[PathBuf], catalog: &[catalog::Skill]) -> Vec<String> {
+    retired_names(catalog)
+        .filter(|name| {
+            targets
+                .iter()
+                .any(|root| root.join(name).symlink_metadata().is_ok_and(|m| m.is_dir()))
+        })
+        .map(String::from)
+        .collect()
+}
+
+// An explicit deletion of a retired name covers the whole directory, including
+// unmanifested TS copies. Never use caller-provided names as paths.
+fn remove_confirmed(
+    roots: &[PathBuf],
+    catalog: &[catalog::Skill],
+    confirmed: &[String],
+    errors: &mut Vec<String>,
+) {
+    for name in retired_names(catalog).filter(|name| confirmed.iter().any(|s| s.as_str() == *name))
+    {
+        for root in roots {
+            let dir = root.join(name);
+            if dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && let Err(e) = std::fs::remove_dir_all(&dir)
+            {
+                errors.push(format!("{}: removing {name}: {e}", root.display()));
+            }
+        }
+    }
+}
+
 fn state(targets: &[PathBuf], skill: &catalog::Skill) -> SkillState {
     let (mut present, mut current) = (0, 0);
     for root in targets {
@@ -610,8 +712,14 @@ fn state(targets: &[PathBuf], skill: &catalog::Skill) -> SkillState {
 /// Install every selected catalog skill into every target and remove Paseo's
 /// copies of everything else (deselected, or dropped from the catalog).
 /// When part of the catalog could not be read nothing is removed: a skill
-/// missing from a partial catalog has not been dropped.
-fn converge(targets: &[PathBuf], source: Option<&Path>, sel: Option<&Selection>) -> Vec<String> {
+/// missing from a partial catalog has not been dropped. Retired names require separate confirmation.
+fn converge(
+    targets: &[PathBuf],
+    source: Option<&Path>,
+    sel: Option<&Selection>,
+    retirement_roots: &[PathBuf],
+    confirmed: &[String],
+) -> Vec<String> {
     let catalog = catalog::load(source);
     let mut errors = Vec::new();
     if !catalog.complete {
@@ -620,6 +728,7 @@ fn converge(targets: &[PathBuf], source: Option<&Path>, sel: Option<&Selection>)
             source.map(|s| s.display().to_string()).unwrap_or_default()
         ));
     }
+    let retired: BTreeSet<_> = retired_names(&catalog.skills).collect();
     let wanted: Vec<&catalog::Skill> = catalog
         .skills
         .iter()
@@ -654,7 +763,10 @@ fn converge(targets: &[PathBuf], source: Option<&Path>, sel: Option<&Selection>)
         }
         match disk::managed_names(root) {
             Ok(names) => {
-                for name in names.iter().filter(|n| !keep.contains(n.as_str())) {
+                for name in names
+                    .iter()
+                    .filter(|n| !keep.contains(n.as_str()) && !retired.contains(n.as_str()))
+                {
                     match disk::remove(root, name) {
                         Ok(()) => {
                             tracing::info!(skill = %name, target = %root.display(), "skill removed")
@@ -665,6 +777,9 @@ fn converge(targets: &[PathBuf], source: Option<&Path>, sel: Option<&Selection>)
             }
             Err(e) => errors.push(format!("{}: {e}", root.display())),
         }
+    }
+    if catalog.complete && !confirmed.is_empty() {
+        remove_confirmed(retirement_roots, &catalog.skills, confirmed, &mut errors);
     }
     for e in &errors {
         tracing::warn!("skills: {e}");
@@ -952,7 +1067,7 @@ mod tests {
             )?;
         }
         let sel = Selection::All;
-        let errors = converge(&targets, Some(&src), Some(&sel));
+        let errors = converge(&targets, Some(&src), Some(&sel), &[], &[]);
         assert!(errors.is_empty(), "{errors:?}");
         for t in &targets {
             for n in ["good", "many", "locked", "paseo"] {
@@ -966,7 +1081,7 @@ mod tests {
         }
         let locked = src.join("locked/SKILL.md");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))?;
-        let errors = converge(&targets, Some(&src), Some(&sel));
+        let errors = converge(&targets, Some(&src), Some(&sel), &[], &[]);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644))?;
         assert!(!errors.is_empty());
         for t in &targets {
@@ -981,7 +1096,7 @@ mod tests {
 
         // Once the catalog reads whole again, deselected skills do go.
         std::fs::remove_dir_all(src.join("many"))?;
-        let errors = converge(&targets, Some(&src), Some(&sel));
+        let errors = converge(&targets, Some(&src), Some(&sel), &[], &[]);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(!targets[0].join("many").exists());
         assert!(targets[0].join("locked/SKILL.md").is_file());
@@ -1002,12 +1117,25 @@ mod tests {
         let refs = src.join("bad/refs.md");
         std::fs::write(&refs, "r")?;
         std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o000))?;
-        let errors = converge(&targets, Some(&src), Some(&Selection::All));
+        let errors = converge(&targets, Some(&src), Some(&Selection::All), &[], &[]);
         std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o644))?;
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert!(errors[0].contains("bad"), "{errors:?}");
         assert!(targets[0].join("good/SKILL.md").is_file());
         assert!(!targets[0].join("bad").exists());
+        Ok(())
+    }
+
+    /// A catalog skill that reuses a retired name is an ordinary skill.
+    #[test]
+    fn a_catalog_skill_is_never_retired() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(src.join("paseo-loop"))?;
+        std::fs::write(src.join("paseo-loop/SKILL.md"), "mine")?;
+        let catalog = catalog::load(Some(&src)).skills;
+        assert!(retired_names(&catalog).all(|n| n != "paseo-loop"));
+        assert!(retired_names(&catalog).any(|n| n == "paseo-epic"));
         Ok(())
     }
 }

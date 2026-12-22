@@ -4233,6 +4233,51 @@ describe("v1 mappings", () => {
     });
   });
 
+  // TS #12475: retired copies are offered for removal and never count as an installation.
+  it("offers retired skills for confirmed removal without making them selectable", async () => {
+    const retired = {
+      name: "paseo-loop",
+      description: "",
+      custom: false,
+      selected: false,
+      state: "installed",
+      retired: true,
+    };
+    let skills: Json[] = [
+      { name: "paseo", description: "", custom: false, selected: true, state: "not_installed" },
+      retired,
+    ];
+    const list = () => ({ selection: { mode: "all" }, targets: ["~/.claude/skills"], skills });
+    daemon.methods.set("skill.list", list);
+    daemon.methods.set("skill.select", () => {
+      skills = [{ ...skills[0], state: "installed" }];
+      return list();
+    });
+    const c = client();
+    await c.connect();
+    expect(await c.getAgentSkillsStatus()).toEqual({
+      state: "not-installed",
+      ops: [
+        { kind: "add", name: "paseo" },
+        { kind: "delete", name: "paseo-loop" },
+      ],
+      available: ["paseo"],
+      installed: ["paseo-loop"],
+      selection: { mode: "all" },
+    });
+
+    const ask = await c.saveAgentSkillsSelection({ mode: "all" });
+    expect(ask.confirmationRequired).toEqual({ removals: ["paseo-loop"] });
+    expect(calls("skill.select")).toHaveLength(0);
+    const saved = await c.saveAgentSkillsSelection({ mode: "all" }, ["paseo-loop"]);
+    expect(calls("skill.select")[0].params).toEqual({mode:"all",confirmed_removals:["paseo-loop"]});
+    expect(saved).toMatchObject({
+      state: "up-to-date",
+      installed: ["paseo"],
+      confirmationRequired: null,
+    });
+  });
+
   it("maps skills status, save with confirmation and the legacy import", async () => {
     let selection: Json | null = { mode: "custom", skills: ["paseo", "old"] };
     const list = () => ({

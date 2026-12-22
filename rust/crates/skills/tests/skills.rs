@@ -48,6 +48,46 @@ fn state(status: &Value, name: &str) -> String {
 }
 
 #[tokio::test]
+async fn retired_skills_require_confirmation_even_when_selecting_all() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let d = dir.path();
+    let ctx = setup(d).await?;
+    let old = d.join("claude/paseo-loop");
+    std::fs::create_dir_all(old.join("notes"))?;
+    std::fs::write(old.join("SKILL.md"), "loop-v1")?;
+    std::fs::write(old.join("notes/mine.md"), "keep until confirmed")?;
+    let other = d.join("agents/paseo-epic");
+    std::fs::create_dir_all(&other)?;
+    std::fs::write(other.join(".paseo-rs-managed.json"), r#"{"files":{}}"#)?;
+    let status = call(&ctx, "skill.list", json!({})).await?;
+    assert_eq!(state(&status, "paseo"), "not_installed");
+    assert!(
+        status["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "paseo-loop" && s["retired"] == true && s["selected"] == false)
+    );
+    call(&ctx, "skill.select", json!({"mode":"all"})).await?;
+    let service = ctx.services.get::<paseo_skills::Skills>().expect("service");
+    service.apply(service.selection().await?).await?;
+    assert!(old.join("notes/mine.md").exists());
+    assert!(other.exists());
+    let saved = call(
+        &ctx,
+        "skill.select",
+        json!({"mode":"all", "confirmed_removals":["paseo-loop","paseo"]}),
+    )
+    .await?;
+    assert!(!old.exists());
+    assert!(other.exists());
+    assert_eq!(state(&saved, "paseo"), "installed");
+    assert_eq!(state(&saved, "paseo-loop"), "");
+    assert_eq!(saved["selection"], json!({"mode":"all"}));
+    Ok(())
+}
+
+#[tokio::test]
 async fn select_installs_and_deselect_removes() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let d = dir.path();

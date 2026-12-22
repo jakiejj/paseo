@@ -3231,21 +3231,21 @@ class AdapterDaemonClient {
       else if (!s.selected && (s.state === "installed" || s.state === "outdated"))
         ops.push({ kind: "delete", name: s.name });
     }
-    const installed = list.skills
-      .filter((s) => s.state === "installed" || s.state === "outdated")
-      .map((s) => s.name);
+    const installed = list.skills.filter((s) => s.state === "installed" || s.state === "outdated");
+    // Retired copies stay in `ops` for removal but never count as an installation (TS #12475).
+    const current = installed.some((s) => !s.retired);
     // A `conflict` skill is a same-named folder the daemon leaves alone; agents still have that
     // skill, and there is nothing to install. Counting it as absent made onboarding's Continue,
     // which waits for reconcile to read as installed, do nothing on hosts with such folders.
     const heldBack = list.skills.some((s) => s.selected && s.state === "conflict");
     return {
       state: skillsState(
-        list.selection === null || (installed.length === 0 && !heldBack),
+        list.selection === null || (!current && !heldBack),
         ops.length,
       ),
       ops,
-      available: list.skills.map((s) => s.name),
-      installed,
+      available: list.skills.filter((s) => !s.retired).map((s) => s.name),
+      installed: installed.map((s) => s.name),
       selection: list.selection ?? { mode: "all" },
     };
   }
@@ -3631,13 +3631,16 @@ class AdapterDaemonClient {
     const list = await this.call<SkillList>("skill.list", {});
     const keep = (name: string) => selection.mode === "all" || selection.skills.includes(name);
     const removals = list.skills
-      .filter((s) => (s.state === "installed" || s.state === "outdated") && !keep(s.name))
+      .filter(
+        (s) => (s.state === "installed" || s.state === "outdated") && (s.retired || !keep(s.name)),
+      )
       .map((s) => s.name);
     const confirmed = new Set(confirmedRemovals ?? []);
     if (removals.some((name) => !confirmed.has(name))) {
       return { ...AdapterDaemonClient.skillsStatus(list), confirmationRequired: { removals } };
     }
-    const saved = await this.call<SkillList>("skill.select", selection);
+    const retired = list.skills.filter((s) => s.retired && confirmed.has(s.name)).map((s) => s.name);
+    const saved = await this.call<SkillList>("skill.select", retired.length ? {...selection, confirmed_removals: retired} : selection);
     return { ...AdapterDaemonClient.skillsStatus(saved), confirmationRequired: null };
   }
 

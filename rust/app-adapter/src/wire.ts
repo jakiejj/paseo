@@ -386,6 +386,8 @@ export interface SkillList {
     custom: boolean;
     selected: boolean;
     state: "not_installed" | "installed" | "outdated" | "conflict";
+    /** A skill Paseo no longer ships, still installed; never selectable. */
+    retired?: boolean;
   }[];
   errors?: string[];
 }
