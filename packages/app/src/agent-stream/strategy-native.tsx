@@ -10,7 +10,6 @@ import {
 } from "react";
 import {
   View,
-  Platform,
   type LayoutChangeEvent,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
@@ -38,6 +37,7 @@ import {
   quoteReplyScrollTarget,
 } from "@/assistant-selection-copy/quote-reply-visibility";
 import { useAssistantQuoteDraftValue } from "@/assistant-selection-copy/actions";
+import { afterPaintScheduler, type AfterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { useIsMobilePanelActive } from "@/mobile-panels/provider";
 import { useCenterRegionLayout, type CenterRegionGeometry } from "@/shell-layout";
 import { useFlickKeyboardDismiss } from "@/keyboard/flick-dismiss";
@@ -51,7 +51,7 @@ import {
   createEndHoldDistance,
   type EndHoldDistance,
 } from "./native-disclosure-hold";
-import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
+import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
 import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
@@ -65,6 +65,7 @@ import type {
 import { createStreamStrategy, isNearBottomForStreamRenderStrategy } from "./strategy";
 import {
   isHistoryStartLoadingOperation,
+  isHistoryStartVisible,
   isNativeHistoryVisible,
   type HistoryStartPaginationInput,
 } from "./history-start-pagination";
@@ -178,7 +179,9 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   };
 }
 
-function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrategy }) {
+function NativeStreamViewport(
+  props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
+) {
   const {
     contentMaxWidth,
     readingRowReplacements,
@@ -206,6 +209,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     listStyle,
     baseListContentContainerStyle,
     strategy,
+    afterPaint,
   } = props;
   const isActive = useRetainedPanelActive();
   const centerLayout = useCenterRegionLayout();
@@ -245,10 +249,14 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     listRef.current?.cancelScroll();
     scroll.scrollTo({ y: target, animated: false });
   });
-  // LegendList places the rows once, behind a hidden reveal, when the list mounts.
+  // LegendList places the rows once, behind a hidden reveal, when the list mounts. The ref records
+  // that at once. The state follows once the revealed frame is on screen, which keeps the end pin
+  // swap and the draw distance expansion off that frame.
   const [isListPlaced, setIsListPlaced] = useState(false);
-  const isListPlacedRef = useRef(isListPlaced);
-  isListPlacedRef.current = isListPlaced;
+  const isListPlacedRef = useRef(false);
+  const cancelPlacedCommitRef = useRef<(() => void) | null>(null);
+  // Cancelled on unmount only: a tab retarget keeps this list, and it reports ready just once.
+  useEffect(() => () => cancelPlacedCommitRef.current?.(), []);
   const streamViewportMetricsRef = useRef({
     containerKey: "native-virtualized",
     contentHeight: 0,
@@ -347,9 +355,17 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     lastReportedVisibilityRef.current = { agentId, visible };
     onInitialHistoryVisibilityChange?.(visible);
   });
+  const historyStartVisible = isHistoryStartVisible(
+    historyStartPaginationState.visible,
+    Boolean(revealInitialHistory),
+  );
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(
-      isNativeHistoryVisible(isListPlacedRef.current, historyStartPaginationState.visible),
+      isNativeHistoryVisible(
+        isListPlacedRef.current,
+        historyStartPaginationState.visible,
+        Boolean(revealInitialHistory),
+      ),
     );
     // FORK(draft-to-chat): a new listener (a draft that became a chat) needs the current visibility too.
   }, [
@@ -357,6 +373,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     onInitialHistoryVisibilityChange,
     isListPlaced,
     historyStartPaginationState.visible,
+    revealInitialHistory,
     reportInitialHistoryVisibility,
   ]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
@@ -537,12 +554,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     endHold !== null && disclosureAnchor(rows, endHold.rowId, "bottom").kind === "end";
   const isEndPinned = isFollowingEnd || isEndHeld;
   isEndPinnedRef.current = isEndPinned;
-  // On iOS, EnrichedMarkdown triggers an async post-mount height update (`requestHeightUpdate` on
-  // `oldState == nullptr`), so settling on the first `onContentSizeChange` reveals before the
-  // tail row reaches its final height (`5/5` switches jumped by `+140..+470 pt` in live QA).
-  // Keep initial native end-pinning active on Android until iOS markdown reports its final height
-  // on initial layout. `PaseoScrollViewComponentView.mm` remains accurate and ready once enabled.
-  const usesInitialEndPin = Platform.OS === "android";
+  const usesInitialEndPin = getInitialEndPinMode() !== "none";
   let endPinMode: EndPinMode = "off";
   if (isEndPinned) {
     if (isListPlaced) {
@@ -898,7 +910,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
 
   const handleListPlaced = useStableEvent(() => {
     isListPlacedRef.current = true;
-    setIsListPlaced(true);
+    cancelPlacedCommitRef.current?.();
+    cancelPlacedCommitRef.current = afterPaint.schedule(() => setIsListPlaced(true));
     const metrics = streamViewportMetricsRef.current;
     // LegendList records the authoritative settled offset before firing `onReady`; read it
     // directly when native initial end-pinning settles without an `onScroll` event.
@@ -918,7 +931,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     evaluateHistoryStart();
     // Report readiness immediately when the list finishes placing rows so compact switches lift
     // their cover without waiting on extra layout-effect commits.
-    if (isNativeHistoryVisible(true, historyStartPagination.state.visible)) {
+    if (
+      isNativeHistoryVisible(
+        true,
+        historyStartPagination.state.visible,
+        Boolean(revealInitialHistory),
+      )
+    ) {
       reportInitialHistoryVisibility(true);
     }
   });
@@ -991,10 +1010,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   // fill means the cache had no history, so it waits on the host and shows its own loading state.
   useNativeSplashHold(isActive && !isListPlaced);
   const canExpandDrawDistance =
-    drawDistance < NATIVE_STREAM_DRAW_DISTANCE &&
-    isActive &&
-    isListPlaced &&
-    historyStartPaginationState.visible;
+    drawDistance < NATIVE_STREAM_DRAW_DISTANCE && isActive && isListPlaced && historyStartVisible;
   return (
     <QuoteReplyVisibilityContext.Provider value={revealQuoteReply}>
       <View style={viewportStyle} ref={viewportViewRef} collapsable={false}>
@@ -1013,7 +1029,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
           automaticallyAdjustContentInsets={false}
           automaticallyAdjustsScrollIndicatorInsets={false}
           contentInsetAdjustmentBehavior="never"
-          style={[listStyle, { opacity: historyStartPaginationState.visible ? 1 : 0 }]}
+          style={[listStyle, { opacity: historyStartVisible ? 1 : 0 }]}
           onLayout={handleListLayout}
           onScroll={handleScroll}
           onScrollBeginDrag={handleScrollBeginDrag}
@@ -1054,9 +1070,13 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   );
 }
 
-export function createNativeStreamStrategy(): StreamStrategy {
+export function createNativeStreamStrategy({
+  afterPaint = afterPaintScheduler,
+}: { afterPaint?: AfterPaintScheduler } = {}): StreamStrategy {
   const strategy = createStreamStrategy({
-    render: (renderInput) => <NativeStreamViewport {...renderInput} strategy={strategy} />,
+    render: (renderInput) => (
+      <NativeStreamViewport {...renderInput} strategy={strategy} afterPaint={afterPaint} />
+    ),
     orderTailReverse: false,
     orderHeadReverse: false,
     assistantTurnTraversalStep: -1,

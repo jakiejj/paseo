@@ -93,6 +93,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   launchWrap: z.boolean().optional(),
   shownModels: z.array(z.string()).optional(),
   instanceSettings: ProviderInstanceSettingsSnapshotSchema.optional(),
+  signInCommand: z.string().optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -618,6 +619,9 @@ export const ServerInfoStatusPayloadSchema = z
         avatarRevision: z.string().nullable(),
       })
       .optional(),
+    // The device credential this connection was admitted with; null when it was admitted without one.
+    // COMPAT(currentCredentialId): added in v0.22.4, remove optional parsing after 2027-06-22.
+    currentCredentialId: z.string().nullable().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z

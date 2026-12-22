@@ -2335,9 +2335,11 @@ export const ja: TranslationResources = {
       setInfo:
         "他のリモートデバイスは即座に切断され、このパスワードが必要になります。このデバイスは接続を維持します。",
       setInfoAccessControl:
-        "パスワードを設定するとアクセス制御はオンのままになります。他のリモートデバイスは即座に切断され、パスワードか招待が必要になります。このデバイスは接続を維持します。",
+        "パスワードを設定するとアクセス制御はオンのままになります。独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、パスワードか招待が必要になります。このデバイスは接続を維持します。",
       changeInfo:
         "他のリモートデバイスは即座に切断され、新しいパスワードが必要になります。このデバイスは接続を維持します。",
+      changeInfoAccessControl:
+        "独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、新しいパスワードか招待が必要になります。このデバイスは接続を維持します。",
       removeWarning:
         "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
       removeWarningKeepsAccessControl:
@@ -2474,10 +2476,20 @@ export const ja: TranslationResources = {
       description:
         "オーナーがこのホストへのアクセスを削除しました。新しい招待をオーナーに依頼してください。",
     },
-    deviceNotRecognized: {
-      title: "デバイスを認識できません",
+    deviceRevoked: {
+      title: "デバイスのアクセスが取り消されました",
       description:
-        "{{hostName}} はこのデバイスを認識できません。新しい招待をオーナーに依頼してください。",
+        "{{hostName}} はこのデバイスを受け付けなくなりました。新しい招待をオーナーに依頼してください。",
+    },
+    deviceNotVerified: {
+      title: "デバイスを確認できませんでした",
+      description:
+        "{{hostName}} はこのデバイスを確認できませんでした。新しい招待をオーナーに依頼してください。",
+    },
+    inviteUsed: {
+      title: "招待は使用済みです",
+      description:
+        "この招待はすでに使用されたか、キャンセルされています。新しい招待をオーナーに依頼してください。",
     },
     inviteExpired: {
       title: "招待の期限が切れました",
@@ -2517,6 +2529,7 @@ export const ja: TranslationResources = {
     },
   },
   pairing: {
+    unknownHost: "このホスト",
     hostPassword: {
       title: "{{host}} のパスワード",
       label: "ホストのパスワード",

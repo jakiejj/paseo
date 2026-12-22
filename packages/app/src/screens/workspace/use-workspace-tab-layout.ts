@@ -4,15 +4,13 @@ import {
   computeWorkspaceTabLayout,
   type WorkspaceTabLayoutMetrics,
   type WorkspaceTabLayoutResult,
-  type WorkspaceTabWidthMode,
 } from "@/screens/workspace/workspace-tab-layout";
 
 interface UseWorkspaceTabLayoutInput {
-  tabLabelWidths: number[];
+  tabCount: number;
   viewportWidthOverride?: number | null;
   metrics: WorkspaceTabLayoutMetrics;
   compact: boolean;
-  widthMode?: WorkspaceTabWidthMode;
 }
 
 interface UseWorkspaceTabLayoutResult {
@@ -32,12 +30,11 @@ export function useWorkspaceTabLayout(
     () =>
       computeWorkspaceTabLayout({
         viewportWidth: resolvedViewportWidth,
-        tabLabelWidths: input.tabLabelWidths,
+        tabCount: input.tabCount,
         metrics: input.metrics,
         compact: input.compact,
-        widthMode: input.widthMode,
       }),
-    [input.compact, input.metrics, input.tabLabelWidths, input.widthMode, resolvedViewportWidth],
+    [input.compact, input.metrics, input.tabCount, resolvedViewportWidth],
   );
 
   return {

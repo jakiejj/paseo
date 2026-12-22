@@ -30,7 +30,11 @@ import invariant from "tiny-invariant";
 import { shallow, useShallow } from "zustand/shallow";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useAgentStreamTail } from "@/agent-stream/use-agent-stream-tail";
-import { AgentStreamView, type AgentStreamViewHandle } from "@/agent-stream/view";
+import {
+  AgentStreamView,
+  hasSynchronousInitialStreamPlacement,
+  type AgentStreamViewHandle,
+} from "@/agent-stream/view";
 import { CHAT_COLUMN_RAIL_DATASET, ChatColumnRailSurface } from "@/chat-rail";
 import { ArchivedAgentCallout } from "@/components/archived-agent-callout";
 import { ComposerDock } from "@/composer/dock";
@@ -86,6 +90,7 @@ import {
   clearMissingAgentErrorOnReconnect,
   reconcileMissingAgentStateWithPresentAgent,
 } from "@/panels/agent-panel-load-state";
+import { resolveHistoryPresentation } from "@/panels/history-presentation";
 import { TimelineSyncStatus } from "@/timeline/sync-status";
 import { usePaneContext, usePaneFocus, usePaneTarget } from "@/panels/pane-context";
 import type { PaneHost } from "@/panels/panel-manifest";
@@ -1439,6 +1444,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
   // Empty space stays box-none so a tap there reaches the dock background, which closes the
   // keyboard. A new agent's draft has no list to claim it.
+  // ChatHistoryLoadingOverlay lives inside this container so cold history fetches cover only the
+  // chat stream and keep the composer visible and interactive.
   const dockContent = (
     <View style={styles.contentContainer} pointerEvents="box-none">
       {streamContent}
@@ -1446,18 +1453,18 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       {showHistorySyncError ? (
         <TimelineSyncErrorCallout isRetrying={isRetryingHistorySync} onRetry={retryTimelineSync} />
       ) : null}
-    </View>
-  );
 
-  const dockOverlay = (
-    <>
       <ChatHistoryLoadingOverlay
         serverId={serverId}
         agentId={agentId}
         showHistorySyncOverlay={showHistorySyncOverlay}
         showInitialHistoryOverlay={historyPresentation.showInitialHistoryOverlay}
       />
+    </View>
+  );
 
+  const dockOverlay = (
+    <>
       <TimelineSyncStatus
         sync={historyPresentation.showsSyncStatus ? timelineSync : null}
         toast={toast}
@@ -1543,11 +1550,8 @@ function useHistoryPresentation({
   showHistorySyncOverlay: boolean;
   showHistorySyncError: boolean;
 }) {
-  const {
-    isHidden: isInitialHistoryHidden,
-    waitForVisibility: waitsForInitialHistoryVisibility,
-    onVisibilityChange: onInitialHistoryOverlayVisibilityChange,
-  } = useInitialHistoryOverlay(agentId, { isInitialHistoryLoading, draft, showHistorySyncError });
+  const { isRevealed, onVisibilityChange: onInitialHistoryOverlayVisibilityChange } =
+    useInitialHistoryReveal(agentId);
   const switchDestination = useSwitchDestination();
   // The destination exists exactly while the switch cover is up.
   const isSwitchCovering = switchDestination !== null;
@@ -1555,6 +1559,20 @@ function useHistoryPresentation({
     (state) => selectAgentLoadingWait(state.sessions[serverId], agentId).source === "host",
   );
   const awaitsHostHistory = !hasCachedHistory && isHistorySourceHost;
+  const presentationInput = {
+    isNative,
+    hasSynchronousInitialPlacement: hasSynchronousInitialStreamPlacement(),
+    isInitialHistoryLoading,
+    hasDraft: draft !== null,
+    showHistorySyncError,
+    showHistorySyncOverlay,
+    isSwitchCovering,
+    awaitsHostHistory,
+  };
+  const presentation = resolveHistoryPresentation({
+    ...presentationInput,
+    isRevealed,
+  });
   const resolveContent = (isHidden: boolean) =>
     resolveReadyChatSwitchContent({
       showHistorySyncOverlay,
@@ -1566,36 +1584,28 @@ function useHistoryPresentation({
   const onInitialHistoryVisibilityChange = useStableEvent((visible: boolean) => {
     onInitialHistoryOverlayVisibilityChange(visible);
     if (!switchDestination) return;
-    const nextContent = resolveContent(waitsForInitialHistoryVisibility && !visible);
+    const nextPresentation = resolveHistoryPresentation({
+      ...presentationInput,
+      isRevealed: visible,
+    });
+    const nextContent = resolveContent(nextPresentation.isInitialHistoryHidden);
     if (nextContent.kind === "fallthrough") {
       switchDestination.present(nextContent);
     }
   });
-  useSwitchDestinationReport(switchDestination, resolveContent(isInitialHistoryHidden));
+  useSwitchDestinationReport(
+    switchDestination,
+    resolveContent(presentation.isInitialHistoryHidden),
+  );
   return {
     onInitialHistoryVisibilityChange,
-    suppressInitialHide: isSwitchCovering,
-    // Under the cover, placing local history needs no overlay: it would still be up for a frame or
-    // two after the cover lifts.
-    showInitialHistoryOverlay: isInitialHistoryHidden && (!isSwitchCovering || awaitsHostHistory),
-    showsSyncStatus: !isSwitchCovering && !isInitialHistoryHidden && !showHistorySyncOverlay,
+    suppressInitialHide: presentation.suppressInitialHide,
+    showInitialHistoryOverlay: presentation.showInitialHistoryOverlay,
+    showsSyncStatus: presentation.showsSyncStatus,
   };
 }
 
-function useInitialHistoryOverlay(
-  agentId: string,
-  {
-    isInitialHistoryLoading,
-    draft,
-    showHistorySyncError,
-  }: {
-    isInitialHistoryLoading: boolean;
-    draft: DraftConversation | null;
-    showHistorySyncError: boolean;
-  },
-) {
-  // Native lists are transparent until placed, even when the replica is already warm.
-  const waitForVisibility = isNative ? !draft && !showHistorySyncError : isInitialHistoryLoading;
+function useInitialHistoryReveal(agentId: string) {
   const [revealedAgentId, setRevealedAgentId] = useState<string | null>(null);
   const onVisibilityChange = useCallback(
     (visible: boolean) => {
@@ -1607,8 +1617,7 @@ function useInitialHistoryOverlay(
     [agentId],
   );
   return {
-    isHidden: waitForVisibility && revealedAgentId !== agentId,
-    waitForVisibility,
+    isRevealed: revealedAgentId === agentId,
     onVisibilityChange,
   };
 }

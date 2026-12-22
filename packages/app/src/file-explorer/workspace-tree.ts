@@ -1,6 +1,7 @@
 /** One workspace's file tree state, driven from inside and outside React. */
 import {
   loadExplorerDirectory,
+  reloadExplorerDirectoryBatch,
   type DirectoryListingResult,
 } from "@/file-explorer/directory-listings";
 import { clearFileFilter } from "@/file-explorer/filter";
@@ -63,16 +64,34 @@ export function listWorkspaceExplorerDirectory(
     options,
     updateState: (updater) => updateWorkspaceExplorerState(tree.workspace, updater),
     fallbackError: i18n.t("workspace.fileExplorer.errors.failedToListDirectory"),
-    listDirectory: async () => {
-      const workspaceRoot = tree.workspaceRoot?.trim();
-      if (!workspaceRoot) {
-        throw new Error(i18n.t("workspace.fileExplorer.states.unavailable"));
-      }
-      const client = useSessionStore.getState().sessions[tree.workspace.serverId]?.client;
-      if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-      // FORK(rs-host-files): list through the RS-aware host files helper.
-      return listHostDirectory(client, { cwd: workspaceRoot, path: normalizedPath });
-    },
+    listDirectory: () => fetchWorkspaceDirectory(tree, normalizedPath),
+  });
+}
+
+async function fetchWorkspaceDirectory(tree: WorkspaceFileTree, path: string) {
+  const workspaceRoot = tree.workspaceRoot?.trim();
+  if (!workspaceRoot) {
+    throw new Error(i18n.t("workspace.fileExplorer.states.unavailable"));
+  }
+  const client = useSessionStore.getState().sessions[tree.workspace.serverId]?.client;
+  if (!client) throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
+  // FORK(rs-host-files): list through the RS-aware host files helper.
+  return listHostDirectory(client, { cwd: workspaceRoot, path });
+}
+
+export function reloadWorkspaceExplorerDirectoryBatch(
+  tree: WorkspaceFileTree,
+  paths: readonly string[],
+): Promise<void> {
+  return reloadExplorerDirectoryBatch({
+    paths,
+    getState: () =>
+      useSessionStore
+        .getState()
+        .sessions[tree.workspace.serverId]?.fileExplorer.get(tree.workspace.key),
+    updateState: (updater) => updateWorkspaceExplorerState(tree.workspace, updater),
+    listDirectory: (path) => fetchWorkspaceDirectory(tree, path),
+    fallbackError: i18n.t("workspace.fileExplorer.errors.failedToListDirectory"),
   });
 }
 

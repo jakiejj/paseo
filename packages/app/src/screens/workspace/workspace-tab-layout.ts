@@ -12,23 +12,11 @@ export interface WorkspaceTabLayoutMetrics {
   rowPaddingHorizontal: number;
   tabGap: number;
   minTabWidth: number;
-  maxTabWidth: number;
-  tabIconWidth: number;
-  tabContentGap: number;
-  tabHorizontalPadding: number;
-  closeButtonWidth: number;
 }
-
-/**
- * `capped`: each tab keeps its content width, up to `maxTabWidth`.
- * `fill`: the tabs share the row evenly, with no upper cap. Only pointer layouts fill; a compact
- * layout ignores this and keeps natural widths.
- */
-export type WorkspaceTabWidthMode = "capped" | "fill";
 
 export interface WorkspaceTabLayoutInput {
   viewportWidth: number;
-  tabLabelWidths: number[];
+  tabCount: number;
   metrics: WorkspaceTabLayoutMetrics;
   /**
    * Compact layouts are touch-first. Tabs keep their natural width and the row scrolls as soon as
@@ -36,50 +24,30 @@ export interface WorkspaceTabLayoutInput {
    * narrow X beside the label is easy to hit by accident and the tab's long-press menu closes it.
    */
   compact: boolean;
-  widthMode?: WorkspaceTabWidthMode;
-}
-
-export interface WorkspaceTabLayoutItem {
-  width: number;
-  showLabel: boolean;
 }
 
 export interface WorkspaceTabLayoutResult {
-  items: WorkspaceTabLayoutItem[];
   closeButtonPolicy: WorkspaceTabCloseButtonPolicy;
   requiresHorizontalScrollFallback: boolean;
-}
-
-export function retainWorkspaceTabMeasuredWidth(
-  currentWidth: number,
-  measuredWidth: number,
-): number {
-  if (measuredWidth <= 0 || Math.abs(currentWidth - measuredWidth) <= 1) {
-    return currentWidth;
-  }
-  return measuredWidth;
-}
-
-function clamp(value: number, min: number, max: number): number {
-  if (value < min) {
-    return min;
-  }
-  if (value > max) {
-    return max;
-  }
-  return value;
 }
 
 export function computeWorkspaceTabLayout(
   input: WorkspaceTabLayoutInput,
 ): WorkspaceTabLayoutResult {
-  const tabCount = input.tabLabelWidths.length;
   const closeButtonPolicy: WorkspaceTabCloseButtonPolicy = input.compact ? "none" : "all";
-  if (tabCount === 0) {
+  if (input.tabCount === 0) {
     return {
-      items: [],
       closeButtonPolicy,
       requiresHorizontalScrollFallback: false,
+    };
+  }
+
+  // Compact layouts keep tabs at their natural width inside the horizontal scroll view so touch
+  // labels are never squeezed.
+  if (input.compact) {
+    return {
+      closeButtonPolicy,
+      requiresHorizontalScrollFallback: true,
     };
   }
 
@@ -87,62 +55,18 @@ export function computeWorkspaceTabLayout(
     0,
     input.viewportWidth - input.metrics.rowHorizontalInset * 2 - input.metrics.actionsReservedWidth,
   );
+  // Every tab slot carries tabGap/2 horizontal margin on each side.
   const rowOverhead =
-    input.metrics.rowPaddingHorizontal * 2 + Math.max(tabCount - 1, 0) * input.metrics.tabGap;
+    input.metrics.rowPaddingHorizontal * 2 + input.tabCount * input.metrics.tabGap;
   const availableTabsWidth = Math.max(0, availableWidth - rowOverhead);
-  const tabChromeWidth =
-    input.metrics.tabIconWidth +
-    input.metrics.tabContentGap +
-    input.metrics.tabHorizontalPadding * 2 +
-    input.metrics.closeButtonWidth;
-  const naturalWidths = input.tabLabelWidths.map((labelWidth) =>
-    clamp(tabChromeWidth + labelWidth, input.metrics.minTabWidth, input.metrics.maxTabWidth),
-  );
-  const naturalTotalWidth = naturalWidths.reduce((total, width) => total + width, 0);
-  const minimumTotalWidth = input.metrics.minTabWidth * tabCount;
-  // A row that scrolls has no reason to truncate: the tabs keep their natural widths and the
-  // viewport pans over them. Pointer layouts first shrink toward the clickable minimum and scroll
-  // only once even that does not fit; compact layouts skip the shrink.
-  const requiresHorizontalScrollFallback = input.compact
-    ? naturalTotalWidth > availableTabsWidth
-    : availableTabsWidth < minimumTotalWidth;
+  const minimumTotalWidth = input.metrics.minTabWidth * input.tabCount;
 
-  const toResult = (widths: number[]): WorkspaceTabLayoutResult => ({
-    items: widths.map((width) => ({
-      width,
-      showLabel: width > tabChromeWidth,
-    })),
+  // Pointer layouts let Flexbox/Yoga shrink chips down to the clickable minimum and switch to
+  // horizontal scrolling once even the minimums do not fit.
+  return {
     closeButtonPolicy,
-    requiresHorizontalScrollFallback,
-  });
-
-  // Fill shares the row evenly and skips the max cap. When even the clickable minimum does not
-  // fit, the fallback above already scrolls at natural widths, so this branch only runs when every
-  // tab clears its minimum.
-  if (input.widthMode === "fill" && !input.compact && !requiresHorizontalScrollFallback) {
-    const evenWidth = Math.floor(availableTabsWidth / tabCount);
-    return toResult(input.tabLabelWidths.map(() => evenWidth));
-  }
-
-  let resolvedWidths = naturalWidths;
-  if (
-    !requiresHorizontalScrollFallback &&
-    !input.compact &&
-    naturalTotalWidth > availableTabsWidth
-  ) {
-    const widthToRemove = naturalTotalWidth - availableTabsWidth;
-    const shrinkCapacity = naturalTotalWidth - minimumTotalWidth;
-    const shrinkRatio = widthToRemove / shrinkCapacity;
-    resolvedWidths = naturalWidths.map(
-      (width) => width - (width - input.metrics.minTabWidth) * shrinkRatio,
-    );
-  }
-
-  return toResult(
-    resolvedWidths.map((width) =>
-      Math.round(clamp(width, input.metrics.minTabWidth, input.metrics.maxTabWidth)),
-    ),
-  );
+    requiresHorizontalScrollFallback: availableTabsWidth < minimumTotalWidth,
+  };
 }
 
 export function selectWorkspaceChrome<Compact, Full>(input: {

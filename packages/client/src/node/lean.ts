@@ -14,6 +14,7 @@ export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";
 export { createSshTunnel, resolveSshFailureDetail } from "./ssh-tunnel.js";
 export { createEtTunnel, describeEtTunnelFailure } from "./et-tunnel.js";
 export { DaemonClientCore };
+export { getDaemonHelloRejection } from "../daemon-client-core.js";
 export {
   CLIENT_KEYPAIR_FILENAME,
   createFileDeviceKeyStore,
