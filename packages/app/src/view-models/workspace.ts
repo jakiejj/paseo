@@ -210,12 +210,28 @@ function lastTurnAt(agents: readonly WireAgent[]): number | null {
   return latest;
 }
 
+function workspaceProjectFields(
+  workspace: WireWorkspace,
+  project: WireProject | undefined,
+  isGit: boolean,
+) {
+  const projectPath = project?.path ?? workspace.path;
+  const kind: "git" | "directory" = isGit ? "git" : "directory";
+  return {
+    projectId: workspace.project_id || null,
+    projectDisplayName: workspace.project_id ? project?.name || baseName(projectPath) : null,
+    projectCustomName: project?.custom_name ?? null,
+    projectCustomIconRevision: null,
+    projectRootPath: workspace.project_id ? projectPath : null,
+    projectKind: workspace.project_id ? kind : null,
+  } as const;
+}
+
 export function toWorkspaceDescriptor(
   workspace: WireWorkspace,
   ctx: WorkspaceViewContext,
 ): WorkspaceDescriptor {
   const { project } = ctx;
-  const projectPath = project?.path ?? workspace.path;
   const isGit = isVcsWorkspace(workspace, project);
   const worktree = isAddedWorkspace(workspace);
   // Recent dates a workspace by its newest agent turn only. Opening it writes `last_opened_at`, and
@@ -225,16 +241,11 @@ export function toWorkspaceDescriptor(
   const landingTab = workspaceLandingTab(ctx.agents, ctx.terminals, ctx.attention);
   return {
     id: workspace.id,
-    projectId: workspace.project_id || null,
-    projectDisplayName: workspace.project_id ? project?.name || baseName(projectPath) : null,
-    projectCustomName: project?.custom_name ?? null,
-    projectCustomIconRevision: null,
-    projectRootPath: workspace.project_id ? projectPath : null,
+    ...workspaceProjectFields(workspace, project, isGit),
     workspaceDirectory: workspace.path,
     ...(worktree ? { worktreeSlug: baseName(workspace.path) } : {}),
     // Shows the setup tab; null hides it.
     setupStatus: ctx.setup ? setupStatus(ctx.setup.status) : null,
-    projectKind: workspace.project_id ? (isGit ? "git" : "directory") : null,
     workspaceKind: workspaceKind(worktree, isGit),
     background: workspace.background === true,
     hidden: workspace.hidden === true,

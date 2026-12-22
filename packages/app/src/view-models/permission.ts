@@ -7,6 +7,10 @@ import { toolCallDetail, wireMcpTool } from "./timeline";
 
 type Table = Record<string, unknown>;
 
+function table(value: unknown): Table | undefined {
+  return typeof value === "object" && value !== null ? (value as Table) : undefined;
+}
+
 function str(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
@@ -31,7 +35,7 @@ function questionFormInput(detail: ToolCallDetail | undefined): Table[] | undefi
   if (!Array.isArray(raw) || raw.length === 0) return undefined;
   const headers = new Set<string>();
   return raw.map((entry) => {
-    const q = (entry && typeof entry === "object" ? entry : {}) as Table;
+    const q: Table = table(entry) ?? {};
     const base = str(q.header) ?? String(q.question ?? "");
     let header = base;
     for (let n = 2; headers.has(header); n++) header = `${base} (${n})`;
@@ -86,8 +90,7 @@ export function toPermissionRequest(
   const permission = item ?? rowItem(row);
   const source = permission.data.kind !== undefined || permission.data.detail ? permission : tool;
   const detail = source ? toolCallDetail(source) : undefined;
-  let input = source?.data.input as Table | undefined;
-  if (input !== undefined && (typeof input !== "object" || input === null)) input = undefined;
+  let input = table(source?.data.input);
   // The card shows a plan from `input.plan`, and a plan request as a plan card.
   const plan = detail?.type === "plan" ? detail.text : undefined;
   if (plan !== undefined) input = { ...input, plan };

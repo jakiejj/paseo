@@ -625,7 +625,59 @@ function historyCursor(token: string | undefined) {
   return { time: Number(match[1]), id: match[2] };
 }
 
-type HistoryKey = { id: string; time: number };
+interface HistoryKey {
+  id: string;
+  time: number;
+}
+
+function historyRows(agents: Agent[], options?: FetchAgentHistoryOptions) {
+  const { sort, filter } = options ?? {};
+  const byArchive = sort?.[0]?.key === "archived_at" || (!sort?.length && filter?.archivedOnly);
+  const direction = byArchive && sort?.[0]?.direction === "asc" ? 1 : -1;
+  function historyOrder(left: HistoryKey, right: HistoryKey) {
+    return direction * (left.time - right.time) || left.id.localeCompare(right.id);
+  }
+  const rows = agents.map((agent) => {
+    let time = agent.updated_at;
+    if (byArchive) time = agent.archived ? (agent.archived_at ?? agent.updated_at) : 0;
+    return { agent, id: agent.id, time };
+  });
+  return { rows, historyOrder };
+}
+
+function agentFeatures(capabilities: HostInfoResult["capabilities"]) {
+  return {
+    ...(capabilities.includes("agent_profiles")
+      ? { agentProfiles: true, agentConfigApply: true }
+      : {}),
+    ...(capabilities.includes("mcp_injection_preference") ? { mcpInjectionPreference: true } : {}),
+    // agent.create answers permission requests from `tool_policy`; see agentCreationParams.
+    ...(capabilities.includes("tool_policy") ? { toolPolicyEvaluation: true } : {}),
+    ...(capabilities.includes("idle_runtime_cleanup")
+      ? {
+          idleRuntimeCleanupSetting: true,
+          forceIdleRuntimeCleanup: true,
+          idleRuntimeCleanupHook: true,
+        }
+      : {}),
+  };
+}
+
+function subagentTimelineRequest(
+  parentAgentId: string,
+  subagentId: string,
+  options: FetchProviderSubagentTimelineOptions,
+) {
+  const direction = options.direction ?? "tail";
+  // A cursor from another epoch is from another source: answer the tail and say so.
+  const stale = options.cursor !== undefined && options.cursor.epoch !== SUBAGENT_EPOCH;
+  const seq = stale ? undefined : options.cursor?.seq;
+  const params: Record<string, unknown> = { id: parentAgentId, subagent: subagentId };
+  if (typeof options.limit === "number") params.limit = options.limit;
+  if (seq !== undefined && direction === "after") params.after = seq - 1;
+  if (seq !== undefined && direction === "before") params.before = seq - 1;
+  return { params, direction, stale };
+}
 
 function historyParams(
   filter: FetchAgentHistoryOptions["filter"],
@@ -1164,21 +1216,7 @@ class AdapterDaemonClient {
           : {}),
         ...backgroundFeatures(info.capabilities),
         ...hiddenItemsFeature(info.capabilities),
-        ...(info.capabilities.includes("agent_profiles")
-          ? { agentProfiles: true, agentConfigApply: true }
-          : {}),
-        ...(info.capabilities.includes("mcp_injection_preference")
-          ? { mcpInjectionPreference: true }
-          : {}),
-        // agent.create answers permission requests from `tool_policy`; see agentCreationParams.
-        ...(info.capabilities.includes("tool_policy") ? { toolPolicyEvaluation: true } : {}),
-        ...(info.capabilities.includes("idle_runtime_cleanup")
-          ? {
-              idleRuntimeCleanupSetting: true,
-              forceIdleRuntimeCleanup: true,
-              idleRuntimeCleanupHook: true,
-            }
-          : {}),
+        ...agentFeatures(info.capabilities),
         diffSubscription: true,
         // agent.tasks / agent.task.stop. Agents without `background_tasks` list nothing.
         // `canStop` is only true when the provider explicitly reports `can_stop`.
@@ -1422,14 +1460,11 @@ class AdapterDaemonClient {
     options: FetchProviderSubagentTimelineOptions = {},
   ): Promise<ProviderSubagentTimelinePayload> {
     const watch = this.subagentWatch(parentAgentId);
-    const direction = options.direction ?? "tail";
-    // A cursor from another epoch is from another source: answer the tail and say so.
-    const stale = options.cursor !== undefined && options.cursor.epoch !== SUBAGENT_EPOCH;
-    const seq = stale ? undefined : options.cursor?.seq;
-    const params: Record<string, unknown> = { id: parentAgentId, subagent: subagentId };
-    if (typeof options.limit === "number") params.limit = options.limit;
-    if (seq !== undefined && direction === "after") params.after = seq - 1;
-    if (seq !== undefined && direction === "before") params.before = seq - 1;
+    const { params, direction, stale } = subagentTimelineRequest(
+      parentAgentId,
+      subagentId,
+      options,
+    );
     const page = await this.call<WireSubagentTimeline>(
       "agent.subagent.timeline",
       params,
@@ -2198,21 +2233,7 @@ class AdapterDaemonClient {
     const projects = new Map(projectList.map((p) => [p.id, p]));
     const entries: FetchAgentsEntry[] = [];
     let nextCursor: string | null = null;
-    const byArchive =
-      options?.sort?.[0]?.key === "archived_at" || (!options?.sort?.length && filter?.archivedOnly);
-    const direction = byArchive && options?.sort?.[0]?.direction === "asc" ? 1 : -1;
-    function historyOrder(left: HistoryKey, right: HistoryKey) {
-      return direction * (left.time - right.time) || left.id.localeCompare(right.id);
-    }
-    const rows = agents.map((agent) => ({
-      agent,
-      id: agent.id,
-      time: byArchive
-        ? agent.archived
-          ? (agent.archived_at ?? agent.updated_at)
-          : 0
-        : agent.updated_at,
-    }));
+    const { rows, historyOrder } = historyRows(agents, options);
     let last: HistoryKey | undefined;
     for (const row of rows.sort(historyOrder)) {
       const { agent } = row;
@@ -2979,12 +3000,7 @@ class AdapterDaemonClient {
     }));
   }
 
-  async createWorkspace(
-    input: CreateWorkspaceRequestOptions,
-    requestId?: string,
-  ): Promise<WorkspaceCreatePayload> {
-    if (input.agent) this.requireToolPolicyEvaluation(input.agent);
-    const rid = this.requestId(requestId ?? input.requestId);
+  private async openWorkspaceSource(input: CreateWorkspaceRequestOptions) {
     let workspace: Workspace;
     let project: Project | undefined;
     if (input.source.kind === "managed_directory") {
@@ -3043,6 +3059,16 @@ class AdapterDaemonClient {
       workspace = await this.createWorkspaceRequest(params);
       project ??= await this.projectById(projectId);
     }
+    return { workspace, project };
+  }
+
+  async createWorkspace(
+    input: CreateWorkspaceRequestOptions,
+    requestId?: string,
+  ): Promise<WorkspaceCreatePayload> {
+    if (input.agent) this.requireToolPolicyEvaluation(input.agent);
+    const rid = this.requestId(requestId ?? input.requestId);
+    const { workspace, project } = await this.openWorkspaceSource(input);
     const descriptor = toWorkspaceDescriptor(workspace, project, "done", null);
     // The app navigates to the new workspace on the first snapshot that carries it.
     const progress = creationProgress("workspace", input.idempotencyKey ?? rid, input.onEvent);

@@ -391,6 +391,18 @@ function workspaceKind(ws: Workspace, isGit: boolean) {
 
 export type WorkspaceBucket = WorkspaceDescriptorPayload["status"];
 
+function workspaceProjectFields(ws: Workspace, project: Project | undefined, isGit: boolean) {
+  const projectPath = project?.path ?? ws.path;
+  const kind: "git" | "directory" = isGit ? "git" : "directory";
+  return {
+    projectId: ws.project_id || null,
+    projectCustomName: project?.custom_name ?? null,
+    projectDisplayName: ws.project_id ? (project?.name ?? baseName(projectPath)) : null,
+    projectRootPath: ws.project_id ? projectPath : null,
+    projectKind: ws.project_id ? kind : null,
+  } as const;
+}
+
 export function toWorkspaceDescriptor(
   ws: Workspace,
   project: Project | undefined,
@@ -398,19 +410,14 @@ export function toWorkspaceDescriptor(
   activityAt: number | null,
   setup: SetupState | null = null,
 ): WorkspaceDescriptorPayload {
-  const projectPath = project?.path ?? ws.path;
   const isGit = inRepo(ws, project);
   return {
     id: ws.id,
-    projectId: ws.project_id || null,
-    projectCustomName: project?.custom_name ?? null,
-    projectDisplayName: ws.project_id ? (project?.name ?? baseName(projectPath)) : null,
-    projectRootPath: ws.project_id ? projectPath : null,
+    ...workspaceProjectFields(ws, project, isGit),
     workspaceDirectory: ws.path,
     ...(ws.kind !== "main" ? { worktreeSlug: baseName(ws.path) } : {}),
     ...(ws.background ? { background: true } : {}),
     ...(ws.hidden ? { hidden: true } : {}),
-    projectKind: ws.project_id ? (isGit ? "git" : "directory") : null,
     workspaceKind: workspaceKind(ws, isGit),
     name: ws.title || workspaceBookmark(ws) || baseName(ws.path),
     title: ws.title || null,

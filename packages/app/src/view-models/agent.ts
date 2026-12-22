@@ -310,12 +310,25 @@ export function agentWaitingOn(agent: WireAgent): number {
   return (agent.background_tasks ?? 0) + (agent.awaited_agents ?? 0);
 }
 
+// The first snapshot supplies the counts before agent.tasks answers.
+function liveWork(agent: WireAgent, heartbeatCount = 0) {
+  if (agent.archived) return {};
+  const runningCount = agent.background_tasks ?? 0;
+  const waitingOn = agentWaitingOn(agent);
+  if (!runningCount && !heartbeatCount) return { waitingOn };
+  return {
+    waitingOn,
+    backgroundWork: {
+      count: runningCount + heartbeatCount,
+      ...(heartbeatCount ? { runningCount, heartbeatCount } : {}),
+    },
+  };
+}
+
 export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
   const caps = new Set(agent.capabilities);
   const parent = parseParentRef(agent.parent, ctx.serverId);
   const { extras, attention } = ctx;
-  const heartbeatCount = extras.heartbeatCount ?? 0;
-  const runningCount = agent.background_tasks ?? 0;
   const updatedAt = new Date(agent.updated_at);
   const lastUserMessageAt =
     extras.lastUserMessageAt === undefined ? null : new Date(extras.lastUserMessageAt);
@@ -362,17 +375,7 @@ export function toAgent(agent: WireAgent, ctx: AgentViewContext): Agent {
     attentionReason: attention?.reason ?? null,
     attentionTimestamp: attention?.at ?? null,
     archivedAt: agent.archived ? updatedAt : null,
-    ...(!agent.archived ? { waitingOn: agentWaitingOn(agent) } : {}),
-    // As TS: the live count, left out for archived agents. It drives the waiting state and
-    // the background work pill before agent.tasks answers.
-    ...(!agent.archived && (runningCount || heartbeatCount)
-      ? {
-          backgroundWork: {
-            count: runningCount + heartbeatCount,
-            ...(heartbeatCount ? { runningCount, heartbeatCount } : {}),
-          },
-        }
-      : {}),
+    ...liveWork(agent, extras.heartbeatCount),
     background: agent.background === true,
     hidden: agent.hidden === true,
     parentAgentId: parent?.agentId ?? null,

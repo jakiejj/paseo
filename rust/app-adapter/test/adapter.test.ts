@@ -4931,10 +4931,13 @@ describe("provider subagents", () => {
     const done = { ...sub, status: "completed" };
     serve({ subagents: [done], active: false }, true);
     let archived = false;
-    daemon.methods.set("agent.subagents", (p) => ({
-      active: false,
-      subagents: !archived ? [done] : p.include_archived ? [{ ...done, archived_at: 3000 }] : [],
-    }));
+    daemon.methods.set("agent.subagents", (p) => {
+      if (!archived) return { active: false, subagents: [done] };
+      return {
+        active: false,
+        subagents: p.include_archived ? [{ ...done, archived_at: 3000 }] : [],
+      };
+    });
     const c = client({
       capabilities: { provider_subagent_archive: optIn },
       subagentPollMs: { idle: 10 },

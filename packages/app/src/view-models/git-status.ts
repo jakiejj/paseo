@@ -16,6 +16,10 @@ export function trunkName(trunk: Change): string {
   return trunk.bookmarks[0] ?? "trunk()";
 }
 
+function checkoutBranch(status: WorkspaceJj, workspace: WireWorkspace | undefined) {
+  return status.bookmark?.name ?? workspace?.bookmark ?? null;
+}
+
 /** `status` is null outside a jj repo. */
 export function toCheckoutStatus(
   cwd: string,
@@ -68,7 +72,7 @@ export function toCheckoutStatus(
     requestId: "",
     isGit: true as const,
     repoRoot: workspace?.path ?? cwd,
-    currentBranch: status.bookmark?.name ?? workspace?.bookmark ?? null,
+    currentBranch: checkoutBranch(status, workspace),
     isDirty: status.files.length > 0,
     // The stack is always against trunk; "All changes" compares with it.
     comparisonBaseRef: trunk,

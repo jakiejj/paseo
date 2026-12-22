@@ -89,19 +89,18 @@ interface AgentBranchSheetProps {
 
 const SAME = "";
 
+// The page bound is exclusive. Older footers can be far outside the latest page.
+function forkPageEnd(boundary: AssistantTurnForkBoundary | undefined): number | undefined {
+  const cursor = boundary?.boundaryCursor;
+  return cursor ? cursor.seq + 1 : undefined;
+}
+
 function AgentBranchSheet({ serverId, agentId, source, request, onClose }: AgentBranchSheetProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const agent = useRustAgentRecord(serverId, source, agentId);
   const capabilities = useRustHostCapabilities(serverId, source);
-  // The page bound is exclusive. Older footers can be far outside the latest page.
-  const cursor = request.boundary?.boundaryCursor;
-  const timeline = useAgentTimelinePage(
-    serverId,
-    source,
-    agentId,
-    cursor ? cursor.seq + 1 : undefined,
-  );
+  const timeline = useAgentTimelinePage(serverId, source, agentId, forkPageEnd(request.boundary));
   const providers = useRustProviders(serverId, source, true);
   const [kind, setKind] = useState<BranchKind>("fork");
   const [mode, setMode] = useState<SeedMode>("full");
