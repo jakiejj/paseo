@@ -2,7 +2,10 @@
 //! marked `mcp` as a tool, authenticated with the caller's own token
 //! (agent or client). Method names: API.md.
 //!
-//! Streamable HTTP transport, JSON responses only. The server is stateless:
+//! Streamable HTTP transport. Replies are JSON, except a `tools/call` that carries
+//! `_meta.progressToken`: it gets an SSE stream with `notifications/progress` every
+//! 10 seconds until the result, so a slow tool such as `speak` outlasts the
+//! client's tool timeout (60 s in Claude Code and Pi, reset on progress). The server is stateless:
 //! it hands out an `Mcp-Session-Id` on `initialize` so clients that expect one
 //! are happy, but never requires it, so a daemon restart does not break agents.
 //! `GET /mcp` gets 405, which tells clients there is no SSE stream to open.
@@ -14,8 +17,10 @@
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use futures::StreamExt;
 use paseo_core::protocol::BUILD_VERSION;
 use paseo_core::registry::{Caller, permitted};
 use paseo_core::{Ctx, Registry};
@@ -32,6 +37,10 @@ pub const MAX_BATCH: usize = 10;
 /// Longest `agent_wait` one tool call may block. A longer (or missing)
 /// `timeout_ms` is cut to this; agents wait again on timeout.
 pub const MAX_WAIT_MS: u64 = 10 * 60 * 1000;
+
+/// How often a call that asked for progress hears the tool is still working: well inside
+/// the 60 s MCP clients wait on a silent call.
+const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -101,6 +110,9 @@ async fn handle_post(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) ->
             ((!out.is_empty()).then_some(Value::Array(out)), init)
         }
         m => {
+            if let Some(token) = progress_token(&m) {
+                return progress_stream(ctx, caller, m, token);
+            }
             let init = is_initialize(&m);
             (handle_message(&ctx, &caller, m).await, init)
         }
@@ -110,6 +122,46 @@ async fn handle_post(State(ctx): State<Ctx>, headers: HeaderMap, body: Bytes) ->
         // Only notifications or client responses: nothing to say.
         None => StatusCode::ACCEPTED.into_response(),
     }
+}
+
+/// The progress token of a `tools/call` request that asked for progress.
+fn progress_token(m: &Value) -> Option<Value> {
+    if m.get("method").and_then(Value::as_str) != Some("tools/call") || m.get("id").is_none() {
+        return None;
+    }
+    m.pointer("/params/_meta/progressToken")
+        .filter(|t| t.is_string() || t.is_number())
+        .cloned()
+}
+
+/// Run one call as an SSE stream: `notifications/progress` every 10 seconds,
+/// then the reply. The call runs inside the stream, so a client that hangs up cancels it.
+fn progress_stream(ctx: Ctx, caller: Caller, msg: Value, token: Value) -> Response {
+    let call = Box::pin(async move { handle_message(&ctx, &caller, msg).await });
+    let start = tokio::time::Instant::now() + PROGRESS_INTERVAL;
+    let mut ticks = tokio::time::interval_at(start, PROGRESS_INTERVAL);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let events = futures::stream::unfold(Some((call, ticks, 0u64)), move |state| {
+        let token = token.clone();
+        async move {
+            let (mut call, mut ticks, sent) = state?;
+            tokio::select! {
+                biased;
+                reply = &mut call => Some((reply?, None)),
+                _ = ticks.tick() => {
+                    let progress = sent + 1;
+                    let note = json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                        "params": {"progressToken": token, "progress": progress}});
+                    Some((note, Some((call, ticks, progress))))
+                }
+            }
+        }
+    })
+    .map(|v| Ok::<_, std::convert::Infallible>(Event::default().data(v.to_string())));
+    let mut resp = Sse::new(events).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 fn is_initialize(m: &Value) -> bool {

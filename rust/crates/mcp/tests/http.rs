@@ -723,3 +723,78 @@ async fn terminal_input_decodes_escapes() -> anyhow::Result<()> {
     s.ctx.cancel.cancel();
     Ok(())
 }
+
+/// TS `keeps a client with a 60 s tool timeout waiting while playback blocks the call`: a
+/// call that asked for progress gets an SSE stream with `notifications/progress` well inside
+/// a 60 s timeout that resets on progress, then its result. Without a progress token the
+/// reply stays plain JSON.
+#[tokio::test(start_paused = true)]
+async fn slow_tool_reports_progress_to_a_client_that_asked() -> anyhow::Result<()> {
+    const CLIENT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+    let s = start_with(|reg| {
+        reg.method(
+            "test.slow",
+            MethodOpts::agent("Blocks like a long spoken reply")
+                .permission(Permission::WorkspaceRead)
+                .mcp(),
+            |_req, _: Empty| async move {
+                tokio::time::sleep(std::time::Duration::from_secs(150)).await;
+                Ok(Done::ok())
+            },
+        );
+    })
+    .await?;
+    let (_, agent) = s.ctx.auth.issue_agent("agent:a", "agt_1", "wks_1").await?;
+    let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": {"name": "test_slow", "arguments": {}, "_meta": {"progressToken": "tok"}}});
+    let mut resp = tokio::time::timeout(CLIENT_TIMEOUT, s.post(&agent, call))
+        .await
+        .map_err(|_| anyhow::anyhow!("no response within the client's tool timeout"))??;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()["content-type"].to_str()?,
+        "text/event-stream"
+    );
+    let mut buf = String::new();
+    let mut messages: Vec<Value> = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(CLIENT_TIMEOUT, resp.chunk())
+        .await
+        .map_err(|_| anyhow::anyhow!("silent for the client's tool timeout"))??
+    {
+        buf.push_str(std::str::from_utf8(&chunk)?);
+        while let Some(end) = buf.find("\n\n") {
+            let event: String = buf.drain(..end + 2).collect();
+            for line in event.lines() {
+                if let Some(data) = line.strip_prefix("data:") {
+                    messages.push(serde_json::from_str(data.trim())?);
+                }
+            }
+        }
+    }
+    let (result, progress) = messages
+        .split_last()
+        .ok_or_else(|| anyhow::anyhow!("empty stream"))?;
+    assert_eq!(result["id"], 7, "{result}");
+    assert_eq!(result["result"]["structuredContent"], json!({"ok": true}));
+    // One every 10 s of the 150 s call; the last may lose to the result.
+    assert!((14..=15).contains(&progress.len()), "{progress:?}");
+    for (n, p) in progress.iter().enumerate() {
+        assert_eq!(
+            p,
+            &json!({"jsonrpc": "2.0", "method": "notifications/progress",
+                "params": {"progressToken": "tok", "progress": n + 1}})
+        );
+    }
+
+    // No progress token: one JSON reply, as before.
+    let r = s
+        .rpc(
+            &agent,
+            "tools/call",
+            json!({"name": "test_echo", "arguments": {"text": "hi"}}),
+        )
+        .await?;
+    assert_eq!(r["result"]["structuredContent"]["text"], "hi", "{r}");
+    s.ctx.cancel.cancel();
+    Ok(())
+}
