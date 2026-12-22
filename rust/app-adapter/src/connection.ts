@@ -286,6 +286,10 @@ export class Connection {
   authFailure: DaemonAuthenticationError | null = null;
   /** The last `credential()` result, when it gave one. */
   private credentialToken: string | undefined;
+  /** `credential()` tokens the daemon refused; never sent again (TS `rejectedLocalCredentials`). */
+  private readonly rejectedCredentials = new Set<string>();
+  /** Set after a refused credential, so the retry sends `token`; cleared by a welcome. */
+  private credentialSkipped = false;
   /** Bumped by every attempt, so a credential that resolves late does not open a stale one. */
   private openSeq = 0;
   /** The invitation the hello still redeems; cleared by the first welcome. */
@@ -357,7 +361,10 @@ export class Connection {
       return Promise.reject(new Error("Daemon client is disposed"));
     if (this.state.status === "connected") return Promise.resolve();
     const p = new Promise<void>((resolve, reject) => this.connectWaiters.push({ resolve, reject }));
-    if (this.state.status !== "connecting") this.open();
+    if (this.state.status !== "connecting") {
+      this.credentialSkipped = false;
+      this.open();
+    }
     return p;
   }
 
@@ -470,7 +477,7 @@ export class Connection {
     this.setState({ status: "connecting", attempt: this.attempt });
     const seq = ++this.openSeq;
     const credential = this.opts.credential;
-    if (!credential) {
+    if (!credential || this.credentialSkipped) {
       this.openSocket();
       return;
     }
@@ -488,7 +495,7 @@ export class Connection {
       token = undefined;
     }
     if (seq !== this.openSeq || this.state.status !== "connecting") return;
-    this.credentialToken = token;
+    this.credentialToken = token && this.rejectedCredentials.has(token) ? undefined : token;
     this.openSocket();
   }
 
@@ -584,6 +591,7 @@ export class Connection {
     this.welcome = welcome;
     if (this.url === this.opts.url) this.entryHost = welcome.host;
     this.attempt = 0;
+    this.credentialSkipped = false;
     this.lastError = null;
     this.authFailure = null;
     this.setState({
@@ -762,6 +770,7 @@ export class Connection {
 
   private handleHelloError(err: ApiErrorBody): void {
     const inviteRefusal = inviteRefusalReason(err);
+    if (!inviteRefusal && err.code === "unauthorized" && this.retryWithoutCredential()) return;
     if (err.code === "unauthorized") {
       // A refused invitation names the TS hello rejection reason (`invalid_invite`, ...).
       this.authFailure = new DaemonAuthenticationError(
@@ -780,6 +789,30 @@ export class Connection {
     this.lastError = err.message;
     this.transport?.close(1000, err.message);
     this.handleClose(err.message);
+  }
+
+  /**
+   * A refused `credential()` token (a stale local credential) falls back to the explicit `token`
+   * once, as TS `tryFallbackFromRejectedLocalCredential` does; a second refusal is final.
+   */
+  private retryWithoutCredential(): boolean {
+    const refused = this.credentialToken;
+    if (!refused || !this.opts.token || this.credentialSkipped) {
+      return false;
+    }
+    if (this.rejectedCredentials.size >= 8) this.rejectedCredentials.clear();
+    this.rejectedCredentials.add(refused);
+    this.lastError = null;
+    this.credentialSkipped = true;
+    this.credentialToken = undefined;
+    const transport = this.transport;
+    for (const d of this.detach) d();
+    this.detach = [];
+    this.transport = null;
+    transport?.close(1000, "Retrying with password");
+    // Keep the retry on the host that rejected the credential, even at the failover threshold.
+    this.openSocket();
+    return true;
   }
 
   /** Fail `connect()` callers, and waiting calls too when `calls` (no more retries). */

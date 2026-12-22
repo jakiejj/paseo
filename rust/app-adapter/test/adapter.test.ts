@@ -407,6 +407,46 @@ describe("connection", () => {
     expect(c.getConnectionState().status).toBe("connected");
   });
 
+  // TS #12990: a stale local credential falls back to the explicit password, once.
+  it("retries with the password once when the local credential is rejected", async () => {
+    let reads = 0;
+    const c = client({
+      reconnect: { enabled: false },
+      localCredential: async () => {
+        reads += 1;
+        return "stale";
+      },
+    });
+    await c.connect();
+    expect(c.getConnectionState().status).toBe("connected");
+    expect(reads).toBe(1);
+    expect(daemon.received.filter((m) => m.hello)).toHaveLength(2);
+    expect(c.helloRejection).toBeNull();
+  });
+
+  it("stops after the password fallback is rejected too", async () => {
+    let reads = 0;
+    const c = client({
+      password: "nope",
+      localCredential: () => {
+        reads += 1;
+        return "stale";
+      },
+    });
+    await expect(c.connect()).rejects.toBeInstanceOf(DaemonAuthenticationError);
+    expect(c.authFailureReason).toBe("incorrect_password");
+    expect(daemon.received.filter((m) => m.hello)).toHaveLength(2);
+    expect(reads).toBe(1);
+    expect(c.getConnectionState().status).toBe("disconnected");
+  });
+
+  it("stops on a rejected local credential with no password to fall back to", async () => {
+    const c = client({ password: undefined, localCredential: () => "stale" });
+    await expect(c.connect()).rejects.toBeInstanceOf(DaemonAuthenticationError);
+    expect(c.authFailureReason).toBe("incorrect_password");
+    expect(daemon.received.filter((m) => m.hello)).toHaveLength(1);
+  });
+
   it("treats a 4003 close (token revoked) as an auth failure and stops reconnecting", async () => {
     const c = client();
     await c.connect();
