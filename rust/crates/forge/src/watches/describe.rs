@@ -60,24 +60,50 @@ fn check_updates(previous: &ChangeRequestStatus, next: &ChangeRequestStatus) -> 
 }
 
 fn activity_updates(
-    _url: &str,
+    url: &str,
     seen: &[String],
     revisions: &Revisions,
     activity: &[Activity],
 ) -> (Vec<String>, Vec<String>, Revisions) {
     let mut known: HashSet<String> = seen.iter().cloned().collect();
     let mut order = seen.to_vec();
-    let revisions = revisions.clone();
+    let mut revisions = revisions.clone();
     let mut changes = Vec::new();
+    let mut reconciled_legacy = false;
     for a in activity {
-        if known.insert(a.id.clone()) {
-            order.push(a.id.clone());
+        let is_known = known.contains(&a.id);
+        let previous = revisions.get(&a.id);
+        let revised = a
+            .updated_at
+            .as_ref()
+            .is_some_and(|at| previous.is_none_or(|p| at > p));
+        if is_known && !revised {
+            continue;
+        }
+        if is_known && previous.is_none() {
+            // An ID-only baseline cannot tell which edits happened before it
+            // recorded revisions: reconcile once per watch rather than replay
+            // every historical comment.
+            reconciled_legacy = true;
+        } else {
+            let verb = if is_known { "Updated" } else { "New" };
             changes.push(
                 a.message
                     .clone()
-                    .unwrap_or_else(|| format!("New {}: {}", a.kind.label(), a.url)),
+                    .unwrap_or_else(|| format!("{verb} {}: {}", a.kind.label(), a.url)),
             );
         }
+        if known.insert(a.id.clone()) {
+            order.push(a.id.clone());
+        }
+        if let Some(at) = &a.updated_at {
+            revisions.insert(a.id.clone(), at.clone());
+        }
+    }
+    if reconciled_legacy {
+        changes.push(format!(
+            "Existing review activity reconciled after watcher upgrade; recheck current status: {url}"
+        ));
     }
     (changes, order, revisions)
 }
@@ -325,5 +351,99 @@ pub(crate) mod tests {
                 .changes
                 .is_empty()
         );
+    }
+
+    fn comment(id: &str, at: &str) -> Activity {
+        Activity {
+            id: id.into(),
+            kind: ActivityKind::Comment,
+            url: format!("{URL}#issuecomment-{id}"),
+            updated_at: Some(at.into()),
+            message: None,
+        }
+    }
+
+    /// TS: "wakes the owner once for an edited summary and preserves
+    /// revisions" (the watch keeps the revisions across restarts).
+    #[test]
+    fn an_edited_comment_is_reported_once_per_revision() {
+        let first = comment("summary", "2026-11-27T10:00:00Z");
+        let read = |a: Vec<Activity>| ChangeRequestSnapshot {
+            status: initial(),
+            activity: a,
+        };
+        let u = describe(
+            URL,
+            &initial(),
+            &[],
+            &Revisions::new(),
+            &read(vec![first.clone()]),
+        );
+        assert_eq!(
+            u.changes,
+            [format!("New comment: {URL}#issuecomment-summary")]
+        );
+        let edited = comment("summary", "2026-11-27T11:00:00Z");
+        let u2 = describe(
+            URL,
+            &initial(),
+            &u.seen_activity,
+            &u.activity_updated_at,
+            &read(vec![edited.clone()]),
+        );
+        assert_eq!(
+            u2.changes,
+            [format!("Updated comment: {URL}#issuecomment-summary")]
+        );
+        // The same revision again, or an older one, is not news.
+        for again in [edited, first] {
+            let u3 = describe(
+                URL,
+                &initial(),
+                &u2.seen_activity,
+                &u2.activity_updated_at,
+                &read(vec![again]),
+            );
+            assert!(u3.changes.is_empty(), "{:?}", u3.changes);
+        }
+        let u4 = describe(
+            URL,
+            &initial(),
+            &u2.seen_activity,
+            &u2.activity_updated_at,
+            &read(vec![comment("summary", "2026-11-27T12:00:00Z")]),
+        );
+        assert_eq!(u4.changes.len(), 1);
+        assert_eq!(u4.seen_activity, ["summary"]);
+    }
+
+    /// TS: "reconciles legacy ID-only baselines once without replaying every
+    /// old comment".
+    #[test]
+    fn an_id_only_baseline_reconciles_once() {
+        let seen = vec!["first".to_string(), "second".to_string()];
+        let read = ChangeRequestSnapshot {
+            status: initial(),
+            activity: vec![
+                comment("first", "2026-11-27T10:00:00Z"),
+                comment("second", "2026-11-27T10:00:00Z"),
+            ],
+        };
+        let u = describe(URL, &initial(), &seen, &Revisions::new(), &read);
+        assert_eq!(u.changes.len(), 1);
+        assert!(
+            u.changes[0].contains("recheck current status"),
+            "{:?}",
+            u.changes
+        );
+        assert!(!u.changes[0].contains("#issuecomment-"));
+        let again = describe(
+            URL,
+            &initial(),
+            &u.seen_activity,
+            &u.activity_updated_at,
+            &read,
+        );
+        assert!(again.changes.is_empty());
     }
 }

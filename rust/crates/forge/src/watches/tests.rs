@@ -573,6 +573,58 @@ async fn a_failed_recovered_digest_for_an_unknown_forge_is_retried() -> anyhow::
     Ok(())
 }
 
+/// TS 229e1bd7f: "wakes the owner once for an edited summary and preserves
+/// revisions across restart".
+#[tokio::test(start_paused = true)]
+async fn an_edited_comment_wakes_once_and_its_revision_survives_a_restart() -> anyhow::Result<()> {
+    let comment = |at: &str| ChangeRequestSnapshot {
+        status: initial(),
+        activity: vec![Activity {
+            id: "summary".into(),
+            kind: ActivityKind::Comment,
+            url: format!("{URL}#issuecomment-1"),
+            updated_at: Some(at.into()),
+            message: None,
+        }],
+    };
+    let h = fresh();
+    h.w.start().await;
+    h.w.subscribe("owner", URL).await?;
+    h.update(URL, comment("2026-11-27T10:00:00Z")).await;
+    advance(Duration::from_secs(32)).await;
+    h.agents.dispatch();
+    h.update(URL, comment("2026-11-27T11:00:00Z")).await;
+    h.update(URL, comment("2026-11-27T11:00:00Z")).await;
+    advance(Duration::from_secs(32)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].text.matches("Updated comment:").count(), 1);
+    assert!(
+        turns[0]
+            .text
+            .contains(&format!("Updated comment: {URL}#issuecomment-1"))
+    );
+    h.w.close().await;
+
+    let h = harness(&h.agents, &h.store);
+    h.w.start().await;
+    for at in [
+        "2026-11-27T11:00:00Z",
+        "2026-11-27T10:00:00Z",
+        "2026-11-27T11:00:00Z",
+    ] {
+        h.update(URL, comment(at)).await;
+    }
+    advance(Duration::from_secs(32)).await;
+    assert!(h.agents.dispatch().is_empty());
+    h.update(URL, comment("2026-11-27T12:00:00Z")).await;
+    advance(Duration::from_secs(32)).await;
+    let turns = h.agents.dispatch();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].text.contains("Updated comment:"));
+    Ok(())
+}
+
 /// TS c598ffd59, through the service: one wake for the failure, one when the
 /// rest settle, none for a repeat.
 #[tokio::test(start_paused = true)]

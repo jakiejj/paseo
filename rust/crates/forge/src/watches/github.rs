@@ -24,8 +24,8 @@ const CHECK_FIELDS: &str = "__typename \
     ... on CheckRun { id name status conclusion detailsUrl startedAt completedAt \
       checkSuite { workflowRun { databaseId } } } \
     ... on StatusContext { id context state targetUrl createdAt }";
-const REVIEW_FIELDS: &str = "id url submittedAt";
-const INLINE_FIELDS: &str = "id url publishedAt";
+const REVIEW_FIELDS: &str = "id url submittedAt lastEditedAt";
+const INLINE_FIELDS: &str = "id url publishedAt lastEditedAt";
 /// Merge queue checks run on a queue branch, so their failures never reach the
 /// head commit's rollup. A removal is the only signal; a poll never sees more
 /// than a few new ones.
@@ -120,7 +120,7 @@ fn conversation(cursor: Option<&str>) -> String {
     format!(
         "comments(last: {PAGE_SIZE}, orderBy: {{ field: UPDATED_AT, direction: ASC }}{before}) {{ \
          pageInfo {{ hasNextPage: hasPreviousPage endCursor: startCursor }} \
-         nodes {{ id url createdAt updatedAt }} }}"
+         nodes {{ id url createdAt updatedAt lastEditedAt }} }}"
     )
 }
 
@@ -353,7 +353,7 @@ impl ChangeRequestSource for GitHubSource {
         }
     }
 
-    async fn read(&self, url: &str, _known: &Revisions) -> ApiResult<ChangeRequestSnapshot> {
+    async fn read(&self, url: &str, known: &Revisions) -> ApiResult<ChangeRequestSnapshot> {
         let id = identity(url).ok_or_else(|| ApiError::bad_request("not a pull request URL"))?;
         let pr = self.first_page(&id).await?;
         let state = match pr["state"].as_str() {
@@ -431,24 +431,45 @@ impl ChangeRequestSource for GitHubSource {
             }
         }
 
+        // Pages run from the most recently updated comment back. Stop once a
+        // page reaches comments older than one whose stored revision still
+        // matches GitHub's `updatedAt`, after reading every comment that
+        // shares that time: a non-edit `updatedAt` bump never cuts off older
+        // edits ahead of it.
+        let mut committed: Option<String> = None;
         let comments = self
             .rest(
                 &id,
                 &pr["comments"],
                 |c| conversation(Some(c)),
                 |pr| Ok(pr["comments"].take()),
-                |_| true,
+                |page| {
+                    for c in page.iter().rev() {
+                        let (Some(cid), Some(updated)) =
+                            (c["id"].as_str(), c["updatedAt"].as_str())
+                        else {
+                            continue;
+                        };
+                        if committed.is_none() && known.get(cid).is_some_and(|r| r == updated) {
+                            committed = Some(updated.to_string());
+                        }
+                        if committed.as_deref().is_some_and(|at| updated < at) {
+                            return false;
+                        }
+                    }
+                    true
+                },
             )
             .await?;
         for c in &comments {
-            if let (Some(id), Some(u), Some(_created)) =
+            if let (Some(id), Some(u), Some(created)) =
                 (c["id"].as_str(), c["url"].as_str(), c["createdAt"].as_str())
             {
                 activity.push(Activity {
                     id: id.into(),
                     kind: ActivityKind::Comment,
                     url: u.into(),
-                    updated_at: None,
+                    updated_at: Some(c["lastEditedAt"].as_str().unwrap_or(created).into()),
                     message: None,
                 });
             }
@@ -464,7 +485,7 @@ impl ChangeRequestSource for GitHubSource {
             )
             .await?;
         for r in &reviews {
-            if let (Some(id), Some(u), Some(_submitted)) = (
+            if let (Some(id), Some(u), Some(submitted)) = (
                 r["id"].as_str(),
                 r["url"].as_str(),
                 r["submittedAt"].as_str(),
@@ -473,7 +494,7 @@ impl ChangeRequestSource for GitHubSource {
                     id: id.into(),
                     kind: ActivityKind::Review,
                     url: u.into(),
-                    updated_at: None,
+                    updated_at: Some(r["lastEditedAt"].as_str().unwrap_or(submitted).into()),
                     message: None,
                 });
             }
@@ -518,7 +539,7 @@ impl ChangeRequestSource for GitHubSource {
                 cursor = next_cursor(&page)?;
             }
             for c in &inline {
-                if let (Some(id), Some(u), Some(_published)) = (
+                if let (Some(id), Some(u), Some(published)) = (
                     c["id"].as_str(),
                     c["url"].as_str(),
                     c["publishedAt"].as_str(),
@@ -527,7 +548,7 @@ impl ChangeRequestSource for GitHubSource {
                         id: id.into(),
                         kind: ActivityKind::InlineComment,
                         url: u.into(),
-                        updated_at: None,
+                        updated_at: Some(c["lastEditedAt"].as_str().unwrap_or(published).into()),
                         message: None,
                     });
                 }
@@ -706,6 +727,58 @@ mod tests {
         let ids: Vec<&str> = snap.activity.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["q1", "r1", "r9"]);
         assert!(lock(&gh.queries)[1][5].contains("after: \"R1\""));
+        Ok(())
+    }
+
+    /// TS 229e1bd7f: comments carry their edit time; paging stops at the
+    /// newest comment whose revision the watch already has.
+    #[tokio::test]
+    async fn edited_comments_carry_their_revision_and_paging_stops_at_known_ones()
+    -> anyhow::Result<()> {
+        let comment = |id: &str, updated: &str, edited: Option<&str>| {
+            json!({"id": id, "url": format!("https://github.com/o/r/pull/4#issuecomment-{id}"),
+                   "createdAt": "2026-11-27T09:00:00Z", "updatedAt": updated,
+                   "lastEditedAt": edited})
+        };
+        let gh = Arc::new(Scripted::default());
+        lock(&gh.answers).push(pr_body(json!({
+            "comments": {"pageInfo": {"hasNextPage": true, "endCursor": "C1"}, "nodes": [
+                comment("old", "2026-11-27T09:00:00Z", None),
+                comment("summary", "2026-11-27T11:00:00Z", Some("2026-11-27T11:00:00Z")),
+            ]},
+        })));
+        lock(&gh.answers).push(json!({"data": {"repository": {"pullRequest": {
+            "comments": {"pageInfo": {"hasNextPage": true, "endCursor": "C2"}, "nodes": [
+                comment("ancient", "2026-11-27T08:00:00Z", None),
+            ]},
+        }}}}));
+        let s = GitHubSource::new(gh.clone());
+        let mut known = Revisions::new();
+        known.insert("old".into(), "2026-11-27T09:00:00Z".into());
+        let snap = s.read("https://github.com/o/r/pull/4", &known).await?;
+        // `old` is known at its revision; the page before it holds only older
+        // comments, so the third page is never asked for.
+        assert_eq!(lock(&gh.queries).len(), 2);
+        assert!(lock(&gh.queries)[1][5].contains("before: \"C1\""));
+        let revs: Vec<(&str, Option<&str>)> = snap
+            .activity
+            .iter()
+            .filter(|a| a.kind == ActivityKind::Comment)
+            .map(|a| (a.id.as_str(), a.updated_at.as_deref()))
+            .collect();
+        assert_eq!(
+            revs,
+            [
+                ("old", Some("2026-11-27T09:00:00Z")),
+                ("summary", Some("2026-11-27T11:00:00Z")),
+                ("ancient", Some("2026-11-27T08:00:00Z")),
+            ]
+        );
+        let review = snap.activity.iter().find(|a| a.id == "r1");
+        assert_eq!(
+            review.and_then(|a| a.updated_at.as_deref()),
+            Some("2026-11-27T10:00:00Z")
+        );
         Ok(())
     }
 }

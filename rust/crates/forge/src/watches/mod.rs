@@ -1194,7 +1194,7 @@ pub fn register(reg: &mut Registry, watches: &Arc<Watches>) {
     reg.method(
         "change_request.subscribe",
         MethodOpts::agent(
-            "Watch a pull request or merge request for check failures, passing checks, new comments, reviews, approvals, merge queue removals, and closure. Returns the current state and sends future updates after your current turn; call unsubscribe_change_request to stop",
+            "Watch a pull request or merge request for check failures, passing checks, new and edited comments, reviews, approvals, merge queue removals, and closure. Returns the current state and sends future updates after your current turn; call unsubscribe_change_request to stop",
         )
         .permission(Permission::WorkspaceRead)
         .mcp(),
