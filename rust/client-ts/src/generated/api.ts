@@ -125,6 +125,11 @@ export interface Methods {
     params: T.IdParams;
     result: T.Deleted;
   };
+  /** Detach an agent from its parent and clear its open-tab marks and parent-bound subscription */
+  "agent.detach": {
+    params: T.IdParams;
+    result: T.Agent;
+  };
   /** Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy */
   "agent.fork": {
     params: T.ForkParams;
@@ -163,7 +168,7 @@ export interface Methods {
   /** List agents, optionally by workspace and archived state */
   "agent.list": {
     params: T.AgentListParams;
-    result: T.Agent[];
+    result: T.AgentList;
   };
   /** The session config options the agent's adapter offers */
   "agent.options.list": {
@@ -190,7 +195,7 @@ export interface Methods {
     params: T.OptIdParams;
     result: T.PendingPermission[];
   };
-  /** Send a prompt; queued while a turn runs */
+  /** Send a prompt, queued while a turn runs. Does not change subscriptions. When subscribed, end your turn to receive the finish report. Otherwise use agent_subscription_add for future reports */
   "agent.prompt": {
     params: T.PromptParams;
     result: T.PromptResult;
@@ -285,10 +290,25 @@ export interface Methods {
     params: T.SubagentTimelineParams;
     result: T.SubagentTimeline;
   };
-  /** Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads) */
+  /** Subagents the agent's provider session launched (including nested provider sessions) */
   "agent.subagents": {
     params: T.SubagentListParams;
     result: T.SubagentList;
+  };
+  /** Subscribe to another agent: you get a notice in your queue when it finishes (once nothing it waits on still runs), errors, is cancelled, needs a permission, or is archived while working. Lasts until you unsubscribe or either agent is archived; survives daemon restarts */
+  "agent.subscription.add": {
+    params: T.TargetParams;
+    result: T.SubscriptionView;
+  };
+  /** The agents you subscribe to on this host, with their status (pass `host` for another host) */
+  "agent.subscription.list": {
+    params: T.Empty;
+    result: T.SubscriptionView[];
+  };
+  /** Unsubscribe from an agent; `removed` is false when you were not subscribed */
+  "agent.subscription.remove": {
+    params: T.TargetParams;
+    result: T.Removed;
   };
   /** Mark an agent open or closed in one client's tab; parent archive detaches a child open in any client's tab instead of archiving it */
   "agent.tab.set": {
@@ -339,6 +359,16 @@ export interface Methods {
   "attention.mark_read": {
     params: T.MarkReadParams;
     result: T.ClearResult;
+  };
+  /** Watch a pull request or merge request for check failures, passing checks, new and edited comments, reviews, approvals, merge queue removals, and closure. Returns the current state and sends future updates after your current turn; call unsubscribe_change_request to stop */
+  "change_request.subscribe": {
+    params: T.UrlParams;
+    result: T.Subscribed;
+  };
+  /** Stop your change request watch and discard its unsent updates */
+  "change_request.unsubscribe": {
+    params: T.UrlParams;
+    result: T.Unsubscribed;
   };
   /** Create a cluster; this host becomes its first member */
   "cluster.create": {
@@ -820,6 +850,11 @@ export interface Methods {
     params: T.CreateDirParams;
     result: T.Opened;
   };
+  /** Look up the automatic icon for an open project */
+  "project.icon": {
+    params: T.IdParams;
+    result: T.ProjectIconResult;
+  };
   /** List projects, optionally only those cloned from one remote */
   "project.list": {
     params: T.ProjectListParams;
@@ -987,7 +1022,7 @@ export interface Methods {
   };
   /** Save which skills to install ({mode:"all"} or {mode:"custom",skills}) and install them; deselected ones are removed */
   "skill.select": {
-    params: T.Selection;
+    params: T.SelectParams;
     result: T.SkillsStatus;
   };
   /** Remove every skill Paseo installed and clear the selection */
@@ -1205,7 +1240,7 @@ export interface Methods {
     params: T.RulesParams;
     result: T.Effective;
   };
-  /** Create a jj workspace on this host in your project starting on `on` (default trunk()). Runs worktree.setup. Use workspace_archive from your original workspace when finished. */
+  /** Create an empty directory with isolation managed (omit project_id), or a jj workspace in your project with project_id and optional on (default trunk()). */
   "workspace.create": {
     params: T.WorkspaceCreateParams;
     result: T.Workspace;
@@ -1225,10 +1260,15 @@ export interface Methods {
     params: T.WorkspaceHiddenSetParams;
     result: T.Workspace;
   };
+  /** One workspace in full: title, kind, path, bookmark, jj state, flags and timestamps. Omit workspaceId to inspect your own workspace */
+  "workspace.inspect": {
+    params: T.InspectParams;
+    result: unknown;
+  };
   /** List workspaces (active by default) */
   "workspace.list": {
     params: T.WorkspaceListParams;
-    result: T.Workspace[];
+    result: T.WorkspaceList;
   };
   /** Restore attention on the newest settled, read root agent */
   "workspace.mark_unread": {
@@ -1477,6 +1517,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.config.apply": { perm: "client", mcp: false, doc: "Apply an agent's model, mode and session options together" },
   "agent.create": { perm: "agent", mcp: true, doc: "Create an agent in a workspace, optionally sending a first prompt" },
   "agent.delete": { perm: "agent", mcp: true, doc: "Delete an archived agent and its timeline" },
+  "agent.detach": { perm: "client", mcp: false, doc: "Detach an agent from its parent and clear its open-tab marks and parent-bound subscription" },
   "agent.fork": { perm: "agent", mcp: true, doc: "Start a new agent from this agent's transcript up to a rev, in the same workspace or a new jj workspace on top of its working copy" },
   "agent.get": { perm: "agent", mcp: true, doc: "One agent: its status, provider, model, mode and title" },
   "agent.handoff": { perm: "agent", mcp: true, doc: "Continue this agent's work in a new agent (another provider, model or host): fork at the latest rev, then archive the source" },
@@ -1490,7 +1531,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.permission.decide": { perm: "client", mcp: false, doc: "Answer a pending permission by action or behavior" },
   "agent.permission.respond": { perm: "agent", mcp: true, doc: "Answer a permission request with one of its options (agents: only with the user's grant)" },
   "agent.permissions": { perm: "agent", mcp: true, doc: "Permission requests waiting for an answer, oldest first: of one agent, or of all" },
-  "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt; queued while a turn runs" },
+  "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt, queued while a turn runs. Does not change subscriptions. When subscribed, end your turn to receive the finish report. Otherwise use agent_subscription_add for future reports" },
   "agent.provider.switch": { perm: "client", mcp: false, doc: "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt" },
   "agent.provider_subagents.archive": { perm: "client", mcp: false, doc: "Archive finished provider subagents, skipping running children" },
   "agent.queue": { perm: "agent", mcp: false, doc: "An agent's queued prompts, next first" },
@@ -1509,7 +1550,10 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.set_option": { perm: "client", mcp: false, doc: "Set a session config option such as the thinking level: `key` is its id or category" },
   "agent.steer": { perm: "agent", mcp: true, doc: "Send text into the running turn (agents with the `steer` capability); with no turn running it is sent as the next prompt" },
   "agent.subagent.timeline": { perm: "client", mcp: false, doc: "A page of one provider subagent's timeline, read from its transcript" },
-  "agent.subagents": { perm: "client", mcp: false, doc: "Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads)" },
+  "agent.subagents": { perm: "client", mcp: false, doc: "Subagents the agent's provider session launched (including nested provider sessions)" },
+  "agent.subscription.add": { perm: "agent", mcp: true, doc: "Subscribe to another agent: you get a notice in your queue when it finishes (once nothing it waits on still runs), errors, is cancelled, needs a permission, or is archived while working. Lasts until you unsubscribe or either agent is archived; survives daemon restarts" },
+  "agent.subscription.list": { perm: "agent", mcp: true, doc: "The agents you subscribe to on this host, with their status (pass `host` for another host)" },
+  "agent.subscription.remove": { perm: "agent", mcp: true, doc: "Unsubscribe from an agent; `removed` is false when you were not subscribed" },
   "agent.tab.set": { perm: "client", mcp: false, doc: "Mark an agent open or closed in one client's tab; parent archive detaches a child open in any client's tab instead of archiving it" },
   "agent.task.stop": { perm: "client", mcp: false, doc: "Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability)" },
   "agent.tasks": { perm: "client", mcp: false, doc: "Background tasks the agent left running (agents with the `background_tasks` capability)" },
@@ -1520,6 +1564,8 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "attention.clear": { perm: "client", mcp: false, doc: "Clear attention items by id or target" },
   "attention.list": { perm: "agent", mcp: false, doc: "List attention items on this host (agents: those in their scope)" },
   "attention.mark_read": { perm: "client", mcp: false, doc: "Mark agents or workspaces as read, preserving permissions and trust prompts" },
+  "change_request.subscribe": { perm: "agent", mcp: true, doc: "Watch a pull request or merge request for check failures, passing checks, new and edited comments, reviews, approvals, merge queue removals, and closure. Returns the current state and sends future updates after your current turn; call unsubscribe_change_request to stop" },
+  "change_request.unsubscribe": { perm: "agent", mcp: true, doc: "Stop your change request watch and discard its unsent updates" },
   "cluster.create": { perm: "client", mcp: false, doc: "Create a cluster; this host becomes its first member" },
   "cluster.get": { perm: "client", mcp: false, doc: "The cluster record: id, name, members, links, ntfy topic" },
   "cluster.invite": { perm: "client", mcp: false, doc: "One-time code another host uses with cluster.join" },
@@ -1616,6 +1662,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "project.config.read": { perm: "client", mcp: false, doc: "Read editable project settings and their file revision" },
   "project.config.write": { perm: "client", mcp: false, doc: "Save editable project settings if the revision still matches" },
   "project.create": { perm: "client", mcp: false, doc: "Make a new directory under the home directory, make it a colocated jj repo and open it as a project" },
+  "project.icon": { perm: "client", mcp: false, doc: "Look up the automatic icon for an open project" },
   "project.list": { perm: "client", mcp: false, doc: "List projects, optionally only those cloned from one remote" },
   "project.open": { perm: "client", mcp: false, doc: "Open a folder as a project (idempotent by path): a jj repo or a plain directory; a git repo without jj is refused" },
   "project.remove": { perm: "client", mcp: false, doc: "Forget a project: archive its workspaces (stopping their agents and terminals, removing daemon-made ones), then drop it; the project folder and its changes are untouched" },
@@ -1697,6 +1744,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.create_local": { perm: "client", mcp: false, doc: "Create a separate workspace at a project checkout" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.hidden.set": { perm: "client", mcp: false, doc: "Hide a workspace from the app's sidebar, or show it again (`Workspace.hidden`). Lists still return it." },
+  "workspace.inspect": { perm: "agent", mcp: true, doc: "One workspace in full: title, kind, path, bookmark, jj state, flags and timestamps. Omit workspaceId to inspect your own workspace" },
   "workspace.list": { perm: "agent", mcp: true, doc: "List workspaces (active by default)" },
   "workspace.mark_unread": { perm: "client", mcp: false, doc: "Restore attention on the newest settled, read root agent" },
   "workspace.move": { perm: "client", mcp: false, doc: "Move a workspace's stack (trunk()..@, its working copy included, same change ids) to another host as a git bundle; agents stay, or with agents=handoff are handed off to the moved workspace" },

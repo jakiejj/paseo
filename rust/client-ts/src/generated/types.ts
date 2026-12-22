@@ -133,6 +133,8 @@ export interface Agent {
    */
   hidden?: boolean;
   id: string;
+  /** Exact key/value pairs for discovery. */
+  labels?: Record<string, string>;
   /**
    * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
    * turns set it, so clients can tell real activity from record changes (renames, model and
@@ -172,6 +174,11 @@ export interface AgentCreateParams {
    */
   background?: boolean | null;
   /**
+   * No parent: the new agent is not your child (you cannot cancel or archive it, and archiving
+   * you leaves it running). Default false.
+   */
+  detached?: boolean | null;
+  /**
    * Hidden: no tab opens for it in the user's app until they open it; it still shows in your
    * subagent list and raises attention. Omitted, it is hidden when an agent creates it and
    * shown otherwise. Pass `false` when the user asked you to create this agent.
@@ -179,6 +186,7 @@ export interface AgentCreateParams {
   hidden?: boolean | null;
   /** Images sent with the first prompt; with no `prompt` text they make the first prompt alone. */
   images?: Image[];
+  labels?: Record<string, string>;
   mode?: string | null;
   model?: string | null;
   /**
@@ -193,7 +201,7 @@ export interface AgentCreateParams {
   options?: Record<string, string>;
   /**
    * Parent agent, `<host>/<agent id>` (a bare id means this host). Agents
-   * creating children always get themselves.
+   * creating attached children always get themselves.
    */
   parent?: string | null;
   /**
@@ -206,9 +214,22 @@ export interface AgentCreateParams {
   provider: string;
   /** Start from another agent's transcript (V1 seeding, see seed.rs). */
   seed?: SeedParams | null;
+  /**
+   * Subscribe to the new agent (`agent.subscription.add`): you get a notice in your queue when
+   * it finishes, errors, is cancelled, needs a permission or is archived while working.
+   * Default true for an agent creating an attached child, false otherwise.
+   */
+  subscribe?: boolean | null;
   /** Instructions supplied to the provider with this agent's prompts. */
   system_prompt?: string | null;
   title?: string | null;
+  /**
+   * How the daemon answers this agent's permission requests and questions:
+   * `preapproved` tools are allowed unasked; with `unmatched: "deny"` every
+   * other one is refused with `deny_message`. A child of an agent that
+   * refuses unmatched requests refuses them too.
+   */
+  tool_policy?: ToolPolicy | null;
   /** Omit to share the calling agent's workspace on this host. Required otherwise. */
   workspace_id?: string | null;
 }
@@ -216,6 +237,8 @@ export interface AgentCreateParams {
 /** Client-only projection. Keep tool arguments off the agent-facing list and get methods. */
 export interface AgentDirectoryRow {
   archived: boolean;
+  /** Unix ms of the last archive. Absent on active agents and legacy records. */
+  archived_at?: number;
   awaited_agents?: number;
   /**
    * A background agent: hidden from default listings, and it raises no attention. Fixed at
@@ -246,6 +269,8 @@ export interface AgentDirectoryRow {
    */
   hidden?: boolean;
   id: string;
+  /** Exact key/value pairs for discovery. */
+  labels?: Record<string, string>;
   /**
    * When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
    * turns set it, so clients can tell real activity from record changes (renames, model and
@@ -301,11 +326,42 @@ export interface AgentHiddenSetParams {
   id: string;
 }
 
+/** `agent.list`: every match, or a page when `limit` is given. */
+export type AgentList = Agent[] | AgentPage;
+
 export interface AgentListParams {
   archived?: boolean | null;
+  /** Only agents running in this directory or below it (a leading `~` is expanded). */
+  cwd?: string | null;
   /** Include background agents and agents in background workspaces. Omitted, they are left out. */
   include_background?: boolean | null;
+  /** Match every supplied key and value exactly. */
+  labels?: Record<string, string>;
+  /**
+   * Return a page of at most this many (1 to 100) as `{agents, total_count, has_more}`:
+   * without `query`, agents waiting on a permission first, then running, then the most
+   * recent. Omitted: every match, as a list. The MCP tool `list_agents` always pages, 20 by
+   * default.
+   */
+  limit?: number | null;
+  /**
+   * Search ranked across the title, id, directory, workspace title and bookmark, project
+   * name, provider and model: every word must appear in some field. Best matches first,
+   * then the most recent.
+   */
+  query?: string | null;
+  /** Only agents in one of these statuses. */
+  statuses?: AgentStatus[] | null;
   workspace_id?: string | null;
+}
+
+/** A bounded `agent.list` result. */
+export interface AgentPage {
+  agents: Agent[];
+  /** More matched than `agents` holds. */
+  has_more: boolean;
+  /** How many agents matched in all. */
+  total_count: number;
 }
 
 export interface AgentRenameParams {
@@ -394,7 +450,7 @@ export interface ArchiveListParams {
   limit: number;
   /**
    * Words that must all appear in the workspace's title, project name or bookmark, or in
-   * those together with one agent's title. Case-insensitive.
+   * those together with one agent's title. Case-insensitive and typo-tolerant.
    */
   query?: string | null;
   /** Only this workspace. */
@@ -747,12 +803,21 @@ export interface Change {
   working_copies: string[];
 }
 
+export type ChangeRequestState = "open" | "closed" | "merged";
+
 export interface Check {
   name: string;
   status: CheckStatus;
   url?: string;
   /** Actions workflow of a check run. */
   workflow?: string;
+}
+
+export interface CheckItem {
+  id: string;
+  name: string;
+  state: CheckState;
+  url?: string;
 }
 
 export interface CheckParams {
@@ -779,6 +844,8 @@ export interface CheckResult {
   /** Every version the feed has for this target, newest first. */
   versions: string[];
 }
+
+export type CheckState = "pending" | "failed" | "passed" | "neutral";
 
 export type CheckStatus = "pending" | "success" | "failure" | "cancelled" | "skipped";
 
@@ -1729,6 +1796,7 @@ export interface HostInfoResult {
   capabilities: string[];
   cluster?: string;
   id: string;
+  machine_kind?: string;
   name: string;
   /**
    * Only what this host has by itself (no dynamic callbacks). Read this
@@ -1854,6 +1922,11 @@ export interface InputParams {
 
 export interface InspectArchiveParams {
   workspace_ids: string[];
+}
+
+export interface InspectParams {
+  /** The workspace. Omitted by an agent on this host: its own workspace. */
+  workspace_id?: string | null;
 }
 
 export interface InspectProviderCliParams {
@@ -2109,7 +2182,7 @@ export interface ListResult {
 
 export interface LocalCheckout {
   /** Absent on a detached HEAD. */
-  branch?: string | null;
+  branch: string | null;
 }
 
 export interface LocalParams {
@@ -2472,6 +2545,7 @@ export interface PendingPermission {
   created_at: number;
   /** The `permission` timeline item that records it. */
   item_id: string;
+  mcp?: PermissionMcp;
   options: PermissionOption[];
   /**
    * For a question item (`data.question`): its `detail.questions`.
@@ -2558,6 +2632,12 @@ export interface PermissionGrantListParams {
 
 export interface PermissionGrantRevokeParams {
   id: string;
+}
+
+/** MCP identity available even when the permission timeline item is outside the loaded page. */
+export interface PermissionMcp {
+  server: string;
+  tool: string;
 }
 
 export interface PermissionOption {
@@ -2897,6 +2977,15 @@ export interface ProjectConfigRevision {
   size: number;
 }
 
+export interface ProjectIcon {
+  data: string;
+  mime_type: string;
+}
+
+export interface ProjectIconResult {
+  icon: ProjectIcon | null;
+}
+
 export interface ProjectJj {
   /** A `.git` sits next to `.jj`, so git tools work in the project. */
   colocated: boolean;
@@ -2984,6 +3073,8 @@ export interface PromptResult {
   prompt: string;
   /** True when a turn was already running; the prompt is sent when it ends. */
   queued: boolean;
+  /** Whether the agent caller is subscribed to this target. */
+  subscribed?: boolean;
 }
 
 export interface ProviderEnabledParams {
@@ -3212,6 +3303,13 @@ export interface RecoveryKindCounts {
   mismatched: number;
 }
 
+export interface RefreshDeferred {
+  /** The vendor's error, e.g. "Rate limited by Claude.". */
+  reason: string;
+  /** ISO-8601, when the next fetch is allowed. */
+  retry_at: string;
+}
+
 export interface RefreshProviderCatalogParams {
   /** Omit to refresh each available, enabled provider. */
   providers?: string[] | null;
@@ -3224,6 +3322,10 @@ export interface ReloadParams {
 
 export interface RemoveHostParams {
   host: string;
+}
+
+export interface Removed {
+  removed: boolean;
 }
 
 export interface RenameProjectParams {
@@ -3257,6 +3359,11 @@ export interface ReportEntry {
   login_errors?: LoginError[];
   /** `manual` when the source fetches only on the user's Refresh; absent means `automatic`. */
   refresh?: string;
+  /**
+   * Present while a vendor rate limit defers the refresh and `report` is still the last
+   * available reading (`successful_at` is when that reading arrived).
+   */
+  refresh_deferred?: RefreshDeferred;
   /**
    * `{status:"available", ...}`, `{status:"unavailable", problem}`, `{status:"error", error}`
    * or, for a manual source not refreshed yet, `{status:"not_fetched"}`.
@@ -3536,6 +3643,19 @@ export interface SeedParams {
 }
 
 /** Which skills the user wants installed. `all` follows the catalog as it grows. */
+export type SelectParams = {
+  /** Only the names confirmed in this save. Never persisted in the selection. */
+  confirmed_removals?: string[];
+} & (
+  | {
+    mode: "all";
+  }
+  | {
+    mode: "custom";
+    skills: string[];
+  });
+
+/** Which skills the user wants installed. `all` follows the catalog as it grows. */
 export type Selection =
   | {
     mode: "all";
@@ -3646,6 +3766,11 @@ export interface SkillInfo {
   custom: boolean;
   description: string;
   name: string;
+  /**
+   * A skill Paseo no longer ships ([`RETIRED`]) with a copy still
+   * installed; never selected, removed only with confirmation.
+   */
+  retired?: boolean;
   selected: boolean;
   state: SkillState;
 }
@@ -3859,6 +3984,34 @@ export interface SubscribeUrl {
   url: string;
 }
 
+/** `change_request.subscribe`'s answer. */
+export interface Subscribed {
+  checks: CheckItem[];
+  checks_state: CheckState;
+  head_sha: string;
+  review_decision: string | null;
+  /** The last stored status is shown because a fresh read is pending or failed. */
+  stale: boolean;
+  state: ChangeRequestState;
+  /** `false` when the change request is already merged or closed. */
+  subscribed: boolean;
+  url: string;
+}
+
+/** One subscription, as `agent.subscription.list` shows it. */
+export interface SubscriptionView {
+  /** The target agent's id on `host`. */
+  agent: string;
+  /** Made by `agent.create` for the agent's parent. */
+  bound_to_parent: boolean;
+  created_at: number;
+  host: string;
+  status?: AgentStatus;
+  /** Background tasks plus subscribed agents with work on this host. */
+  target_waiting_on?: number;
+  title?: string;
+}
+
 export interface SuggestParams {
   /** Default 30, max 100. */
   limit?: number | null;
@@ -3973,6 +4126,11 @@ export type TargetKind =
   | "existing_account"
   /** A new account with `targetLabel` and `targetPermissions`. */
   | "new_account";
+
+export interface TargetParams {
+  /** The agent to subscribe to, on this host. Pass `host` to reach one on another host. */
+  id: string;
+}
 
 /** `agent.tasks` params. */
 export interface TaskListParams {
@@ -4356,6 +4514,37 @@ export interface TokenRevokeResult {
   revoked: number;
 }
 
+/**
+ * How the daemon answers the permission requests and questions an agent raises (TS
+ * `ToolPolicy`). It sits on top of the provider's mode: it only decides requests the provider
+ * sends to the daemon.
+ */
+export interface ToolPolicy {
+  /** What the agent is told when `deny` refuses a request. */
+  deny_message?: string | null;
+  /** Approved without asking anyone. */
+  preapproved: ToolRef[];
+  /** What happens to every other request. Absent means `ask`. */
+  unmatched?: UnmatchedPermission | null;
+}
+
+/**
+ * A tool a [`ToolPolicy`] names. A plain name never matches an MCP request: two servers can
+ * expose the same name.
+ */
+export type ToolRef =
+  /** A tool of an MCP server, by the server's name in the session's config. */
+  | {
+    kind: "mcp";
+    server: string;
+    tool: string;
+  }
+  /** A tool the provider reports without an MCP identity, by the provider's own name for it. */
+  | {
+    kind: "tool";
+    name: string;
+  };
+
 export interface TopicParams {
   /**
    * Snapshot only posts with a larger seq; the client merges them into
@@ -4396,6 +4585,19 @@ export interface UnlinkParams {
   host: string;
   /** The other end; defaults to this host. */
   peer?: string | null;
+}
+
+export type UnmatchedPermission =
+  /** A person decides. */
+  | "ask"
+  /** Refused with the policy's `deny_message`. */
+  | "deny";
+
+/** `change_request.unsubscribe`'s answer. */
+export interface Unsubscribed {
+  /** A watch or unsent updates were removed. */
+  removed: boolean;
+  url: string;
 }
 
 export interface Update {
@@ -4578,6 +4780,11 @@ export interface UpsertExternalParams {
   service?: boolean | null;
   /** The identity at `provider`; 1 to 256 characters. */
   subject: string;
+}
+
+export interface UrlParams {
+  /** URL of a pull request or merge request on a supported forge. */
+  url: string;
 }
 
 export interface UsageList {
@@ -4773,6 +4980,71 @@ export interface WorkspaceCreateParams {
   title?: string | null;
 }
 
+export interface WorkspaceEntry {
+  archived: boolean;
+  /**
+   * When the workspace was last archived, unix ms. Absent while it is active, and for
+   * workspaces archived before the daemon recorded the time.
+   */
+  archived_at?: number;
+  /**
+   * Archive this workspace (and its daemon-made directory) when its pull
+   * request merges (V7 change-request watch). Set with `workspace.update`.
+   */
+  auto_archive_on_merge?: boolean;
+  /**
+   * Background: hidden from default listings, sidebars and notifications until a client
+   * asks for background items. Set at creation; absent when false.
+   */
+  background?: boolean;
+  /**
+   * The bookmark push and pull requests use. Only a name: jj gets the
+   * bookmark on the first push.
+   */
+  bookmark?: string;
+  /**
+   * The build caches `workspace.create` looked at (docs/workspace-caches.md). Set only on
+   * the create result; `workspace.list` does not return it.
+   */
+  caches?: WorkspaceCache[];
+  created_at: number;
+  /** True when the daemon created this workspace; archive deletes only those. */
+  created_by_daemon: boolean;
+  /**
+   * Starred by a user; clients pin favorites above the project groups. Set with
+   * `workspace.update`. Shared by every device connected to this daemon.
+   */
+  favorite?: boolean;
+  /**
+   * Hidden: kept out of the app's sidebar until someone opens it from a link or a subagent
+   * list. Lists still return it, and it raises attention as usual. Absent when false.
+   */
+  hidden?: boolean;
+  id: string;
+  /** Absent for a plain directory and for git worktrees made before jj. */
+  jj?: WorkspaceJjInfo;
+  kind: WorkspaceKind;
+  /**
+   * When a client last opened the workspace, unix ms, on any device. Set by
+   * `workspace.open` (at most once a minute per workspace); omitted until the first open.
+   */
+  last_opened_at?: number;
+  /** A Git checkout observed inside a managed directory, independent of project membership. */
+  local_checkout?: LocalCheckout;
+  /**
+   * Who created the workspace: the client device (`kind: device`) or the agent
+   * (`kind: agent`, `source_id: <host>/<agent id>`). Absent when nobody is known, such as
+   * a project opened before origins were recorded.
+   */
+  origin?: MessageOrigin;
+  path: string;
+  /** Set on workspaces `workspace.create` made. */
+  populate?: Populate;
+  project: string;
+  project_id: string;
+  title: string;
+}
+
 export interface WorkspaceHiddenSetParams {
   /** `true` keeps the workspace out of the sidebar; `false` shows it. */
   hidden: boolean;
@@ -4832,12 +5104,40 @@ export type WorkspaceKind =
    */
   | "added";
 
+/** `workspace.list`: every match, or a page when `limit` is given. */
+export type WorkspaceList = Workspace[] | WorkspacePage;
+
 export interface WorkspaceListParams {
   /** `false` (default) lists active workspaces, `true` archived ones. */
   archived?: boolean | null;
-  /** Include background workspaces. Omitted, they are left out. */
+  /** Only workspaces in this directory or below it (a leading `~` is expanded). */
+  cwd?: string | null;
+  /**
+   * Include background workspaces. Omitted, they are left out, except one whose id `query`
+   * names exactly.
+   */
   include_background?: boolean | null;
+  /**
+   * Return a page of at most this many (1 to 100), most recent first, as
+   * `{workspaces, total_count, has_more}`. Omitted: every match, as a list. The MCP tool
+   * `list_workspaces` always pages, 20 by default.
+   */
+  limit?: number | null;
   project_id?: string | null;
+  /**
+   * Search ranked across the title, bookmark, project name and id, directory and workspace
+   * id: every word must appear in some field. Best matches first, then the most recent.
+   */
+  query?: string | null;
+}
+
+/** A bounded `workspace.list` result. */
+export interface WorkspacePage {
+  /** More matched than `workspaces` holds. */
+  has_more: boolean;
+  /** How many workspaces matched in all. */
+  total_count: number;
+  workspaces: WorkspaceEntry[];
 }
 
 export interface WorkspaceParams {
