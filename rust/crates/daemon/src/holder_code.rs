@@ -18,7 +18,12 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 /// The workspace crates `src/holder_owner.rs` calls into.
-pub const ROOTS: &[&str] = &["paseo-agents", "paseo-plugins", "paseo-workspaces"];
+pub const ROOTS: &[&str] = &[
+    "paseo-agents",
+    "paseo-forge",
+    "paseo-plugins",
+    "paseo-workspaces",
+];
 /// Daemon files the holder runs, relative to the workspace (`rust/`). The
 /// daemon manifest picks the features its dependencies build with.
 pub const DAEMON_FILES: &[&str] = &[
@@ -216,6 +221,7 @@ members = ["crates/*"]
 [workspace.dependencies]
 paseo-agents = { path = "crates/agents" }
 paseo-core = { path = "crates/core" }
+paseo-forge = { path = "crates/forge" }
 paseo-plugins = { path = "crates/plugins" }
 paseo-workspaces = { path = "crates/workspaces" }
 paseo-terminals = { path = "crates/terminals" }
@@ -234,6 +240,8 @@ paseo-terminals = { path = "crates/terminals" }
             "crates/plugins/Cargo.toml",
             "[target.'cfg(unix)'.dependencies]\nspeech = { path = \"../speech\" }\n",
         );
+        write(root, "crates/forge/Cargo.toml", "\n");
+        write(root, "crates/forge/src/lib.rs", "\n");
         write(root, "crates/plugins/src/lib.rs", "\n");
         write(root, "crates/speech/Cargo.toml", "\n");
         write(root, "crates/speech/src/lib.rs", "\n");
@@ -281,6 +289,7 @@ paseo-terminals = { path = "crates/terminals" }
         for rel in [
             "crates/agents/src/lib.rs",
             "crates/core/src/lib.rs",
+            "crates/forge/src/lib.rs",
             "crates/plugins/src/lib.rs",
             "crates/speech/src/lib.rs",
             "crates/workspaces/src/lib.rs",
@@ -311,7 +320,14 @@ paseo-terminals = { path = "crates/terminals" }
     fn covers_the_holder_crates() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let inputs = inputs(&workspace).expect("inputs");
-        for dir in ["agents", "core", "protocol", "plugins", "workspaces"] {
+        for dir in [
+            "agents",
+            "core",
+            "forge",
+            "protocol",
+            "plugins",
+            "workspaces",
+        ] {
             let src = PathBuf::from(format!("crates/{dir}/src"));
             assert!(
                 inputs.contains(&src),

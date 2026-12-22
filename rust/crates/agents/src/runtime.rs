@@ -867,6 +867,10 @@ struct State {
     stop: Option<StopMark>,
     last_active: Instant,
     awaited_agents: HashMap<String, usize>,
+    // Derived from durable subscriptions and forge watches. Never persist
+    // these counts on the agent itself or add them to provider task counts.
+    subscription_waits: std::collections::BTreeSet<String>,
+    forge_waits: usize,
     /// Unanswered permission items by our request id.
     perm_items: HashMap<String, TimelineItem>,
     /// Last timeline revision handed out (see `TimelineItem::rev`).
@@ -1047,6 +1051,8 @@ impl AgentRt {
                 stop: None,
                 last_active: Instant::now(),
                 awaited_agents: HashMap::new(),
+                subscription_waits: Default::default(),
+                forge_waits: 0,
                 perm_items: HashMap::new(),
                 rev: last_rev,
                 logged: HashMap::new(),
@@ -4564,8 +4570,10 @@ impl AgentRt {
             .flat_map(|q| std::iter::once(q.as_ref()).chain(&q.batch))
             .filter_map(|q| {
                 let source = q.p.source.as_ref()?;
-                (source.host == self.ctx.host_id && source.notice.is_none())
-                    .then(|| (source.agent_id.clone(), q.id.clone()))
+                source
+                    .notice
+                    .is_none()
+                    .then(|| (agent_ref(&source.host, &source.agent_id), q.id.clone()))
             })
             .collect();
         self.clear_queue(&mut st).await?;
@@ -4597,8 +4605,12 @@ impl AgentRt {
                 .try_with(Clone::clone)
                 .ok()
                 .flatten();
-            let was_active =
-                was_active || crate::subscriptions::awaiting_children(&self.ctx, &agent.id).await;
+            let was_active = was_active
+                || paseo_core::agent_api::change_request_waits(&self.ctx, &agent.id)
+                    .await
+                    .unwrap_or(1)
+                    > 0
+                || crate::subscriptions::awaiting_children(&self.ctx, &agent.id).await;
             crate::subscriptions::archived(agents, agent.clone(), was_active, actor, dropped).await;
         }
         Ok(agent)
@@ -5522,6 +5534,7 @@ impl Agents {
         self.recover().await?;
         crate::external_sessions::spawn(self.ctx.clone(), self.clone());
         crate::subscriptions::start(self.clone());
+        self.start_wait_projection();
 
         let probing = self.clone();
         tokio::spawn(async move { probing.probe_catalogs(Duration::ZERO).await });
@@ -6690,7 +6703,7 @@ impl AgentDirectoryRow {
             &st.config_options,
             AgentRt::permission_rows(st, true),
         );
-        row.awaited_agents = (!st.awaited_agents.is_empty()).then_some(st.awaited_agents.len());
+        row.awaited_agents = st.wait_count();
         row
     }
 }

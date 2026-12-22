@@ -297,7 +297,69 @@ impl Ctx {
         }
         let host = host.unwrap_or_default();
         match self.router() {
-            Some(r) => r.call(host, caller, method, params).await,
+            Some(r) => {
+                // The target host owns delivery. Remember the edge on the
+                // caller's host too, including subscriptions created implicitly
+                // by a routed create. A failed remote call creates no edge.
+                let track = match caller {
+                    Caller::Agent { host: home, .. }
+                        if home == &self.host_id
+                            && matches!(
+                                method,
+                                "agent.create"
+                                    | "agent.subscription.add"
+                                    | "agent.subscription.remove"
+                            )
+                            && self
+                                .registry()
+                                .methods
+                                .contains_key("agent.subscription.track") =>
+                    {
+                        let bound = method == "agent.create" && params["detached"] != true;
+                        let enabled = method != "agent.create"
+                            || params["subscribe"].as_bool().unwrap_or(bound);
+                        enabled.then(|| {
+                            (
+                                r.resolve_host(host),
+                                bound,
+                                params["id"].as_str().map(str::to_owned),
+                            )
+                        })
+                    }
+                    _ => None,
+                };
+                let result = r.call(host, caller, method, params).await?;
+                if let Some((destination, bound, id)) = track
+                    && destination != self.host_id
+                    && let Some(target) = if method == "agent.create" {
+                        result["id"].as_str()
+                    } else {
+                        id.as_deref()
+                    }
+                {
+                    let edge = serde_json::json!({
+                        "subscriber": caller.agent_ref(),
+                        "target": crate::agent_ref(&destination, target),
+                        "bound": bound,
+                        "remove": method == "agent.subscription.remove"
+                    });
+                    if let Err(error) = self
+                        .call_local(
+                            Caller::Internal,
+                            "agent.subscription.track",
+                            edge,
+                            None,
+                            None,
+                        )
+                        .await
+                    {
+                        // Creation and local indexing are separate commits.
+                        // Never encourage a retry that could duplicate a child.
+                        tracing::warn!(%error, %destination, %target, "remote call succeeded but subscription tracking failed");
+                    }
+                }
+                Ok(result)
+            }
             None => Err(ApiError::unavailable(format!(
                 "host {host} is not reachable (no cluster)"
             ))),

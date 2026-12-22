@@ -31,7 +31,7 @@ async fn notices(ctx: &Ctx, id: &str) -> anyhow::Result<Vec<(String, String, Str
 
 /// Until the subscription listener has handled every event so far and
 /// `id` has `n` notices; then a quiet moment for any that should not come.
-async fn wait_notices(
+pub(super) async fn wait_notices(
     ctx: &Ctx,
     id: &str,
     n: usize,
@@ -672,5 +672,320 @@ async fn detach_drops_only_parent_bound_subscriptions() -> anyhow::Result<()> {
     assert!(notices(&e.ctx, &parent.id).await?.is_empty());
     e.ctx.cancel.cancel();
     paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+// Real registries on both ends. Only the link (including losing the reply
+// *after* queue admission) is controlled by the test.
+struct Peer {
+    source: String,
+    destination: std::sync::Mutex<paseo_core::WeakCtx>,
+    lose_ack: std::sync::atomic::AtomicBool,
+}
+
+impl Peer {
+    fn link(from: &Ctx, to: &Ctx) -> std::sync::Arc<Self> {
+        let link = std::sync::Arc::new(Self {
+            source: from.host_id.clone(),
+            destination: std::sync::Mutex::new(to.downgrade()),
+            lose_ack: std::sync::atomic::AtomicBool::new(false),
+        });
+        from.set_router(link.clone());
+        link
+    }
+}
+
+#[async_trait::async_trait]
+impl paseo_core::Router for Peer {
+    async fn call(
+        &self,
+        host: &str,
+        caller: &Caller,
+        method: &str,
+        params: Value,
+    ) -> paseo_core::ApiResult<Value> {
+        let dest = paseo_core::lock(&self.destination)
+            .upgrade()
+            .filter(|ctx| ctx.host_id == host && !ctx.cancel.is_cancelled())
+            .ok_or_else(|| paseo_core::ApiError::unavailable("offline"))?;
+        let peer = Caller::Peer {
+            host: self.source.clone(),
+        };
+        let who = if matches!(caller, Caller::Internal) {
+            &peer
+        } else {
+            caller
+        };
+        let result = call_as(&dest, who, method, params).await?;
+        if method == "agent.notice" && self.lose_ack.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(paseo_core::ApiError::unavailable("lost reply"));
+        }
+        Ok(result)
+    }
+    async fn subscribe(
+        &self,
+        _: &str,
+        _: &Caller,
+        _: &str,
+        _: Value,
+        _: Option<u64>,
+    ) -> paseo_core::ApiResult<paseo_core::Subscription> {
+        Err(paseo_core::ApiError::unsupported("no topics"))
+    }
+    fn cluster_id(&self) -> Option<String> {
+        Some("test".into())
+    }
+}
+
+async fn list(e: &Env, who: &Agent) -> anyhow::Result<Value> {
+    Ok(call_as(
+        &e.ctx,
+        &as_agent(&e.ctx, who),
+        "agent.subscription.list",
+        json!({}),
+    )
+    .await?)
+}
+
+async fn add_remote(e: &Env, who: &Agent, dest: &Env, target: &Agent) -> anyhow::Result<()> {
+    e.ctx
+        .call(
+            &as_agent(&e.ctx, who),
+            Some(&dest.ctx.host_id),
+            "agent.subscription.add",
+            json!({"id":target.id}),
+        )
+        .await?;
+    Ok(())
+}
+
+async fn wait_outbox(ctx: &Ctx, count: i64) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let n: i64 = ctx
+                .db
+                .call(|c| {
+                    Ok(
+                        c.query_row("SELECT COUNT(*) FROM agent_subscription_outbox", [], |r| {
+                            r.get(0)
+                        })?,
+                    )
+                })
+                .await?;
+            if n == count {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn remote_waits_follow_local_children_without_recirculating() -> anyhow::Result<()> {
+    let a = env().await?;
+    let b = env().await?;
+    Peer::link(&a.ctx, &b.ctx);
+    Peer::link(&b.ctx, &a.ctx);
+    let root = a.create(None).await?;
+    let lead = a.create(None).await?;
+    let other = b.create(None).await?;
+    let child = b.create(Some("hang")).await?;
+    subscribe(&a, &root, &lead).await?;
+    subscribe(&b, &other, &child).await?;
+    add_remote(&a, &lead, &b, &other).await?;
+    add_remote(&a, &lead, &b, &other).await?;
+    let mirror = list(&a, &lead).await?;
+    assert_eq!(mirror.as_array().map(Vec::len), Some(1));
+    assert_eq!(mirror[0]["host"], b.ctx.host_id);
+    assert_eq!(mirror[0]["target_waiting_on"], 1);
+    assert_eq!(list(&a, &root).await?[0]["target_waiting_on"], 1);
+    // The reverse edge must not include the remote wait on B in A's count.
+    add_remote(&b, &other, &a, &lead).await?;
+    let reverse = list(&b, &other).await?;
+    let back = reverse
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["host"] == a.ctx.host_id)
+        .ok_or_else(|| anyhow::anyhow!("missing reverse edge"))?;
+    assert_eq!(back["target_waiting_on"], 0);
+    call_as(
+        &b.ctx,
+        &as_agent(&b.ctx, &other),
+        "agent.subscription.remove",
+        json!({"id":child.id}),
+    )
+    .await?;
+    tokio::time::timeout(Duration::from_secs(6), async {
+        while list(&a, &root).await?[0]["target_waiting_on"] != 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    prompt(&a, &lead.id, "go").await?;
+    wait_notices(&b.ctx, &other.id, 1).await?;
+    wait(&b, &other.id).await?;
+    paseo_core::agent_api::settled(&b.ctx, paseo_agents::SUBSCRIPTIONS_LISTENER).await?;
+    assert!(notices(&a.ctx, &lead.id).await?.is_empty());
+    a.ctx
+        .call(
+            &as_agent(&a.ctx, &lead),
+            Some(&b.ctx.host_id),
+            "agent.subscription.remove",
+            json!({"id":other.id}),
+        )
+        .await?;
+    assert_eq!(list(&a, &lead).await?, json!([]));
+    for e in [&a, &b] {
+        e.ctx.cancel.cancel();
+        paseo_agents::shutdown(&e.ctx).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_remote_ack_retries_once_across_restart() -> anyhow::Result<()> {
+    let a = env().await?;
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let path = dir.path().join("paseo.db");
+    let ctx = boot(dir.path(), Db::open(&path)?).await?;
+    let b = Env { dir, ctx };
+    let link = Peer::link(&a.ctx, &b.ctx);
+    let back = Peer::link(&b.ctx, &a.ctx);
+    let parent = a.create(None).await?;
+    struct OwnedWorkspace(String);
+    #[async_trait::async_trait]
+    impl paseo_core::scope::ScopeProvider for OwnedWorkspace {
+        async fn owns(&self, agent: &str, workspace_id: &str) -> bool {
+            agent == self.0 && workspace_id == WS
+        }
+    }
+    b.ctx
+        .scopes
+        .add(std::sync::Arc::new(OwnedWorkspace(agent_ref(
+            &a.ctx, &parent,
+        ))));
+    let caller = as_agent(&a.ctx, &parent);
+    let params = json!({"workspace_id":WS,"provider":"fake","op":"remote-create"});
+    let child: Agent = serde_json::from_value(
+        a.ctx
+            .call(
+                &caller,
+                Some(&b.ctx.host_id),
+                "agent.create",
+                params.clone(),
+            )
+            .await?,
+    )?;
+    assert_eq!(list(&a, &parent).await?[0]["bound_to_parent"], true);
+    back.lose_ack
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    prompt(&b, &child.id, "first").await?;
+    wait_notices(&a.ctx, &parent.id, 1).await?;
+    wait(&a, &parent.id).await?;
+    paseo_core::agent_api::settled(&b.ctx, paseo_agents::SUBSCRIPTIONS_LISTENER).await?;
+    wait_outbox(&b.ctx, 1).await?;
+    b.ctx.cancel.cancel();
+    paseo_agents::shutdown(&b.ctx).await;
+    drop(b.ctx);
+    let ctx = boot(b.dir.path(), Db::open(&path)?).await?;
+    let b = Env { dir: b.dir, ctx };
+    Peer::link(&b.ctx, &a.ctx);
+    *paseo_core::lock(&link.destination) = b.ctx.downgrade();
+    wait_outbox(&b.ctx, 0).await?;
+    assert_eq!(notices(&a.ctx, &parent.id).await?.len(), 1);
+    prompt(&b, &child.id, "next").await?;
+    let got = wait_notices(&a.ctx, &parent.id, 2).await?;
+    assert_eq!(got.len(), 2);
+    assert!(
+        got.iter()
+            .all(|(_, from, _)| from == &agent_ref(&b.ctx, &child))
+    );
+    a.ctx
+        .call(
+            &caller,
+            Some(&b.ctx.host_id),
+            "agent.subscription.remove",
+            json!({"id":child.id}),
+        )
+        .await?;
+    let replay = a
+        .ctx
+        .call(&caller, Some(&b.ctx.host_id), "agent.create", params)
+        .await?;
+    assert_eq!(replay["id"], child.id);
+    assert_eq!(list(&a, &parent).await?, json!([]));
+    for e in [&a, &b] {
+        e.ctx.cancel.cancel();
+        paseo_agents::shutdown(&e.ctx).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_local_queue_write_retries_a_closed_notice() -> anyhow::Result<()> {
+    let e = env().await?;
+    let parent = e.create(Some("hang")).await?;
+    let worker = e.create(Some("hang")).await?;
+    subscribe(&e, &parent, &worker).await?;
+    e.ctx
+        .db
+        .call(|c| {
+            Ok(c.execute_batch(
+                "CREATE TRIGGER fail_notice BEFORE INSERT ON prompt_ops
+         BEGIN SELECT RAISE(ABORT, 'queue unavailable'); END;",
+            )?)
+        })
+        .await?;
+    e.call("agent.archive", json!({"id":worker.id})).await?;
+    assert_eq!(list(&e, &parent).await?, json!([]));
+    wait_outbox(&e.ctx, 1).await?;
+    e.ctx
+        .db
+        .call(|c| Ok(c.execute_batch("DROP TRIGGER fail_notice")?))
+        .await?;
+    wait_outbox(&e.ctx, 0).await?;
+    let queue = e.call("agent.queue", json!({"id":parent.id})).await?;
+    assert_eq!(queue.as_array().map(Vec::len), Some(1), "{queue}");
+    assert_eq!(queue[0]["from_agent"], agent_ref(&e.ctx, &worker));
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn archived_subscriber_retires_remote_delivery_after_reconnect() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config(dir.path())?;
+    let path = dir.path().join("paseo.db");
+    let ctx = boot(dir.path(), Db::open(&path)?).await?;
+    let a = Env { dir, ctx };
+    let b = env().await?;
+    Peer::link(&a.ctx, &b.ctx);
+    let lead = a.create(None).await?;
+    let target = b.create(None).await?;
+    let caller = as_agent(&a.ctx, &lead);
+    add_remote(&a, &lead, &b, &target).await?;
+    a.call("agent.archive", json!({"id":lead.id})).await?;
+    assert_eq!(list(&a, &lead).await?, json!([]));
+    a.ctx.cancel.cancel();
+    paseo_agents::shutdown(&a.ctx).await;
+    drop(a.ctx);
+    let ctx = boot(a.dir.path(), Db::open(&path)?).await?;
+    Peer::link(&ctx, &b.ctx);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while call_as(&b.ctx, &caller, "agent.subscription.list", json!({})).await? != json!([]) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    for host in [&ctx, &b.ctx] {
+        host.cancel.cancel();
+        paseo_agents::shutdown(host).await;
+    }
     Ok(())
 }

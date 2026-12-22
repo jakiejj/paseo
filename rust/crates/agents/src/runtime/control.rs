@@ -16,6 +16,75 @@ struct AgentWait {
     target: String,
 }
 
+impl State {
+    pub(super) fn wait_count(&self) -> Option<usize> {
+        let count = self.forge_waits
+            + self.awaited_agents.len()
+            + self
+                .subscription_waits
+                .iter()
+                .filter(|target| !self.awaited_agents.contains_key(*target))
+                .count();
+        (count > 0 && !self.agent.archived).then_some(count)
+    }
+}
+
+impl Agents {
+    /// A remote observation or a forge watch can change without a turn
+    /// on the subscriber. Reconcile only subscribers, watch owners and
+    /// previously active rows, including the last edge disappearing.
+    pub(super) fn start_wait_projection(self: &Arc<Self>) {
+        let agents = self.clone();
+        tokio::spawn(async move {
+            let mut previous = std::collections::BTreeSet::new();
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = agents.ctx.cancel.cancelled() => return,
+                    _ = tick.tick() => {}
+                }
+                let Ok(ids) = crate::subscriptions::subscribers(&agents.ctx).await else {
+                    continue;
+                };
+                let Ok(watches) = paseo_core::agent_api::change_request_counts(&agents.ctx).await
+                else {
+                    continue;
+                };
+                let mut next = std::collections::BTreeSet::new();
+                previous.extend(ids);
+                previous.extend(watches.keys().cloned());
+                for id in previous {
+                    let Ok(targets) =
+                        crate::subscriptions::active_targets(&agents, &agents.ctx, &id, &watches)
+                            .await
+                    else {
+                        next.insert(id);
+                        continue;
+                    };
+                    let count = watches.get(&id).copied().unwrap_or_default();
+                    if !targets.is_empty() || count > 0 {
+                        next.insert(id.clone());
+                    } else if agents.cached(&id).is_none() {
+                        continue;
+                    }
+                    let Ok(rt) = agents.runtime(&id).await else {
+                        continue;
+                    };
+                    let mut st = rt.st.lock().await;
+                    let before = st.wait_count();
+                    st.subscription_waits = targets.into_iter().collect();
+                    st.forge_waits = count;
+                    if st.wait_count() != before {
+                        AgentWait::publish(&rt, &st).await;
+                    }
+                }
+                previous = next;
+            }
+        });
+    }
+}
+
 impl AgentWait {
     async fn begin(lead: Arc<AgentRt>, target: &str) -> Self {
         let mut st = lead.st.lock().await;
@@ -597,7 +666,7 @@ impl Agents {
             && let Some(caller) = caller
             && let Ok(lead) = self.runtime(caller).await
         {
-            Some(AgentWait::begin(lead, id).await)
+            Some(AgentWait::begin(lead, &agent_ref(&self.ctx.host_id, id)).await)
         } else {
             None
         };
@@ -697,8 +766,8 @@ impl Agents {
             let mut pending = HashMap::new();
             for rt in agents.all() {
                 let st = rt.st.lock().await;
-                if !st.awaited_agents.is_empty() {
-                    awaited.insert(st.agent.id.clone(), st.awaited_agents.len());
+                if let Some(count) = st.wait_count() {
+                    awaited.insert(st.agent.id.clone(), count);
                 }
                 if !st.perm_items.is_empty() {
                     pending.insert(st.agent.id.clone(), AgentRt::permission_rows(&st, true));

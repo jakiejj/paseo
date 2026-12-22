@@ -15,7 +15,7 @@
 //! [`EVENTS`] topic serves them, and [`follow`] keeps a host service's
 //! cursor so a daemon restart or replacement neither loses nor repeats one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::time::Duration;
 
@@ -31,6 +31,28 @@ use tokio::sync::watch;
 use crate::ids::now_ms;
 use crate::registry::{MethodOpts, SubEvent};
 use crate::{ApiResult, Caller, Ctx, Registry, internal};
+
+/// Host-owned change requests count as work even before the pollers restart.
+#[async_trait]
+pub trait ChangeRequestWaits: Send + Sync {
+    async fn counts(&self) -> anyhow::Result<HashMap<String, usize>>;
+}
+
+pub async fn change_request_waits(ctx: &Ctx, agent_id: &str) -> ApiResult<usize> {
+    Ok(change_request_counts(ctx)
+        .await
+        .map_err(internal)?
+        .get(agent_id)
+        .copied()
+        .unwrap_or_default())
+}
+
+pub async fn change_request_counts(ctx: &Ctx) -> anyhow::Result<HashMap<String, usize>> {
+    match ctx.services.get::<dyn ChangeRequestWaits>() {
+        Some(watches) => watches.counts().await,
+        None => Ok(HashMap::new()),
+    }
+}
 
 /// Only the metadata project discovery needs crosses the holder boundary.
 #[derive(Serialize, Deserialize, JsonSchema, Default)]

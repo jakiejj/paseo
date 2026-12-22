@@ -705,14 +705,16 @@ async fn pr_sheet_search_references_by_kind() -> anyhow::Result<()> {
 /// round-trip through the daemon's database.
 #[tokio::test]
 async fn change_request_watches_are_agent_only_and_saved_in_the_database() -> anyhow::Result<()> {
+    use paseo_core::agent_api::{ChangeRequestWaits, change_request_counts, change_request_waits};
     use watches::{Group, Record, WatchStore, Watcher};
     let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("paseo.db");
     let ctx = Ctx::with_db(
         Config {
             home: tmp.path().into(),
             ..Config::default()
         },
-        Db::open_in_memory()?,
+        Db::open(&path)?,
     )?;
     let mut reg = ctx.new_registry();
     init_with(
@@ -733,7 +735,7 @@ async fn change_request_watches_are_agent_only_and_saved_in_the_database() -> an
         .await;
     assert_eq!(denied.err().map(|e| e.code), Some("forbidden".to_string()));
 
-    let store = watches::SqliteStore { ctx };
+    let store = watches::SqliteStore { ctx: ctx.clone() };
     assert!(store.load().await?.is_empty());
     let record = |url: &str| Record {
         group: Group {
@@ -763,7 +765,25 @@ async fn change_request_watches_are_agent_only_and_saved_in_the_database() -> an
     ];
     store.save(&records).await?;
     assert_eq!(store.load().await?, records);
+    // Neither the daemon nor the session holder should need a live poller.
+    let holder = watches::WaitSource::Host(path);
+    assert_eq!(change_request_waits(&ctx, "agt_1").await?, 2);
+    assert_eq!(change_request_waits(&ctx, "agt_2").await?, 0);
+    assert_eq!(holder.counts().await?, change_request_counts(&ctx).await?);
     store.save(&records[1..]).await?;
     assert_eq!(store.load().await?, records[1..]);
+    assert_eq!(holder.counts().await?["agt_1"], 1);
+    let mut closed = records[1].clone();
+    closed.group.watchers.clear();
+    closed.pending_digest = Some(watches::PendingDigest {
+        id: "digest".into(),
+        recipients: vec![watches::Recipient {
+            agent_id: "agt_1".into(),
+            events: vec!["merged".into()],
+        }],
+    });
+    store.save(&[closed]).await?;
+    assert!(holder.counts().await?.is_empty());
+    assert_eq!(change_request_waits(&ctx, "agt_1").await?, 0);
     Ok(())
 }

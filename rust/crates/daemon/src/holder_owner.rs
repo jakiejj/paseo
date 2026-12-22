@@ -260,6 +260,11 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
     let profiles: Arc<dyn paseo_agents::profiles::ProfileReader> =
         Arc::new(paseo_agents::profiles::DbFile(home.join("paseo.db")));
     ctx.services.put(profiles);
+    #[cfg(feature = "forge")]
+    ctx.services
+        .put::<dyn paseo_core::agent_api::ChangeRequestWaits>(Arc::new(
+            paseo_forge::watches::WaitSource::Host(home.join("paseo.db")),
+        ));
     let mcp_injection: Arc<dyn paseo_agents::profiles::McpInjectionReader> =
         Arc::new(paseo_agents::profiles::DbFile(home.join("paseo.db")));
     ctx.services.put(mcp_injection);

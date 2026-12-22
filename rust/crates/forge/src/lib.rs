@@ -846,6 +846,10 @@ pub fn init_with(
     );
     watches::register(reg, &watches);
     ctx.services.put(watches);
+    ctx.services
+        .put::<dyn paseo_core::agent_api::ChangeRequestWaits>(Arc::new(
+            watches::WaitSource::Local(ctx.db.clone()),
+        ));
     let f = forge.clone();
     reg.topic::<WsParams, _, _>(
         TOPIC,

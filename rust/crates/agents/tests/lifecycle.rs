@@ -7306,6 +7306,83 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn directory_counts_subscriptions_and_watches_until_the_last_watch_clears()
+-> anyhow::Result<()> {
+    struct Watches(HashMap<String, usize>);
+    #[async_trait]
+    impl paseo_core::agent_api::ChangeRequestWaits for Watches {
+        async fn counts(&self) -> anyhow::Result<HashMap<String, usize>> {
+            Ok(self.0.clone())
+        }
+    }
+    let e = env().await?;
+    let lead = e.create(None).await?;
+    let worker = e.create(None).await?;
+    let watches = |n| {
+        let mut counts = HashMap::new();
+        if n > 0 {
+            counts.insert(worker.id.clone(), n);
+        }
+        e.ctx
+            .services
+            .put::<dyn paseo_core::agent_api::ChangeRequestWaits>(Arc::new(Watches(counts)));
+    };
+    watches(2);
+    let caller = agent_caller(&e, &lead.id);
+    let target = call_as(
+        &e.ctx,
+        &caller,
+        "agent.subscription.add",
+        json!({"id":worker.id}),
+    )
+    .await?;
+    assert_eq!(target["target_waiting_on"], 2);
+    let directory = async |active: bool| -> anyhow::Result<()> {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let snapshot = e
+                    .ctx
+                    .subscribe_local(phone(), "agents", Value::Null, None)
+                    .await?
+                    .snapshot
+                    .unwrap_or_default();
+                let count = |id: &str| {
+                    snapshot
+                        .as_array()?
+                        .iter()
+                        .find(|row| row["id"] == id)
+                        .map(|row| row["awaited_agents"].as_u64().unwrap_or(0))
+                };
+                if count(&lead.id) == Some(u64::from(active))
+                    && count(&worker.id) == Some(if active { 2 } else { 0 })
+                {
+                    return anyhow::Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?
+    };
+    e.call("agent.prompt", json!({"id":worker.id,"text":"review"}))
+        .await?;
+    e.wait(&worker.id).await?;
+    directory(true).await?;
+    assert!(
+        subscriptions::wait_notices(&e.ctx, &lead.id, 0)
+            .await?
+            .is_empty()
+    );
+    watches(0);
+    directory(false).await?;
+    let notices = subscriptions::wait_notices(&e.ctx, &lead.id, 1).await?;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].0, "finished");
+    e.ctx.cancel.cancel();
+    paseo_agents::shutdown(&e.ctx).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn directory_counts_workers_only_while_the_lead_waits() -> anyhow::Result<()> {
     let e = env().await?;
     let lead = e.create(None).await?;
@@ -7329,18 +7406,16 @@ async fn directory_counts_workers_only_while_the_lead_waits() -> anyhow::Result<
             }
         }
     };
-    let wait = e.ctx.call_local(
-        agent_caller(&e, &lead.id),
-        "agent.wait",
-        json!({"id":worker.id}),
-        None,
-        None,
-    );
-    tokio::pin!(wait);
-    tokio::select! {
-        result = &mut wait => anyhow::bail!("wait ended early: {result:?}"),
-        count = next() => assert_eq!(count?, 1),
-    }
+    // The change log broadcasts before the publishing RPC releases
+    // the lead's lock. Keep polling that RPC while reading the snapshot.
+    let ctx = e.ctx.clone();
+    let caller = agent_caller(&e, &lead.id);
+    let params = json!({"id":worker.id, "timeout_ms": 10_000});
+    let wait = tokio::spawn(async move {
+        ctx.call_local(caller, "agent.wait", params, None, None)
+            .await
+    });
+    assert_eq!(next().await?, 1);
     let snapshot = e
         .ctx
         .subscribe_local(phone(), "agents", Value::Null, None)
@@ -7352,7 +7427,7 @@ async fn directory_counts_workers_only_while_the_lead_waits() -> anyhow::Result<
             .any(|row| row["id"] == lead.id && row["awaited_agents"] == 1)
     }));
     e.call("agent.cancel", json!({"id":worker.id})).await?;
-    wait.await?;
+    wait.await??;
     assert!(next().await?.is_null());
     Ok(())
 }

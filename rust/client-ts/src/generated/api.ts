@@ -300,7 +300,7 @@ export interface Methods {
     params: T.TargetParams;
     result: T.SubscriptionView;
   };
-  /** The agents you subscribe to on this host, with their status (pass `host` for another host) */
+  /** The agents you subscribe to across hosts, with their status */
   "agent.subscription.list": {
     params: T.Empty;
     result: T.SubscriptionView[];
@@ -1587,7 +1587,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.subagent.timeline": { perm: "client", mcp: false, doc: "A page of one provider subagent's timeline, read from its transcript" },
   "agent.subagents": { perm: "client", mcp: false, doc: "Subagents the agent's provider session launched (including nested provider sessions)" },
   "agent.subscription.add": { perm: "agent", mcp: true, doc: "Subscribe to another agent: you get a notice in your queue when it finishes (once nothing it waits on still runs), errors, is cancelled, needs a permission, or is archived while working. Lasts until you unsubscribe or either agent is archived; survives daemon restarts" },
-  "agent.subscription.list": { perm: "agent", mcp: true, doc: "The agents you subscribe to on this host, with their status (pass `host` for another host)" },
+  "agent.subscription.list": { perm: "agent", mcp: true, doc: "The agents you subscribe to across hosts, with their status" },
   "agent.subscription.remove": { perm: "agent", mcp: true, doc: "Unsubscribe from an agent; `removed` is false when you were not subscribed" },
   "agent.tab.set": { perm: "client", mcp: false, doc: "Mark an agent open or closed in one client's tab; parent archive detaches a child open in any client's tab instead of archiving it" },
   "agent.task.stop": { perm: "client", mcp: false, doc: "Stop a background task, or all of them without `task_id` (agents with the `background_tasks` capability)" },

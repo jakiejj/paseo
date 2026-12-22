@@ -58,6 +58,7 @@ const DRAIN_OPEN: &[&str] = &[
     "agent.rename",
     "agent.tab.set",
     "agent.subscription.remove",
+    "agent.subscription.observe",
     "agent.task.stop",
 ];
 

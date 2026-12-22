@@ -3,21 +3,25 @@
 //! queue, when that agent settles, errors, is cancelled, asks for a
 //! permission or is archived while it works.
 //!
-//! A subscription lives on the target's host (`agent_subscriptions`), where
-//! the target's events are. The subscriber is an agent ref on any host; its
+//! The target host owns delivery. The subscriber host mirrors remote targets
+//! in `agent_subscriptions` for waiting counts and listing. On the target host,
+//! the subscriber is an agent ref on any host. Its
 //! notices go to its own host through the internal `agent.notice`. A durable
 //! [`agent_api::follow`] listener reads the events, so an event recorded
 //! before a restart is still handled after it, and each notice is an
 //! op-keyed prompt, so a repeated event sends it once.
 //!
 //! A target settles when it is idle with nothing queued and nothing it
-//! subscribes to on this host still works (TS `waitingOn === 0`, cycle-safe).
+//! subscribes to still works (TS `waitingOn === 0`, cycle-safe).
 //! A finished turn that does not settle it marks the subscription pending; it
 //! is delivered once the target settles. A turn made only of notices from the
 //! subscriber itself is not reported back to it, so two agents subscribed to
 //! each other do not wake each other forever.
 
-use std::collections::BTreeSet;
+mod outbox;
+mod remote;
+
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use futures::FutureExt;
@@ -78,6 +82,25 @@ pub(crate) fn init_schema(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) fn init_delivery_schema(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE agent_subscriptions ADD COLUMN observation TEXT;
+         CREATE TABLE agent_subscription_outbox (
+            op TEXT PRIMARY KEY,
+            subscription_id TEXT,
+            subscriber TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            retry_at INTEGER NOT NULL DEFAULT 0);
+         CREATE INDEX subscription_deliveries ON agent_subscription_outbox(subscription_id);
+         CREATE TRIGGER subscription_ended AFTER DELETE ON agent_subscriptions
+         BEGIN
+            DELETE FROM agent_subscription_outbox WHERE subscription_id = OLD.id;
+         END;",
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 struct Row {
     id: String,
@@ -88,10 +111,13 @@ struct Row {
     last_notified: Option<String>,
     pending: bool,
     created_at: i64,
+    observation: Option<remote::Observation>,
+    delivering: bool,
 }
 
 const COLUMNS: &str =
-    "id, subscriber, target, bound_to_parent, since_seq, last_notified, pending, created_at";
+    "id, subscriber, target, bound_to_parent, since_seq, last_notified, pending, created_at, observation,
+     EXISTS(SELECT 1 FROM agent_subscription_outbox WHERE subscription_id = agent_subscriptions.id)";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -103,6 +129,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         last_notified: r.get(5)?,
         pending: r.get(6)?,
         created_at: r.get(7)?,
+        observation: r
+            .get::<_, Option<String>>(8)?
+            .and_then(|raw| serde_json::from_str(&raw).ok()),
+        delivering: r.get(9)?,
     })
 }
 
@@ -125,6 +155,24 @@ async fn by_target(ctx: &Ctx, target: &str) -> ApiResult<Vec<Row>> {
 
 async fn by_subscriber(ctx: &Ctx, subscriber: &str) -> ApiResult<Vec<Row>> {
     select(ctx, "subscriber = ?1", subscriber.to_owned()).await
+}
+
+pub(crate) async fn subscribers(ctx: &Ctx) -> ApiResult<Vec<String>> {
+    let prefix = format!("{}/", ctx.host_id);
+    ctx.db
+        .call(move |c| {
+            let mut stmt = c.prepare("SELECT DISTINCT subscriber FROM agent_subscriptions")?;
+            let refs = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for subscriber in refs {
+                if let Some(id) = subscriber?.strip_prefix(&prefix) {
+                    ids.push(id.to_owned());
+                }
+            }
+            Ok(ids)
+        })
+        .await
+        .map_err(internal)
 }
 
 async fn pending_rows(ctx: &Ctx) -> ApiResult<Vec<Row>> {
@@ -322,14 +370,22 @@ fn notice_body(n: &Notice) -> String {
 
 /// TS `hasLocalRootWork`: the agent works on something other than notices
 /// from `excluded` (a turn, a queued prompt, a permission request).
-async fn root_work(agents: &Agents, id: &str, excluded: &BTreeSet<String>) -> bool {
+async fn root_work(
+    agents: &Agents,
+    id: &str,
+    excluded: &BTreeSet<String>,
+    watches: &HashMap<String, usize>,
+) -> bool {
     let Ok(w) = agents.work(id).await else {
         return false;
     };
     if w.agent.archived {
         return false;
     }
-    if w.permissions || w.agent.background_tasks > 0 {
+    if w.permissions
+        || w.agent.background_tasks > 0
+        || watches.get(id).copied().unwrap_or_default() > 0
+    {
         return true;
     }
     let real = |from: &Option<String>| from.as_ref().is_none_or(|f| !excluded.contains(f));
@@ -348,47 +404,96 @@ async fn root_work(agents: &Agents, id: &str, excluded: &BTreeSet<String>) -> bo
 fn reaches_work<'a>(
     agents: &'a Agents,
     ctx: &'a Ctx,
-    id: &'a str,
+    row: &'a Row,
     visited: &'a BTreeSet<String>,
+    local_only: bool,
+    watches: &'a HashMap<String, usize>,
 ) -> BoxFuture<'a, bool> {
     async move {
-        let target = agent_ref(&ctx.host_id, id);
+        if row.target.contains('/') {
+            // The other host already followed every local edge. Never
+            // propagate a second remote hop (A -> B -> A would latch).
+            return !local_only
+                && !visited.contains(&row.target)
+                && row.observation.as_ref().is_none_or(|o| o.active);
+        }
+        let target = agent_ref(&ctx.host_id, &row.target);
         if visited.contains(&target) {
             return false;
         }
-        if root_work(agents, id, visited).await {
+        if row.delivering || root_work(agents, &row.target, visited, watches).await {
             return true;
         }
         let mut next = visited.clone();
         next.insert(target);
-        awaits(agents, ctx, id, next).await
+        awaits(agents, ctx, &row.target, next, local_only, watches).await
     }
     .boxed()
 }
 
-async fn awaits(agents: &Agents, ctx: &Ctx, id: &str, visited: BTreeSet<String>) -> bool {
+async fn awaits(
+    agents: &Agents,
+    ctx: &Ctx,
+    id: &str,
+    visited: BTreeSet<String>,
+    local_only: bool,
+    watches: &HashMap<String, usize>,
+) -> bool {
     let Ok(rows) = by_subscriber(ctx, &agent_ref(&ctx.host_id, id)).await else {
         return false;
     };
     for r in rows {
-        if reaches_work(agents, ctx, &r.target, &visited).await {
+        if reaches_work(agents, ctx, &r, &visited, local_only, watches).await {
             return true;
         }
     }
     false
 }
 
-async fn waiting_on(agents: &Agents, ctx: &Ctx, agent: &Agent) -> ApiResult<usize> {
-    let me = agent_ref(&ctx.host_id, &agent.id);
+async fn targets(
+    agents: &Agents,
+    ctx: &Ctx,
+    id: &str,
+    local_only: bool,
+    watches: &HashMap<String, usize>,
+) -> ApiResult<Vec<String>> {
+    let me = agent_ref(&ctx.host_id, id);
     let rows = by_subscriber(ctx, &me).await?;
     let visited = BTreeSet::from([me]);
-    let mut count = agent.background_tasks as usize;
+    let mut active = Vec::new();
     for r in rows {
-        if reaches_work(agents, ctx, &r.target, &visited).await {
-            count += 1;
+        if reaches_work(agents, ctx, &r, &visited, local_only, watches).await {
+            active.push(if r.target.contains('/') {
+                r.target
+            } else {
+                agent_ref(&ctx.host_id, &r.target)
+            });
         }
     }
-    Ok(count)
+    Ok(active)
+}
+
+pub(crate) async fn active_targets(
+    agents: &Agents,
+    ctx: &Ctx,
+    id: &str,
+    watches: &HashMap<String, usize>,
+) -> ApiResult<Vec<String>> {
+    targets(agents, ctx, id, false, watches).await
+}
+
+async fn waiting_on(
+    agents: &Agents,
+    ctx: &Ctx,
+    agent: &Agent,
+    local_only: bool,
+    watches: &HashMap<String, usize>,
+) -> ApiResult<usize> {
+    Ok(agent.background_tasks as usize
+        + watches.get(&agent.id).copied().unwrap_or_default()
+        + targets(agents, ctx, &agent.id, local_only, watches)
+            .await?
+            .len())
 }
 
 /// Human finish alerts wait for subscribed agents only. An agent's own
@@ -397,11 +502,16 @@ pub(crate) async fn awaiting_children(ctx: &Ctx, id: &str) -> bool {
     let Some(agents) = ctx.services.get::<Agents>() else {
         return false;
     };
+    let Ok(watches) = agent_api::change_request_counts(ctx).await else {
+        return true;
+    };
     awaits(
         &agents,
         ctx,
         id,
         BTreeSet::from([agent_ref(&ctx.host_id, id)]),
+        false,
+        &watches,
     )
     .await
 }
@@ -409,11 +519,14 @@ pub(crate) async fn awaiting_children(ctx: &Ctx, id: &str) -> bool {
 /// TS `isTargetSettledForWatch`.
 async fn settled(agents: &Agents, ctx: &Ctx, r: &Row) -> bool {
     let mut visited = BTreeSet::from([r.subscriber.clone()]);
-    if root_work(agents, &r.target, &visited).await {
+    let Ok(watches) = agent_api::change_request_counts(ctx).await else {
+        return false;
+    };
+    if root_work(agents, &r.target, &visited, &watches).await {
         return false;
     }
     visited.insert(agent_ref(&ctx.host_id, &r.target));
-    !awaits(agents, ctx, &r.target, visited).await
+    !awaits(agents, ctx, &r.target, visited, false, &watches).await
 }
 
 /// Use the persisted end item as both the turn identity and the upper
@@ -497,52 +610,26 @@ enum Undelivered {
 }
 
 async fn deliver(agents: &Agents, ctx: &Ctx, r: &Row, n: Notice, op: String) -> bool {
-    match send(agents, ctx, &r.subscriber, n, op).await {
-        Ok(()) => true,
-        Err(Undelivered::Gone) => {
-            tracing::info!(subscriber = %r.subscriber, target = %r.target, "agent subscription ended: subscriber is gone");
-            remove(ctx, &r.id).await;
-            false
-        }
-        Err(Undelivered::Failed(e)) => {
-            tracing::warn!(subscriber = %r.subscriber, target = %r.target, "agent subscription notice not delivered: {}", e.message);
-            false
-        }
-    }
-}
-
-async fn send(
-    agents: &Agents,
-    ctx: &Ctx,
-    subscriber: &str,
-    n: Notice,
-    op: String,
-) -> Result<(), Undelivered> {
-    let Some((host, id)) = subscriber.split_once('/') else {
-        return Err(Undelivered::Gone);
-    };
     let text = notice_body(&n);
     let from = NoticeFrom {
         agent_id: n.target,
         title: n.title,
         event: n.reason.event().to_owned(),
     };
-    if host == ctx.host_id {
-        return notify(agents, &ctx.host_id, id, text, from, op).await;
-    }
-    let params = json!({"id": id, "text": text, "from": from, "op": op});
-    // `gone` rather than `not_found`, which a host without `agent.notice` answers too.
-    match (crate::runtime::Route::Notice {
-        host: host.to_owned(),
-        params,
-    })
-    .run(ctx)
+    let subscription = (n.reason != Reason::Archived).then_some(r.id.as_str());
+    outbox::enqueue(
+        agents,
+        ctx,
+        subscription,
+        &r.subscriber,
+        outbox::Message {
+            text,
+            from,
+            op,
+            host: n.server,
+        },
+    )
     .await
-    {
-        Ok(v) if v["gone"] == true => Err(Undelivered::Gone),
-        Ok(_) => Ok(()),
-        Err(e) => Err(Undelivered::Failed(e)),
-    }
 }
 
 /// Who a notice is about, as `agent.notice` takes it.
@@ -787,6 +874,8 @@ async fn on_event(agents: Arc<Agents>, ev: AgentEvent) {
 /// Follow this host's agent events and report them to subscribers.
 pub(crate) fn start(agents: Arc<Agents>) {
     let ctx = agents.ctx.clone();
+    remote::start(agents.clone());
+    outbox::start(agents.clone());
     let recovery = agents.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
@@ -827,7 +916,11 @@ pub(crate) async fn archived(
         }
     };
     for r in &outgoing {
-        remove(&ctx, &r.id).await;
+        if r.target.contains('/') {
+            remote::retire(&ctx, r).await;
+        } else {
+            remove(&ctx, &r.id).await;
+        }
     }
     let mut senders = BTreeSet::new();
     let title = title_of(&agent);
@@ -836,12 +929,11 @@ pub(crate) async fn archived(
     } else {
         format!("{} ({title})", agent.id)
     };
-    for (sender, message) in dropped {
-        let subscriber = agent_ref(&ctx.host_id, &sender);
+    for (subscriber, message) in dropped {
         if actor.as_ref() == Some(&subscriber) {
             continue;
         }
-        senders.insert(subscriber);
+        senders.insert(subscriber.clone());
         let text = format!(
             "Agent {label} was archived before your queued message ({message}) was delivered.\n\nServer: {}",
             ctx.host_id
@@ -852,11 +944,19 @@ pub(crate) async fn archived(
             event: Reason::Archived.event().to_owned(),
         };
         let op = format!("undelivered:{}:{message}", agent.id);
-        if let Err(Undelivered::Failed(e)) =
-            notify(&agents, &ctx.host_id, &sender, text, from, op).await
-        {
-            tracing::warn!(%message, "queued message receipt failed: {}", e.message);
-        }
+        outbox::enqueue(
+            &agents,
+            &ctx,
+            None,
+            &subscriber,
+            outbox::Message {
+                text,
+                from,
+                op,
+                host: ctx.host_id.clone(),
+            },
+        )
+        .await;
     }
     for r in &incoming {
         remove(&ctx, &r.id).await;
@@ -933,9 +1033,23 @@ fn subscriber_of(caller: &Caller) -> ApiResult<String> {
 }
 
 async fn view(agents: &Agents, ctx: &Ctx, r: Row) -> SubscriptionView {
+    if let Some((host, id)) = r.target.split_once('/') {
+        return SubscriptionView {
+            host: host.to_owned(),
+            agent: id.to_owned(),
+            title: r.observation.as_ref().map(|o| o.title.clone()),
+            status: r.observation.as_ref().map(|o| o.status),
+            target_waiting_on: r.observation.map(|o| o.waiting_on),
+            bound_to_parent: r.bound_to_parent,
+            created_at: r.created_at,
+        };
+    }
     let agent = agents.get(&r.target).await.ok();
     let target_waiting_on = match &agent {
-        Some(agent) => waiting_on(agents, ctx, agent).await.ok(),
+        Some(agent) => match agent_api::change_request_counts(ctx).await {
+            Ok(watches) => waiting_on(agents, ctx, agent, false, &watches).await.ok(),
+            Err(_) => None,
+        },
         None => None,
     };
     SubscriptionView {
@@ -950,6 +1064,7 @@ async fn view(agents: &Agents, ctx: &Ctx, r: Row) -> SubscriptionView {
 }
 
 pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
+    remote::register(reg, agents.clone());
     let a = agents.clone();
     reg.method(
         "agent.subscription.add",
@@ -1002,11 +1117,9 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.subscription.list",
-        MethodOpts::agent(
-            "The agents you subscribe to on this host, with their status (pass `host` for another host)",
-        )
-        .permission(Permission::WorkspaceRead)
-        .mcp(),
+        MethodOpts::agent("The agents you subscribe to across hosts, with their status")
+            .permission(Permission::WorkspaceRead)
+            .mcp(),
         move |req, _: paseo_core::Empty| {
             let a = a.clone();
             async move {
@@ -1033,6 +1146,13 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     // Same-host notices go straight to the queue.
                     return Err(ApiError::forbidden("agent.notice is for cluster peers"));
                 };
+                if p.from.event != "closed" {
+                    let subscriber=agent_ref(&req.ctx.host_id,&p.id);
+                    let target=agent_ref(host,&p.from.agent_id);
+                    if remote::retired(&req.ctx,&subscriber,&target,&p.op).await? {
+                        return Ok(Delivered { gone: true });
+                    }
+                }
                 match notify(&a, host, &p.id, p.text, p.from, p.op).await {
                     Ok(()) => Ok(Delivered { gone: false }),
                     Err(Undelivered::Gone) => Ok(Delivered { gone: true }),

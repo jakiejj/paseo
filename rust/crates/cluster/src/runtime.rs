@@ -1955,6 +1955,21 @@ impl Router for Cluster {
         method: &str,
         params: Value,
     ) -> ApiResult<Value> {
+        // Only an explicit membership tombstone ends a durable watch.
+        // A missing route or an incomplete membership view is transient.
+        if matches!(caller, Caller::Internal)
+            && matches!(method, "agent.subscription.observe" | "agent.notice")
+            && self
+                .log
+                .state()
+                .member(host)
+                .is_some_and(|member| member.removed)
+        {
+            return Err(ApiError::new(
+                "host_removed",
+                format!("Host {host} was removed"),
+            ));
+        }
         if let Caller::Agent { host: owner, .. } = caller {
             if owner != self.me() && matches!(method, "agent.timeline.page" | "agent.create") {
                 return crate::dispatch::callback(self, owner, host, method, params).await;

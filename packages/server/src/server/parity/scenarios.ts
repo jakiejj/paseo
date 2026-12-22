@@ -36,6 +36,22 @@ async function waitForPermissions(d: ParityDriver, id: string, count: number) {
 
 export const SCENARIOS: Scenario[] = [
   {
+    name: "a remote child watching a PR holds its parent until the watch clears",
+    mirrors: "agent-subscriptions.test.ts: active PR watch and cross-host mutual subscriptions",
+    pending: "The shared driver has no second host, agent caller or change-request source.",
+    async run() {
+      throw new Error("Requires a routed agent subscription and a controllable PR watch");
+    },
+  },
+  {
+    name: "voice queues two sentences and releases both on interruption",
+    mirrors: "tts-manager.test.ts: cancelPendingPlaybacks releases both outstanding segments",
+    pending: "The shared driver can check voice readiness but cannot acknowledge audio groups.",
+    async run() {
+      throw new Error("Requires scripted speech and playback confirmations");
+    },
+  },
+  {
     name: "an agent creates and archives its own clean workspace",
     mirrors: "mcp-parity.e2e.test.ts: Suite E workspace tools",
     run: async (d) => {

@@ -38,7 +38,7 @@ use source::{
     ChangeRequestSnapshot, ChangeRequestState, ChangeRequestStatus, CheckItem, CheckState,
     Revisions, Router,
 };
-pub use store::SqliteStore;
+pub use store::{SqliteStore, WaitSource};
 
 /// How long updates for one change request coalesce before they are queued.
 pub const DIGEST_WINDOW: Duration = Duration::from_secs(30);

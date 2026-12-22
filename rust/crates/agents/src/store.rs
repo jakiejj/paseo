@@ -34,6 +34,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         crate::subscriptions::init_schema,
         agent_tool_policy,
         subagent_archives,
+        crate::subscriptions::init_delivery_schema,
     ],
 };
 
