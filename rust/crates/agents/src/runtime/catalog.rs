@@ -249,7 +249,12 @@ impl Agents {
         let Some(session_id) = agent.session_id.clone() else {
             return Ok(None);
         };
-        let Some((transcripts, state_dir)) = self.providers.transcripts(&agent.provider) else {
+        let live = self
+            .cached(&agent.id)
+            .is_some_and(|rt| rt.adapter_running());
+        let Some((transcripts, state_dir)) =
+            self.providers.subagent_transcripts(&agent.provider, live)
+        else {
             return Ok(None);
         };
         let cwd = self.ctx.workspace(&agent.workspace_id).await?.path;

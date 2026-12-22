@@ -331,6 +331,18 @@ pub trait ProviderPlugin: Send + Sync {
         self.transcripts().is_none()
     }
 
+    /// A completed ACP tool may identify or control a child before its log catches up.
+    fn session_tool_completed(&self, _session: &str, _call: &ToolCall<'_>) {}
+
+    /// Child history can be local even when the parent is loaded and listed via ACP.
+    fn subagent_transcripts(
+        &self,
+        _args: &[String],
+        _live: bool,
+    ) -> Option<Arc<dyn crate::Transcripts>> {
+        self.transcripts()
+    }
+
     /// The transcripts this provider's CLI writes; none by default.
     fn transcripts(&self) -> Option<Arc<dyn crate::Transcripts>> {
         None

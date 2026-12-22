@@ -255,6 +255,18 @@ impl Timeline {
         &self.mcp_servers
     }
 
+    pub fn observe_completed_tool(&self, session: &str, id: &str) {
+        if let Some(plugin) = &self.plugin
+            && let Some(item) = self.tools.get(id)
+            && item.data["status"] == "completed"
+        {
+            plugin.session_tool_completed(
+                session,
+                &call_view(id, self.names.get(id), &item.data, &locations(&item.data)),
+            );
+        }
+    }
+
     /// Apply one ACP `update` object (the `update` field of `session/update`).
     pub fn apply(&mut self, update: &Value, now: Instant) -> Vec<Effect> {
         let kind = update

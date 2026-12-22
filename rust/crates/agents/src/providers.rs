@@ -624,6 +624,24 @@ impl Providers {
         self.plugin(id)?.background_tasks()
     }
 
+    pub fn subagent_transcripts(
+        &self,
+        id: &str,
+        live: bool,
+    ) -> Option<(Arc<dyn paseo_plugin::Transcripts>, std::path::PathBuf)> {
+        let list = self.current();
+        let provider = list.get(id)?;
+        let args = provider
+            .candidates
+            .first()
+            .map_or(&[][..], |l| l.args.as_slice());
+        let reader = provider.plugin.as_ref()?.subagent_transcripts(args, live)?;
+        let env = self.env(id);
+        let dir =
+            reader.state_dir(&|key| env.get(key).cloned().or_else(|| std::env::var(key).ok()))?;
+        Some((reader, dir))
+    }
+
     /// The transcripts of provider `id`'s CLI and where it keeps them, with
     /// the provider's env over the daemon's.
     pub fn transcripts(

@@ -1,6 +1,7 @@
 //! Port of `plugins/antigravity-provider`: runs `agy acp`, refuses agy older than 1.5.1, says
 //! which sign-in agy uses, maps agy's tool calls and slash commands, and reports agy's quota.
 
+mod subagents;
 mod tool_calls;
 mod usage;
 
@@ -80,6 +81,7 @@ pub fn provider() -> Arc<dyn ProviderPlugin> {
 
 #[derive(Default)]
 struct Antigravity {
+    children: Arc<subagents::Cache>,
     /// `agy --version` output by binary (and wrapper script) stat signature. Held while `agy
     /// --version` runs, so concurrent checks of one binary run it once.
     versions: tokio::sync::Mutex<HashMap<String, Option<String>>>,
@@ -157,6 +159,22 @@ impl ProviderPlugin for Antigravity {
     /// agy streams the loaded session's history after its `session/load` response.
     fn load_replay_quiet_period(&self) -> Option<Duration> {
         Some(LOAD_REPLAY_QUIET)
+    }
+
+    fn subagent_transcripts(
+        &self,
+        args: &[String],
+        live: bool,
+    ) -> Option<Arc<dyn paseo_plugin::Transcripts>> {
+        Some(Arc::new(subagents::Reader {
+            args: args.to_vec(),
+            live,
+            cache: self.children.clone(),
+        }))
+    }
+
+    fn session_tool_completed(&self, session: &str, call: &ToolCall<'_>) {
+        self.children.completed(session, call);
     }
 
     fn mode_icon(&self, id: &str) -> Option<&'static str> {

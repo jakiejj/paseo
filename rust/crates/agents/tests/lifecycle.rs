@@ -10050,3 +10050,96 @@ async fn cold_plugin_session_listing_retries_status_and_stops_on_shutdown() -> a
     assert!(result.is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn cold_plugin_session_listing_import_restores_agy_and_follows_children() -> anyhow::Result<()>
+{
+    use std::io::Write;
+    let data = tempfile::tempdir()?;
+    let dir = antigravity_home(&format!(
+        "ANTIGRAVITY_HOME = {:?}, FAKE_ACP_LIST = '1'",
+        data.path()
+    ))?;
+    let append = |id: &str, records: &[Value]| -> anyhow::Result<()> {
+        let logs = data
+            .path()
+            .join("brain")
+            .join(id)
+            .join(".system_generated/logs");
+        std::fs::create_dir_all(&logs)?;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(logs.join("transcript.jsonl"))?;
+        for row in records {
+            writeln!(file, "{row}")?;
+        }
+        Ok(())
+    };
+    let launch = |id: &str, prompt: &str| {
+        append(
+            "agy-saved",
+            &[
+                json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Prompt":prompt,"Role":"Scout"}}]}),
+                json!({"type":"GENERIC","content":format!("Created the following subagent: {}",json!({"conversationId":id}))}),
+            ],
+        )
+    };
+    launch("past", "earlier")?;
+    append(
+        "past",
+        &[json!({"type":"PLANNER_RESPONSE","content":"previous result","status":"DONE"})],
+    )?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let caller = phone();
+    let saved = call_as(
+        &ctx,
+        &caller,
+        "agent.sessions.list",
+        json!({"workspace_id":WS,"provider":"antigravity"}),
+    )
+    .await?;
+    assert_eq!(saved[0]["session_id"], "agy-saved");
+    let agent = import_antigravity(&ctx).await?;
+    let id = &agent["id"];
+    let list = || call_as(&ctx, &caller, "agent.subagents", json!({"id":id}));
+    let past = list().await?;
+    assert_eq!(past["subagents"][0]["status"], "completed", "{past}");
+    let history = call_as(
+        &ctx,
+        &caller,
+        "agent.subagent.timeline",
+        json!({"id":id,"subagent":"past"}),
+    )
+    .await?;
+    assert_eq!(history["items"][0]["data"]["text"], "previous result");
+    call_as(
+        &ctx,
+        &caller,
+        "agent.prompt",
+        json!({"id":id,"text":"Delegate and relay"}),
+    )
+    .await?;
+    call_as(
+        &ctx,
+        &caller,
+        "agent.wait",
+        json!({"id":id,"timeout_ms":10000}),
+    )
+    .await?;
+    launch("live", "check host")?;
+    let live = list().await?;
+    assert_eq!(
+        live["subagents"][1]["tool_call_id"], "call_14389259621460517779",
+        "{live}"
+    );
+    assert_eq!(live["subagents"][1]["status"], "running");
+    append(
+        "agy-saved",
+        &[
+            json!({"type":"SYSTEM_MESSAGE","content":"sender=system content=Subagent live has gone idle."}),
+        ],
+    )?;
+    assert_eq!(list().await?["subagents"][1]["status"], "completed");
+    Ok(())
+}

@@ -110,6 +110,9 @@ pub trait Transcripts: Send + Sync {
         let _ = (state_dir, cwd);
     }
 
+    /// Finish reading historical child turns before a loaded session can receive new work.
+    fn session_loaded(&self, _state_dir: &Path, _cwd: &Path, _session_id: &str) {}
+
     /// Subagents session `session_id` launched, oldest first; none by default.
     fn subagents(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> Vec<TranscriptSubagent> {
         let _ = (state_dir, cwd, session_id);
@@ -128,4 +131,50 @@ pub trait Transcripts: Send + Sync {
         let _ = (state_dir, cwd, session_id, id);
         None
     }
+}
+
+/// Unix millis of an RFC 3339 time (`2026-11-26T22:35:18.245Z`).
+pub fn parse_iso(s: &str) -> Option<i64> {
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = s.get(r)?;
+        t.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, se) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let mut rest = s.get(19..)?;
+    let mut ms = 0;
+    if let Some(frac) = rest.strip_prefix('.') {
+        let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+        let head: String = frac[..digits]
+            .chars()
+            .chain("000".chars())
+            .take(3)
+            .collect();
+        ms = head.parse::<i64>().ok()?;
+        rest = &frac[digits..];
+    }
+    let offset = match rest.as_bytes().first() {
+        None | Some(b'Z' | b'z') => 0,
+        Some(sign @ (b'+' | b'-')) => {
+            let oh: i64 = rest.get(1..3)?.parse().ok()?;
+            let om: i64 = rest.get(4..6)?.parse().ok()?;
+            let o = (oh * 60 + om) * 60;
+            if *sign == b'-' { -o } else { o }
+        }
+        _ => return None,
+    };
+    let secs = days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + se - offset;
+    Some(secs * 1000 + ms)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }

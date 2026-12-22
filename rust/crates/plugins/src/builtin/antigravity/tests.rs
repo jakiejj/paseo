@@ -566,3 +566,202 @@ fn native_mode_icons() {
     assert_eq!(p.mode_icon("auto"), Some("ShieldAlert"));
     assert_eq!(p.mode_icon("unknown-future"), None);
 }
+
+fn append_steps(dir: &Path, id: &str, steps: &[Value]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let logs = dir.join("brain").join(id).join(".system_generated/logs");
+    std::fs::create_dir_all(&logs)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(logs.join("transcript.jsonl"))?;
+    for step in steps {
+        writeln!(f, "{step}")?;
+    }
+    Ok(())
+}
+
+fn invoke(id: &str) -> [Value; 2] {
+    [
+        json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"\"Scout\"","Prompt":"\"Check hello.txt"}}]}),
+        json!({"type":"GENERIC","created_at":"1970-01-01T00:00:01Z","content":format!("Created At: now\nCreated the following subagent: {{\"conversationId\":\"{id}\"}}")}),
+    ]
+}
+
+#[test]
+fn agy_transcripts_live_nested_messages_and_kill() -> anyhow::Result<()> {
+    use paseo_plugin::SubagentStatus::*;
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let reader = provider()
+        .subagent_transcripts(&[], true)
+        .expect("agy transcripts");
+    let list = || reader.subagents(dir, dir, "root");
+    assert!(list().is_empty());
+    append_steps(dir, "root", &invoke("child"))?;
+    append_steps(
+        dir,
+        "child",
+        &[
+            json!({"type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>\n[Message] sender=root content=Check hello.txt\n</SYSTEM_MESSAGE>"}),
+            json!({"type":"PLANNER_RESPONSE","thinking":"Inspecting","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"cat hello.txt"}}]}),
+            json!({"type":"GENERIC","content":"Completed At: now\nhello"}),
+        ],
+    )?;
+    append_steps(dir, "child", &invoke("nested"))?;
+    let rows = list();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title.as_deref(), Some("Scout"));
+    assert_eq!(rows[0].description.as_deref(), Some("Check hello.txt"));
+    assert_eq!(rows[0].created_at, 1000);
+    assert_eq!(rows[0].status, Running);
+    assert_eq!(rows[1].parent_subagent_id.as_deref(), Some("child"));
+    let items = reader
+        .subagent_items(dir, dir, "root", "child")
+        .expect("child timeline");
+    assert_eq!(items[0].0.data["text"], "Check hello.txt");
+    assert_eq!(items[1].0.kind, "thought");
+    assert_eq!(items[2].0.data["detail"]["command"], "cat hello.txt");
+    assert_eq!(items[2].0.data["status"], "completed");
+    assert_eq!(items[2].0.data["output"], "hello");
+    append_steps(
+        dir,
+        "child",
+        &[json!({"type":"PLANNER_RESPONSE","status":"DONE","content":"done"})],
+    )?;
+    append_steps(
+        dir,
+        "root",
+        &[
+            json!({"type":"SYSTEM_MESSAGE","content":"sender=system content=Subagent child has gone idle."}),
+        ],
+    )?;
+    assert_eq!(list()[0].status, Completed);
+    append_steps(
+        dir,
+        "child",
+        &[json!({"type":"SYSTEM_MESSAGE","content":"sender=root content=Follow up"})],
+    )?;
+    assert_eq!(list()[0].status, Running);
+    append_steps(
+        dir,
+        "root",
+        &[
+            json!({"type":"PLANNER_RESPONSE","tool_calls":[{"name":"manage_subagents","args":{"Action":"\"kill\"","ConversationIds":"[\"child\"]"}}]}),
+            json!({"type":"GENERIC","status":"DONE"}),
+        ],
+    )?;
+    assert!(list().iter().all(|row| row.status == Canceled));
+    Ok(())
+}
+
+#[test]
+fn agy_transcripts_replay_and_invalid_children() -> anyhow::Result<()> {
+    use paseo_plugin::SubagentStatus::*;
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let reader = provider()
+        .subagent_transcripts(&[], false)
+        .expect("agy transcripts");
+    for (id, status) in [("one", "DONE"), ("two", "CANCELED"), ("three", "ERROR")] {
+        append_steps(dir, "root", &invoke(id))?;
+        append_steps(
+            dir,
+            id,
+            &[json!({"type":"PLANNER_RESPONSE","status":status,"content":"answer"})],
+        )?;
+    }
+    for id in ["../bad", "root", "one"] {
+        append_steps(dir, "root", &invoke(id))?;
+    }
+    assert_eq!(
+        reader
+            .subagents(dir, dir, "root")
+            .iter()
+            .map(|s| s.status)
+            .collect::<Vec<_>>(),
+        [Completed, Canceled, Failed]
+    );
+    assert!(reader.subagent_items(dir, dir, "root", "../bad").is_none());
+    Ok(())
+}
+
+#[test]
+fn agy_transcripts_launch_and_partial_records() -> anyhow::Result<()> {
+    let provider = provider();
+    let temp = tempfile::tempdir()?;
+    let home = temp.path();
+    let lookup = |key: &str| match key {
+        "HOME" => Some(home.to_string_lossy().into_owned()),
+        "ANTIGRAVITY_HOME" => Some(home.join("state").to_string_lossy().into_owned()),
+        _ => None,
+    };
+    let reader = provider.subagent_transcripts(&[], true).expect("reader");
+    assert_eq!(
+        reader.state_dir(&lookup).as_deref(),
+        Some(home.join("state").as_path())
+    );
+    let remote = provider
+        .subagent_transcripts(&["--remote_agent".into()], true)
+        .expect("reader");
+    assert_eq!(remote.state_dir(&lookup), None);
+    let custom = provider
+        .subagent_transcripts(
+            &[
+                "--gemini-dir=base".into(),
+                "--app_data_dir".into(),
+                "custom".into(),
+            ],
+            true,
+        )
+        .expect("reader");
+    assert_eq!(custom.state_dir(&lookup), Some(home.join("base/custom")));
+    append_steps(home, "root", &invoke("child"))?;
+    append_steps(home, "child", &[])?;
+    let log = home.join("brain/child/.system_generated/logs/transcript.jsonl");
+    std::fs::write(&log, r#"{"type":"USER_INPUT","content":"part"#)?;
+    let items = || {
+        reader
+            .subagent_items(home, home, "root", "child")
+            .expect("child")
+    };
+    assert!(items().is_empty());
+    use std::io::Write;
+    writeln!(
+        std::fs::OpenOptions::new().append(true).open(log)?,
+        "ial\"}}"
+    )?;
+    assert_eq!(items()[0].0.data["text"], "partial");
+    assert_eq!(items().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn agy_transcripts_history_limit_keeps_lifecycle() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let reader = provider().subagent_transcripts(&[], true).expect("reader");
+    append_steps(dir, "root", &invoke("child"))?;
+    append_steps(
+        dir,
+        "child",
+        &vec![json!({"type":"USER_INPUT","content":"ping"}); 205],
+    )?;
+    append_steps(dir, "child", &invoke("nested"))?;
+    append_steps(
+        dir,
+        "child",
+        &[json!({"type":"PLANNER_RESPONSE","status":"ERROR"})],
+    )?;
+    let rows = reader.subagents(dir, dir, "root");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].status, paseo_plugin::SubagentStatus::Failed);
+    assert_eq!(
+        reader
+            .subagent_items(dir, dir, "root", "child")
+            .expect("child")
+            .len(),
+        200
+    );
+    Ok(())
+}

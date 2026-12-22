@@ -3132,7 +3132,19 @@ impl AgentRt {
                 st.skip_replay = waited;
                 drop(st);
                 match r {
-                    Ok(v) => (sid.clone(), v),
+                    Ok(v) => {
+                        if let Some((reader, dir)) =
+                            self.providers.subagent_transcripts(&agent.provider, false)
+                        {
+                            let (id, folder) = (sid.clone(), PathBuf::from(&cwd));
+                            tokio::task::spawn_blocking(move || {
+                                reader.session_loaded(&dir, &folder, &id)
+                            })
+                            .await
+                            .map_err(internal)?;
+                        }
+                        (sid.clone(), v)
+                    }
                     Err(e) if direct || !matches!(start, SessionStart::Prompt(_)) => {
                         return Err(provider_error(e));
                     }
@@ -5214,6 +5226,12 @@ impl Handler for AgentRt {
             return;
         }
         let effects = st.tl.apply(update, Instant::now());
+        if update["status"] == "completed"
+            && let (Some(session), Some(id)) =
+                (params["sessionId"].as_str(), update["toolCallId"].as_str())
+        {
+            st.tl.observe_completed_tool(session, id);
+        }
         self.apply(&mut st, effects).await;
         self.schedule_flush(&mut st);
         if !st.in_turn && st.provider_turn.is_none() && st.tl.open_item().is_some() {

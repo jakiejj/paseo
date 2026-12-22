@@ -2122,8 +2122,9 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.subagents",
         MethodOpts::client(
-            "Subagents the agent's provider session launched (Claude Code Task/Agent subagents, Codex child threads)",
-        ).permission(Permission::WorkspaceRead),
+            "Subagents the agent's provider session launched (including nested provider sessions)",
+        )
+        .permission(Permission::WorkspaceRead),
         move |req, p: SubagentListParams| {
             let a = a.clone();
             async move {
