@@ -114,7 +114,8 @@ pub struct AgentView {
     pub created_at: i64,
     /// When the user last sent a prompt, unix ms.
     pub last_user_message_at: Option<i64>,
-    /// Last change, unix ms; for an archived agent, when it was archived.
+    pub archived_at: Option<i64>,
+    /// Last change, unix ms.
     pub updated_at: i64,
 }
 

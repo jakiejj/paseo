@@ -1569,20 +1569,27 @@ describe("archived workspaces", () => {
 
   it("pages archived roots by time and id, searching only titles within the workspace", async () => {
     advertise(["workspace_archive_list", "archive_heads"]);
-    const archived = { ...agent("a"), archived: true, title: "Fix terminal" };
+    const archived = { ...agent("a"), archived: true, archived_at: 10, title: "Fix terminal" };
     let rows = [
-      { ...archived, id: "b" },
+      { ...archived, id: "b", updated_at: 99 },
       archived,
       { ...archived, id: "child", parent: "a", updated_at: 30 },
-      { ...archived, id: "old", updated_at: 1, title: "Other" },
+      { ...archived, id: "old", archived_at: 1, updated_at: 100, title: "Other" },
     ];
     daemon.methods.set("agent.list", () => rows);
     const c = client();
     await c.connect();
     const filter = { workspaceId: "w1", archivedOnly: true, excludeSubagents: true };
+    const byArchive = await c.fetchAgentHistory({
+      filter,
+      sort: [{ key: "archived_at", direction: "desc" }],
+    });
+    expect(byArchive.entries.map((entry) => entry.agent.id)).toEqual(["a", "b", "old"]);
     const first = await c.fetchAgentHistory({ filter, search: "trmnl", page: { limit: 1 } });
     expect(calls("agent.list")[0].params).toEqual({ workspace_id: "w1", archived: true });
-    expect(first.entries).toMatchObject([{ agent: { id: "a" } }]);
+    expect(first.entries).toMatchObject([
+      { agent: { id: "a", archivedAt: new Date(10).toISOString() } },
+    ]);
     expect(first.pageInfo.hasMore).toBe(true);
     const cursor = first.pageInfo.nextCursor;
     if (!cursor) throw new Error("Missing cursor");

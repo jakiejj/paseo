@@ -175,6 +175,7 @@ mod tests {
             session_id: None,
             cwd: None,
             archived: false,
+            archived_at: None,
             created_at: 0,
             updated_at: 0,
             last_turn_at: None,

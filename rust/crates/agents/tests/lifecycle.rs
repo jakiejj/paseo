@@ -4987,6 +4987,12 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
     let archived: Agent =
         serde_json::from_value(e.call("agent.archive", json!({"id": a.id})).await?)?;
     assert!(archived.archived);
+    let time = serde_json::to_value(&archived)?["archived_at"].clone();
+    assert!(time.is_number());
+    let renamed = e
+        .call("agent.rename", json!({"id":a.id,"title":"After archive"}))
+        .await?;
+    assert_eq!(renamed["archived_at"], time);
     assert_eq!(archived.status, AgentStatus::Closed);
     let r = e
         .call("agent.prompt", json!({"id": a.id, "text": "more"}))
@@ -5012,6 +5018,7 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
 
     let back: Agent =
         serde_json::from_value(e.call("agent.unarchive", json!({"id": a.id})).await?)?;
+    assert!(serde_json::to_value(&back)?["archived_at"].is_null());
     assert_eq!(back.status, AgentStatus::Idle);
     e.call("agent.prompt", json!({"id": a.id, "text": "more"}))
         .await?;

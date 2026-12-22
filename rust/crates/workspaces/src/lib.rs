@@ -1700,12 +1700,18 @@ async fn archived_with(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) 
 
 /// Of `archived` agents, those archived within [`ARCHIVED_TOGETHER_MS`] of the newest.
 fn archived_together(archived: &[paseo_core::agent_api::AgentView]) -> Vec<String> {
-    let Some(newest) = archived.iter().map(|a| a.updated_at).max() else {
+    let Some(newest) = archived
+        .iter()
+        .map(|a| a.archived_at.unwrap_or(a.updated_at))
+        .max()
+    else {
         return Vec::new();
     };
     archived
         .iter()
-        .filter(|a| a.archived && newest - a.updated_at <= ARCHIVED_TOGETHER_MS)
+        .filter(|a| {
+            a.archived && newest - a.archived_at.unwrap_or(a.updated_at) <= ARCHIVED_TOGETHER_MS
+        })
         .map(|a| a.id.clone())
         .collect()
 }

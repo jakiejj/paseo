@@ -593,15 +593,10 @@ function historyCursor(token: string | undefined) {
   if (!match || !Number.isSafeInteger(Number(match[1]))) {
     throw new DaemonRpcError("invalid_cursor", "Invalid agent history cursor");
   }
-  return { updated_at: Number(match[1]), id: match[2] };
+  return { time: Number(match[1]), id: match[2] };
 }
 
-function historyOrder(
-  left: Pick<Agent, "id" | "updated_at">,
-  right: Pick<Agent, "id" | "updated_at">,
-) {
-  return right.updated_at - left.updated_at || left.id.localeCompare(right.id);
-}
+type HistoryKey = { id: string; time: number };
 
 function historyParams(
   filter: FetchAgentHistoryOptions["filter"],
@@ -1998,7 +1993,7 @@ class AdapterDaemonClient {
 
   async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
     const agent = await this.call<Agent>("agent.archive", { id: agentId });
-    return { archivedAt: iso(agent?.updated_at ?? Date.now()) };
+    return { archivedAt: iso(agent?.archived_at ?? agent?.updated_at ?? Date.now()) };
   }
 
   async unarchiveAgent(agentId: string): Promise<void> {
@@ -2071,7 +2066,6 @@ class AdapterDaemonClient {
     };
   }
 
-  /** RS exposes the archive time as updated_at. Both history screens order newest first. */
   async fetchAgentHistory(
     options?: FetchAgentHistoryOptions,
   ): Promise<Outbound<"fetch_agent_history_response">["payload"]> {
@@ -2089,18 +2083,34 @@ class AdapterDaemonClient {
     const projects = new Map(projectList.map((p) => [p.id, p]));
     const entries: FetchAgentsEntry[] = [];
     let nextCursor: string | null = null;
-    let last: Agent | undefined;
-    for (const agent of agents.sort(historyOrder)) {
+    const byArchive =
+      options?.sort?.[0]?.key === "archived_at" || (!options?.sort?.length && filter?.archivedOnly);
+    const direction = byArchive && options?.sort?.[0]?.direction === "asc" ? 1 : -1;
+    function historyOrder(left: HistoryKey, right: HistoryKey) {
+      return direction * (left.time - right.time) || left.id.localeCompare(right.id);
+    }
+    const rows = agents.map((agent) => ({
+      agent,
+      id: agent.id,
+      time: byArchive
+        ? agent.archived
+          ? (agent.archived_at ?? agent.updated_at)
+          : 0
+        : agent.updated_at,
+    }));
+    let last: HistoryKey | undefined;
+    for (const row of rows.sort(historyOrder)) {
+      const { agent } = row;
       if (filter?.excludeSubagents && agent.parent) continue;
-      if (cursor && historyOrder(agent, cursor) <= 0) continue;
+      if (cursor && historyOrder(row, cursor) <= 0) continue;
       const entry = this.agentEntry(agent, workspaces, projects);
       if (!historyMatches(entry, query, Boolean(params.workspace_id))) continue;
       if (last && entries.length === limit) {
-        nextCursor = `${last.updated_at}:${last.id}`;
+        nextCursor = `${last.time}:${last.id}`;
         break;
       }
       entries.push(entry);
-      last = agent;
+      last = row;
     }
     return {
       requestId: this.requestId(options?.requestId),

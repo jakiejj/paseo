@@ -103,6 +103,8 @@ export interface AdvisorProfiles {
 
 export interface Agent {
   archived: boolean;
+  /** Unix ms of the last archive. Absent on active agents and legacy records. */
+  archived_at?: number;
   /**
    * A background agent: hidden from default listings, and it raises no attention. Fixed at
    * creation. Its workspace's flag also makes it background. Absent when false.

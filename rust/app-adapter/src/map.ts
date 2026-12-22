@@ -325,7 +325,7 @@ export function toAgentSnapshot(agent: Agent, ctx: AgentContext = {}): AgentSnap
     requiresAttention: reason !== null,
     attentionReason: reason,
     attentionTimestamp: ctx.attention ? iso(ctx.attention.created_at) : null,
-    archivedAt: agent.archived ? iso(agent.updated_at) : null,
+    archivedAt: agent.archived ? iso(agent.archived_at ?? agent.updated_at) : null,
     ...(!agent.archived ? { waitingOn: agent.background_tasks ?? 0 } : {}),
     // As TS: the live count, left out for archived agents.
     ...(agent.background_tasks && !agent.archived

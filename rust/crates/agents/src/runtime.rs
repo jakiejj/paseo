@@ -4511,6 +4511,7 @@ impl AgentRt {
         }
         st.token = None;
         self.update(&mut st, |a| {
+            a.archived_at.get_or_insert_with(now_ms);
             a.archived = true;
             a.status = AgentStatus::Closed;
         })
@@ -4633,6 +4634,7 @@ impl AgentRt {
             self.sync_native_archive(&st.agent, false).await?;
             self.update(&mut st, |a| {
                 a.archived = false;
+                a.archived_at = None;
                 a.status = AgentStatus::Idle;
             })
             .await;
@@ -5712,6 +5714,7 @@ impl Agents {
             session_id: n.session_id,
             cwd: n.cwd,
             archived: false,
+            archived_at: None,
             created_at: now,
             updated_at: now,
             last_turn_at: None,
@@ -7347,6 +7350,7 @@ mod tests {
             session_id: None,
             cwd: None,
             archived: false,
+            archived_at: None,
             created_at: 0,
             updated_at: 0,
             last_turn_at: None,

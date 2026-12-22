@@ -273,6 +273,9 @@ pub struct Agent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub archived: bool,
+    /// Unix ms of the last archive. Absent on active agents and legacy records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     /// When a turn last started or ended (a user prompt accepted, or a turn run), unix ms. Only
