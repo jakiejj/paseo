@@ -97,6 +97,7 @@ pub const PROVIDERS: &[Provider] = &[
             "StopFailure",
             "SessionEnd",
             "Notification",
+            "PostToolUse",
         ],
         resolve: claude,
         install: Install::ConfigFile {
@@ -147,14 +148,19 @@ pub const PROVIDERS: &[Provider] = &[
 
 fn claude(event: &str, input: &mut dyn HookInput) -> Option<HookState> {
     match event {
-        "UserPromptSubmit" => Some(HookState::Running),
+        // PostToolUse returns the terminal to working once a permission prompt is answered.
+        "UserPromptSubmit" | "PostToolUse" => Some(HookState::Running),
         "Stop" | "StopFailure" | "SessionEnd" => Some(HookState::Idle),
-        // Claude notifies for several reasons; only the idle prompt waits on the user.
+        // Claude notifies for several reasons; the idle prompt and permission prompts
+        // (dialogs and AskUserQuestion) wait on the user.
         "Notification" => {
             let raw = input.read()?;
             let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
-            (v.get("notification_type")?.as_str()? == "idle_prompt")
-                .then_some(HookState::NeedsInput)
+            matches!(
+                v.get("notification_type")?.as_str()?,
+                "idle_prompt" | "permission_prompt"
+            )
+            .then_some(HookState::NeedsInput)
         }
         _ => None,
     }

@@ -83,6 +83,18 @@ const TS_CLAUDE: &str = r#"{
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if [ -n \"$PASEO_TERMINAL_ID\" ]; then \"${PASEO_HOOK_CLI:-paseo}\" hooks claude PostToolUse; fi",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "env": {
@@ -219,6 +231,8 @@ fn events_map_as_the_ts_tables() {
     assert_eq!(r("Claude", "Stop"), Some(Idle), "agent ids ignore case");
     assert_eq!(r("claude", "stop"), None, "events do not");
     assert_eq!(r("claude", "PreToolUse"), None);
+    // An answered permission prompt returns the terminal to working.
+    assert_eq!(r("claude", "PostToolUse"), Some(Running));
     for e in ["UserPromptSubmit", "PreToolUse", "PostToolUse"] {
         assert_eq!(r("codex", e), Some(Running));
     }
@@ -233,7 +247,7 @@ fn events_map_as_the_ts_tables() {
 }
 
 #[test]
-fn claude_notification_needs_the_idle_prompt() {
+fn claude_notification_needs_the_idle_or_permission_prompt() {
     let n = |input: Option<&str>| resolve("claude", "Notification", &mut input.map(str::to_string));
     assert_eq!(
         n(Some(
@@ -241,10 +255,15 @@ fn claude_notification_needs_the_idle_prompt() {
         )),
         Some(HookState::NeedsInput)
     );
+    // Permission dialogs and AskUserQuestion both arrive as permission_prompt.
     assert_eq!(
         n(Some(r#"{"notification_type":"permission_prompt"}"#)),
-        None
+        Some(HookState::NeedsInput)
     );
+    for t in ["elicitation_prompt", "elicitation_response", "auth_success"] {
+        let raw = format!(r#"{{"notification_type":"{t}"}}"#);
+        assert_eq!(n(Some(&raw)), None, "{t}");
+    }
     assert_eq!(n(Some("not json")), None);
     assert_eq!(n(Some("[]")), None);
     assert_eq!(n(None), None);
