@@ -138,7 +138,8 @@ describe("TabStrip", () => {
     expect(rendered.sort()).toEqual(["b", "c"]);
   });
 
-  it("caps long titles at 160px, shrinks mixed titles within a fitting pane, and scrolls below the minimum fit boundary", async () => {
+  // FORK(tab-width): the fork caps tabs at 260px, upstream at 160px.
+  it("caps long titles at 260px, shrinks mixed titles within a fitting pane, and scrolls below the minimum fit boundary", async () => {
     const resolvePresentation = createTestTabPresentationResolver({
       short: "Hi",
       longA: "Performance Lead workspace switching blank frame investigation",
@@ -149,17 +150,17 @@ describe("TabStrip", () => {
     const scroll = () => page.getByTestId("workspace-tabs-scroll").element();
     const addButton = () => page.getByTestId("workspace-new-tab-button").element();
 
-    // 1. Wide pane: short chip stays near its natural width (>= 64, < 160), long chips cap at 160,
+    // 1. Wide pane: short chip stays near its natural width (>= 64, < 120), long chips cap at 260,
     // and the inline add button fits inside the row with zero horizontal overflow.
-    await renderStrip(ids, { resolvePresentation, availableWidth: 600 });
+    await renderStrip(ids, { resolvePresentation, availableWidth: 800 });
     const wideShort = chip("short").element().getBoundingClientRect().width;
     const wideLongA = chip("longA").element().getBoundingClientRect().width;
     const wideLongB = chip("longB").element().getBoundingClientRect().width;
     expect(wideShort).toBeGreaterThanOrEqual(63.5);
     expect(wideShort).toBeLessThan(120);
-    expect(wideLongA).toBeLessThanOrEqual(160.5);
-    expect(wideLongA).toBeGreaterThanOrEqual(155);
-    expect(wideLongB).toBeLessThanOrEqual(160.5);
+    expect(wideLongA).toBeLessThanOrEqual(260.5);
+    expect(wideLongA).toBeGreaterThanOrEqual(255);
+    expect(wideLongB).toBeLessThanOrEqual(260.5);
     expect(addButton().getBoundingClientRect().right).toBeLessThanOrEqual(
       row().getBoundingClientRect().right + 1,
     );

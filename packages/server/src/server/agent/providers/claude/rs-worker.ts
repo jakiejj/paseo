@@ -5,17 +5,15 @@ import { realpath } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import pino from "pino";
 import { z } from "zod";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentSession, AgentStreamEvent, McpServerConfig } from "../../agent-sdk-types.js";
-import { claudeModelSupportsFastMode } from "./feature-definitions.js";
-import { ClaudeAgentClient } from "./agent.js";
-import { getClaudeManifestModels, getClaudeCustomModelThinkingOptions } from "./model-manifest.js";
+import { CLAUDE_FAST_MODE_CONTROL } from "./feature-definitions.js";
 import { RecordedClaudeRecovery } from "./rs-recovery.js";
 import { RecordedClaudeRuntimeSafety } from "./rs-runtime-safety.js";
 import { RecordedClaudePermissions } from "./rs-permission-shadow.js";
 import { ClaudeSubagentRecorder } from "./rs-subagents.js";
+import { ClaudeWorkerCatalog, defaultClaudeCatalogFile } from "./rs-worker-catalog.js";
 import { createWorkerPaseoServer } from "./rs-worker-mcp.js";
 import { ClaudeWorkerEvents } from "./rs-worker-events.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
@@ -59,6 +57,10 @@ const openParams = z.object({
 });
 // RS sends these on every open, so they stay out of the resume metadata it stores.
 const RS_OWNED_CONFIG = new Set(["provider", "cwd", "mcpServers"]);
+// RS sends `_meta.paseo` whenever it opens an agent's session and never when it probes the
+// catalog (`probe_session` in runtime.rs). Only a probe may wait for model discovery.
+const isCatalogProbe = (method: string, params: z.infer<typeof openParams>) =>
+  method === "session/new" && params._meta?.paseo === undefined;
 const resumeMetadataOf = (params: z.infer<typeof openParams>) =>
   params._meta?.paseo?.resumeMetadata ?? {};
 const prompt = z
@@ -105,6 +107,7 @@ class WorkerSession {
   private fast = false;
   private effort = "default";
   private commandsRequested = false;
+  private catalogRequested = false;
   private failureCode: string | undefined;
   private resumeMetadata: string;
 
@@ -116,6 +119,7 @@ class WorkerSession {
     private readonly permissionShadow: RecordedClaudePermissions,
     private readonly subagents: ClaudeSubagentRecorder,
     private readonly recovery: RecordedClaudeRecovery,
+    private readonly catalog: ClaudeWorkerCatalog,
   ) {
     this.resumeMetadata = this.currentResumeMetadata();
     this.events = new ClaudeWorkerEvents(
@@ -135,25 +139,6 @@ class WorkerSession {
     const availableModes = (await this.session.getAvailableModes()).map(
       ({ id, label, description }) => ({ id, name: label, description }),
     );
-    const availableModels = getClaudeManifestModels().map(
-      ({ id, label, description, thinkingOptions, defaultThinkingOptionId }) => ({
-        _meta: thinkingOptions
-          ? { reasoningEfforts: thinkingOptions, reasoningEffort: defaultThinkingOptionId }
-          : undefined,
-        modelId: id,
-        name: label,
-        description,
-      }),
-    );
-    for (const alias of ["default", "opus", "sonnet", "haiku"]) {
-      if (!availableModels.some((model) => model.modelId === alias))
-        availableModels.push({
-          _meta: undefined,
-          modelId: alias,
-          name: alias,
-          description: undefined,
-        });
-    }
     return {
       sessionId: this.id,
       _meta: {
@@ -162,7 +147,7 @@ class WorkerSession {
       modes: { currentModeId: await this.session.getCurrentMode(), availableModes },
       models: {
         currentModelId: (await this.session.getRuntimeInfo()).model ?? "default",
-        availableModels,
+        availableModels: this.catalog.availableModels(),
       },
       configOptions: await this.options(),
     };
@@ -170,8 +155,9 @@ class WorkerSession {
 
   private async options() {
     const info = await this.session.getRuntimeInfo();
-    const model = getClaudeManifestModels().find((candidate) => candidate.id === info.model);
-    const levels = model?.thinkingOptions ?? getClaudeCustomModelThinkingOptions();
+    const levels = this.catalog.thinkingOptions(info.model);
+    // The session's own controls, so what is offered here is what applyOptions accepts.
+    const fastMode = this.session.controls?.some(({ key }) => key === CLAUDE_FAST_MODE_CONTROL.key);
     return [
       {
         id: "effort",
@@ -190,7 +176,7 @@ class WorkerSession {
         type: "select",
         currentValue: this.fast ? "on" : "off",
         options: [
-          ...(claudeModelSupportsFastMode(info.model) ? [{ value: "on", name: "On" }] : []),
+          ...(fastMode ? [{ value: "on", name: "On" }] : []),
           { value: "off", name: "Off" },
         ],
       },
@@ -224,6 +210,24 @@ class WorkerSession {
       // Keep the last known commands and retry discovery on the next turn.
       this.commandsRequested = false;
     }
+  }
+
+  // A session opens with the saved catalog. When that is missing or outdated, discover the
+  // models beside the first turn, so opening never waits and an unused session starts nothing.
+  private async refreshCatalog() {
+    if (this.catalogRequested || !this.catalog.outdated) return;
+    this.catalogRequested = true;
+    const before = JSON.stringify(await this.options());
+    if (!(await this.catalog.refresh()) || this.closed) return;
+    const configOptions = await this.options();
+    if (this.closed || JSON.stringify(configOptions) === before) return;
+    this.send({
+      method: "session/update",
+      params: {
+        sessionId: this.id,
+        update: { sessionUpdate: "config_option_update", configOptions },
+      },
+    });
   }
 
   // TS persists the session's handle metadata (Claude's prompt snapshot receipt among it) and
@@ -315,7 +319,10 @@ class WorkerSession {
       this.fast = event.patch.fast_mode;
     }
     if (event.type === "thinking_option_changed") this.effort = event.thinkingOptionId ?? "default";
-    if (event.type === "turn_started") void this.publishCommands();
+    if (event.type === "turn_started") {
+      void this.publishCommands();
+      void this.refreshCatalog().catch(() => undefined);
+    }
     // As ClaudeWorkerEvents.finishTurn, a stale terminal does not end the prompt's turn.
     const turnId = this.events.activeTurnId;
     if (
@@ -528,7 +535,7 @@ export class ClaudeWorker {
   private closed = false;
   constructor(
     private readonly write: (frame: Frame) => void,
-    private readonly client = new ClaudeAgentClient({ logger: pino({ level: "silent" }) }),
+    private readonly catalog = new ClaudeWorkerCatalog({ file: defaultClaudeCatalogFile() }),
   ) {}
   private send = (frame: Frame) => {
     if (!this.closed) this.write({ jsonrpc: "2.0", ...frame });
@@ -599,13 +606,16 @@ export class ClaudeWorker {
           recovery,
           createWorkerPaseoServer: servers.paseo ? undefined : builtin,
         };
+        // Before the session, which reads its model's capabilities as it opens.
+        await this.catalog.open(isCatalogProbe(method, open));
+        const { client } = this.catalog;
         const session = resuming
-          ? await this.client.resumeSession(
+          ? await client.resumeSession(
               { provider: "claude", sessionId: id, metadata: resumeMetadata },
               config,
               context,
             )
-          : await this.client.createSession(config, context, { freshSessionId: id });
+          : await client.createSession(config, context, { freshSessionId: id });
         const storedModel = resumeMetadata.model;
         recovery.record({
           input: {
@@ -627,6 +637,7 @@ export class ClaudeWorker {
           permissionShadow,
           subagents,
           recovery,
+          this.catalog,
         );
         try {
           if (this.closed) throw new Error("Worker closed");
@@ -680,7 +691,7 @@ export class ClaudeWorker {
   async close() {
     this.closed = true;
     for (const finish of this.childRequests.values()) finish(null);
-    await this.live?.close();
+    await Promise.all([this.catalog.close(), this.live?.close()]);
   }
 }
 

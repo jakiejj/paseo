@@ -289,7 +289,7 @@ describe("workspace agent visibility", () => {
       workspaceId: WORKSPACE_ID,
       hidden: true,
     });
-    const result = deriveWorkspaceAgentVisibility({
+    const result = deriveFor({
       workspaceId: WORKSPACE_ID,
       sessionAgents: new Map([
         [visible.id, visible],

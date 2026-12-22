@@ -905,8 +905,10 @@ class AdapterDaemonClient {
    * as the host's password in place of the invite (docs/rs-accounts.md, "Invitations").
    */
   readonly inviteToken: string | undefined;
+  private readonly closedMessage: string | undefined;
 
   constructor(config: DaemonClientConfig) {
+    this.closedMessage = config.closedMessage;
     this.archiveUpdates = config.capabilities?.[CLIENT_CAPS.providerSubagentArchive] === true;
     this.subagentPollMs = { ...SUBAGENT_POLL_MS, ...config.subagentPollMs };
     this.workspaceCreateTimeoutMs = config.workspaceCreateTimeoutMs ?? 60_000;
@@ -1156,6 +1158,22 @@ class AdapterDaemonClient {
 
   getLastLivenessRttMs(): number | null {
     return this.conn.lastRttMs;
+  }
+
+  /** RS has no device keys, so a sign-in never replaces a credential the app should revoke. */
+  get signedInAnew(): boolean {
+    return false;
+  }
+
+  /** The configured reason, for clients derived from this one. */
+  getClosedMessage(): string | undefined {
+    return this.closedMessage;
+  }
+
+  /** Throws once this client is closed, saying why. */
+  assertOpen(): void {
+    if (!this.disposed) return;
+    throw new DaemonConnectionError(this.closedMessage ?? "Daemon client is disposed");
   }
 
   /** The host advertises background workspaces and agents (`features.backgroundWorkspaces`). */

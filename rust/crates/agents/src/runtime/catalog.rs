@@ -1,11 +1,219 @@
 //! Runtime reads backed by provider catalogs and transcripts.
 
 use super::*;
-use crate::providers::ProviderInfo;
+use crate::providers::{Fingerprint, ProviderInfo};
 use crate::sessions::ProviderSession;
 use crate::subagents;
 
+/// How long after starting a probe that failed a read tries again. Longer than
+/// [`PROBE_TIMEOUT`], so an adapter that hangs is not restarted back to back.
+const PROBE_RETRY: Duration = Duration::from_secs(120);
+
+type Probe<T> = Shared<BoxFuture<'static, Result<T, String>>>;
+
+/// The last probe of a provider's host-wide catalog.
+pub(super) struct HostProbe {
+    probe: Probe<()>,
+    /// What it reads the catalog from, taken before it started: an upgrade
+    /// during the probe still counts as a change.
+    fingerprint: Fingerprint,
+    started: Instant,
+    /// Reads wait for it: it is the first attempt at a catalog nobody has yet.
+    awaited: bool,
+    /// Set when a probe of a newer CLI takes its place.
+    replaced: Arc<AtomicBool>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Due {
+    No,
+    Changed,
+    Retry,
+}
+
+impl HostProbe {
+    fn due(&self, current: &Fingerprint, now: Instant) -> Due {
+        if self.fingerprint != *current {
+            Due::Changed
+        } else if matches!(self.probe.peek(), Some(Err(_)))
+            && now.saturating_duration_since(self.started) >= PROBE_RETRY
+        {
+            Due::Retry
+        } else {
+            Due::No
+        }
+    }
+}
+
+/// The last probe of a provider's catalog in one folder.
+pub(super) struct WorkspaceProbe {
+    probe: Probe<Catalog>,
+    /// The provider's CLI changed since it started.
+    outdated: bool,
+    /// Reads wait for it: the folder never had an answer.
+    awaited: bool,
+}
+
+impl WorkspaceProbe {
+    fn reusable(&self) -> bool {
+        !self.outdated && !matches!(self.probe.peek(), Some(Err(_)))
+    }
+
+    fn awaits(&self) -> Option<Probe<Catalog>> {
+        self.awaited.then(|| self.probe.clone())
+    }
+}
+
 impl Agents {
+    fn probing(&self) -> bool {
+        let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
+        cfg.probe.unwrap_or(true) && !self.probe_stop.is_cancelled()
+    }
+
+    /// Learn the models and modes of every enabled, installed provider: start
+    /// its adapter, open a session, read them, stop it. Once per provider per
+    /// run, whatever is saved, again when its CLI changes, and later when it
+    /// failed; off with `agents.probe = false`. Waits up to `wait` for the
+    /// providers with no saved catalog; probes go on past it.
+    pub(crate) async fn probe_catalogs(&self, wait: Duration) {
+        let pending = self.start_catalog_probes().await;
+        let _ = tokio::time::timeout(wait, futures::future::join_all(pending)).await;
+    }
+
+    /// Start the probes that are due; returns the ones a read waits for.
+    async fn start_catalog_probes(&self) -> Vec<Probe<()>> {
+        if !self.probing() {
+            return vec![];
+        }
+        let _scan = self.catalog_scan.lock().await;
+        let providers = self.providers.clone();
+        let launches = match tokio::task::spawn_blocking(move || providers.launches()).await {
+            Ok(launches) => launches,
+            Err(error) => {
+                tracing::warn!("reading the installed providers: {error}");
+                return vec![];
+            }
+        };
+        let mut pending = vec![];
+        let mut probes = paseo_core::lock(&self.probes);
+        if self.probe_stop.is_cancelled() {
+            return vec![];
+        }
+        for (id, launch, fingerprint) in launches {
+            let due = probes
+                .get(&id)
+                .map_or(Due::Changed, |last| last.due(&fingerprint, Instant::now()));
+            if due != Due::No {
+                let awaited =
+                    due == Due::Changed && self.providers.catalog(&id) == Catalog::default();
+                let _ = self.start_catalog_probe(&mut probes, &id, launch, fingerprint, awaited);
+            }
+            pending.extend(
+                probes
+                    .get(&id)
+                    .filter(|p| p.awaited)
+                    .map(|p| p.probe.clone()),
+            );
+        }
+        pending
+    }
+
+    /// Start a probe in place of the provider's last one. A running one of an
+    /// older CLI goes on without effect, and the workspace catalogs of that CLI
+    /// are out of date.
+    fn start_catalog_probe(
+        &self,
+        probes: &mut HashMap<String, HostProbe>,
+        id: &str,
+        launch: Launch,
+        fingerprint: Fingerprint,
+        awaited: bool,
+    ) -> Probe<()> {
+        if let Some(last) = probes.get(id)
+            && last.fingerprint != fingerprint
+        {
+            last.replaced.store(true, Ordering::SeqCst);
+            for ((provider, _), probe) in paseo_core::lock(&self.workspace_probes).iter_mut() {
+                probe.outdated |= provider == id;
+            }
+        }
+        let replaced = Arc::new(AtomicBool::new(false));
+        let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
+        let (stop, id, dropped) = (self.probe_stop.clone(), id.to_owned(), replaced.clone());
+        let provider = id.clone();
+        let task = self.probe_tasks.spawn(async move {
+            // A provider its plugin reports unavailable (agy too old, say) is not started.
+            let status = tokio::select! {
+                status = providers.check(&id, &launch) => status,
+                _ = stop.cancelled() => return Err("catalog probe cancelled".into()),
+            };
+            if let Err(error) = status {
+                tracing::debug!("not probing provider {id}: {}", error.message);
+                return Err(error.message);
+            }
+            let result = probe(ctx, providers, id.clone(), launch, stop, dropped).await;
+            if let Err(error) = &result {
+                tracing::warn!("probing provider {id}: {error}");
+            }
+            result
+        });
+        let probe = shared(task);
+        probes.insert(
+            provider,
+            HostProbe {
+                probe: probe.clone(),
+                fingerprint,
+                started: Instant::now(),
+                awaited,
+                replaced,
+            },
+        );
+        probe
+    }
+
+    pub(crate) async fn refresh_catalog(&self, id: String) -> ApiResult<()> {
+        let launch = self.providers.resolve_checked(&id).await?;
+        let (mut probe, mut fingerprint) = {
+            let _scan = self.catalog_scan.lock().await;
+            let (plugin, read) = (self.providers.plugin(&id), launch.clone());
+            let fingerprint =
+                tokio::task::spawn_blocking(move || Fingerprint::read(&read, plugin.as_deref()))
+                    .await
+                    .map_err(internal)?;
+            let mut probes = paseo_core::lock(&self.probes);
+            if self.probe_stop.is_cancelled() {
+                return Err(ApiError::unavailable("provider catalog is shutting down"));
+            }
+            let running = probes
+                .get(&id)
+                .filter(|last| last.fingerprint == fingerprint && last.probe.peek().is_none())
+                .map(|last| last.probe.clone());
+            let probe = running.unwrap_or_else(|| {
+                let awaited = self.providers.catalog(&id) == Catalog::default();
+                self.start_catalog_probe(&mut probes, &id, launch, fingerprint.clone(), awaited)
+            });
+            paseo_core::lock(&self.workspace_probes)
+                .retain(|(provider, _), last| provider != &id || last.probe.peek().is_none());
+            (probe, fingerprint)
+        };
+        loop {
+            let result = probe.await;
+            // The CLI changed meanwhile: the probe that counts is the newer one.
+            let newer = paseo_core::lock(&self.probes)
+                .get(&id)
+                .filter(|last| last.fingerprint != fingerprint)
+                .map(|last| (last.probe.clone(), last.fingerprint.clone()));
+            match newer {
+                Some(newer) => (probe, fingerprint) = newer,
+                None => {
+                    return result.map_err(|error| {
+                        ApiError::unavailable(format!("refreshing {id}: {error}"))
+                    });
+                }
+            }
+        }
+    }
+
     pub(crate) async fn provider_catalog(&self, probe: Option<Duration>) -> Vec<ProviderInfo> {
         if let Some(wait) = probe {
             self.probe_catalogs(wait).await;
@@ -23,21 +231,26 @@ impl Agents {
         probe: Option<Duration>,
     ) -> Vec<ProviderInfo> {
         if let Some(wait) = probe {
-            let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-            let pending = if cfg.probe.unwrap_or(true) {
+            // First: it finds the workspace catalogs a changed CLI made out of date.
+            let host = self.start_catalog_probes().await;
+            let workspace = if self.probing() {
                 self.start_workspace_probes(&cwd).await
             } else {
                 vec![]
             };
-            let workspace = tokio::time::timeout(wait, futures::future::join_all(pending));
-            let _ = futures::future::join(self.probe_catalogs(wait), workspace).await;
+            let pending = futures::future::join(
+                futures::future::join_all(host),
+                futures::future::join_all(workspace),
+            );
+            let _ = tokio::time::timeout(wait, pending).await;
         }
         let mut list = self.providers.list().await;
         let probes = paseo_core::lock(&self.workspace_probes);
         for info in &mut list {
             if let Some(Ok(cat)) = probes
                 .get(&(info.id.clone(), cwd.clone()))
-                .and_then(|p| p.peek())
+                .filter(|p| !p.outdated)
+                .and_then(|p| p.probe.peek())
             {
                 info.models = cat.models.clone();
             }
@@ -46,20 +259,20 @@ impl Agents {
     }
 
     /// A probe in `cwd` for every enabled provider that can run, reusing one
-    /// that answered or still runs. A failed probe is tried again.
-    async fn start_workspace_probes(&self, cwd: &Path) -> Vec<WorkspaceProbe> {
+    /// that answered or still runs. A failed or outdated probe is tried again.
+    /// Returns the ones a read waits for.
+    async fn start_workspace_probes(&self, cwd: &Path) -> Vec<Probe<Catalog>> {
         let mut pending = vec![];
         for id in self.providers.ids() {
             if !self.providers.enabled(&id) {
                 continue;
             }
             let key = (id.clone(), cwd.to_path_buf());
-            let reusable = |p: &WorkspaceProbe| !matches!(p.peek(), Some(Err(_)));
             if let Some(p) = paseo_core::lock(&self.workspace_probes)
                 .get(&key)
-                .filter(|p| reusable(p))
+                .filter(|p| p.reusable())
             {
-                pending.push(p.clone());
+                pending.extend(p.awaits());
                 continue;
             }
             let Ok(launch) = self.providers.resolve_checked(&id).await else {
@@ -69,25 +282,29 @@ impl Agents {
             if self.probe_stop.is_cancelled() {
                 break;
             }
-            if let Some(p) = probes.get(&key).filter(|p| reusable(p)) {
-                pending.push(p.clone());
+            let last = probes.get(&key);
+            if let Some(p) = last.filter(|p| p.reusable()) {
+                pending.extend(p.awaits());
                 continue;
             }
+            // A folder that had an answer shows the host catalog meanwhile.
+            let awaited = last.is_none_or(|p| p.awaited && !matches!(p.probe.peek(), Some(Ok(_))));
             let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
             let (stop, dir) = (self.probe_stop.clone(), cwd.to_path_buf());
-            let task = tokio::spawn(async move {
+            let task = self.probe_tasks.spawn(async move {
                 let result = probe_workspace(ctx, providers, id.clone(), launch, stop, dir).await;
                 if let Err(error) = &result {
                     tracing::warn!("probing provider {id} in a workspace: {error}");
                 }
                 result
             });
-            let probe = async move { task.await.map_err(|error| error.to_string())? }
-                .boxed()
-                .shared();
-            tokio::spawn(probe.clone());
-            probes.insert(key, probe.clone());
-            pending.push(probe);
+            let probe = WorkspaceProbe {
+                probe: shared(task),
+                outdated: false,
+                awaited,
+            };
+            pending.extend(probe.awaits());
+            probes.insert(key, probe);
         }
         pending
     }
@@ -350,6 +567,18 @@ impl Agents {
     }
 }
 
+/// A probe's result for any number of readers. It is polled on its own, so
+/// `peek` answers even when nobody waits.
+fn shared<T: Clone + Send + Sync + 'static>(
+    task: tokio::task::JoinHandle<Result<T, String>>,
+) -> Probe<T> {
+    let probe = async move { task.await.map_err(|error| error.to_string())? }
+        .boxed()
+        .shared();
+    tokio::spawn(probe.clone());
+    probe
+}
+
 impl Listings {
     async fn fetch(
         &self,
@@ -479,4 +708,46 @@ async fn list_pages(
     })
     .await
     .map_err(internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_probe_is_due_after_a_change_or_a_delay_after_failing() {
+        let fingerprint = |command: &str| {
+            let launch = Launch {
+                command: command.into(),
+                args: vec![],
+                env: BTreeMap::new(),
+                adapter: Default::default(),
+            };
+            Fingerprint::read(&launch, None)
+        };
+        let started = Instant::now();
+        let probe = |probe: Probe<()>| HostProbe {
+            probe,
+            fingerprint: fingerprint("one"),
+            started,
+            awaited: false,
+            replaced: Default::default(),
+        };
+        let done = |result: Result<(), String>| async move {
+            let shared = async move { result }.boxed().shared();
+            let _ = shared.clone().await;
+            shared
+        };
+        let running = probe(futures::future::pending().boxed().shared());
+        let ready = probe(done(Ok(())).await);
+        let failed = probe(done(Err("no".into())).await);
+        let (soon, later) = (started + PROBE_RETRY / 2, started + PROBE_RETRY);
+        for p in [&running, &ready, &failed] {
+            assert_eq!(p.due(&fingerprint("one"), soon), Due::No);
+            assert_eq!(p.due(&fingerprint("two"), soon), Due::Changed);
+        }
+        assert_eq!(running.due(&fingerprint("one"), later), Due::No);
+        assert_eq!(ready.due(&fingerprint("one"), later), Due::No);
+        assert_eq!(failed.due(&fingerprint("one"), later), Due::Retry);
+    }
 }

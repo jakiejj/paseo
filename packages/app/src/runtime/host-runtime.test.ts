@@ -8772,11 +8772,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     await expect(
       store.beginLinkPairing().submit("tcp://100.87.114.102:33367"),
     ).resolves.toMatchObject({ status: "connected", serverId: "srv_invite_probe" });
-    expect(invites).toEqual([
-      "paseo_inv_test",
-      "paseo_inv_test",
-      undefined,
-    ]);
+    expect(invites).toEqual(["paseo_inv_test", "paseo_inv_test", undefined]);
   });
 
   it("redeems invited deep links via openProject before reporting connected and propagates rejections", async () => {

@@ -12,11 +12,16 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createTempDir } from "../../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import * as spawnUtils from "../../../../utils/spawn.js";
-import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
+import type {
+  AgentModelDefinition,
+  AgentSession,
+  AgentStreamEvent,
+} from "../../agent-sdk-types.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeQueryInput } from "./query.js";
 import { RecordedClaudeRecovery, type RecoveryTransition } from "./rs-recovery.js";
 import { ClaudeWorker } from "./rs-worker.js";
+import { ClaudeWorkerCatalog } from "./rs-worker-catalog.js";
 
 const FIXTURE = "../../../../../../../rust/crates/agents/tests/fixtures/claude-recovery.jsonl";
 const sessions: string[][] = [];
@@ -130,9 +135,16 @@ test("records the worker's replay, turn, cancellation and prompt decisions for R
   const client = {
     resumeSession: async () => session,
     createSession: async () => session,
+    fetchCatalog: async () => ({ models: [], modes: [] }),
+    getCatalogBinaryFingerprint: async () => "",
+    resolveConfiguredModel: (model: AgentModelDefinition) => model,
+    shutdown: async () => {},
   } as unknown as ClaudeAgentClient;
   const frames: Record<string, unknown>[] = [];
-  const worker = new ClaudeWorker((frame) => frames.push(frame), client);
+  const worker = new ClaudeWorker(
+    (frame) => frames.push(frame),
+    new ClaudeWorkerCatalog({ createClient: () => client }),
+  );
   const send = (method: string, params: object, rpc?: number) =>
     worker.receive(JSON.stringify({ jsonrpc: "2.0", method, params, id: rpc }));
   await send("session/load", { cwd: process.cwd(), sessionId: id }, 1);
@@ -244,16 +256,24 @@ test("records resume, recorded prompt and fork decisions for RS parity", async (
   const open = async (resume: string | undefined, metadata?: Record<string, unknown>) => {
     const frames: Record<string, unknown>[] = [];
     let launch: Options | undefined;
-    const client = new ClaudeAgentClient({
-      logger: createTestLogger(),
-      resolveBinary: async () => "/test/claude",
-      resolveVersion: async () => "2.1.346",
-      queryFactory: ({ prompt, options }) => {
-        launch = options;
-        return createAcknowledgingQuery(prompt, completedTurn(resume ?? options.sessionId ?? ""));
-      },
+    const catalog = new ClaudeWorkerCatalog({
+      discover: async () => ({ models: [] }),
+      createClient: (discoverModels) =>
+        new ClaudeAgentClient({
+          logger: createTestLogger(),
+          discoverModels,
+          resolveBinary: async () => "/test/claude",
+          resolveVersion: async () => "2.1.346",
+          queryFactory: ({ prompt, options }) => {
+            launch = options;
+            return createAcknowledgingQuery(
+              prompt,
+              completedTurn(resume ?? options.sessionId ?? ""),
+            );
+          },
+        }),
     });
-    const worker = new ClaudeWorker((frame) => frames.push(frame), client);
+    const worker = new ClaudeWorker((frame) => frames.push(frame), catalog);
     const send = (method: string, params: object, rpc?: number) =>
       worker.receive(JSON.stringify({ jsonrpc: "2.0", method, params, id: rpc }));
     await send(

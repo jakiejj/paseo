@@ -3,23 +3,29 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { chmod, copyFile, readFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, readdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
 import { PassThrough } from "node:stream";
 import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { createTempDir } from "../../../../test-utils/temp-dir.js";
+import { waitForProcessExit } from "../../../../test-utils/process-probe.js";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { ClaudeAgentClient } from "./agent.js";
 import type { ClaudeOptions } from "./query.js";
+import { discoverClaudeModels } from "./model-discovery.js";
+import { getClaudeManifestModels } from "./model-manifest.js";
 import { ClaudeWorker } from "./rs-worker.js";
+import { ClaudeWorkerCatalog } from "./rs-worker-catalog.js";
+import { createFakeClaudeExecutable } from "./test-utils/fake-claude-executable.js";
 import { permissionRequest } from "./rs-worker-permissions.js";
 
 async function open(
   resume?: string,
   native?: { url: string; version: string; custom?: boolean },
   resumeMetadata?: Record<string, unknown>,
+  models?: { file?: string; discover: typeof discoverClaudeModels },
 ) {
   const frames: Record<string, unknown>[] = [];
   const output = new PassThrough({ objectMode: true });
@@ -43,19 +49,25 @@ async function open(
   const input = new Promise<SDKUserMessage>((resolve) => {
     read = resolve;
   });
-  const client = new ClaudeAgentClient({
-    logger: createTestLogger(),
-    resolveBinary: async () => "/test/claude",
-    resolveVersion: async () => native?.version ?? "2.1.346",
-    queryFactory: ({ prompt, options }) => {
-      launch = options;
-      if (typeof prompt === "string") throw new Error("Expected stream");
-      messages = prompt[Symbol.asyncIterator]();
-      void messages.next().then((entry) => read(entry.value));
-      return query;
-    },
+  const catalog = new ClaudeWorkerCatalog({
+    file: models?.file,
+    discover: models?.discover ?? (async () => ({ models: [] })),
+    createClient: (discoverModels) =>
+      new ClaudeAgentClient({
+        logger: createTestLogger(),
+        discoverModels,
+        resolveBinary: async () => "/test/claude",
+        resolveVersion: async () => native?.version ?? "2.1.346",
+        queryFactory: ({ prompt, options }) => {
+          launch = options;
+          if (typeof prompt === "string") throw new Error("Expected stream");
+          messages = prompt[Symbol.asyncIterator]();
+          void messages.next().then((entry) => read(entry.value));
+          return query;
+        },
+      }),
   });
-  const worker = new ClaudeWorker((frame) => frames.push(frame), client);
+  const worker = new ClaudeWorker((frame) => frames.push(frame), catalog);
   onTestFinished(async () => {
     await worker.close();
     output.destroy();
@@ -72,7 +84,8 @@ async function open(
     {
       cwd: process.cwd(),
       sessionId: resume,
-      ...(resumeMetadata ? { _meta: { paseo: { resumeMetadata } } } : {}),
+      // RS sends _meta.paseo with every agent session, which is what sets it apart from a probe.
+      _meta: { paseo: { rustSubagents: false, ...(resumeMetadata ? { resumeMetadata } : {}) } },
       mcpServers: [
         {
           name: "paseo",
@@ -950,3 +963,290 @@ test("records permission decisions for the Rust shadow", async () => {
     "../../../../../../../rust/crates/agents/tests/fixtures/claude-permissions.jsonl",
   );
 });
+
+interface OpenedModels {
+  sessionId: string;
+  models: {
+    currentModelId: string;
+    availableModels: {
+      modelId: string;
+      name: string;
+      _meta: { reasoningEfforts?: { id: string }[]; reasoningEffort?: string };
+    }[];
+  };
+  configOptions: { id: string; currentValue: string; options: { value: string }[] }[];
+}
+
+const optionValues = (response: Pick<OpenedModels, "configOptions">, id: string) =>
+  response.configOptions.find((option) => option.id === id)?.options.map(({ value }) => value);
+
+/** A worker on the real discovery, against a `claude` that answers only the handshake. */
+async function probeWorker(models: string[], discover = discoverClaudeModels) {
+  const dir = await createTempDir("claude-worker-models-");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", dir);
+  vi.stubEnv("TMPDIR", dir);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const claude = await createFakeClaudeExecutable(dir, models);
+  const file = join(dir, "cache", "models.json");
+  const start = () => {
+    const frames: Record<string, unknown>[] = [];
+    const worker = new ClaudeWorker(
+      (frame) => frames.push(frame),
+      new ClaudeWorkerCatalog({
+        file,
+        discover,
+        createClient: (discoverModels) =>
+          new ClaudeAgentClient({
+            logger: createTestLogger(),
+            discoverModels,
+            resolveBinary: async () => claude.path,
+            resolveVersion: async () => "2.1.400",
+          }),
+      }),
+    );
+    onTestFinished(() => worker.close());
+    let id = 0;
+    const request = async (method: string, params: object) => {
+      id += 1;
+      const rpc = id;
+      await worker.receive(JSON.stringify({ jsonrpc: "2.0", id: rpc, method, params }));
+      const reply = frames.find((frame) => frame.id === rpc);
+      expect(reply?.error).toBeUndefined();
+      return reply?.result as OpenedModels;
+    };
+    return { worker, request };
+  };
+  const discoveryDirs = async () =>
+    (await readdir(dir)).filter((name) => name.startsWith("paseo-claude-model-discovery-"));
+  return { dir, claude, file, start, discoveryDirs };
+}
+
+const PROBE = { cwd: process.cwd(), mcpServers: [] };
+const SESSION = { ...PROBE, _meta: { paseo: { rustSubagents: false } } };
+
+test.skipIf(process.platform === "win32")(
+  "a catalog probe offers discovered models, and later sessions reuse them",
+  async () => {
+    const { claude, start, discoveryDirs } = await probeWorker([
+      "claude-opus-5-6",
+      "claude-nova-9",
+    ]);
+    expect(getClaudeManifestModels().map(({ id }) => id)).not.toContain("claude-nova-9");
+    const probe = start();
+    const offered = await probe.request("session/new", PROBE);
+    expect(offered.models.availableModels.map(({ modelId }) => modelId)).toEqual([
+      "claude-opus-5-6",
+      "claude-nova-9",
+      "default",
+      "opus",
+      "sonnet",
+      "haiku",
+    ]);
+    expect(offered.models.availableModels[1]?._meta).toMatchObject({
+      reasoningEfforts: [{ id: "low" }, { id: "medium" }, { id: "high" }],
+      reasoningEffort: "high",
+    });
+    // The reply waits for Claude Code to exit, since RS kills the probe once it has it.
+    expect(await discoveryDirs()).toEqual([]);
+
+    const { sessionId } = offered;
+    const selected = await probe.request("session/set_model", {
+      sessionId,
+      modelId: "claude-nova-9",
+    });
+    expect(optionValues(selected, "effort")).toEqual(["default", "low", "medium", "high"]);
+    expect(optionValues(selected, "fast-mode")).toEqual(["on", "off"]);
+    const fast = await probe.request("session/set_config_option", {
+      sessionId,
+      configId: "fast-mode",
+      value: "on",
+    });
+    expect(fast.configOptions[1]).toMatchObject({ id: "fast-mode", currentValue: "on" });
+
+    const handshakes = await claude.probeCount();
+    const session = await start().request("session/new", SESSION);
+    expect(session.models).toEqual(offered.models);
+    expect(await claude.probeCount()).toBe(handshakes);
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a failed discovery falls back to the manifest, then keeps the last discovered models",
+  async () => {
+    const { claude, start } = await probeWorker(["claude-nova-9"]);
+    const ids = async () =>
+      (await start().request("session/new", PROBE)).models.availableModels.map(
+        ({ modelId }) => modelId,
+      );
+    await claude.setBroken(true);
+    expect(await ids()).toEqual([
+      ...getClaudeManifestModels("2.1.400").map(({ id }) => id),
+      "default",
+      "opus",
+      "sonnet",
+      "haiku",
+    ]);
+    await claude.setBroken(false);
+    expect(await ids()).toContain("claude-nova-9");
+    await claude.setBroken(true);
+    expect(await ids()).toEqual(["claude-nova-9", "default", "opus", "sonnet", "haiku"]);
+  },
+);
+
+test("options follow the selected model, and a custom model stays selected", async () => {
+  const { start } = await probeWorker([], async () => ({
+    claudeCodeVersion: "2.1.400",
+    apiProvider: "firstParty",
+    models: [
+      {
+        value: "default",
+        resolvedModel: "claude-nova-9",
+        displayName: "Nova",
+        description: "",
+        supportsEffort: true,
+        supportedEffortLevels: ["low", "high"],
+        supportsFastMode: true,
+      },
+      {
+        value: "haiku",
+        resolvedModel: "claude-haiku-9",
+        displayName: "Haiku",
+        description: "",
+        supportsEffort: false,
+        supportsThinkingOff: false,
+      },
+    ],
+  }));
+  const probe = start();
+  const { sessionId, models, configOptions } = await probe.request("session/new", PROBE);
+  expect(models.currentModelId).toBe("default");
+  expect(optionValues({ configOptions }, "effort")).toEqual(["default", "low", "high"]);
+  const meta = (id: string) => models.availableModels.find(({ modelId }) => modelId === id)?._meta;
+  expect(meta("claude-haiku-9")).toEqual({ supportsReasoningEffort: false });
+  // An alias has the levels of the model it stands for.
+  expect(meta("haiku")).toEqual({ supportsReasoningEffort: false });
+  expect(meta("default")?.reasoningEfforts?.map(({ id }) => id)).toEqual([
+    "default",
+    "low",
+    "high",
+  ]);
+  const haiku = await probe.request("session/set_model", { sessionId, modelId: "claude-haiku-9" });
+  expect(optionValues(haiku, "effort")).toEqual(["default"]);
+  expect(optionValues(haiku, "fast-mode")).toEqual(["off"]);
+  await probe.worker.close();
+
+  const custom = await start().request("session/load", {
+    ...SESSION,
+    sessionId: randomUUID(),
+    _meta: { paseo: { resumeMetadata: { model: "glm-9" } } },
+  });
+  expect(custom.models.currentModelId).toBe("glm-9");
+  expect(optionValues(custom, "effort")).toEqual([
+    "default",
+    "off",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]);
+});
+
+test("slow discovery does not hold a session open, and its models arrive during the turn", async () => {
+  let answer!: (models: Awaited<ReturnType<typeof discoverClaudeModels>>) => void;
+  const discover = vi.fn(
+    () =>
+      new Promise<Awaited<ReturnType<typeof discoverClaudeModels>>>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  // open() returns once session/load has replied and the first turn has started.
+  const { frames, sessionId, finish } = await open(
+    randomUUID(),
+    undefined,
+    { model: "claude-nova-9" },
+    { discover },
+  );
+  const opened = frames.find((frame) => frame.id === 2)?.result as OpenedModels;
+  expect(opened.models.currentModelId).toBe("claude-nova-9");
+  expect(opened.models.availableModels.map(({ modelId }) => modelId)).toContain("claude-opus-5-5");
+  expect(optionValues(opened, "fast-mode")).toEqual(["off"]);
+  await vi.waitFor(() => expect(discover).toHaveBeenCalledOnce());
+  answer({
+    models: [
+      {
+        value: "claude-nova-9",
+        displayName: "Nova",
+        description: "",
+        supportedEffortLevels: ["low", "high"],
+        supportsFastMode: true,
+      },
+    ],
+  });
+  await vi.waitFor(() =>
+    expect(frames).toContainEqual({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "config_option_update",
+          configOptions: [
+            expect.objectContaining({
+              id: "effort",
+              options: [
+                { value: "default", name: "Default" },
+                { value: "low", name: "Low" },
+                { value: "high", name: "High" },
+              ],
+            }),
+            expect.objectContaining({
+              id: "fast-mode",
+              options: [
+                { value: "on", name: "On" },
+                { value: "off", name: "Off" },
+              ],
+            }),
+          ],
+        },
+      },
+    }),
+  );
+  await finish();
+});
+
+test.skipIf(process.platform === "win32")(
+  "closing during discovery ends its process and removes its directory",
+  async () => {
+    const { dir, claude, start, discoveryDirs } = await probeWorker(["claude-nova-9"]);
+    // Answers nothing and ignores the end of its input, as a hung Claude Code would.
+    const portFile = join(dir, "port");
+    await writeFile(
+      claude.path,
+      `#!${process.execPath}
+const server = require("node:net").createServer().listen(0, "127.0.0.1", () =>
+  require("node:fs").writeFileSync(${JSON.stringify(portFile)}, String(server.address().port)));
+`,
+    );
+    // What a worker killed outright leaves behind goes with the next discovery.
+    const abandoned = join(dir, "paseo-claude-model-discovery-old");
+    await mkdir(abandoned);
+    await utimes(abandoned, 0, 0);
+    const { worker } = start();
+    const probe = worker.receive(
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/new", params: PROBE }),
+    );
+    const port = await vi.waitFor(async () => {
+      const value = Number(await readFile(portFile, "utf8"));
+      expect(value).toBeGreaterThan(0);
+      return value;
+    });
+    await vi.waitFor(async () => expect(await discoveryDirs()).toHaveLength(1));
+    await worker.close();
+    await probe;
+    await waitForProcessExit({ kind: "tcp", port });
+    expect(await discoveryDirs()).toEqual([]);
+  },
+);

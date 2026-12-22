@@ -575,7 +575,11 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
       held.synchronized &&
       session.agentHistorySyncGeneration.get(agentId) !== session.historySyncGeneration
     )
-      store.markAgentHistorySynchronized(this.input.serverId, agentId);
+      store.applyDiscardedTimelineResponse(this.input.serverId, agentId, {
+        newer: false,
+        synchronized: true,
+        acknowledgedClientMessageIds: [],
+      });
     const currentTail = session.agentStreamTail.get(agentId) ?? [];
     // The session deletes empty heads. Keep the array identity across unrelated topic flushes.
     const currentHead =

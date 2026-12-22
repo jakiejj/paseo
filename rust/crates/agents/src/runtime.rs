@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use crate::elicitation;
@@ -5433,9 +5434,6 @@ const DRAIN_OPEN: u8 = 0;
 const DRAIN_UPGRADE: u8 = 1;
 const DRAIN_HOLDER: u8 = 2;
 
-type CatalogProbe = Shared<BoxFuture<'static, Result<(), String>>>;
-type WorkspaceProbe = Shared<BoxFuture<'static, Result<Catalog, String>>>;
-
 /// In-process interface for the agent runtime. The host authorizes requests
 /// before invoking operations on this owner.
 /// Who cancelled a turn whose account was revoked or narrowed, on its `turn_end`.
@@ -5451,14 +5449,19 @@ pub struct Agents {
     operations: Mutex<HashMap<control::Operation, Weak<tokio::sync::Mutex<()>>>>,
     /// Set once [`Agents::shutdown`] has run; later calls wait for it.
     shut_down: tokio::sync::OnceCell<()>,
-    /// Catalog probes started this run, by provider (see [`Agents::probe_catalogs`]).
-    probes: Mutex<HashMap<String, CatalogProbe>>,
+    /// The last catalog probe of each provider this run (see [`Agents::probe_catalogs`]).
+    probes: Mutex<HashMap<String, catalog::HostProbe>>,
+    /// Held from reading the providers' fingerprints to acting on them, so an
+    /// older reading never replaces a newer one's probe.
+    catalog_scan: tokio::sync::Mutex<()>,
     /// Catalogs probed in a workspace this run, by provider and folder (see
     /// [`Agents::workspace_catalog`]).
-    workspace_probes: Mutex<HashMap<(String, PathBuf), WorkspaceProbe>>,
+    workspace_probes: Mutex<HashMap<(String, PathBuf), catalog::WorkspaceProbe>>,
     listings: Arc<catalog::Listings>,
     /// Cancelled by [`Agents::shutdown`]: probes stop their adapters and end.
     probe_stop: CancellationToken,
+    /// Every running catalog probe, replaced ones included.
+    probe_tasks: TaskTracker,
     /// Provider CLI `--version` reads, by provider (see [`Agents::inspect_provider_cli`]).
     pub(crate) installations: control::CliInspections,
 }
@@ -5519,9 +5522,11 @@ impl Agents {
             operations: Default::default(),
             shut_down: Default::default(),
             probes: Default::default(),
+            catalog_scan: Default::default(),
             workspace_probes: Default::default(),
             listings: Default::default(),
             probe_stop: CancellationToken::new(),
+            probe_tasks: TaskTracker::new(),
             installations: control::CliInspections::default(),
         })
     }
@@ -5579,43 +5584,6 @@ impl Agents {
         self.providers.set_plugins(&plugins).map_err(internal)
     }
 
-    /// Learn the models and modes of every installed provider that has none
-    /// cached (a fresh daemon has none until a session ran): start its adapter,
-    /// open a session, read them, stop it. Once per provider per run, off with
-    /// `agents.probe = false`. Waits up to `wait`; probes go on past it.
-    pub async fn probe_catalogs(&self, wait: Duration) {
-        let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-        if !cfg.probe.unwrap_or(true) || self.probe_stop.is_cancelled() {
-            return;
-        }
-        // Resolve (a PATH search) before taking the lock.
-        let started: Vec<String> = paseo_core::lock(&self.probes).keys().cloned().collect();
-        // A provider its plugin reports unavailable (agy too old, say) is not started.
-        let mut todo: Vec<(String, Launch)> = Vec::new();
-        for id in self.providers.ids() {
-            if started.contains(&id) || self.providers.catalog(&id) != Catalog::default() {
-                continue;
-            }
-            if let Ok(launch) = self.providers.resolve_checked(&id).await {
-                todo.push((id, launch));
-            }
-        }
-        let pending: Vec<_> = {
-            let mut probes = paseo_core::lock(&self.probes);
-            if self.probe_stop.is_cancelled() {
-                return;
-            }
-            for (id, launch) in todo {
-                if probes.contains_key(&id) {
-                    continue;
-                }
-                probes.insert(id.clone(), self.start_catalog_probe(id, launch));
-            }
-            probes.values().cloned().collect()
-        };
-        let _ = tokio::time::timeout(wait, futures::future::join_all(pending)).await;
-    }
-
     pub(crate) async fn draft_controls(
         &self,
         mut draft: crate::api::DraftControlsParams,
@@ -5645,45 +5613,6 @@ impl Agents {
             )
         });
         Ok(controls)
-    }
-
-    fn start_catalog_probe(&self, id: String, launch: Launch) -> CatalogProbe {
-        let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
-        let stop = self.probe_stop.clone();
-        let task = tokio::spawn(async move {
-            let result = probe(ctx, providers, id.clone(), launch, stop).await;
-            if let Err(error) = &result {
-                tracing::warn!("probing provider {id}: {error}");
-            }
-            result
-        });
-        let probe = async move { task.await.map_err(|error| error.to_string())? }
-            .boxed()
-            .shared();
-        tokio::spawn(probe.clone());
-        probe
-    }
-
-    pub(crate) async fn refresh_catalog(&self, id: String) -> ApiResult<()> {
-        let launch = self.providers.resolve_checked(&id).await?;
-        paseo_core::lock(&self.workspace_probes)
-            .retain(|(provider, _), probe| provider != &id || probe.peek().is_none());
-        let probe = {
-            let mut probes = paseo_core::lock(&self.probes);
-            if self.probe_stop.is_cancelled() {
-                return Err(ApiError::unavailable("provider catalog is shutting down"));
-            }
-            if let Some(probe) = probes.get(&id).filter(|probe| probe.peek().is_none()) {
-                probe.clone()
-            } else {
-                let probe = self.start_catalog_probe(id.clone(), launch);
-                probes.insert(id.clone(), probe.clone());
-                probe
-            }
-        };
-        probe
-            .await
-            .map_err(|error| ApiError::unavailable(format!("refreshing {id}: {error}")))
     }
 
     fn cached(&self, id: &str) -> Option<Arc<AgentRt>> {
@@ -6203,11 +6132,10 @@ impl Agents {
         self.shut_down
             .get_or_init(|| async {
                 self.probe_stop.cancel();
-                let probes: Vec<_> = paseo_core::lock(&self.probes).values().cloned().collect();
-                let workspace: Vec<_> = paseo_core::lock(&self.workspace_probes)
-                    .values()
-                    .cloned()
-                    .collect();
+                // Probes start under these locks, after checking `probe_stop`.
+                drop(paseo_core::lock(&self.probes));
+                drop(paseo_core::lock(&self.workspace_probes));
+                self.probe_tasks.close();
                 let listings: Vec<_> = paseo_core::lock(&self.listings.pending)
                     .values()
                     .cloned()
@@ -6215,12 +6143,7 @@ impl Agents {
                 futures::future::join_all(listings).await;
                 let all = self.all();
                 let agents = futures::future::join_all(all.iter().map(|rt| rt.stop_process()));
-                futures::future::join3(
-                    agents,
-                    futures::future::join_all(probes),
-                    futures::future::join_all(workspace),
-                )
-                .await;
+                futures::future::join(agents, self.probe_tasks.wait()).await;
             })
             .await;
     }
@@ -6542,13 +6465,15 @@ impl Handler for ProbeHandler {
 }
 
 /// One catalog probe; see [`Agents::probe_catalogs`]. Runs in an empty
-/// temp dir so no project's files or settings are read.
+/// temp dir so no project's files or settings are read. Once `replaced` by a
+/// probe of a newer CLI, its answer is dropped.
 async fn probe(
     ctx: Ctx,
     providers: Arc<Providers>,
     id: String,
     launch: Launch,
     stop: CancellationToken,
+    replaced: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let started = Instant::now();
     let resp = probe_session(&ctx, &providers, &id, &launch, stop, None, None).await?;
@@ -6562,6 +6487,9 @@ async fn probe(
         r.modes.len(),
         started.elapsed()
     );
+    if replaced.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let cat = Catalog {
         models: r.models,
         modes: r.modes,

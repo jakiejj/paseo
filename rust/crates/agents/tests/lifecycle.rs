@@ -7669,6 +7669,243 @@ async fn startup_probe_fills_the_catalog_in_a_temp_dir() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A host that already saved a model list for each of `ids`, whose CLI is
+/// `<home>/<id>.sh` (run by `sh`, see [`install_cli`]).
+#[cfg(unix)]
+async fn boot_saved(ids: &[&str], cli: &str) -> anyhow::Result<Env> {
+    let dir = tempfile::tempdir()?;
+    let home = dir.path().to_path_buf();
+    write_config(&home)?;
+    let db = Db::open_in_memory()?;
+    let ctx = boot(&home, db.clone()).await?;
+    let saved: Vec<String> = ids.iter().map(|id| id.to_string()).collect();
+    db.call(move |c| {
+        for id in saved {
+            c.execute(
+                "INSERT INTO provider_cache (provider, json) VALUES (?1, ?2)",
+                [
+                    id,
+                    json!({"models": [{"id": "gone", "name": "Gone"}, {"id": "m1", "name": "Old"}],
+                           "modes": [{"id": "default", "name": "Default"}]})
+                    .to_string(),
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .await?;
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+
+    let mut config = "[agents]\nprobe = true\n".to_string();
+    for id in ["claude", "codex", "fake"] {
+        if !ids.contains(&id) {
+            config += &format!("[agents.providers.{id}]\ncommand = \"paseo-no-such-adapter\"\n");
+            continue;
+        }
+        install_cli(&home, id, cli)?;
+        config += &format!(
+            "[agents.providers.{id}]\ncommand = \"/bin/sh\"\nargs = [{:?}]\n\
+             env = {{ CLAUDE_CONFIG_DIR = {home:?}, CODEX_HOME = {home:?} }}\n",
+            home.join(format!("{id}.sh"))
+        );
+    }
+    std::fs::write(home.join("config.toml"), config)?;
+    let ctx = boot(&home, db).await?;
+    Ok(Env { dir, ctx })
+}
+
+/// Installs provider `id`'s CLI: `body`, a shell script that sees the fake
+/// agent as `$FAKE`. The agent logs to `<id>.log` and takes its second model's
+/// name from the file `models`.
+#[cfg(unix)]
+fn install_cli(home: &Path, id: &str, body: &str) -> anyhow::Result<()> {
+    let script = format!(
+        "export FAKE={:?} FAKE_ACP_LOG={:?} FAKE_ACP_CONFIG_MODELS=1 FAKE_ACP_MODEL_FILE={:?}\n{body}\n",
+        env!("CARGO_BIN_EXE_paseo-fake-acp"),
+        home.join(format!("{id}.log")),
+        home.join("models"),
+    );
+    // Renamed into place: a probe never reads half a script.
+    let next = home.join(format!("{id}.next"));
+    std::fs::write(&next, script)?;
+    Ok(std::fs::rename(next, home.join(format!("{id}.sh")))?)
+}
+
+#[cfg(unix)]
+impl Env {
+    /// The models a catalog read lists for provider `id`.
+    async fn models(&self, id: &str, params: Value) -> anyhow::Result<Vec<String>> {
+        let list = self.call("provider.list", params).await?;
+        let provider = list
+            .as_array()
+            .and_then(|all| all.iter().find(|p| p["id"] == id))
+            .ok_or_else(|| anyhow::anyhow!("no provider {id}"))?;
+        Ok(provider["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m["id"].as_str().map(String::from))
+            .collect())
+    }
+
+    async fn until_models(&self, id: &str, want: [&str; 2]) -> anyhow::Result<()> {
+        let mut seen = vec![];
+        for _ in 0..200 {
+            seen = self.models(id, json!({"probe": false})).await?;
+            if seen == want {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::bail!("{id} lists {seen:?}, not {want:?}")
+    }
+
+    /// How often provider `id`'s CLI was asked for a session.
+    fn sessions(&self, id: &str) -> usize {
+        std::fs::read_to_string(self.dir.path().join(format!("{id}.log")))
+            .unwrap_or_default()
+            .matches("\"session/new\"")
+            .count()
+    }
+}
+
+/// A saved list goes stale: every provider's is read again once per run.
+#[cfg(unix)]
+#[tokio::test]
+async fn startup_refreshes_saved_catalogs_of_every_provider() -> anyhow::Result<()> {
+    let ids = ["claude", "codex", "fake"];
+    let e = boot_saved(&ids, "exec \"$FAKE\"").await?;
+    for id in ids {
+        // `gone` left the list and `m2` joined it.
+        e.until_models(id, ["m1", "m2"]).await?;
+    }
+    for id in ids {
+        e.models(id, json!({})).await?;
+        assert_eq!(e.sessions(id), 1, "{id}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_saved_catalog_is_served_while_its_probe_runs() -> anyhow::Result<()> {
+    let e = boot_saved(&["fake"], "FAKE_ACP_INIT_DELAY_MS=3000 exec \"$FAKE\"").await?;
+    let started = std::time::Instant::now();
+    assert_eq!(e.models("fake", json!({})).await?, ["gone", "m1"]);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the read waited {:?}",
+        started.elapsed()
+    );
+    e.until_models("fake", ["m1", "m2"]).await
+}
+
+/// Upgrading a provider's CLI while the daemon runs: the next read probes
+/// again, reads that share the change share the probe, and an unchanged CLI is
+/// left alone.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_cli_is_probed_again() -> anyhow::Result<()> {
+    let e = boot_saved(&["claude", "fake"], "exec \"$FAKE\"").await?;
+    for id in ["claude", "fake"] {
+        e.until_models(id, ["m1", "m2"]).await?;
+    }
+    std::fs::write(e.dir.path().join("models"), "m3")?;
+    e.models("fake", json!({})).await?;
+    assert_eq!((e.sessions("claude"), e.sessions("fake")), (1, 1));
+
+    install_cli(e.dir.path(), "fake", "exec \"$FAKE\" # 2")?;
+    let reads = (0..5).map(|_| e.models("fake", json!({})));
+    futures::future::try_join_all(reads).await?;
+    e.until_models("fake", ["m1", "m3"]).await?;
+    e.models("fake", json!({})).await?;
+    assert_eq!((e.sessions("claude"), e.sessions("fake")), (1, 2));
+    Ok(())
+}
+
+/// The workspace catalogs of a changed CLI go with it: the folder shows the
+/// host catalog until its own probe answers, and nothing waits.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_changed_cli_outdates_its_workspace_catalogs() -> anyhow::Result<()> {
+    let e = boot_saved(&["fake"], "exec \"$FAKE\"").await?;
+    e.until_models("fake", ["m1", "m2"]).await?;
+    let agent = e.create(None).await?;
+    let list = |params: Value| {
+        let (ctx, caller) = (e.ctx.clone(), agent_caller(&e, &agent.id));
+        async move {
+            let list = ctx
+                .call_local(caller, "provider.list", params, None, None)
+                .await?;
+            anyhow::Ok(fake_provider(&list)["models"][1]["id"].clone())
+        }
+    };
+    assert_eq!(list(json!({})).await?, "m2");
+    std::fs::write(e.dir.path().join("models"), "m3")?;
+    assert_eq!(list(json!({})).await?, "m2");
+
+    let slow = "FAKE_ACP_INIT_DELAY_MS=2000 exec \"$FAKE\"";
+    install_cli(e.dir.path(), "fake", slow)?;
+    let before = e.sessions("fake");
+    let started = std::time::Instant::now();
+    assert_eq!(list(json!({})).await?, "m2");
+    assert!(started.elapsed() < Duration::from_millis(1500), "waited");
+    // The host's probe and the folder's.
+    until("both probes", || e.sessions("fake") == before + 2).await?;
+    for _ in 0..200 {
+        if list(json!({"probe": false})).await? == "m3" {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("the workspace kept the old CLI's models")
+}
+
+/// A probe that fails keeps the saved list, and reads do not start it over at
+/// once. A fixed CLI is a changed one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_refresh_keeps_the_saved_catalog() -> anyhow::Result<()> {
+    let e = boot_saved(&["fake"], "echo run >> \"$FAKE_ACP_LOG\"; exit 1").await?;
+    let log = e.dir.path().join("fake.log");
+    let runs = || std::fs::read_to_string(&log).map_or(0, |log| log.lines().count());
+    until("the probe ran", || runs() == 1).await?;
+    for _ in 0..10 {
+        assert_eq!(e.models("fake", json!({})).await?, ["gone", "m1"]);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(runs(), 1);
+
+    install_cli(e.dir.path(), "fake", "exec \"$FAKE\"")?;
+    e.models("fake", json!({})).await?;
+    e.until_models("fake", ["m1", "m2"]).await
+}
+
+/// The CLI changes while its old version is still being probed: the new
+/// version's probe does not wait for the old one, and the old answer is dropped.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_older_probe_never_replaces_a_newer_catalog() -> anyhow::Result<()> {
+    let old = "export FAKE_ACP_MODEL_FILE=\"$FAKE_ACP_MODEL_FILE.old\"\n\
+               FAKE_ACP_INIT_DELAY_MS=2000 exec \"$FAKE\"";
+    let e = boot_saved(&["fake"], old).await?;
+    let log = e.dir.path().join("fake.log");
+    let has = |what: &str| std::fs::read_to_string(&log).is_ok_and(|log| log.contains(what));
+    until("the old probe runs", || has("\"initialize\"")).await?;
+    std::fs::write(e.dir.path().join("models"), "new")?;
+    std::fs::write(e.dir.path().join("models.old"), "old")?;
+    install_cli(e.dir.path(), "fake", "exec \"$FAKE\"")?;
+    e.models("fake", json!({})).await?;
+    e.until_models("fake", ["m1", "new"]).await?;
+    assert_eq!(e.sessions("fake"), 1, "the old probe answered first");
+    until("the old probe answered", || e.sessions("fake") == 2).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(e.models("fake", json!({})).await?, ["m1", "new"]);
+    assert_eq!(e.sessions("fake"), 2);
+    Ok(())
+}
+
 /// Running, not a zombie.
 #[cfg(target_os = "linux")]
 fn alive(pid: i64) -> bool {

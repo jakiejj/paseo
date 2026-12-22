@@ -152,8 +152,8 @@ export function selectSubagentsForParent(
 }
 
 // Session-store selectors run on every store update. Reuse the previous rows until one of this
-// parent's buckets or a host's submissions change, and keep them when a recompute yields equal rows so the hook's
-// equality check stays O(1).
+// parent's buckets or a host's submissions change, and keep them when a recompute yields equal rows
+// so the hook's equality check stays O(1).
 export function createSubagentsForParentSelector(
   params: SelectSubagentsParams,
   pendingArchiveIds: ReadonlySet<string>,

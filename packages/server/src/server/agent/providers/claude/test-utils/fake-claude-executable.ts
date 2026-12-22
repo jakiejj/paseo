@@ -49,7 +49,15 @@ if (process.argv.includes("--version")) {
 }
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
-  if (message.request?.subtype !== "initialize") return;
+  if (message.type !== "control_request") return;
+  if (message.request.subtype !== "initialize") {
+    // A session sets its model and flags on the running process.
+    console.log(JSON.stringify({
+      type: "control_response",
+      response: { subtype: "success", request_id: message.request_id, response: {} },
+    }));
+    return;
+  }
   fs.appendFileSync(${JSON.stringify(probeLog)}, "probe\\n");
   if (fs.existsSync(${JSON.stringify(brokenFlag)})) process.exit(1);
   console.log(JSON.stringify({

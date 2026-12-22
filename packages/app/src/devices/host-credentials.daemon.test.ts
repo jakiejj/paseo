@@ -13,6 +13,7 @@ import { DaemonClient, type DaemonClientConfig } from "@getpaseo/client/internal
 import type { DaemonProcessOptions } from "../../../server/src/server/test-utils/daemon-process-contract";
 import { startLegacyDaemonBridge } from "../../../server/src/server/test-utils/legacy-daemon-bridge";
 import { startLocalRelayBridge } from "../../../server/src/server/test-utils/local-relay";
+import { clusterTokenStorage } from "@/clusters/token-storage";
 import { HostRuntimeStore } from "@/runtime/host-runtime";
 import { startDaemonProcess } from "@/test-utils/daemon-process";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
@@ -195,14 +196,19 @@ async function savedRegistry() {
   return readHostRegistry(JSON.parse((await AsyncStorage.getItem(REGISTRY_KEY)) ?? "[]"));
 }
 
+/** The password the next launch would send: the fork keeps it in the secret store. */
 async function persistedPassword(serverId: string): Promise<string | undefined> {
   const { hosts } = await savedRegistry();
-  return hosts.find((host) => host.serverId === serverId)?.password;
+  const stored = await clusterTokenStorage.getItem(`paseo:host-password:${serverId}`);
+  return stored ?? hosts.find((host) => host.serverId === serverId)?.password;
 }
 
 async function expectNoSavedPassword(app: HostRuntimeStore, serverId: string): Promise<void> {
   expectHostWithoutPassword(app.getHosts(), serverId);
-  await vi.waitFor(async () => expectHostWithoutPassword((await savedRegistry()).hosts, serverId));
+  await vi.waitFor(async () => {
+    expectHostWithoutPassword((await savedRegistry()).hosts, serverId);
+    expect(await persistedPassword(serverId)).toBeUndefined();
+  });
 }
 
 function expectHostWithoutPassword(hosts: readonly HostProfile[], serverId: string): void {
@@ -213,9 +219,12 @@ function expectHostWithoutPassword(hosts: readonly HostProfile[], serverId: stri
 
 /** A registry written by a build that kept the password on an account-enabled host. */
 async function seedSavedPassword(serverId: string, password: string): Promise<void> {
-  const { hosts, unreadable } = await savedRegistry();
-  Object.assign(hosts.find((host) => host.serverId === serverId)!, { password });
-  await AsyncStorage.setItem(REGISTRY_KEY, JSON.stringify(writeHostRegistry(hosts, unreadable)));
+  // Written by hand: `writeHostRegistry` leaves passwords out, and older builds did not.
+  const entries: { serverId: string }[] = JSON.parse(
+    (await AsyncStorage.getItem(REGISTRY_KEY)) ?? "[]",
+  );
+  Object.assign(entries.find((entry) => entry.serverId === serverId)!, { password });
+  await AsyncStorage.setItem(REGISTRY_KEY, JSON.stringify(entries));
 }
 
 /** The password sheet's submit. */

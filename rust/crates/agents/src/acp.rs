@@ -774,12 +774,18 @@ pub const FORCE_CANCEL_METHOD: &str = "_paseo/session/forceCancel";
 
 /// Find a command on PATH (or check an explicit path).
 pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
-    let p = Path::new(cmd);
-    if p.components().count() > 1 {
-        return p.is_file().then(|| p.to_path_buf());
+    which_in(
+        Path::new(cmd),
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
+}
+
+/// [`which`] on another `PATH`.
+pub(crate) fn which_in(cmd: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    if cmd.components().count() > 1 {
+        return cmd.is_file().then(|| cmd.to_path_buf());
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    std::env::split_paths(path)
         .map(|d| d.join(cmd))
         .find(|c| c.is_file())
 }

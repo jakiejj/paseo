@@ -15,7 +15,7 @@ use paseo_plugin::{ProviderLaunch, ProviderPlugin, ProviderPlugins};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::acp::{Adapter, Launch, which};
+use crate::acp::{Adapter, Launch, which, which_in};
 use crate::builtin::Native;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -43,7 +43,7 @@ pub struct AgentsConfig {
     #[serde(default)]
     pub idle_release_hook: Option<String>,
     /// Start an installed provider's adapter once to learn its models and
-    /// modes when none are cached yet (default true).
+    /// modes: once per run, and again when its CLI changes (default true).
     #[serde(default)]
     pub probe: Option<bool>,
     /// Largest seed transcript in characters (default 200000); over it the
@@ -604,7 +604,21 @@ impl Providers {
         self.resolve_agent(id).await
     }
 
-    async fn check(&self, id: &str, launch: &Launch) -> ApiResult<()> {
+    /// Every enabled, installed provider's launch, with its [`Fingerprint`] now. Looks at files.
+    pub(crate) fn launches(&self) -> Vec<(String, Launch, Fingerprint)> {
+        self.ids()
+            .into_iter()
+            .filter(|id| self.enabled(id))
+            .filter_map(|id| {
+                let launch = self.candidate(&id).ok()?;
+                let fingerprint = Fingerprint::read(&launch, self.plugin(&id).as_deref());
+                Some((id, launch, fingerprint))
+            })
+            .collect()
+    }
+
+    /// Whether the provider's plugin reports that `launch` can run.
+    pub(crate) async fn check(&self, id: &str, launch: &Launch) -> ApiResult<()> {
         let Some(plugin) = self.plugin(id) else {
             return Ok(());
         };
@@ -733,7 +747,8 @@ impl Providers {
             let mut cache = paseo_core::lock(&self.cache);
             let old = cache.get(id).cloned().unwrap_or_default();
             if per_model {
-                for m in cat.models.iter_mut().filter(|m| !m.is_default) {
+                let unknown = |m: &&mut Choice| !m.is_default && m.thinking_options.is_empty();
+                for m in cat.models.iter_mut().filter(unknown) {
                     if let Some(o) = old.models.iter().find(|o| o.id == m.id) {
                         m.thinking_options = o.thinking_options.clone();
                         m.default_thinking_option_id = o.default_thinking_option_id.clone();
@@ -854,6 +869,56 @@ impl Providers {
                 }
             })
             .collect()
+    }
+}
+
+/// What a provider's model list was read from: the launch and the files behind it. Compared on
+/// every catalog read, so it stats files and starts nothing. Only kept in memory: each daemon
+/// run probes once anyway, and the launch's env can hold secrets.
+#[derive(Clone, PartialEq)]
+pub(crate) struct Fingerprint {
+    launch: Launch,
+    /// `None`: missing or unreadable.
+    files: Vec<Option<FileStamp>>,
+}
+
+/// Changes when a file is rewritten or replaced (TS `readFileStamp`), or when a link to it moves
+/// to another version.
+#[derive(Clone, PartialEq)]
+struct FileStamp {
+    path: std::path::PathBuf,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn read(path: &std::path::Path) -> Option<Self> {
+        let path = path.canonicalize().ok()?;
+        let meta = path.metadata().ok()?;
+        Some(Self {
+            path,
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+impl Fingerprint {
+    pub(crate) fn read(launch: &Launch, plugin: Option<&dyn ProviderPlugin>) -> Self {
+        let resolved = plugin_launch(launch);
+        // The adapter process looks commands up on the provider's own PATH.
+        let path = resolved.env.get("PATH").cloned().unwrap_or_default();
+        // The first argument is the script when the command is an interpreter.
+        let script = launch.args.first().map(std::path::PathBuf::from);
+        let files = std::iter::once(std::path::PathBuf::from(&launch.command))
+            .chain(script.filter(|p| p.is_absolute() && p.is_file()))
+            .chain(plugin.map_or_else(Vec::new, |p| p.catalog_files(&resolved)))
+            .map(|file| which_in(&file, path.as_ref()).and_then(|f| FileStamp::read(&f)))
+            .collect();
+        Self {
+            launch: launch.clone(),
+            files,
+        }
     }
 }
 
@@ -1037,6 +1102,134 @@ mod tests {
             env: BTreeMap::new(),
             adapter: Default::default(),
         }
+    }
+
+    /// The binary that matters can be behind the launch command: `node <worker>` runs `claude`.
+    #[test]
+    #[cfg(unix)]
+    fn fingerprint_follows_the_cli_behind_the_adapter() -> anyhow::Result<()> {
+        use serde_json::json;
+        let dir = tempfile::tempdir()?;
+        let bin = dir.path().join("bin");
+        let config = dir.path().join("config");
+        let versions = dir.path().join("versions");
+        for d in [&bin, &config, &versions] {
+            std::fs::create_dir(d)?;
+        }
+        // Same size; `claude` is a link to a version, as its installer makes it.
+        for v in ["1", "2"] {
+            std::fs::write(versions.join(v), "cli")?;
+        }
+        let install = |v: &str| -> anyhow::Result<()> {
+            let link = bin.join("claude");
+            let _ = std::fs::remove_file(&link);
+            Ok(std::os::unix::fs::symlink(versions.join(v), link)?)
+        };
+        install("1")?;
+        let worker = dir.path().join("worker.mjs");
+        std::fs::write(&worker, "worker")?;
+        let env =
+            json!({"PATH": bin, "CLAUDE_CONFIG_DIR": config, "CLAUDE_CODE_EXECUTABLE": "claude"});
+        let list = build(
+            &BTreeMap::from([("claude".into(), provider(json!({"env": env})))]),
+            Some(&worker),
+            &[],
+        )?;
+        let claude = &list["claude"];
+        assert_eq!(claude.candidates[0].command, "node");
+        let read = || Fingerprint::read(&claude.candidates[0], claude.plugin.as_deref());
+
+        let first = read();
+        assert!(read() == first, "unchanged files changed the fingerprint");
+        install("2")?;
+        let upgraded = read();
+        assert!(upgraded != first, "the upgraded CLI was missed");
+        std::fs::write(versions.join("2"), "rewritten")?;
+        let rewritten = read();
+        assert!(rewritten != upgraded, "the rewritten CLI was missed");
+        std::fs::write(config.join("settings.json"), "{}")?;
+        let settings = read();
+        assert!(settings != rewritten, "the settings were missed");
+        std::fs::write(&worker, "new worker")?;
+        assert!(read() != settings, "the adapter script was missed");
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn fingerprint_follows_the_codex_behind_codex_acp() -> anyhow::Result<()> {
+        use serde_json::json;
+        let dir = tempfile::tempdir()?;
+        let codex = dir.path().join("codex");
+        std::fs::write(&codex, "1")?;
+        let cfg = provider(json!({"adapter": "acp", "env": {"CODEX_PATH": codex}}));
+        let list = build(&BTreeMap::from([("codex".into(), cfg)]), None, &[])?;
+        let p = &list["codex"];
+        assert_eq!(p.candidates[0].command, "codex-acp");
+        let read = || Fingerprint::read(&p.candidates[0], p.plugin.as_deref());
+        let first = read();
+        assert!(read() == first);
+        std::fs::write(&codex, "2.0")?;
+        assert!(read() != first);
+        // Another launch is another catalog, whatever the files.
+        let mut launch = p.candidates[0].clone();
+        let before = read();
+        launch.env.insert("ACCOUNT".into(), "other".into());
+        assert!(Fingerprint::read(&launch, p.plugin.as_deref()) != before);
+        Ok(())
+    }
+
+    /// A provider that lists thinking levels for the selected model only keeps the others' levels,
+    /// and only for models it still lists.
+    #[tokio::test]
+    async fn remember_replaces_the_models_and_keeps_learned_levels() -> anyhow::Result<()> {
+        struct PerModel;
+        impl ProviderPlugin for PerModel {
+            fn id(&self) -> &str {
+                "per-model"
+            }
+            fn name(&self) -> &str {
+                "Per model"
+            }
+            fn launches(&self) -> Vec<ProviderLaunch> {
+                vec![]
+            }
+            fn thinking_per_model(&self) -> bool {
+                true
+            }
+        }
+        let dir = tempfile::tempdir()?;
+        let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+        let plugins: Vec<Arc<dyn ProviderPlugin>> = vec![Arc::new(PerModel)];
+        ctx.services.put(Arc::new(ProviderPlugins(plugins)));
+        let providers = Providers::load(&ctx)?;
+        let model = |id: &str, levels: &[&str]| Choice {
+            thinking_options: levels.iter().map(|l| Choice::new(l, l)).collect(),
+            ..Choice::new(id, id)
+        };
+        let remember = |models: Vec<Choice>| {
+            let modes = vec![];
+            providers.remember(&ctx, "per-model", Catalog { models, modes })
+        };
+        let old = vec![
+            model("gone", &["low"]),
+            model("kept", &["high"]),
+            model("own", &["low"]),
+        ];
+        remember(old).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let new = vec![
+            model("kept", &[]),
+            model("own", &["max"]),
+            model("new", &[]),
+        ];
+        remember(new).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let want = vec![
+            model("kept", &["high"]),
+            model("own", &["max"]),
+            model("new", &[]),
+        ];
+        assert_eq!(providers.catalog("per-model").models, want);
+        Ok(())
     }
 
     fn provider(v: serde_json::Value) -> ProviderConfig {

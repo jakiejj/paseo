@@ -3123,6 +3123,7 @@ export class HostRuntimeStore {
         updatedAt: new Date(0).toISOString(),
       },
       connection,
+      deviceKeys: this.deviceKeys,
     });
     try {
       return await this.readClusterIdentity(client);
@@ -3743,7 +3744,7 @@ export class HostRuntimeStore {
       try {
         await this.persistHosts(next);
       } catch (error) {
-        await input.existingClient?.close().catch(() => undefined);
+        await input.adopt?.close().catch(() => undefined);
         throw error;
       }
     }

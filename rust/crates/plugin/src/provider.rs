@@ -5,6 +5,7 @@
 //! [`ProviderPlugin::launches`] has a default that leaves the daemon's generic ACP handling alone.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -253,6 +254,16 @@ pub trait ProviderPlugin: Send + Sync {
     /// takes seconds); empty by default.
     fn fallback_catalog(&self) -> ProviderCatalog {
         ProviderCatalog::default()
+    }
+
+    /// Files the model list depends on besides `launch`'s own command, such as the CLI a wrapper
+    /// adapter runs or a settings file (TS `getCatalogBinaryFingerprint`). A change to one makes
+    /// the next catalog read probe again. `launch` is what [`ProviderPlugin::status`] gets; a bare
+    /// name is looked up on its `PATH`, and a missing file counts as a state of its own. Runs on
+    /// every such read: look at files, start no process.
+    fn catalog_files(&self, launch: &ProviderLaunch) -> Vec<PathBuf> {
+        let _ = launch;
+        Vec::new()
     }
 
     /// The adapter lists thinking levels for the selected model only, not one list for the

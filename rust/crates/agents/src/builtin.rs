@@ -5,6 +5,7 @@
 //! Each impl's [`ProviderPlugin::verified`] records the adapter and CLI pair it was verified
 //! against. The CLI is installed separately. Record verification only for the selected transport.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::acp::NativeSpawn;
@@ -113,6 +114,16 @@ impl ProviderPlugin for Claude {
         }
     }
 
+    /// The `claude` the adapter runs, and the user settings, which can set the models.
+    fn catalog_files(&self, launch: &ProviderLaunch) -> Vec<PathBuf> {
+        let settings = crate::sessions::Claude
+            .state_dir(&|key| launch.env.get(key).cloned())
+            .map(|dir| dir.join("settings.json"));
+        std::iter::once(crate::btw::claude::binary(launch))
+            .chain(settings)
+            .collect()
+    }
+
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
         Some(Arc::new(crate::btw::claude::Claude))
     }
@@ -175,6 +186,15 @@ impl ProviderPlugin for Codex {
             }
         }
         launches
+    }
+
+    /// The `codex` that codex-acp runs; the native adapter launches it directly.
+    fn catalog_files(&self, launch: &ProviderLaunch) -> Vec<PathBuf> {
+        if self.native {
+            return vec![];
+        }
+        let codex = launch.env.get("CODEX_PATH").map_or("codex", String::as_str);
+        vec![codex.into()]
     }
 
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {

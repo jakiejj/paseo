@@ -1113,6 +1113,15 @@ describe("calls", () => {
     expect(c.relaySecurityFloor).toBeUndefined();
     expect(c.getFrameCodecs()).toEqual([]);
     expect(c.supportsDrain).toBe(false);
+    expect(c.signedInAnew).toBe(false);
+  });
+
+  it("says why once it is closed", async () => {
+    const c = client({ closedMessage: "The host was removed" });
+    expect(c.getClosedMessage()).toBe("The host was removed");
+    expect(() => c.assertOpen()).not.toThrow();
+    await c.close();
+    expect(() => c.assertOpen()).toThrow("The host was removed");
   });
 
   it("reports unsupported requests, synchronous handles and owned observations", async () => {
