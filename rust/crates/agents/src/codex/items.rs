@@ -110,6 +110,18 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
                 item["tool"].as_str().unwrap_or("tool")
             );
             let mut u = json!({"title": title, "kind": "other", "rawInput": item["arguments"]});
+            // Codex names the server, so the call needs no name parsing (TS `mapMcpToolCallItem`).
+            if let Some(server) = item["server"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some(tool) = item["tool"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+            {
+                u["mcp"] = json!({"server": server, "tool": tool});
+            }
             if !item["result"].is_null() {
                 u["rawOutput"] = item["result"].clone();
                 let texts: Vec<&str> = item["result"]["content"]
@@ -479,6 +491,7 @@ pub fn mcp_elicitation_request(
         && let Some(name) = meta["tool_name"].as_str().filter(|n| !n.is_empty())
     {
         tool["tool_name"] = json!(format!("{server}.{name}"));
+        tool["mcp"] = json!({"server": server, "tool": name});
     }
     let persist = mcp_persist_options(params);
     let options =
@@ -1408,6 +1421,23 @@ mod tests {
         );
     }
 
+    /// TS `mapMcpToolCallItem`: Codex names the server, so the call carries `mcp` as is.
+    #[test]
+    fn mcp_tool_call_names_its_server_and_tool() {
+        let item = json!({"type": "mcpToolCall", "id": "m1", "status": "inProgress",
+            "server": "test_mcp", "tool": "echo_ping", "arguments": {"text": "hi"}});
+        let u = tool_call(&item, true).expect("a tool call");
+        assert_eq!(u["mcp"], json!({"server": "test_mcp", "tool": "echo_ping"}));
+        let unnamed = json!({"type": "mcpToolCall", "id": "m2", "status": "inProgress",
+            "server": " ", "tool": "echo_ping"});
+        assert!(
+            tool_call(&unnamed, true)
+                .expect("a tool call")
+                .get("mcp")
+                .is_none()
+        );
+    }
+
     /// TS `handleMcpElicitationRequest`: an approval without persistence choices is a plain
     /// allow or deny; URL elicitations and forms with required fields are declined.
     #[test]
@@ -1423,6 +1453,10 @@ mod tests {
             ])
         );
         assert_eq!(req["toolCall"]["tool_name"], "computer-use.open_app");
+        assert_eq!(
+            req["toolCall"]["mcp"],
+            json!({"server": "computer-use", "tool": "open_app"})
+        );
         assert_eq!(
             mcp_elicitation_reply(&params, picked(&selected("allow_once"))),
             json!({"action": "accept", "content": {}, "_meta": null})

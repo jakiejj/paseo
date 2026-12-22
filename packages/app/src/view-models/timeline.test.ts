@@ -438,6 +438,24 @@ describe("timeline view model", () => {
     expect(shell.detail).toEqual({ type: "shell", command: "ls", exitCode: 2 });
   });
 
+  it("names the MCP server and tool the daemon read for a call", () => {
+    const echo = toolData(
+      item(0, "tool_call", {
+        tool_call_id: "t1",
+        title: "echo",
+        tool_name: "mcp__test_mcp__echo_ping",
+        status: "completed",
+        mcp: { server: "test_mcp", tool: "echo_ping" },
+        detail: { type: "unknown", input: null, output: null },
+      }),
+    );
+    expect(echo.mcp).toEqual({ server: "test_mcp", tool: "echo_ping" });
+    const builtin = toolData(
+      item(0, "tool_call", { tool_call_id: "t2", tool_name: "Read", mcp: { server: "" } }),
+    );
+    expect(builtin).not.toHaveProperty("mcp");
+  });
+
   it("passes plan, plain_text and questions through", () => {
     const plan = toolCallDetail(
       item(0, "tool_call", { detail: { type: "plan", text: "1. do it" } }),

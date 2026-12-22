@@ -10,8 +10,9 @@ use std::sync::Arc;
 use crate::acp::NativeSpawn;
 
 use paseo_plugin::{
-    BackgroundTasks, ProviderCatalog, ProviderChoice, ProviderLaunch, ProviderPlugin,
-    SessionArchive, SessionRewind, SideConversations, Transcripts, VerifiedVersions,
+    BackgroundTasks, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
+    ProviderPlugin, SessionArchive, SessionRewind, SideConversations, ToolCall, ToolCallContext, ToolCallPatch,
+    Transcripts, VerifiedVersions,
 };
 
 fn verified(adapter: &str, cli: &str) -> Option<VerifiedVersions> {
@@ -131,6 +132,52 @@ impl ProviderPlugin for Claude {
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
         Some(Arc::new(crate::rewind::ClaudeRewind))
     }
+
+    /// Names the MCP server and tool of Claude's `mcp__<server>__<tool>` calls.
+    fn tool_call(&self, call: &ToolCall<'_>, cx: &ToolCallContext<'_>) -> Option<ToolCallPatch> {
+        let mcp = read_claude_mcp_tool(call.tool_name?, cx.mcp_servers)?;
+        Some(ToolCallPatch {
+            mcp: Some(mcp),
+            ..ToolCallPatch::default()
+        })
+    }
+}
+
+/// Reads Claude's `mcp__<server>__<tool>` wire name (TS `readClaudeMcpTool`).
+fn read_claude_mcp_tool(tool_name: &str, servers: &[String]) -> Option<McpToolIdentity> {
+    let qualified = tool_name.strip_prefix("mcp__")?;
+    // Claude writes characters outside this set as "_". The longest match wins, so a server whose
+    // name contains the separator is not cut short.
+    let configured = servers
+        .iter()
+        .map(|server| {
+            let safe: String = server
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            (server, format!("{safe}__"))
+        })
+        .filter(|(_, prefix)| qualified.starts_with(prefix.as_str()))
+        .max_by_key(|(_, prefix)| prefix.len());
+    if let Some((server, prefix)) = configured {
+        let tool = &qualified[prefix.len()..];
+        return (!tool.is_empty()).then(|| McpToolIdentity {
+            server: server.clone(),
+            tool: tool.into(),
+        });
+    }
+    // Claude also loads servers of its own that the session config does not list.
+    let (server, tool) = qualified.split_once("__")?;
+    (!server.is_empty() && !tool.is_empty()).then(|| McpToolIdentity {
+        server: server.into(),
+        tool: tool.into(),
+    })
 }
 
 pub(crate) struct Codex {
@@ -188,5 +235,67 @@ impl ProviderPlugin for Codex {
 
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {
         Some(Arc::new(crate::rewind::CodexRewind))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    fn claude_mcp(tool_name: &str, servers: &[&str]) -> Option<McpToolIdentity> {
+        let servers: Vec<String> = servers.iter().map(|s| s.to_string()).collect();
+        let call = ToolCall {
+            id: "t",
+            name: None,
+            kind: "other",
+            title: tool_name,
+            status: "pending",
+            input: &Value::Null,
+            output: &Value::Null,
+            locations: &[],
+            tool_name: Some(tool_name),
+        };
+        Claude
+            .tool_call(
+                &call,
+                &ToolCallContext {
+                    mcp_servers: &servers,
+                },
+            )
+            .and_then(|p| p.mcp)
+    }
+
+    fn id(server: &str, tool: &str) -> Option<McpToolIdentity> {
+        Some(McpToolIdentity {
+            server: server.into(),
+            tool: tool.into(),
+        })
+    }
+
+    // TS `tool-call-mapper.test.ts` (Claude): `mcp__<server>__<tool>`.
+    #[test]
+    fn claude_names_the_mcp_server_and_tool() {
+        assert_eq!(
+            claude_mcp("mcp__test_mcp__echo_ping", &["test_mcp"]),
+            id("test_mcp", "echo_ping")
+        );
+        // The longest configured server wins over one its name contains.
+        assert_eq!(
+            claude_mcp("mcp__my__server__run", &["my", "my__server"]),
+            id("my__server", "run")
+        );
+        // Claude writes other characters as `_`; the configured name is reported.
+        assert_eq!(
+            claude_mcp("mcp__my_server__run", &["my.server"]),
+            id("my.server", "run")
+        );
+        // A server Claude loaded on its own: split at the first separator.
+        assert_eq!(
+            claude_mcp("mcp__github__search_code", &[]),
+            id("github", "search_code")
+        );
+        assert_eq!(claude_mcp("Read", &["test_mcp"]), None);
+        assert_eq!(claude_mcp("mcp__test_mcp__", &["test_mcp"]), None);
     }
 }

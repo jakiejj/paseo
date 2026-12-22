@@ -3777,6 +3777,9 @@ impl AgentRt {
                 full["tool_name"] = name;
             }
             data["detail"] = crate::timeline::tool_detail(&full);
+            if let Some(mcp) = st.tl.permission_mcp(tool) {
+                data["mcp"] = mcp;
+            }
             if let Some(Value::Object(extra)) = extra {
                 for (k, v) in extra {
                     data[k] = v;

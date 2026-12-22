@@ -1,19 +1,44 @@
 //! agy's tool calls as timeline details: `run_command` is a shell, `write_file` a write,
-//! `search_web` a web search, reads keep their line range, and `mcp_<server>_<tool>` names the
-//! MCP server and tool.
+//! `search_web` a web search, reads keep their line range, and `mcp_<server>_<tool>` or a
+//! `call_mcp_tool` wrapper names the MCP server and tool.
 
-use paseo_plugin::{ToolCall, ToolCallContext, ToolCallPatch};
+use paseo_plugin::{
+    McpToolIdentity, ToolCall, ToolCallContext, ToolCallPatch, parse_mcp_tool_name,
+};
 use serde_json::{Map, Value, json};
 
 pub fn map(call: &ToolCall<'_>, cx: &ToolCallContext<'_>) -> Option<ToolCallPatch> {
-    if let Some(name) = call.name
-        && let Some(qualified) = name.strip_prefix("mcp_")
+    if call.name == Some("call_mcp_tool")
+        && let Some(patch) = wrapped_mcp(call)
     {
-        return Some(mcp(call, name, qualified, cx.mcp_servers));
+        return Some(patch);
+    }
+    if let Some(name) = call.name
+        && name.starts_with("mcp_")
+    {
+        return Some(mcp(call, name, cx.mcp_servers));
     }
     native_detail(call).map(|detail| ToolCallPatch {
-        name: None,
         detail: Some(detail),
+        ..ToolCallPatch::default()
+    })
+}
+
+/// agy 1.5.16 wraps an MCP call as `call_mcp_tool {ServerName, ToolName, Arguments?}`.
+fn wrapped_mcp(call: &ToolCall<'_>) -> Option<ToolCallPatch> {
+    let named = |k: &str| call.input[k].as_str().filter(|v| !v.is_empty());
+    let (server, tool) = (named("ServerName")?, named("ToolName")?);
+    Some(ToolCallPatch {
+        name: Some(format!("{server}.{tool}")),
+        detail: Some(json!({
+            "type": "unknown",
+            "input": call.input.get("Arguments").cloned().unwrap_or(Value::Null),
+            "output": call.output,
+        })),
+        mcp: Some(McpToolIdentity {
+            server: server.into(),
+            tool: tool.into(),
+        }),
     })
 }
 
@@ -112,20 +137,14 @@ fn native_detail(call: &ToolCall<'_>) -> Option<Value> {
     })))
 }
 
-fn mcp(call: &ToolCall<'_>, wire: &str, qualified: &str, servers: &[String]) -> ToolCallPatch {
-    // The wire uses the same separator inside names and between the server and tool. Paseo's own
-    // server can also appear when replaying with MCP disabled.
-    let mut names: Vec<&str> = servers.iter().map(String::as_str).collect();
-    names.push("paseo");
-    names.sort_unstable();
-    names.dedup();
-    let matching: Vec<&str> = names
-        .into_iter()
-        .filter(|n| qualified.starts_with(&format!("{n}_")))
-        .collect();
-    let name = match matching.as_slice() {
-        [server] => format!("{server}.{}", &qualified[server.len() + 1..]),
-        _ => wire.to_string(),
+fn mcp(call: &ToolCall<'_>, wire: &str, servers: &[String]) -> ToolCallPatch {
+    // Paseo's own server can also appear when replaying with MCP disabled.
+    let mut names = servers.to_vec();
+    names.push("paseo".into());
+    let mcp = parse_mcp_tool_name(wire, &names);
+    let name = match &mcp {
+        Some(m) => format!("{}.{}", m.server, m.tool),
+        None => wire.to_string(),
     };
     let mut input = call.input.clone();
     if let Value::Object(m) = &mut input {
@@ -134,5 +153,6 @@ fn mcp(call: &ToolCall<'_>, wire: &str, qualified: &str, servers: &[String]) -> 
     ToolCallPatch {
         name: Some(name),
         detail: Some(json!({"type": "unknown", "input": input, "output": call.output})),
+        mcp,
     }
 }

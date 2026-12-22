@@ -57,6 +57,19 @@ describe("toPermissionRequest", () => {
     expect(request.kind).toBe("plan");
   });
 
+  it("names the MCP server and tool of the request, or of the call it names", () => {
+    const mcp = { server: "test_mcp", tool: "echo_ping" };
+    const own = toPermissionRequest(row(), "claude", item("i1", { title: "echo", mcp }));
+    expect(own.mcp).toEqual(mcp);
+    const tool: WireTimelineItem = {
+      ...item("t1", { tool_call_id: "c1", kind: "other", mcp }),
+      kind: "tool_call",
+    };
+    const fromCall = toPermissionRequest(row({ tool_call_id: "c1" }), "claude", undefined, tool);
+    expect(fromCall.mcp).toEqual(mcp);
+    expect(toPermissionRequest(row(), "claude")).not.toHaveProperty("mcp");
+  });
+
   it("builds the question form from the row's questions with unique headers", () => {
     const request = toPermissionRequest(
       row({

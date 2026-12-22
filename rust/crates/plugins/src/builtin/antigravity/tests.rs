@@ -44,6 +44,7 @@ fn keeps_relayed_subagent_calls_out_and_waits_for_the_load_replay() {
         input: &null,
         output: &null,
         locations: &[],
+        tool_name: None,
     };
     assert!(p.include_tool_call(&view("call_14389259621460517779")));
     assert!(!p.include_tool_call(&view(
@@ -318,6 +319,7 @@ impl Call {
             input: &self.input,
             output: &self.output,
             locations: &self.locations,
+            tool_name: None,
         }
     }
 
@@ -454,6 +456,23 @@ fn splits_mcp_calls_into_server_and_tool() {
             Some(json!({"type": "unknown", "input": {"message": "hello"}, "output": null}))
         )
     );
+    let mcp_of = |c: &Call| {
+        let cx = ToolCallContext {
+            mcp_servers: &servers,
+        };
+        provider()
+            .tool_call(&c.view(), &cx)
+            .and_then(|p| p.mcp)
+            .map(|m| (m.server, m.tool))
+    };
+    assert_eq!(
+        mcp_of(&paseo),
+        Some(("paseo".into(), "send_agent_prompt".into()))
+    );
+    assert_eq!(
+        mcp_of(&mcp),
+        Some(("local_tools".into(), "echo_message".into()))
+    );
     // `paseo` and `paseo_get` both prefix it: the wire name stays.
     let ambiguous = Call::new(
         "mcp_paseo_get_agent_status",
@@ -466,6 +485,50 @@ fn splits_mcp_calls_into_server_and_tool() {
             Some("mcp_paseo_get_agent_status".into()),
             Some(json!({"type": "unknown", "input": {"agentId": "agent-1"}, "output": null}))
         )
+    );
+    // Two servers could own this name, so Paseo claims neither.
+    assert_eq!(mcp_of(&ambiguous), None);
+}
+
+// agy names an MCP call in `name` (1.5.25) or inside a `call_mcp_tool` wrapper (1.5.16).
+#[test]
+fn names_wrapped_mcp_calls_by_server_and_tool() {
+    let servers = ["test_mcp".to_string()];
+    let cx = ToolCallContext {
+        mcp_servers: &servers,
+    };
+    let wrapped = Call::new(
+        "call_mcp_tool",
+        "execute",
+        json!({"ServerName": "test_mcp", "ToolName": "echo_ping", "Arguments": {"message": "hello"}}),
+    );
+    let patch = provider().tool_call(&wrapped.view(), &cx).expect("a patch");
+    assert_eq!(patch.name.as_deref(), Some("test_mcp.echo_ping"));
+    assert_eq!(
+        patch.mcp.map(|m| (m.server, m.tool)),
+        Some(("test_mcp".into(), "echo_ping".into()))
+    );
+    assert_eq!(
+        patch.detail,
+        Some(json!({"type": "unknown", "input": {"message": "hello"}, "output": null}))
+    );
+    let qualified = Call::new(
+        "mcp_test_mcp_echo_ping",
+        "other",
+        json!({"message": "hello", "toolSummary": "Echo ping test"}),
+    );
+    let patch = provider()
+        .tool_call(&qualified.view(), &cx)
+        .expect("a patch");
+    assert_eq!(patch.name.as_deref(), Some("test_mcp.echo_ping"));
+    assert_eq!(patch.mcp.map(|m| m.server), Some("test_mcp".into()));
+    // A shell call claims no MCP identity.
+    let shell = Call::new("run_command", "execute", json!({"CommandLine": "ls"}));
+    assert!(
+        provider()
+            .tool_call(&shell.view(), &cx)
+            .and_then(|p| p.mcp)
+            .is_none()
     );
 }
 

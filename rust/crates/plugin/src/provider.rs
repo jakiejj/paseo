@@ -58,6 +58,8 @@ pub struct ToolCall<'a> {
     pub output: &'a Value,
     /// `locations[].path`.
     pub locations: &'a [String],
+    /// Claude's own tool name (`_meta.claudeCode.toolName`), when the adapter sends one.
+    pub tool_name: Option<&'a str>,
 }
 
 /// What a tool call hook may know about the session.
@@ -77,6 +79,44 @@ pub struct ToolCallPatch {
     /// limit?}`, `{type: "write", file_path, content?}`, `{type: "search", query, tool_name}`,
     /// `{type: "unknown", input, output}`, ...
     pub detail: Option<Value>,
+    /// The MCP server and tool the call goes to (`data.mcp`). `None` keeps the daemon's reading:
+    /// an explicit `mcp` on the update, else the adapter's name read by [`parse_mcp_tool_name`].
+    pub mcp: Option<McpToolIdentity>,
+}
+
+/// Which MCP server and tool a call goes to. Providers spell this differently in tool names, so
+/// each one reads it at its own edge. `server` is the name the server is configured under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpToolIdentity {
+    pub server: String,
+    pub tool: String,
+}
+
+/// Reads the MCP identity out of a tool name that packs server and tool together, as
+/// `mcp__server__tool`, `mcp_server_tool` or `server.tool` (TS `parseMcpToolName`).
+///
+/// Only a configured server matches: the separators also occur inside names, so nothing else says
+/// where the server ends. A name that two servers claim stays unread.
+pub fn parse_mcp_tool_name(name: &str, servers: &[String]) -> Option<McpToolIdentity> {
+    let mut seen = std::collections::HashSet::new();
+    let mut matches = servers
+        .iter()
+        .filter(|s| seen.insert(s.as_str()))
+        .filter_map(|server| {
+            [
+                format!("mcp__{server}__"),
+                format!("mcp_{server}_"),
+                format!("{server}."),
+            ]
+            .into_iter()
+            .find(|prefix| name.len() > prefix.len() && name.starts_with(prefix.as_str()))
+            .map(|prefix| McpToolIdentity {
+                server: server.clone(),
+                tool: name[prefix.len()..].to_string(),
+            })
+        });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 /// A model or mode listed before the adapter has reported its own.
@@ -312,4 +352,49 @@ pub struct ProviderPlugins(pub Vec<Arc<dyn ProviderPlugin>>);
 pub trait ProviderPluginSource: Send + Sync {
     /// Read the plugin settings again. Errors are for the user (a broken config.toml).
     async fn enabled(&self) -> Result<Vec<Arc<dyn ProviderPlugin>>, String>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(n: &[&str]) -> Vec<String> {
+        n.iter().map(|s| s.to_string()).collect()
+    }
+
+    // TS `mcp-tool-name.test.ts`.
+    #[test]
+    fn parse_mcp_tool_name_reads_a_configured_server() {
+        let servers = names(&["test_mcp", "paseo"]);
+        for name in [
+            "mcp__test_mcp__echo_ping",
+            "mcp_test_mcp_echo_ping",
+            "test_mcp.echo_ping",
+        ] {
+            assert_eq!(
+                parse_mcp_tool_name(name, &servers),
+                Some(McpToolIdentity {
+                    server: "test_mcp".into(),
+                    tool: "echo_ping".into()
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_mcp_tool_name_leaves_an_unconfigured_server_unread() {
+        let servers = names(&["test_mcp", "paseo"]);
+        assert_eq!(parse_mcp_tool_name("mcp__other__echo_ping", &servers), None);
+        assert_eq!(parse_mcp_tool_name("read_file", &names(&["read"])), None);
+        assert_eq!(parse_mcp_tool_name("test_mcp.", &servers), None);
+    }
+
+    #[test]
+    fn parse_mcp_tool_name_leaves_a_name_two_servers_claim_unread() {
+        assert_eq!(
+            parse_mcp_tool_name("mcp_local_tools_echo", &names(&["local", "local_tools"])),
+            None
+        );
+    }
 }

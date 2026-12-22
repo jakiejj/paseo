@@ -9,6 +9,7 @@
 import type {
   AgentProvider,
   AgentTimelineItem,
+  McpToolIdentity,
   ToolCallDetail,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
@@ -242,7 +243,17 @@ export function toolCallDetail(item: WireTimelineItem): ToolCallDetail {
   );
 }
 
+/** The daemon's `mcp`: which MCP server and tool a call or permission request is for. */
+export function wireMcpTool(value: unknown): McpToolIdentity | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { server, tool } = value as Table;
+  return typeof server === "string" && server && typeof tool === "string" && tool
+    ? { server, tool }
+    : undefined;
+}
+
 function toolCallEvent(item: WireTimelineItem): AgentTimelineItem {
+  const mcp = wireMcpTool(item.data.mcp);
   const data = item.data as {
     tool_call_id?: string;
     title?: string;
@@ -256,6 +267,7 @@ function toolCallEvent(item: WireTimelineItem): AgentTimelineItem {
     type: "tool_call",
     callId: data.tool_call_id ?? item.id,
     name: data.tool_name || data.title || data.kind || "tool",
+    ...(mcp ? { mcp } : {}),
     status,
     error: status === "failed" ? { message: data.error ?? "Tool call failed" } : null,
     detail: toolCallDetail(item),

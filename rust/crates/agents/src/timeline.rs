@@ -12,7 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use paseo_core::ids::{new_id, now_ms};
-use paseo_plugin::{ProviderPlugin, ToolCall, ToolCallContext};
+use paseo_plugin::{
+    McpToolIdentity, ProviderPlugin, ToolCall, ToolCallContext, parse_mcp_tool_name,
+};
 use paseo_protocol::types::{TimelineItem, TimelineKind};
 use serde_json::{Map, Value, json};
 
@@ -383,7 +385,7 @@ impl Timeline {
             }
         };
         item.done = merge_tool_update(&mut item.data, u);
-        if let Some(name) = u.get("name").and_then(Value::as_str) {
+        if let Some(name) = acp_tool_name(u) {
             self.names.insert(id.clone(), name.to_string());
         }
         // Recomputed from the merged data on every update, so a call
@@ -417,7 +419,7 @@ impl Timeline {
         }
         let mut data = json!({ "tool_call_id": id, "status": "pending" });
         let done = merge_tool_update(&mut data, u);
-        let name = u.get("name").and_then(Value::as_str).map(String::from);
+        let name = acp_tool_name(u).map(String::from);
         let locations = locations(&data);
         if plugin.include_tool_call(&call_view(id, name.as_ref(), &data, &locations)) {
             return false;
@@ -433,6 +435,7 @@ impl Timeline {
     /// plugin maps it when it does.
     fn set_detail(&self, id: &str, item: &mut TimelineItem) {
         let mut detail = tool_detail(&item.data);
+        let mut mcp = None;
         if let Some(plugin) = &self.plugin {
             let locations = locations(&item.data);
             let call = call_view(id, self.names.get(id), &item.data, &locations);
@@ -446,9 +449,55 @@ impl Timeline {
                 if let Some(d) = patch.detail {
                     detail = d;
                 }
+                mcp = patch.mcp;
             }
         }
+        let mcp = mcp
+            .or_else(|| mcp_identity(&item.data["mcp"]))
+            .or_else(|| self.read_mcp_name(self.names.get(id).map(String::as_str)));
+        if let Some(mcp) = mcp {
+            item.data["mcp"] = json!(mcp);
+        }
         item.data["detail"] = detail;
+    }
+
+    /// The adapter's own tool name (`name`) read against the session's MCP servers (TS
+    /// `parseMcpToolName`, which the ACP connection runs on every call).
+    fn read_mcp_name(&self, name: Option<&str>) -> Option<McpToolIdentity> {
+        parse_mcp_tool_name(name?, &self.mcp_servers)
+    }
+
+    /// The MCP server and tool a `session/request_permission` is for (`toolCall`): its own
+    /// `mcp`, the call's when the timeline already knows it, else what the plugin or the
+    /// adapter's name says about the request's tool call merged over the known one.
+    pub fn permission_mcp(&self, tool: &Value) -> Option<Value> {
+        if let Some(mcp) = mcp_identity(&tool["mcp"]) {
+            return Some(json!(mcp));
+        }
+        let id = tool["toolCallId"].as_str().unwrap_or_default();
+        let known = self.tool_data(id);
+        if let Some(mcp) = known.and_then(|k| mcp_identity(&k["mcp"])) {
+            return Some(json!(mcp));
+        }
+        let mut data = known.cloned().unwrap_or_else(|| json!({}));
+        merge_tool_update(&mut data, tool);
+        if let Some(name) = tool["tool_name"].as_str() {
+            data["tool_name"] = json!(name);
+        }
+        let name = acp_tool_name(tool)
+            .map(String::from)
+            .or_else(|| self.names.get(id).cloned());
+        let mut mcp = None;
+        if let Some(plugin) = &self.plugin {
+            let locations = locations(&data);
+            let call = call_view(id, name.as_ref(), &data, &locations);
+            let cx = ToolCallContext {
+                mcp_servers: &self.mcp_servers,
+            };
+            mcp = plugin.tool_call(&call, &cx).and_then(|p| p.mcp);
+        }
+        mcp.or_else(|| self.read_mcp_name(name.as_deref()))
+            .map(|m| json!(m))
     }
 
     /// The user answered the questions of tool call `id`: `answers` holds
@@ -964,6 +1013,13 @@ pub fn tool_detail(data: &Value) -> Value {
     }
 }
 
+// Older ACP adapters put the name in Zed's metadata field.
+fn acp_tool_name(update: &Value) -> Option<&str> {
+    [&update["name"], &update["_meta"]["tool_name"]]
+        .into_iter()
+        .find_map(|v| v.as_str().filter(|name| !name.is_empty()))
+}
+
 static NULL: Value = Value::Null;
 
 /// Merge one ACP `tool_call` or `tool_call_update` into a tool call's data
@@ -985,6 +1041,10 @@ fn merge_tool_update(data: &mut Value, u: &Value) -> bool {
         if let Some(v) = u.get(from).filter(|v| !v.is_null()) {
             data.insert(to.into(), v.clone());
         }
+    }
+    // A transport that knows the MCP server and tool names them (non-standard, like `name`).
+    if let Some(mcp) = mcp_identity(&u["mcp"]) {
+        data.insert("mcp".into(), json!(mcp));
     }
     if let Some(name) = u["_meta"]["claudeCode"]["toolName"].as_str() {
         data.insert("tool_name".into(), json!(name));
@@ -1041,7 +1101,18 @@ fn call_view<'a>(
         input: data.get("input").unwrap_or(&NULL),
         output: data.get("output").unwrap_or(&NULL),
         locations,
+        tool_name: data.get("tool_name").and_then(Value::as_str),
     }
+}
+
+/// An `{server, tool}` MCP identity, both named.
+fn mcp_identity(v: &Value) -> Option<McpToolIdentity> {
+    let server = v["server"].as_str().filter(|s| !s.is_empty())?;
+    let tool = v["tool"].as_str().filter(|t| !t.is_empty())?;
+    Some(McpToolIdentity {
+        server: server.into(),
+        tool: tool.into(),
+    })
 }
 
 /// Plain `{text}` payload helper.
@@ -1112,6 +1183,66 @@ mod tests {
         let own =
             json!({"sessionUpdate": "tool_call", "toolCallId": "call_1", "status": "pending"});
         assert_eq!(tl.apply(&own, later).len(), 1);
+    }
+
+    /// TS `acp.test.ts`: an adapter's own `name` spelled for a configured server names the MCP
+    /// server and tool; an unconfigured one stays unread.
+    #[test]
+    fn tool_calls_name_their_mcp_server_and_tool() {
+        let mut tl = Timeline::new("agt", 0);
+        tl.set_mcp_servers(vec!["test_mcp".into(), "paseo".into()]);
+        let now = Instant::now();
+        let call = |id: &str, name: &str| {
+            json!({"sessionUpdate": "tool_call", "toolCallId": id, "name": name,
+                   "title": "echo", "kind": "other", "status": "pending"})
+        };
+        let out = tl.apply(&call("a", "mcp__test_mcp__echo_ping"), now);
+        assert_eq!(
+            out[0].item.data["mcp"],
+            json!({"server": "test_mcp", "tool": "echo_ping"})
+        );
+        let mut legacy = call("legacy", "");
+        legacy["_meta"] = json!({"tool_name":"test_mcp.echo_ping"});
+        assert_eq!(
+            tl.permission_mcp(&legacy),
+            Some(json!({"server":"test_mcp","tool":"echo_ping"}))
+        );
+        assert_eq!(
+            tl.apply(&legacy, now)[0].item.data["mcp"]["server"],
+            "test_mcp"
+        );
+        // Later updates without the name keep it.
+        let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "a",
+                          "status": "completed"});
+        let out = tl.apply(&done, now);
+        assert_eq!(out[0].item.data["mcp"]["tool"], "echo_ping");
+        let out = tl.apply(&call("b", "mcp__other__echo_ping"), now);
+        assert!(out[0].item.data.get("mcp").is_none());
+        // A transport that knows the server names it.
+        let named = json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "x.y",
+                           "kind": "other", "status": "pending",
+                           "mcp": {"server": "x", "tool": "y"}});
+        let out = tl.apply(&named, now);
+        assert_eq!(out[0].item.data["mcp"], json!({"server": "x", "tool": "y"}));
+    }
+
+    /// TS `acp-agent.test.ts`: an approval for an MCP tool names its server and tool, from the
+    /// request's own tool call or from the call the timeline already holds.
+    #[test]
+    fn permission_requests_name_their_mcp_server_and_tool() {
+        let mut tl = Timeline::new("agt", 0);
+        tl.set_mcp_servers(vec!["test_mcp".into()]);
+        let echo = json!({"server": "test_mcp", "tool": "echo_ping"});
+        let request = json!({"toolCallId": "r1", "name": "test_mcp.echo_ping", "title": "echo"});
+        assert_eq!(tl.permission_mcp(&request), Some(echo.clone()));
+        tl.apply(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "r2",
+                    "name": "mcp_test_mcp_echo_ping", "status": "pending"}),
+            Instant::now(),
+        );
+        assert_eq!(tl.permission_mcp(&json!({"toolCallId": "r2"})), Some(echo));
+        let builtin = json!({"toolCallId": "r3", "name": "read_file", "title": "Read"});
+        assert_eq!(tl.permission_mcp(&builtin), None);
     }
 
     /// The final state of each item `updates` produce, in timeline order.

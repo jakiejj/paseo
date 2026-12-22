@@ -3,7 +3,7 @@
 
 import type { AgentPermissionRequest, ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import type { WirePendingPermission, WireTimelineItem } from "@/subscriptions/wire";
-import { toolCallDetail } from "./timeline";
+import { toolCallDetail, wireMcpTool } from "./timeline";
 
 type Table = Record<string, unknown>;
 
@@ -95,10 +95,12 @@ export function toPermissionRequest(
   const questions = permission.data.question === true ? questionFormInput(detail) : undefined;
   if (questions) input = { questions };
   const title = str(permission.data.title) ?? row.title;
+  const mcp = wireMcpTool(permission.data.mcp) ?? wireMcpTool(tool?.data.mcp);
   return {
     id: row.request_id,
     provider,
     name: title || "permission",
+    ...(mcp ? { mcp } : {}),
     kind: permissionKind(questions !== undefined, plan !== undefined),
     title,
     ...(detail ? { detail } : {}),
