@@ -46,7 +46,7 @@ Each finished job appends a line to `builds.jsonl` in the pool root: tool, wait 
 
 ## Build label
 
-A label compiled into `paseo-protocol` recompiles every crate that depends on it. `paseo-build run` sets one only for recipes with `outputs`, and the holder test and provider parity share a target without one. `rust/crates/protocol/build.rs` still derives a label from jj or Git when none is set. The fix for that is separate work.
+A label compiled into `paseo-protocol` recompiles every crate that depends on it. `paseo-build run` sets one only for recipes with `outputs`, and the holder test and provider parity share a target without one. `rust/crates/protocol/build.rs` sets a label only when `PASEO_BUILD_REVISION` is given and watches no jj or Git files, so repeating a command compiles nothing.
 
 Deploy builds still recompile workspace crates once per commit. Setting the label when the daemon starts would avoid most of that.
 

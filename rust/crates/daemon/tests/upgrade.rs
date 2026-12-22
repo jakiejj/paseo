@@ -829,9 +829,17 @@ async fn canary_falls_back() -> anyhow::Result<()> {
     let log = std::fs::read_to_string(h.home.join("daemon.log"))?;
     for why in ["codex\nusage_limit", "limited\nrate_limit"] {
         let (provider, kind) = why.split_once('\n').context("case")?;
-        if !log.lines().any(|l| {
-            l.contains("trying the next provider") && l.contains(provider) && l.contains(kind)
-        }) {
+        // A provider's message can span lines, so match from the reason to the provider field.
+        let fell_back = log
+            .split(&format!("upgrade canary: {kind}"))
+            .skip(1)
+            .filter_map(|rest| rest.split_once("trying the next provider"))
+            .any(|(_, rest)| {
+                rest.lines()
+                    .next()
+                    .is_some_and(|l| l.contains(&format!("provider=\"{provider}\"")))
+            });
+        if !fell_back {
             bail!("no fallback from {provider} ({kind}) in the daemon log");
         }
     }

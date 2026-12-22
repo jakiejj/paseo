@@ -3172,6 +3172,16 @@ async fn cancel_during_startup_resume_skips_the_resume_prompt() -> anyhow::Resul
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(status, AgentStatus::Starting);
+    // Stop before the adapter starts opens no session at all.
+    until("the second adapter", || {
+        let starts = read_log(&home);
+        starts
+            .iter()
+            .filter(|m| m["method"] == "initialize")
+            .count()
+            == 2
+    })
+    .await?;
     call("agent.cancel", json!({"id": a.id})).await?;
     until("session/load", || {
         read_log(&home)
