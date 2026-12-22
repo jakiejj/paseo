@@ -31,6 +31,7 @@ import {
   parseAgentRef,
   pullRequestBadge,
   revAtItem,
+  forkBoundaryItemId,
   rewindPoints,
   sortQueue,
   threadsForWorkspace,
@@ -307,6 +308,27 @@ describe("timelines", () => {
     expect(revAtItem(items, "item-2")).toBe(1);
     expect(revAtItem(items, "item-0")).toBeNull();
     expect(revAtItem(items, "missing")).toBeNull();
+  });
+
+  it("forks a turn that ended without a reply at its own end", () => {
+    const toolOnly = [
+      item(0, "user_message", undefined, "first"),
+      item(1, "tool_call", 1),
+      item(2, "user_message", undefined, "second"),
+      item(3, "assistant_message", 2, "later"),
+    ];
+    const id = forkBoundaryItemId(toolOnly, { boundaryCursor: { epoch: "rs", seq: 1 } });
+    expect(id).toBe("item-1");
+    expect(revAtItem(toolOnly, id ?? "")).toBe(1);
+    expect(
+      forkBoundaryItemId(toolOnly, {
+        boundaryCursor: { epoch: "rs", seq: 1 },
+        boundaryMessageId: "item-3",
+      }),
+    ).toBe("item-3");
+    expect(forkBoundaryItemId(toolOnly, { boundaryMessageId: "item-3" })).toBe("item-3");
+    expect(forkBoundaryItemId(toolOnly, undefined)).toBeUndefined();
+    expect(forkBoundaryItemId(toolOnly, { boundaryCursor: { epoch: "rs", seq: 9 } })).toBeUndefined();
   });
 
   it("rewinds before a steered message even if an earlier tool row was updated later", () => {

@@ -600,10 +600,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       agentId,
       readOnly,
     });
-    const supportsAgentForkContextCursor = useSessionStore(
+    const daemonForkContextCursor = useSessionStore(
       (state) =>
         state.sessions[resolvedServerId]?.serverInfo?.features?.agentForkContextCursor === true,
     );
+    // Rust rows carry `{epoch: "rs", seq: index}` cursors, which the Rust fork sheet resolves to
+    // the row, so a turn that ends without a reply still forks at its end.
+    const supportsAgentForkContextCursor =
+      daemonForkContextCursor || rustBranching.openFork !== null;
     const timelineEpoch = useSessionStore(
       (state) => state.sessions[resolvedServerId]?.agentTimelineCursor.get(agentId)?.epoch ?? null,
     );
@@ -685,7 +689,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const handleForkAssistantTurn: AssistantTurnForkHandler = useStableEvent(
       async ({ target, boundary }) => {
         if (rustBranching.openFork) {
-          rustBranching.openFork(target, boundary?.boundaryMessageId);
+          rustBranching.openFork(target, boundary);
           return;
         }
         await forkAgent({

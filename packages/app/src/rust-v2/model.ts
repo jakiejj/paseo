@@ -1,5 +1,6 @@
 // Pure view logic for the v2 surfaces; components stay thin over these.
 
+import type { AssistantTurnForkBoundary } from "@/agent-stream/turn-boundary";
 import type { Collection } from "@/subscriptions/collection";
 import type {
   Change,
@@ -292,6 +293,21 @@ export function isCloneFinished(progress: CloneProgress): boolean {
 
 export function newMoveId(): string {
   return `move-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * The timeline item a footer Fork keeps history through: the reply's message id, else the row whose
+ * cursor seq is the item's index (Rust rows: `view-models/timeline.ts`). A turn that ends without a
+ * reply has only the cursor, so it forks at its own end rather than at the latest rev, as TS does.
+ */
+export function forkBoundaryItemId(
+  items: readonly TimelineItem[],
+  boundary: AssistantTurnForkBoundary | undefined,
+): string | undefined {
+  if (boundary?.boundaryMessageId) return boundary.boundaryMessageId;
+  const seq = boundary?.boundaryCursor?.seq;
+  if (seq === undefined) return undefined;
+  return items.find((item) => item.index === seq)?.id;
 }
 
 /**

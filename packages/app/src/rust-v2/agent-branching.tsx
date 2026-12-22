@@ -8,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import type { AssistantTurnForkBoundary } from "@/agent-stream/turn-boundary";
 import type { AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { SettingsSwitch } from "@/components/settings";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ import {
   useRustProviders,
   useRustWorkspaces,
 } from "./hooks";
-import { revAtItem, transcriptSize } from "./model";
+import { forkBoundaryItemId, revAtItem, transcriptSize } from "./model";
 import { callRust, toRustCallError, useRustSource } from "./source";
 import { agentSchema } from "./wire";
 
@@ -38,13 +39,13 @@ type SeedMode = "full" | "summary";
 
 interface BranchRequest {
   target: AssistantForkTarget;
-  /** The assistant message the fork keeps history up to; absent forks at the latest rev. */
-  boundaryMessageId?: string;
+  /** The turn end the fork keeps history up to; absent forks at the latest rev. */
+  boundary?: AssistantTurnForkBoundary;
 }
 
 export interface RustAgentBranching {
   /** Opens the sheet; null on the TypeScript daemon, where the old fork flow runs. */
-  openFork: ((target: AssistantForkTarget, boundaryMessageId?: string) => void) | null;
+  openFork: ((target: AssistantForkTarget, boundary?: AssistantTurnForkBoundary) => void) | null;
   sheet: ReactNode;
 }
 
@@ -55,9 +56,12 @@ export function useRustAgentBranching(input: {
 }): RustAgentBranching {
   const source = useRustSource(input.serverId);
   const [request, setRequest] = useState<BranchRequest | null>(null);
-  const openFork = useCallback((target: AssistantForkTarget, boundaryMessageId?: string) => {
-    setRequest(boundaryMessageId ? { target, boundaryMessageId } : { target });
-  }, []);
+  const openFork = useCallback(
+    (target: AssistantForkTarget, boundary?: AssistantTurnForkBoundary) => {
+      setRequest(boundary ? { target, boundary } : { target });
+    },
+    [],
+  );
   const close = useCallback(() => setRequest(null), []);
   const enabled = Boolean(source) && !input.readOnly;
   return {
@@ -90,7 +94,9 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
   const toast = useToast();
   const agent = useRustAgentRecord(serverId, source, agentId);
   const capabilities = useRustHostCapabilities(serverId, source);
-  const timeline = useAgentTimelinePage(serverId, source, agentId);
+  // The page bound is exclusive. Older footers can be far outside the latest page.
+  const cursor = request.boundary?.boundaryCursor;
+  const timeline = useAgentTimelinePage(serverId, source, agentId, cursor ? cursor.seq + 1 : undefined);
   const providers = useRustProviders(serverId, source, true);
   const [kind, setKind] = useState<BranchKind>("fork");
   const [mode, setMode] = useState<SeedMode>("full");
@@ -103,13 +109,14 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
   const targetSource = useRustSource(host || null);
   const targetWorkspaces = useRustWorkspaces(host, targetSource, kind === "handoff" && !!host);
 
+  const boundaryItemId = timeline.data
+    ? forkBoundaryItemId(timeline.data.items, request.boundary)
+    : undefined;
   const size = timeline.data
-    ? transcriptSize(timeline.data.items, timeline.data.has_more, request.boundaryMessageId)
+    ? transcriptSize(timeline.data.items, timeline.data.has_more, boundaryItemId)
     : null;
   const atRev =
-    request.boundaryMessageId && timeline.data
-      ? revAtItem(timeline.data.items, request.boundaryMessageId)
-      : null;
+    boundaryItemId && timeline.data ? revAtItem(timeline.data.items, boundaryItemId) : null;
 
   const submit = useMutation({
     mutationFn: () => {
@@ -189,6 +196,7 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
   const handleSubmit = useCallback(() => submit.mutate(), [submit]);
   const needsWorkspace = kind === "handoff" && Boolean(host) && !targetWorkspace;
   const isFork = kind === "fork";
+  const needsRevision = isFork && !!request.boundary && atRev === null;
 
   const header = useMemo(
     () => ({ title: isFork ? t("rustV2.agent.fork.title") : t("rustV2.agent.handoff.title") }),
@@ -199,13 +207,13 @@ function AgentBranchSheet({ serverId, agentId, source, request, onClose }: Agent
       <Button
         onPress={handleSubmit}
         loading={submit.isPending}
-        disabled={submit.isPending || needsWorkspace}
+        disabled={submit.isPending || needsWorkspace || needsRevision}
         testID="rust-agent-branch-submit"
       >
         {submitLabel(kind, submit.isPending, t)}
       </Button>
     ),
-    [handleSubmit, kind, needsWorkspace, submit.isPending, t],
+    [handleSubmit, kind, needsWorkspace, needsRevision, submit.isPending, t],
   );
 
   return (

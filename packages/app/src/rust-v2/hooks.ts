@@ -503,15 +503,16 @@ export function useAgentTimelinePage(
   serverId: string,
   source: TopicSource | null,
   agentId: string | null,
+  before?: number,
 ) {
   return useFetchQuery({
-    queryKey: ["rust-v2-timeline-page", serverId, agentId],
+    queryKey: ["rust-v2-timeline-page", serverId, agentId, before],
     queryFn: () => {
       if (!source || !agentId) throw new Error("No Rust host source");
       return callRust(
         source,
         "agent.timeline.page",
-        { id: agentId, limit: 500 },
+        { id: agentId, limit: 500, before },
         timelinePageSchema,
       );
     },
