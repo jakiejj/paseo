@@ -3426,6 +3426,8 @@ async fn workspace_list_queries_and_pages_and_get_defaults_to_the_callers_worksp
         agent_id: "agt_1".into(),
         workspace_id: main_id.clone(),
         host: e.ctx.host_id.clone(),
+        account_id: None,
+        grants: None,
     };
     let own = e
         .ctx

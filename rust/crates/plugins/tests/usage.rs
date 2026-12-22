@@ -1243,6 +1243,7 @@ async fn configured_providers_discover_their_own_logins_after_the_hosts() -> any
         |input| {
             if input == "/default" {
                 UsageReport::Error {
+                    retry_at: None,
                     error: "rejected".into(),
                 }
             } else {
@@ -1475,6 +1476,7 @@ async fn a_failed_provider_login_is_named_after_its_provider_unless_the_host_fou
             }])
         },
         |_| UsageReport::Error {
+            retry_at: None,
             error: "expired".into(),
         },
     );
@@ -1594,6 +1596,7 @@ async fn renaming_a_provider_keeps_its_cached_usage_and_relabels_errors() -> any
                 available()
             } else {
                 UsageReport::Error {
+                    retry_at: None,
                     error: "offline".into(),
                 }
             }

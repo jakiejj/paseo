@@ -606,6 +606,8 @@ async fn heartbeats_topic_counts_each_agents_active_heartbeats() -> anyhow::Resu
         agent_id: agent_id.into(),
         workspace_id: "wks_1".into(),
         name: agent_id.into(),
+        account_id: None,
+        grants: None,
     };
     let hourly = json!({"type": "every", "every_ms": 3_600_000});
     call(
