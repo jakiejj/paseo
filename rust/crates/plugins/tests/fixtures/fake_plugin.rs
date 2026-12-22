@@ -39,6 +39,7 @@ impl UsageSource for Source {
             providers: Vec::new(),
             locator_env_keys: Vec::new(),
             refresh: Default::default(),
+            cache_ttl_ms: None,
         }
     }
 

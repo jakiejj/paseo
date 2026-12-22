@@ -122,6 +122,7 @@ impl UsageSource for CodexUsage {
                 .map(Into::into)
                 .into(),
             refresh: Default::default(),
+            cache_ttl_ms: None,
         }
     }
 
@@ -132,6 +133,9 @@ impl UsageSource for CodexUsage {
     async fn fetch(&self, _scope: &UsageScope, input: &Value) -> UsageReport {
         self.fetch_usage(input)
             .await
-            .unwrap_or_else(|error| UsageReport::Error { error })
+            .unwrap_or_else(|error| UsageReport::Error {
+                error,
+                retry_at: None,
+            })
     }
 }

@@ -613,6 +613,9 @@ impl UsageSource for ProxySource {
             .and_then(|v| {
                 serde_json::from_value(v).map_err(|e| format!("bad usage report from plugin: {e}"))
             });
-        res.unwrap_or_else(|error| UsageReport::Error { error })
+        res.unwrap_or_else(|error| UsageReport::Error {
+            error,
+            retry_at: None,
+        })
     }
 }

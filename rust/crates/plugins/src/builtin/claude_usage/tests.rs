@@ -209,11 +209,11 @@ impl TestClock {
 }
 
 fn source(api: &Api) -> ClaudeUsage {
-    ClaudeUsage::with(api.base.clone(), None, Arc::new(system_now_ms))
+    ClaudeUsage::with(api.base.clone(), None, Arc::new(system_now_ms)).with_random(Arc::new(|| 0.0))
 }
 
 fn source_with(api: &Api, keychain: Option<Arc<dyn Keychain>>, clock: Clock) -> ClaudeUsage {
-    ClaudeUsage::with(api.base.clone(), keychain, clock)
+    ClaudeUsage::with(api.base.clone(), keychain, clock).with_random(Arc::new(|| 0.0))
 }
 
 fn env(pairs: &[(&str, &str)]) -> Env {
@@ -240,6 +240,7 @@ fn session(provider: &str, pairs: &[(&str, &str)]) -> UsageScope {
         kind: ScopeKind::Session {
             provider: provider.into(),
             model: None,
+            offline: false,
         },
     }
 }
@@ -312,7 +313,7 @@ fn available(report: UsageReport) -> AvailableReport {
 
 fn error(report: UsageReport) -> String {
     match report {
-        UsageReport::Error { error } => error,
+        UsageReport::Error { error, .. } => error,
         other => panic!("expected an error report, got {other:?}"),
     }
 }
@@ -407,10 +408,6 @@ fn claude_iso_and_wait_formatting_match_js() {
         Some("1969-12-31T23:59:59.999Z")
     );
     assert_eq!(iso_from_ms(9e15), None);
-    assert_eq!(format_wait(0.0), "1m");
-    assert_eq!(format_wait(2_240_000.0), "38m");
-    assert_eq!(format_wait(3_600_000.0), "1h");
-    assert_eq!(format_wait(3_660_000.0), "2h");
     assert_eq!(retry_after_ms(Some("12"), 0.0), Some(12_000.0));
     assert_eq!(retry_after_ms(Some("-5"), 0.0), Some(0.0));
     assert_eq!(retry_after_ms(Some(""), 0.0), None);
@@ -1409,7 +1406,7 @@ async fn claude_identifies_the_same_credential_route_fetch_uses() {
 }
 
 #[tokio::test]
-async fn claude_cached_profiles_expire_after_five_minutes() {
+async fn claude_cached_profiles_expire_after_a_day() {
     let dir = tmp();
     write_creds(dir.path(), "ttl-fixture-token");
     let api = Api::start(|_| profile("account-uuid", "org-uuid", None)).await;
@@ -1417,9 +1414,12 @@ async fn claude_cached_profiles_expire_after_five_minutes() {
     let usage = source_with(&api, None, clock.clock());
     let scope = global(dir.path(), &[("CLAUDE_CONFIG_DIR", &s(dir.path()))]);
     usage.discover(&scope).await.expect("discover");
+    clock.set(5 * 60_000);
+    usage.discover(&scope).await.expect("discover");
+    clock.set(24 * 60 * 60_000 - 1);
     usage.discover(&scope).await.expect("discover");
     assert_eq!(api.count("/api/oauth/profile"), 1);
-    clock.set(300_001);
+    clock.set(24 * 60 * 60_000);
     usage.discover(&scope).await.expect("discover");
     assert_eq!(api.count("/api/oauth/profile"), 2);
 }
@@ -1638,61 +1638,342 @@ async fn claude_account_key_mismatch_is_an_error() {
     assert_eq!(api.count("/api/oauth/usage"), 0);
 }
 
-#[tokio::test]
-async fn claude_rate_limited_login_says_when_to_retry_and_waits() {
-    let dir = tmp();
-    write_creds(dir.path(), "rate-limited-token");
-    let usage_calls = Arc::new(AtomicI64::new(0));
-    let counter = usage_calls.clone();
-    let api = Api::start(move |_| {
-        if counter.fetch_add(1, Ordering::SeqCst) > 0 {
-            return reply(200, claude_response());
+// ------------------------------------------------- a rate-limited Claude login
+
+const MINUTE: i64 = 60_000;
+const LIMITED_AT: i64 = 1_791_147_600_000; // 2026-10-04T21:00:00Z
+
+fn rate_limited(retry_after: Option<&str>) -> Reply {
+    let mut r = reply(
+        429,
+        json!({ "error": { "type": "rate_limit_error", "message": "Rate limited. Please try again later." } }),
+    );
+    if let Some(header) = retry_after {
+        r.headers.push(("retry-after", header.into()));
+    }
+    r
+}
+
+/// A login and a fake Claude API whose answers the test sets per endpoint.
+struct LimitedLogin {
+    _dir: tempfile::TempDir,
+    dir: PathBuf,
+    api: Api,
+    clock: TestClock,
+    usage: ClaudeUsage,
+    usage_answer: Arc<Mutex<Arc<dyn Fn() -> Reply + Send + Sync>>>,
+    profile_answer: Arc<Mutex<Arc<dyn Fn() -> Reply + Send + Sync>>>,
+}
+
+impl LimitedLogin {
+    async fn new(token: &str, random: f64) -> LimitedLogin {
+        let dir = tmp();
+        write_creds(dir.path(), token);
+        let usage_answer: Arc<Mutex<Arc<dyn Fn() -> Reply + Send + Sync>>> =
+            Arc::new(Mutex::new(Arc::new(|| reply(200, claude_response()))));
+        let profile_answer: Arc<Mutex<Arc<dyn Fn() -> Reply + Send + Sync>>> =
+            Arc::new(Mutex::new(Arc::new(|| {
+                profile("limited-account", "org", Some("limited@example.test"))
+            })));
+        let (u, p) = (usage_answer.clone(), profile_answer.clone());
+        let api = Api::start(move |call| {
+            let answer = if call.path == "/api/oauth/usage" {
+                u.lock().expect("usage").clone()
+            } else {
+                p.lock().expect("profile").clone()
+            };
+            answer()
+        })
+        .await;
+        let clock = TestClock::at(LIMITED_AT);
+        let usage = ClaudeUsage::with(api.base.clone(), None, clock.clock())
+            .with_random(Arc::new(move || random));
+        LimitedLogin {
+            dir: dir.path().to_path_buf(),
+            _dir: dir,
+            api,
+            clock,
+            usage,
+            usage_answer,
+            profile_answer,
         }
-        let mut r = reply(
-            429,
-            json!({ "error": { "type": "rate_limit_error", "message": "Rate limited. Please try again later." } }),
-        );
-        r.headers.push(("retry-after", "2240".into()));
-        r
-    })
-    .await;
-    let clock = TestClock::at(1_791_147_600_000);
-    let usage = source_with(&api, None, clock.clock());
-    let scope = global(dir.path(), &[]);
-    let input = claude_input(dir.path());
-    assert_eq!(
-        error(usage.fetch(&scope, &input).await),
-        "Rate limited by Claude. Try again in 38m."
-    );
-    clock.advance(30 * 60_000);
-    assert_eq!(
-        error(usage.fetch(&scope, &input).await),
-        "Rate limited by Claude. Try again in 8m."
-    );
-    assert_eq!(usage_calls.load(Ordering::SeqCst), 1);
-    clock.advance(8 * 60_000);
-    assert!(matches!(
-        usage.fetch(&scope, &input).await,
-        UsageReport::Available(_)
-    ));
-    assert_eq!(usage_calls.load(Ordering::SeqCst), 2);
+    }
+
+    fn answer_usage(&self, answer: impl Fn() -> Reply + Send + Sync + 'static) {
+        *self.usage_answer.lock().expect("usage") = Arc::new(answer);
+    }
+
+    fn answer_profile(&self, answer: impl Fn() -> Reply + Send + Sync + 'static) {
+        *self.profile_answer.lock().expect("profile") = Arc::new(answer);
+    }
+
+    fn scope(&self) -> UsageScope {
+        global(&self.dir, &[("CLAUDE_CONFIG_DIR", &s(&self.dir))])
+    }
+
+    async fn fetch(&self) -> UsageReport {
+        self.fetch_input(&claude_input(&self.dir)).await
+    }
+
+    async fn fetch_input(&self, input: &Value) -> UsageReport {
+        self.usage.fetch(&self.scope(), input).await
+    }
+
+    async fn discover(&self) -> Vec<UsageAccount> {
+        self.usage.discover(&self.scope()).await.expect("discover")
+    }
+
+    fn now(&self) -> i64 {
+        self.clock.0.load(Ordering::SeqCst)
+    }
+
+    fn rate_limited_report(&self, wait_ms: i64) -> UsageReport {
+        UsageReport::Error {
+            error: "Rate limited by Claude.".into(),
+            retry_at: iso_from_ms((self.now() + wait_ms) as f64),
+        }
+    }
+
+    fn paths(&self) -> Vec<String> {
+        self.api.calls().into_iter().map(|c| c.path).collect()
+    }
+}
+
+const USAGE: &str = "/api/oauth/usage";
+const PROFILE: &str = "/api/oauth/profile";
+
+#[tokio::test]
+async fn claude_waits_at_least_five_minutes_whatever_retry_after_says() {
+    for header in [
+        Some("0"),
+        None,
+        Some("soon"),
+        Some("-30"),
+        Some("Sun, 04 Oct 2026 20:00:00 GMT"),
+    ] {
+        let login = LimitedLogin::new(&format!("retry-after-{header:?}"), 0.0).await;
+        login.answer_usage(move || rate_limited(header));
+        let expected = login.rate_limited_report(5 * MINUTE);
+        assert_eq!(login.fetch().await, expected, "{header:?}");
+        assert_eq!(login.paths(), [USAGE]);
+
+        login.clock.advance(5 * MINUTE - 1);
+        assert_eq!(login.fetch().await, expected, "{header:?}");
+        assert_eq!(login.paths(), [USAGE]);
+
+        login.clock.advance(1);
+        login.answer_usage(|| reply(200, claude_response()));
+        assert!(matches!(login.fetch().await, UsageReport::Available(_)));
+        assert_eq!(login.paths(), [USAGE, USAGE]);
+    }
 }
 
 #[tokio::test]
-async fn claude_rate_limit_without_retry_after_says_later_and_does_not_block() {
-    let dir = tmp();
-    write_creds(dir.path(), "rate-limited-later");
-    let api = Api::start(|_| empty(429)).await;
-    let usage = source(&api);
-    let scope = global(dir.path(), &[]);
-    let input = claude_input(dir.path());
-    for _ in 0..2 {
+async fn claude_honors_a_retry_after_longer_than_the_floor_up_to_one_hour() {
+    let login = LimitedLogin::new("retry-after-long", 0.0).await;
+    login.answer_usage(|| rate_limited(Some("3233")));
+    assert_eq!(login.fetch().await, login.rate_limited_report(3_233_000));
+    login.clock.advance(3_233_000 - 1);
+    login.fetch().await;
+    assert_eq!(login.paths(), [USAGE]);
+
+    login.clock.advance(1);
+    login.answer_usage(|| rate_limited(Some("86400")));
+    assert_eq!(login.fetch().await, login.rate_limited_report(60 * MINUTE));
+}
+
+#[tokio::test]
+async fn claude_waits_longer_after_each_429_and_decays_strikes_on_success() {
+    let login = LimitedLogin::new("retry-after-escalating", 0.0).await;
+    login.answer_usage(|| rate_limited(Some("0")));
+    for minutes in [5, 15, 30, 60, 60] {
         assert_eq!(
-            error(usage.fetch(&scope, &input).await),
-            "Rate limited by Claude. Try again later."
+            login.fetch().await,
+            login.rate_limited_report(minutes * MINUTE)
         );
+        login.clock.advance(minutes * MINUTE);
     }
-    assert_eq!(api.count("/api/oauth/usage"), 2);
+    assert_eq!(login.paths(), [USAGE; 5]);
+
+    // One success takes strikes from 4 to 3, so an immediate 429 still waits 60m, not 5m.
+    login.answer_usage(|| reply(200, claude_response()));
+    assert!(matches!(login.fetch().await, UsageReport::Available(_)));
+    login.answer_usage(|| rate_limited(Some("0")));
+    assert_eq!(login.fetch().await, login.rate_limited_report(60 * MINUTE));
+    login.clock.advance(60 * MINUTE);
+
+    // Four successes in a row take strikes back to 0: the next 429 waits 5m.
+    login.answer_usage(|| reply(200, claude_response()));
+    for _ in 0..4 {
+        assert!(matches!(login.fetch().await, UsageReport::Available(_)));
+    }
+    login.answer_usage(|| rate_limited(Some("0")));
+    assert_eq!(login.fetch().await, login.rate_limited_report(5 * MINUTE));
+}
+
+#[tokio::test]
+async fn claude_adds_positive_jitter_to_429_waits_within_the_hour_cap() {
+    let login = LimitedLogin::new("retry-after-jitter", 0.5).await;
+    login.answer_usage(|| rate_limited(Some("0")));
+    // 5m + 0.5 * min(5m * 0.2, 2m) = 5m + 30s
+    assert_eq!(
+        login.fetch().await,
+        login.rate_limited_report(5 * MINUTE + 30_000)
+    );
+    login.clock.advance(5 * MINUTE + 30_000);
+    // 15m + 0.5 * min(15m * 0.2, 2m) = 15m + 60s
+    assert_eq!(
+        login.fetch().await,
+        login.rate_limited_report(15 * MINUTE + 60_000)
+    );
+    login.clock.advance(15 * MINUTE + 60_000);
+    // 30m + 0.5 * 2m = 30m + 60s
+    assert_eq!(
+        login.fetch().await,
+        login.rate_limited_report(30 * MINUTE + 60_000)
+    );
+    login.clock.advance(30 * MINUTE + 60_000);
+    // 60m stays capped at 60m.
+    assert_eq!(login.fetch().await, login.rate_limited_report(60 * MINUTE));
+}
+
+#[tokio::test]
+async fn claude_keeps_waiting_after_claude_code_refreshes_the_token() {
+    let login = LimitedLogin::new("retry-after-before-rotation", 0.0).await;
+    let accounts = login.discover().await;
+    assert_eq!(accounts[0].key, "limited-account.org");
+    login.answer_usage(|| rate_limited(Some("0")));
+    assert!(matches!(
+        login.fetch_input(&accounts[0].input).await,
+        UsageReport::Error { .. }
+    ));
+    assert_eq!(login.paths(), [PROFILE, USAGE]);
+
+    write_creds(&login.dir, "retry-after-after-rotation");
+    assert_eq!(login.discover().await[0].key, accounts[0].key);
+    login.clock.advance(MINUTE);
+    assert_eq!(
+        login.fetch_input(&accounts[0].input).await,
+        login.rate_limited_report(4 * MINUTE)
+    );
+    assert_eq!(login.paths(), [PROFILE, USAGE]);
+}
+
+#[tokio::test]
+async fn claude_waits_after_the_profile_api_answers_429() {
+    let login = LimitedLogin::new("retry-after-profile", 0.0).await;
+    login.answer_profile(|| rate_limited(Some("0")));
+    let accounts = login.discover().await;
+    assert_eq!(login.paths(), [PROFILE]);
+
+    login.clock.advance(MINUTE);
+    assert_eq!(
+        login.fetch_input(&accounts[0].input).await,
+        login.rate_limited_report(4 * MINUTE)
+    );
+    login.discover().await;
+    assert_eq!(login.paths(), [PROFILE]);
+
+    login.clock.advance(4 * MINUTE);
+    login.answer_profile(|| profile("limited-account", "org", Some("limited@example.test")));
+    let known = login.discover().await;
+    assert_eq!(known[0].key, "limited-account.org");
+    assert!(matches!(
+        login.fetch_input(&known[0].input).await,
+        UsageReport::Available(_)
+    ));
+}
+
+#[tokio::test]
+async fn claude_answers_429_from_the_profile_check_with_the_same_wait() {
+    let login = LimitedLogin::new("retry-after-verify", 0.0).await;
+    let accounts = login.discover().await;
+    // The cached profile expires after a day, so fetching verifies the login again.
+    login.clock.advance(24 * 60 * MINUTE);
+    login.answer_profile(|| rate_limited(Some("0")));
+    assert_eq!(
+        login.fetch_input(&accounts[0].input).await,
+        login.rate_limited_report(5 * MINUTE)
+    );
+    assert_eq!(login.paths(), [PROFILE, PROFILE]);
+}
+
+#[tokio::test]
+async fn claude_offline_session_requires_a_verified_current_token() {
+    let login = LimitedLogin::new("cold", 0.0).await;
+    let mut scope = session("claude", &[("CLAUDE_CONFIG_DIR", &s(&login.dir))]);
+    if let ScopeKind::Session { offline, .. } = &mut scope.kind {
+        *offline = true;
+    }
+    let discover = || login.usage.discover(&scope);
+    assert!(discover().await.expect("cold").is_empty());
+    assert!(login.paths().is_empty());
+    let online = login.discover().await;
+    assert_eq!(discover().await.expect("warm")[0].key, online[0].key);
+    write_creds(&login.dir, "switched");
+    assert!(discover().await.expect("switched").is_empty());
+    assert_eq!(login.paths(), [PROFILE]);
+}
+
+#[tokio::test]
+async fn claude_uses_local_account_ids_without_calling_the_profile_api() {
+    let dir = tmp();
+    let write = |token: &str, account: &str, org: &str| {
+        write_json(
+            &dir.path().join(".credentials.json"),
+            json!({ "claudeAiOauth": {
+                "accessToken": token,
+                "refreshToken": "rt",
+                "subscriptionType": "max",
+                "rateLimitTier": "default_claude_max_20x",
+                "accountUuid": account,
+                "organizationUuid": org,
+            }}),
+        );
+    };
+    write("local-uuid-token-1", "acct-local-1", "org-local-1");
+    let api = Api::start(|call| match call.path.as_str() {
+        "/api/oauth/profile" => profile("acct-local-1", "org-local-1", Some("local@example.test")),
+        _ => reply(200, claude_response()),
+    })
+    .await;
+    let clock = TestClock::at(1_796_630_400_000); // 2026-12-07T08:00:00Z
+    let usage = source_with(&api, None, clock.clock());
+    let scope = global(dir.path(), &[("CLAUDE_CONFIG_DIR", &s(dir.path()))]);
+    let paths = || api.calls().into_iter().map(|c| c.path).collect::<Vec<_>>();
+
+    // Discovery reads the ids from the login, with no HTTP call.
+    let accounts = usage.discover(&scope).await.expect("discover");
+    assert_eq!(accounts[0].key, "acct-local-1.org-local-1");
+    assert_eq!(accounts[0].input["accountKey"], "acct-local-1.org-local-1");
+    assert_eq!(accounts[0].label, None);
+    assert!(paths().is_empty());
+
+    // The first fetch verifies the login once, then reads usage.
+    let first = usage.fetch(&scope, &accounts[0].input).await;
+    assert!(matches!(first, UsageReport::Available(_)));
+    assert_eq!(paths(), [PROFILE, USAGE]);
+
+    // Discovery now labels the account from that profile, still with no HTTP call.
+    let rediscovered = usage.discover(&scope).await.expect("discover");
+    assert_eq!(rediscovered[0].key, "acct-local-1.org-local-1");
+    assert_eq!(rediscovered[0].label.as_deref(), Some("local@example.test"));
+    assert_eq!(paths(), [PROFILE, USAGE]);
+
+    // Fetches over the next day only read usage.
+    clock.advance(15 * MINUTE);
+    usage.fetch(&scope, &accounts[0].input).await;
+    clock.advance(20 * 60 * MINUTE);
+    usage.fetch(&scope, &accounts[0].input).await;
+    assert_eq!(paths(), [PROFILE, USAGE, USAGE, USAGE]);
+
+    // A switched login is caught from its ids, with no call.
+    write("local-uuid-token-2", "acct-local-2", "org-local-2");
+    assert_eq!(
+        error(usage.fetch(&scope, &accounts[0].input).await),
+        "This Claude login now belongs to a different account. Refresh the usage list."
+    );
+    assert_eq!(paths().len(), 4);
 }
 
 #[tokio::test]

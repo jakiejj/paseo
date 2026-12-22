@@ -4,9 +4,13 @@
 //!
 //! - A report is one account of one source: id `<source id>:<account key>`. An account found in
 //!   several scopes is one report whose logins keep discovery order (global first).
-//! - Fetches are cached for 5 minutes per (report id, login inputs). An error report is retried
-//!   after 30 s, doubling per consecutive error up to the TTL. `force` skips the cache but joins a
-//!   fetch already running.
+//! - Fetches are cached per (report id, login inputs) for the source's `cache_ttl_ms`, else 5
+//!   minutes. An error report is retried after 30 s, doubling per consecutive error up to the TTL,
+//!   and not before its `retry_at`. `force` skips the cache but joins a fetch already running.
+//! - When every login of an automatic source fails with a future `retry_at` (a vendor rate limit)
+//!   and the report has an earlier available reading, the report stays available with that reading
+//!   and `refresh_deferred` for up to 30 minutes from the first such failure. After that it becomes
+//!   the error without another fetch.
 //! - All logins of a report are fetched at once with a 20 s deadline each; the first available
 //!   report in login order wins. When every login fails, `login_errors` lists them all.
 //! - A report that is not available carries `last_successful`, the last available one.
@@ -86,6 +90,10 @@ pub struct ReportEntry {
     pub report: UsageReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_successful: Option<LastSuccessful>,
+    /// Present while a vendor rate limit defers the refresh and `report` is still the last
+    /// available reading (`successful_at` is when that reading arrived).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_deferred: Option<RefreshDeferred>,
     /// Every login's failure when none succeeded, in login order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub login_errors: Vec<LoginError>,
@@ -102,6 +110,14 @@ pub struct LastSuccessful {
     pub fetched_at: String,
     #[schemars(with = "Value")]
     pub report: UsageReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+pub struct RefreshDeferred {
+    /// The vendor's error, e.g. "Rate limited by Claude.".
+    pub reason: String,
+    /// ISO-8601, when the next fetch is allowed.
+    pub retry_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -122,9 +138,12 @@ pub struct ListOptions {
 
 #[derive(Debug, Clone)]
 pub struct Timing {
+    /// For sources without their own `cache_ttl_ms`.
     pub ttl: Duration,
     pub error_retry: Duration,
     pub login_deadline: Duration,
+    /// How long a vendor backoff with an earlier reading stays calm before it shows as an error.
+    pub transient_grace: Duration,
 }
 
 impl Default for Timing {
@@ -133,6 +152,7 @@ impl Default for Timing {
             ttl: Duration::from_secs(300),
             error_retry: Duration::from_secs(30),
             login_deadline: Duration::from_secs(20),
+            transient_grace: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -173,10 +193,25 @@ fn merge_into(into: &mut Reports, reports: &Reports) {
 }
 
 struct Cached {
-    at: Instant,
+    /// When a list fetches again; `None` for a manual source, which only a forced fetch replaces.
+    stale_at: Option<Instant>,
     entry: ReportEntry,
-    /// Kept past the TTL: only a forced fetch replaces it.
-    manual: bool,
+}
+
+impl Cached {
+    fn fresh(&self) -> bool {
+        self.stale_at.is_none_or(|at| Instant::now() < at)
+    }
+}
+
+/// A vendor backoff: every login failed with a future `retry_at`.
+struct Backoff {
+    /// The first failure of this run of backoffs.
+    started: Instant,
+    retry: Instant,
+    /// The failure itself, shown once the grace runs out.
+    report: UsageReport,
+    login_errors: Vec<LoginError>,
 }
 
 struct Session {
@@ -201,6 +236,9 @@ struct State {
     failures: HashMap<String, u32>,
     successful: HashMap<String, LastSuccessful>,
     pending: HashMap<String, (u64, Pending)>,
+    backoff: HashMap<String, Backoff>,
+    /// Promotes a deferred report when its grace runs out, with no list or fetch needed.
+    grace_timers: HashMap<String, tokio::task::AbortHandle>,
     /// Last global discovery per source id, kept when a discovery fails.
     global: HashMap<String, Reports>,
     /// Last discovery per configured-provider scope (`<source id>\n<scope key>`), kept when that
@@ -292,6 +330,7 @@ impl UsageEngine {
             kind: ScopeKind::Session {
                 provider: provider.into(),
                 model,
+                offline: false,
             },
             ..self.global_scope()
         }
@@ -544,10 +583,23 @@ impl UsageEngine {
         st.global.retain(|id, _| live.contains(id));
         st.configured
             .retain(|key, _| active_configured.contains(key));
-        let active: HashSet<String> = known.iter().map(|(id, k)| identity(id, k)).collect();
+        let mut active: HashSet<String> = known.iter().map(|(id, k)| identity(id, k)).collect();
+        for session in st.by_agent.values() {
+            for reports in session.reports.values() {
+                active.extend(reports.iter().map(|(id, k)| identity(id, k)));
+            }
+        }
         st.successful.retain(|k, _| active.contains(k));
         st.failures.retain(|k, _| active.contains(k));
         st.cache.retain(|k, _| active.contains(k));
+        st.backoff.retain(|k, _| active.contains(k));
+        st.grace_timers.retain(|k, timer| {
+            let keep = active.contains(k);
+            if !keep {
+                timer.abort();
+            }
+            keep
+        });
         st.known = known;
         Ok(out)
     }
@@ -642,11 +694,13 @@ impl UsageEngine {
         let key = identity(&id, known);
         let pending = {
             let mut st = lock(&self.state);
-            if !force
-                && let Some(c) = st.cache.get(&key)
-                && c.at.elapsed() < self.fresh_for(&st, &key, &c.entry)
-            {
-                return c.entry.clone();
+            if !force {
+                self.promote_if_grace_elapsed(&mut st, &key);
+                if let Some(c) = st.cache.get(&key)
+                    && c.fresh()
+                {
+                    return c.entry.clone();
+                }
             }
             match st.pending.get(&key) {
                 Some((_, p)) => p.clone(),
@@ -656,9 +710,8 @@ impl UsageEngine {
                     st.cache.insert(
                         key,
                         Cached {
-                            at: Instant::now(),
+                            stale_at: None,
                             entry: entry.clone(),
-                            manual: true,
                         },
                     );
                     return entry;
@@ -674,6 +727,7 @@ impl UsageEngine {
                         task.await.unwrap_or_else(|e| ReportEntry {
                             report: UsageReport::Error {
                                 error: format!("usage fetch failed: {e}"),
+                                retry_at: None,
                             },
                             ..fallback
                         })
@@ -688,66 +742,235 @@ impl UsageEngine {
         pending.await
     }
 
-    fn fresh_for(&self, st: &State, key: &str, entry: &ReportEntry) -> Duration {
+    fn ttl(&self, meta: &UsageSourceMeta) -> Duration {
+        meta.cache_ttl_ms
+            .filter(|ms| *ms > 0)
+            .map_or(self.timing.ttl, Duration::from_millis)
+    }
+
+    /// When a cached entry goes stale: the source's TTL, or for an error a backoff from 30 s
+    /// doubling per consecutive error, and not before its `retry_at`. With several failed logins,
+    /// the first one that may succeed decides. A deferred report is looked at again at its
+    /// `retry_at` or when its grace runs out, whichever is first. A manual source's entry never
+    /// goes stale.
+    fn stale_at(
+        &self,
+        st: &State,
+        key: &str,
+        entry: &ReportEntry,
+        ttl: Duration,
+    ) -> Option<Instant> {
         if entry.refresh == Refresh::Manual {
-            return Duration::MAX;
+            return None;
+        }
+        let now = Instant::now();
+        if let (UsageReport::Available(_), Some(deferred)) =
+            (&entry.report, &entry.refresh_deferred)
+        {
+            let retry = instant_at(&deferred.retry_at);
+            let grace_end = st
+                .backoff
+                .get(key)
+                .map(|b| b.started + self.timing.transient_grace);
+            return Some(match (retry, grace_end) {
+                (Some(retry), Some(end)) => retry.min(end),
+                (Some(at), None) | (None, Some(at)) => at,
+                (None, None) => now + ttl,
+            });
         }
         if !matches!(entry.report, UsageReport::Error { .. }) {
-            return self.timing.ttl;
+            return Some(now + ttl);
         }
         let failures = st.failures.get(key).copied().unwrap_or(1).max(1);
         let backoff = self
             .timing
             .error_retry
-            .saturating_mul(2u32.saturating_pow((failures - 1).min(16)));
-        backoff.min(self.timing.ttl)
+            .saturating_mul(2u32.saturating_pow((failures - 1).min(16)))
+            .min(ttl);
+        let reports: Vec<&UsageReport> = if entry.login_errors.is_empty() {
+            vec![&entry.report]
+        } else {
+            entry.login_errors.iter().map(|l| &l.report).collect()
+        };
+        reports
+            .into_iter()
+            .map(|report| match report {
+                UsageReport::Error {
+                    retry_at: Some(retry_at),
+                    ..
+                } => match instant_at(retry_at) {
+                    Some(retry) => retry.max(now + backoff),
+                    None => now + backoff,
+                },
+                UsageReport::Error { .. } => now + backoff,
+                _ => now + ttl,
+            })
+            .min()
     }
 
-    async fn run_fetch(&self, id: String, known: Known, key: String, token: u64) -> ReportEntry {
+    async fn run_fetch(
+        self: Arc<Self>,
+        id: String,
+        known: Known,
+        key: String,
+        token: u64,
+    ) -> ReportEntry {
         let mut entry = base_entry(&id, &known, iso_now());
         let (report, login_errors) = self.fetch_with_fallback(&known).await;
-        entry.report = report;
-        entry.login_errors = login_errors;
+        let scheduled = match known.meta.refresh {
+            Refresh::Automatic => scheduled_backoff(&report, &login_errors),
+            Refresh::Manual => None,
+        };
         let mut st = lock(&self.state);
-        self.store(&mut st, key.clone(), &mut entry);
-        if st.pending.get(&key).is_some_and(|(t, _)| *t == token) {
-            st.pending.remove(&key);
+        let prior = st.successful.get(&key).cloned();
+        let started = st
+            .backoff
+            .get(&key)
+            .map_or_else(Instant::now, |b| b.started);
+        let failed = matches!(report, UsageReport::Error { .. });
+        match (&scheduled, prior) {
+            // A vendor backoff with an earlier reading, within the grace: keep showing the reading.
+            (Some((reason, retry_at)), Some(prior))
+                if started.elapsed() < self.timing.transient_grace =>
+            {
+                entry.successful_at = Some(prior.fetched_at);
+                entry.report = prior.report;
+                entry.refresh_deferred = Some(RefreshDeferred {
+                    reason: reason.clone(),
+                    retry_at: retry_at.clone(),
+                });
+            }
+            (_, prior) => {
+                entry.report = report.clone();
+                entry.login_errors = login_errors.clone();
+                if matches!(entry.report, UsageReport::Available(_)) {
+                    let now = iso_now();
+                    entry.successful_at = Some(now.clone());
+                    st.successful.insert(
+                        key.clone(),
+                        LastSuccessful {
+                            fetched_at: now,
+                            report: entry.report.clone(),
+                        },
+                    );
+                } else {
+                    entry.last_successful = prior;
+                }
+            }
         }
-        entry
-    }
-
-    /// Stamp `successful_at`/`last_successful`, count errors and cache the entry.
-    fn store(&self, st: &mut State, key: String, entry: &mut ReportEntry) {
-        let now = iso_now();
-        match &entry.report {
-            UsageReport::Available(_) => {
-                entry.successful_at = Some(now.clone());
-                st.successful.insert(
+        match scheduled.and_then(|(_, retry_at)| instant_at(&retry_at)) {
+            Some(retry) => {
+                st.backoff.insert(
                     key.clone(),
-                    LastSuccessful {
-                        fetched_at: now,
-                        report: entry.report.clone(),
+                    Backoff {
+                        started,
+                        retry,
+                        report,
+                        login_errors,
                     },
                 );
             }
-            _ => entry.last_successful = st.successful.get(&key).cloned(),
+            None => {
+                st.backoff.remove(&key);
+            }
         }
-        let manual = entry.refresh == Refresh::Manual;
-        if matches!(entry.report, UsageReport::Error { .. }) && !manual {
+        if failed && entry.refresh != Refresh::Manual {
             *st.failures.entry(key.clone()).or_default() += 1;
         } else {
             st.failures.remove(&key);
         }
-        let ttl = self.timing.ttl;
-        st.cache.retain(|_, c| c.manual || c.at.elapsed() < ttl);
+        self.write_cache(&mut st, key.clone(), &entry, self.ttl(&known.meta));
+        if st.pending.get(&key).is_some_and(|(t, _)| *t == token) {
+            st.pending.remove(&key);
+        }
+        self.sync_grace_timer(&mut st, &key, &entry);
+        entry
+    }
+
+    /// Cache the entry until it goes stale; drop other entries that went stale, except those a
+    /// backoff still needs.
+    fn write_cache(&self, st: &mut State, key: String, entry: &ReportEntry, ttl: Duration) {
+        let stale_at = self.stale_at(st, &key, entry, ttl);
+        let backoff = &st.backoff;
+        st.cache.retain(|k, c| c.fresh() || backoff.contains_key(k));
         st.cache.insert(
             key,
             Cached {
-                at: Instant::now(),
+                stale_at,
                 entry: entry.clone(),
-                manual,
             },
         );
+    }
+
+    /// Once a deferred report's grace runs out, show the backoff's error in its place, with no
+    /// fetch: the vendor still asks to wait until `retry_at`.
+    fn promote_if_grace_elapsed(&self, st: &mut State, key: &str) -> Option<ReportEntry> {
+        if st.pending.contains_key(key) {
+            return None;
+        }
+        let backoff = st.backoff.get(key)?;
+        if Instant::now() < backoff.started + self.timing.transient_grace {
+            return None;
+        }
+        let cached = st.cache.get(key)?;
+        if cached.entry.refresh_deferred.is_none()
+            || !matches!(cached.entry.report, UsageReport::Available(_))
+        {
+            return None;
+        }
+        let mut entry = cached.entry.clone();
+        entry.refresh_deferred = None;
+        entry.successful_at = None;
+        entry.fetched_at = iso_now();
+        entry.report = backoff.report.clone();
+        entry.login_errors = backoff.login_errors.clone();
+        entry.last_successful = st.successful.get(key).cloned();
+        let stale_at = Some(backoff.retry);
+        if let Some(timer) = st.grace_timers.remove(key) {
+            timer.abort();
+        }
+        st.cache.insert(
+            key.into(),
+            Cached {
+                stale_at,
+                entry: entry.clone(),
+            },
+        );
+        Some(entry)
+    }
+
+    /// While a report is deferred, a timer promotes it when the grace runs out and streams the
+    /// error, so clients that do not poll see it too.
+    fn sync_grace_timer(self: &Arc<Self>, st: &mut State, key: &str, entry: &ReportEntry) {
+        if let Some(timer) = st.grace_timers.remove(key) {
+            timer.abort();
+        }
+        if entry.refresh_deferred.is_none() {
+            return;
+        }
+        let Some(backoff) = st.backoff.get(key) else {
+            return;
+        };
+        let at = backoff.started + self.timing.transient_grace;
+        let engine = Arc::downgrade(self);
+        let k = key.to_string();
+        let task = tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            let Some(engine) = engine.upgrade() else {
+                return;
+            };
+            let promoted = {
+                let mut st = lock(&engine.state);
+                st.grace_timers.remove(&k);
+                let promoted = engine.promote_if_grace_elapsed(&mut st, &k);
+                // Another login set of the same account that is healthy speaks for it.
+                promoted.filter(|entry| !healthy_elsewhere(&st, &entry.id, &k))
+            };
+            if let Some(entry) = promoted {
+                engine.emit(&entry);
+            }
+        });
+        st.grace_timers.insert(key.to_string(), task.abort_handle());
     }
 
     async fn fetch_with_fallback(&self, known: &Known) -> (UsageReport, Vec<LoginError>) {
@@ -766,6 +989,7 @@ impl UsageEngine {
                         .await
                         .unwrap_or_else(|_| UsageReport::Error {
                             error: "Usage fetch timed out".into(),
+                            retry_at: None,
                         })
                 })
             })
@@ -776,6 +1000,7 @@ impl UsageEngine {
                 Ok(r) => r,
                 Err(e) => UsageReport::Error {
                     error: format!("usage fetch failed: {e}"),
+                    retry_at: None,
                 },
             };
             if matches!(report, UsageReport::Available(_)) {
@@ -794,6 +1019,7 @@ impl UsageEngine {
             None => (
                 UsageReport::Error {
                     error: "no login to fetch".into(),
+                    retry_at: None,
                 },
                 Vec::new(),
             ),
@@ -813,13 +1039,175 @@ impl UsageEngine {
         let mut st = lock(&self.state);
         let known = st.known.get(&id)?.clone();
         let key = identity(&id, &known);
-        let mut entry = base_entry(&id, &known, iso_now());
+        let now = iso_now();
+        if let UsageReport::Available(update) = &report {
+            let keys: Vec<_> = st
+                .cache
+                .iter()
+                .filter(|(_, c)| c.entry.id == id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            let mut result = None;
+            for k in keys {
+                self.promote_if_grace_elapsed(&mut st, &k);
+                let Some(mut last) = st.successful.get(&k).cloned() else {
+                    continue;
+                };
+                let UsageReport::Available(prior) = &mut last.report else {
+                    continue;
+                };
+                merge_observation(prior, update);
+                last.fetched_at = now.clone();
+                let cached = st.cache.get_mut(&k)?;
+                let entry = &mut cached.entry;
+                entry.fetched_at = now.clone();
+                if matches!(entry.report, UsageReport::Available(_)) {
+                    entry.report = last.report.clone();
+                    entry.successful_at = Some(now.clone());
+                } else {
+                    entry.last_successful = Some(last.clone());
+                }
+                let entry = entry.clone();
+                st.successful.insert(k.clone(), last);
+                if !matches!(entry.report, UsageReport::Error { .. })
+                    || !healthy_elsewhere(&st, &id, &k)
+                {
+                    self.emit(&entry);
+                }
+                if k == key {
+                    result = Some(entry);
+                }
+            }
+            if result.is_some() || st.backoff.contains_key(&key) {
+                return result;
+            }
+        }
+        let mut entry = base_entry(&id, &known, now.clone());
         entry.report = report;
-        self.store(&mut st, key, &mut entry);
+        st.backoff.remove(&key);
+        if let Some(timer) = st.grace_timers.remove(&key) {
+            timer.abort();
+        }
+        if matches!(entry.report, UsageReport::Error { .. }) && entry.refresh != Refresh::Manual {
+            *st.failures.entry(key.clone()).or_default() += 1;
+        } else {
+            st.failures.remove(&key);
+        }
+        if matches!(entry.report, UsageReport::Available(_)) {
+            entry.successful_at = Some(now.clone());
+            st.successful.insert(
+                key.clone(),
+                LastSuccessful {
+                    fetched_at: now,
+                    report: entry.report.clone(),
+                },
+            );
+        } else {
+            entry.last_successful = st.successful.get(&key).cloned();
+        }
+        self.write_cache(&mut st, key, &entry, self.ttl(&known.meta));
         drop(st);
         self.emit(&entry);
         Some(entry)
     }
+}
+
+fn merge_observation(
+    prior: &mut paseo_plugin::usage::AvailableReport,
+    update: &paseo_plugin::usage::AvailableReport,
+) {
+    use paseo_plugin::usage::Tone;
+    for window in &mut prior.windows {
+        let Some(next) = update.windows.iter().find(|w| w.id == window.id) else {
+            continue;
+        };
+        let Some(used) = next.used_pct else { continue };
+        window.used_pct = Some(used);
+        window.remaining_pct = Some(next.remaining_pct.unwrap_or((100.0 - used).max(0.0)));
+        if next.resets_at.is_some() {
+            window.resets_at.clone_from(&next.resets_at);
+        }
+        window.tone = next.tone.or(Some(if used > 90.0 {
+            Tone::Danger
+        } else if used >= 70.0 {
+            Tone::Warning
+        } else {
+            Tone::Ok
+        }));
+        window.runs_out_at = None;
+        window.shortfall_pct = None;
+    }
+    for balance in &update.balances {
+        if let Some(existing) = prior.balances.iter_mut().find(|b| b.id == balance.id) {
+            existing.clone_from(balance);
+        } else {
+            prior.balances.push(balance.clone());
+        }
+    }
+    if update.plan_label.is_some() {
+        prior.plan_label.clone_from(&update.plan_label);
+    }
+    prior.observed_at = None;
+}
+
+/// The earliest `retry_at` when every login failed with one still ahead (a vendor backoff), with
+/// its error. Mixed failures, such as one rate-limited login and one server error, are not a
+/// backoff.
+fn scheduled_backoff(
+    report: &UsageReport,
+    login_errors: &[LoginError],
+) -> Option<(String, String)> {
+    if !matches!(report, UsageReport::Error { .. }) {
+        return None;
+    }
+    let reports: Vec<&UsageReport> = if login_errors.is_empty() {
+        vec![report]
+    } else {
+        login_errors.iter().map(|l| &l.report).collect()
+    };
+    let now = paseo_core::ids::now_ms();
+    let mut earliest: Option<(i64, &String, &String)> = None;
+    for report in reports {
+        let UsageReport::Error {
+            error,
+            retry_at: Some(retry_at),
+        } = report
+        else {
+            return None;
+        };
+        let at = ms_from_iso(retry_at).filter(|at| *at > now)?;
+        if earliest.is_none_or(|(e, _, _)| at < e) {
+            earliest = Some((at, error, retry_at));
+        }
+    }
+    earliest.map(|(_, error, retry_at)| (error.clone(), retry_at.clone()))
+}
+
+/// Whether another cached login set of the same report is available and not deferred.
+fn healthy_elsewhere(st: &State, id: &str, except: &str) -> bool {
+    st.cache.iter().any(|(k, c)| {
+        k != except
+            && c.entry.id == id
+            && matches!(c.entry.report, UsageReport::Available(_))
+            && c.entry.refresh_deferred.is_none()
+    })
+}
+
+/// The engine's instant for an ISO time: now plus how far ahead it is on the wall clock.
+fn instant_at(iso: &str) -> Option<Instant> {
+    let ahead = ms_from_iso(iso)? - paseo_core::ids::now_ms();
+    let now = Instant::now();
+    Some(match u64::try_from(ahead) {
+        Ok(ms) => now + Duration::from_millis(ms),
+        Err(_) => now,
+    })
+}
+
+/// Unix milliseconds from `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`.
+pub fn ms_from_iso(iso: &str) -> Option<i64> {
+    iso.parse::<jiff::Timestamp>()
+        .ok()
+        .map(|at| at.as_millisecond())
 }
 
 fn base_entry(id: &str, known: &Known, fetched_at: String) -> ReportEntry {
@@ -837,8 +1225,10 @@ fn base_entry(id: &str, known: &Known, fetched_at: String) -> ReportEntry {
         refresh: known.meta.refresh,
         report: UsageReport::Error {
             error: "not fetched".into(),
+            retry_at: None,
         },
         last_successful: None,
+        refresh_deferred: None,
         login_errors: Vec::new(),
     }
 }
@@ -937,6 +1327,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn iso_round_trips() {
+        for ms in [0, 951_782_400_123, 1_796_292_930_000, -1] {
+            assert_eq!(ms_from_iso(&iso_from_ms(ms)), Some(ms));
+        }
+        assert_eq!(ms_from_iso("2026-12-03T10:15:30Z"), Some(1_796_292_930_000));
+        assert_eq!(
+            ms_from_iso("2026-12-03T11:15:30.5+01:00"),
+            Some(1_796_292_930_500)
+        );
+        assert_eq!(ms_from_iso("2026-12-03"), None);
+        assert_eq!(ms_from_iso("2026-12-03T10:15:30"), None);
+    }
+
+    #[test]
     fn iso_dates() {
         assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso_from_ms(951_782_400_123), "2000-02-29T00:00:00.123Z");
@@ -982,8 +1386,11 @@ pub fn compact_report(entry: &ReportEntry) -> Value {
         UsageReport::NotFetched => "not_fetched",
     };
     out.insert("status".into(), json!(status));
-    if let UsageReport::Error { error } = &entry.report {
+    if let UsageReport::Error { error, retry_at } = &entry.report {
         out.insert("error".into(), json!(error));
+        if let Some(at) = retry_at {
+            out.insert("retryAt".into(), json!(at));
+        }
     }
     if let UsageReport::Unavailable { problem } = &entry.report {
         out.insert("problem".into(), json!(problem));
@@ -1075,8 +1482,10 @@ mod compact_tests {
             refresh: Refresh::Automatic,
             report: UsageReport::Error {
                 error: "rate limited".into(),
+                retry_at: None,
             },
             last_successful: None,
+            refresh_deferred: None,
             login_errors: vec![],
         };
         let c = compact_report(&entry);

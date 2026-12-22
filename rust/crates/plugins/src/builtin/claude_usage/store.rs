@@ -62,6 +62,8 @@ pub struct OAuth {
     pub expires_at: Option<f64>,
     pub subscription_type: Option<String>,
     pub rate_limit_tier: Option<String>,
+    pub account_uuid: Option<String>,
+    pub organization_uuid: Option<String>,
 }
 
 /// A login with a token, as fetch and discover use it.
@@ -71,6 +73,20 @@ pub struct Credentials {
     pub expires: Option<f64>,
     pub subscription_type: Option<String>,
     pub rate_limit_tier: Option<String>,
+    pub account_uuid: Option<String>,
+    pub organization_uuid: Option<String>,
+}
+
+impl Credentials {
+    /// The account key the login names itself, when Claude Code stored both ids: no profile call
+    /// is needed to know whose login it is.
+    pub fn local_account_key(&self) -> Option<String> {
+        Some(format!(
+            "{}.{}",
+            self.account_uuid.as_ref()?,
+            self.organization_uuid.as_ref()?
+        ))
+    }
 }
 
 /// The TS `ClaudeCredentialsSchema`: `None` when the document does not match, `Some(None)` when it
@@ -86,9 +102,19 @@ pub fn parse_credentials(value: &Value) -> Option<Option<OAuth>> {
         expires_at: opt_num(oauth, "expiresAt").ok()?,
         subscription_type: opt_str(oauth, "subscriptionType").ok()?,
         rate_limit_tier: opt_str(oauth, "rateLimitTier").ok()?,
+        account_uuid: non_empty_str(oauth, "accountUuid")?,
+        organization_uuid: non_empty_str(oauth, "organizationUuid")?,
     };
     opt_str(oauth, "refreshToken").ok()?;
     Some(Some(parsed))
+}
+
+/// `z.string().min(1).optional()`: `None` when the document does not match.
+fn non_empty_str(oauth: &Map<String, Value>, key: &str) -> Option<Option<String>> {
+    match opt_str(oauth, key).ok()? {
+        Some(value) if value.is_empty() => None,
+        value => Some(value),
+    }
 }
 
 /// Credentials with a non-empty access token, like the TS `toCredentialRecord`.
@@ -100,6 +126,8 @@ pub fn credential_record(value: &Value) -> Option<Credentials> {
         expires: oauth.expires_at,
         subscription_type: oauth.subscription_type,
         rate_limit_tier: oauth.rate_limit_tier,
+        account_uuid: oauth.account_uuid,
+        organization_uuid: oauth.organization_uuid,
     })
 }
 

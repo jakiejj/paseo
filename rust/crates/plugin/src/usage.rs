@@ -116,6 +116,10 @@ pub enum UsageReport {
     },
     Error {
         error: String,
+        /// ISO time when fetching again can succeed, such as when a vendor's rate limit ends. The
+        /// engine does not fetch this account before then, except on the user's Refresh.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_at: Option<String>,
     },
     /// A [`Refresh::Manual`] source's report before the user first refreshes it. The engine makes
     /// it; sources never return it.
@@ -188,6 +192,9 @@ pub enum ScopeKind {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// Discover observation targets without contacting the vendor.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        offline: bool,
     },
 }
 
@@ -246,6 +253,10 @@ pub struct UsageSourceMeta {
     pub locator_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Refresh::is_automatic")]
     pub refresh: Refresh,
+    /// How long the engine caches a successful automatic fetch, in milliseconds. Absent (or zero)
+    /// uses the engine's TTL, five minutes. Ignored for a [`Refresh::Manual`] source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_ttl_ms: Option<u64>,
 }
 
 #[async_trait::async_trait]

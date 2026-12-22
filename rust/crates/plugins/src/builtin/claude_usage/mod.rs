@@ -34,12 +34,33 @@ use store::{Credentials, Env, Route, UsageInput};
 pub const API_BASE: &str = "https://api.anthropic.com";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-const PROFILE_TTL_MS: i64 = 300_000;
+/// A profile names the account a token belongs to, which changes only on a new login, and every
+/// profile call counts against the same OAuth rate limit as usage.
+const PROFILE_TTL_MS: i64 = 24 * 60 * 60_000;
 const PROFILE_CACHE_LIMIT: usize = 128;
+/// How long the engine keeps a usage reading before asking the OAuth API again.
+pub const CACHE_TTL_MS: u64 = 15 * 60_000;
+/// After a 429 a login waits before either OAuth endpoint is called for it again. The wait belongs
+/// to the login's locator, not its token: Claude Code refreshes the token on its own, and a fresh
+/// token must not end the wait. Each 429 in a row waits longer, from five minutes up to an hour,
+/// because the API often sends `Retry-After: 0` or nothing. A longer `Retry-After` wins, within
+/// the same hour cap. Positive jitter keeps daemons from retrying in lockstep. Each successful
+/// usage read takes one strike off, so `429 -> OK -> 429` does not start over at five minutes.
+const WAIT_FLOOR_MS: [f64; 4] = [
+    5.0 * 60_000.0,
+    15.0 * 60_000.0,
+    30.0 * 60_000.0,
+    60.0 * 60_000.0,
+];
+const MAX_WAIT_MS: f64 = 60.0 * 60_000.0;
+const JITTER_RATIO: f64 = 0.2;
+const MAX_JITTER_MS: f64 = 2.0 * 60_000.0;
 const ICON: &str = include_str!("../../../../../../plugins/claude-usage-source/icon.svg");
 
 /// Milliseconds since the Unix epoch.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+/// A sample in `[0, 1)`, for retry jitter.
+pub type Random = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 struct P;
 
@@ -82,7 +103,28 @@ enum Identity {
     Rejected(u16),
 }
 
-type ProfileFuture = Shared<BoxFuture<'static, Result<Identity, String>>>;
+/// Why an OAuth call gave no answer.
+#[derive(Debug, Clone, PartialEq)]
+enum CallError {
+    /// The login waits after a 429 until this epoch ms.
+    RateLimited(f64),
+    Failed(String),
+}
+
+impl From<String> for CallError {
+    fn from(message: String) -> Self {
+        CallError::Failed(message)
+    }
+}
+
+/// A profile request's failure, before the 429 is recorded against the login.
+#[derive(Debug, Clone)]
+enum ProfileError {
+    TooManyRequests(Option<String>),
+    Failed(String),
+}
+
+type ProfileFuture = Shared<BoxFuture<'static, Result<Identity, ProfileError>>>;
 
 struct CachedProfile {
     at: i64,
@@ -90,10 +132,18 @@ struct CachedProfile {
     result: ProfileFuture,
 }
 
+struct LoginWait {
+    until: f64,
+    /// 429 pressure, `1..=WAIT_FLOOR_MS.len()`, less one per successful usage read.
+    strikes: usize,
+}
+
 #[derive(Default)]
 struct State {
-    /// Token hash → epoch ms until which the usage endpoint asked us to wait.
-    rate_limited_until: HashMap<String, f64>,
+    /// Login locator hash → its wait after a 429.
+    waits: HashMap<String, LoginWait>,
+    // Only online discovery may fall back to a previously verified login during an outage.
+    known: HashMap<String, Identity>,
     /// Token hash → profile lookup, oldest first; in-flight lookups are shared.
     profiles: Vec<(String, CachedProfile)>,
 }
@@ -109,6 +159,7 @@ pub struct ClaudeUsage {
     http: reqwest::Client,
     keychain: Option<Arc<dyn Keychain>>,
     clock: Clock,
+    random: Random,
     state: Mutex<State>,
     next_profile_id: AtomicU64,
 }
@@ -131,9 +182,16 @@ impl ClaudeUsage {
             http: reqwest::Client::new(),
             keychain,
             clock,
+            random: Arc::new(rand::random::<f64>),
             state: Mutex::new(State::default()),
             next_profile_id: AtomicU64::new(0),
         }
+    }
+
+    /// Replaces the jitter source; tests pin it.
+    pub fn with_random(mut self, random: Random) -> Self {
+        self.random = random;
+        self
     }
 
     fn now(&self) -> i64 {
@@ -224,8 +282,31 @@ impl ClaudeUsage {
                 accounts.push(fallback(&input));
                 continue;
             }
-            match self.read_profile(&credentials.access_token).await {
-                Ok(Identity::Account { key, label }) => {
+            let login = login_key(&input.route);
+            let offline = matches!(scope.kind, ScopeKind::Session { offline: true, .. });
+            let token = &credentials.access_token;
+            let profile = if let Some(key) = credentials.local_account_key() {
+                let label = |identity: &Identity| match identity {
+                    Identity::Account { key: cached, label } if cached == &key => label.clone(),
+                    _ => None,
+                };
+                let label = self
+                    .cached_profile(token)
+                    .await
+                    .as_ref()
+                    .and_then(label)
+                    .or_else(|| self.state().known.get(&login).and_then(label));
+                Some(Identity::Account { key, label })
+            } else if offline {
+                self.cached_profile(token).await
+            } else {
+                match self.read_profile(token, &login).await {
+                    Ok(profile) => Some(profile),
+                    Err(_) => self.state().known.get(&login).cloned(),
+                }
+            };
+            match profile {
+                Some(Identity::Account { key, label }) => {
                     let input = UsageInput {
                         account_key: Some(key.clone()),
                         ..input
@@ -239,7 +320,8 @@ impl ClaudeUsage {
                     });
                 }
                 // Keep the login visible; fetching usage reports the vendor failure.
-                Ok(Identity::Rejected(_)) | Err(_) => accounts.push(fallback(&input)),
+                _ if offline => continue,
+                _ => accounts.push(fallback(&input)),
             }
         }
         accounts
@@ -263,21 +345,31 @@ impl ClaudeUsage {
                 },
             });
         }
-        let token = &credentials.access_token;
-        if let Some(status) = self
-            .verify_login_account(token, input.account_key.as_deref())
-            .await?
-        {
-            return Ok(rejected(status, refreshed_by));
-        }
+        let login = login_key(&input.route);
+        let call = async {
+            if let Some(status) = self
+                .verify_login_account(&credentials, &login, input.account_key.as_deref())
+                .await?
+            {
+                return Ok(UsageCall::Rejected(status));
+            }
+            self.call_usage_api(&credentials.access_token, &login).await
+        };
+        let body = match call.await {
+            Ok(UsageCall::Ok(body)) => body,
+            Ok(UsageCall::Rejected(status)) => return Ok(rejected(status, refreshed_by)),
+            Err(CallError::RateLimited(until)) => {
+                return Ok(UsageReport::Error {
+                    error: "Rate limited by Claude.".into(),
+                    retry_at: iso_from_ms(until),
+                });
+            }
+            Err(CallError::Failed(message)) => return Err(message),
+        };
         let plan = report::plan_label(
             credentials.subscription_type.as_deref(),
             credentials.rate_limit_tier.as_deref(),
         );
-        let body = match self.call_usage_api(token).await? {
-            UsageCall::Rejected(status) => return Ok(rejected(status, refreshed_by)),
-            UsageCall::Ok(body) => body,
-        };
         let resp = report::parse_response(&body)
             .map_err(|m| format!("Unexpected Claude usage response: {}", m.0))?;
         Ok(UsageReport::Available(report::available_report(
@@ -297,41 +389,81 @@ impl ClaudeUsage {
             .map_err(|err| err.to_string())
     }
 
-    async fn call_usage_api(&self, token: &str) -> Result<UsageCall, String> {
+    /// `Err(RateLimited)` while the login waits after a 429.
+    fn assert_not_rate_limited(&self, login: &str) -> Result<(), CallError> {
         let now = self.now() as f64;
-        let token_key = sha256_hex(token);
-        {
-            let mut state = self.state();
-            state.rate_limited_until.retain(|_, until| *until > now);
-            if let Some(until) = state.rate_limited_until.get(&token_key) {
-                return Err(rate_limited_error(Some(until - now)));
-            }
+        match self.state().waits.get(login) {
+            Some(wait) if wait.until > now => Err(CallError::RateLimited(wait.until)),
+            _ => Ok(()),
         }
+    }
+
+    /// Records a 429 for the login and returns when it may call again.
+    fn record_rate_limit_locked(
+        &self,
+        state: &mut State,
+        login: &str,
+        retry_after: Option<&str>,
+    ) -> CallError {
+        let now = self.now() as f64;
+        let strikes = state
+            .waits
+            .get(login)
+            .map_or(0, |wait| wait.strikes)
+            .saturating_add(1)
+            .min(WAIT_FLOOR_MS.len());
+        let floor = WAIT_FLOOR_MS[strikes - 1];
+        let base = MAX_WAIT_MS.min(floor.max(retry_after_ms(retry_after, now).unwrap_or(0.0)));
+        let sample = (self.random)().clamp(0.0, 1.0);
+        let jitter = ((base * JITTER_RATIO).min(MAX_JITTER_MS) * sample).round();
+        let until = now + MAX_WAIT_MS.min(base + jitter);
+        state
+            .waits
+            .insert(login.to_string(), LoginWait { until, strikes });
+        tracing::warn!(
+            retry_after = ?retry_after,
+            strikes,
+            until = %iso_from_ms(until).unwrap_or_default(),
+            "Claude OAuth API answered 429"
+        );
+        CallError::RateLimited(until)
+    }
+
+    /// Ends the login's wait and takes one strike off.
+    fn decay_rate_limit(&self, login: &str) {
+        let mut state = self.state();
+        let Some(wait) = state.waits.get_mut(login) else {
+            return;
+        };
+        wait.strikes -= 1;
+        wait.until = 0.0;
+        if wait.strikes == 0 {
+            state.waits.remove(login);
+        }
+    }
+
+    async fn call_usage_api(&self, token: &str, login: &str) -> Result<UsageCall, CallError> {
+        self.assert_not_rate_limited(login)?;
         let res = self.get("/api/oauth/usage", token).await?;
         let status = res.status().as_u16();
-        if status == 401 || status == 403 {
-            return Ok(UsageCall::Rejected(status));
-        }
         if status == 429 {
             let header = res
                 .headers()
                 .get("retry-after")
                 .and_then(|v| v.to_str().ok());
-            let wait = retry_after_ms(header, now);
-            if let Some(wait) = wait {
-                self.state()
-                    .rate_limited_until
-                    .insert(token_key, now + wait);
-            }
-            return Err(rate_limited_error(wait));
+            return Err(self.record_rate_limit_locked(&mut self.state(), login, header));
+        }
+        if status == 401 || status == 403 {
+            return Ok(UsageCall::Rejected(status));
         }
         if !res.status().is_success() {
-            return Err(format!("Claude usage API returned {status}"));
+            return Err(format!("Claude usage API returned {status}").into());
         }
+        self.decay_rate_limit(login);
         res.json::<Value>()
             .await
             .map(UsageCall::Ok)
-            .map_err(|err| err.to_string())
+            .map_err(|err| err.to_string().into())
     }
 
     fn prune_profiles(&self, now: i64) {
@@ -340,30 +472,40 @@ impl ClaudeUsage {
             .retain(|(_, entry)| now - entry.at < PROFILE_TTL_MS);
     }
 
+    /// A profile already read (or being read) for this token; never calls the API, and a failed
+    /// read counts as none.
+    async fn cached_profile(&self, token: &str) -> Option<Identity> {
+        self.prune_profiles(self.now());
+        let hash = sha256_hex(token);
+        let cached = self
+            .state()
+            .profiles
+            .iter()
+            .find(|(key, _)| *key == hash)
+            .map(|(_, entry)| entry.result.clone())?;
+        cached.await.ok()
+    }
+
     /// The usage endpoint meters the organization the token selects, so a fetch for an account
-    /// first checks the token still belongs to it. Without an account key only a cached answer is
-    /// consulted.
+    /// first checks the token still belongs to it. A login that names its account is checked
+    /// against that first. Without an account key only a cached answer is consulted.
     async fn verify_login_account(
         &self,
-        token: &str,
+        credentials: &Credentials,
+        login: &str,
         account_key: Option<&str>,
-    ) -> Result<Option<u16>, String> {
-        self.prune_profiles(self.now());
+    ) -> Result<Option<u16>, CallError> {
+        const SWITCHED: &str =
+            "This Claude login now belongs to a different account. Refresh the usage list.";
+        if let (Some(local), Some(expected)) = (credentials.local_account_key(), account_key)
+            && local != expected
+        {
+            return Err(CallError::Failed(SWITCHED.into()));
+        }
+        let token = &credentials.access_token;
         let profile = match account_key {
-            Some(_) => Some(self.read_profile(token).await?),
-            None => {
-                let hash = sha256_hex(token);
-                let cached = self
-                    .state()
-                    .profiles
-                    .iter()
-                    .find(|(key, _)| *key == hash)
-                    .map(|(_, entry)| entry.result.clone());
-                match cached {
-                    Some(result) => Some(result.await?),
-                    None => None,
-                }
-            }
+            Some(_) => Some(self.read_profile(token, login).await?),
+            None => self.cached_profile(token).await,
         };
         if let Some(Identity::Rejected(status)) = profile {
             return Ok(Some(status));
@@ -374,25 +516,32 @@ impl ClaudeUsage {
                 _ => None,
             };
             if actual != Some(expected) {
-                return Err(
-                    "This Claude login now belongs to a different account. Refresh the usage list."
-                        .into(),
-                );
+                return Err(CallError::Failed(SWITCHED.into()));
             }
         }
         Ok(None)
     }
 
-    async fn read_profile(&self, token: &str) -> Result<Identity, String> {
+    async fn read_profile(&self, token: &str, login: &str) -> Result<Identity, CallError> {
         let token_hash = sha256_hex(token);
         let now = self.now();
         self.prune_profiles(now);
         let id = self.next_profile_id.fetch_add(1, Ordering::Relaxed);
         let result = {
             let mut state = self.state();
-            if let Some((_, entry)) = state.profiles.iter().find(|(key, _)| *key == token_hash) {
-                entry.result.clone()
+            let existing = state
+                .profiles
+                .iter()
+                .find(|(key, _)| *key == token_hash)
+                .map(|(_, entry)| (entry.id, entry.result.clone()));
+            if let Some(result) = existing {
+                result
             } else {
+                if let Some(wait) = state.waits.get(login)
+                    && wait.until > now as f64
+                {
+                    return Err(CallError::RateLimited(wait.until));
+                }
                 while state.profiles.len() >= PROFILE_CACHE_LIMIT {
                     state.profiles.remove(0);
                 }
@@ -411,24 +560,50 @@ impl ClaudeUsage {
                         result: request.clone(),
                     },
                 ));
-                request
+                (id, request)
             }
         };
-        let outcome = result.await;
-        if outcome.is_err() {
-            self.state()
-                .profiles
-                .retain(|(key, entry)| !(*key == token_hash && entry.id == id));
+        let (id, request) = result;
+        let outcome = request.await;
+        let mut state = self.state();
+        if let Ok(profile @ Identity::Account { .. }) = &outcome {
+            state.known.insert(login.to_owned(), profile.clone());
         }
-        outcome
+        if outcome.is_err() {
+            let first = state.profiles.iter().any(|(_, entry)| entry.id == id);
+            state.profiles.retain(|(_, entry)| entry.id != id);
+            if let Err(ProfileError::TooManyRequests(header)) = &outcome {
+                if first {
+                    return Err(self.record_rate_limit_locked(
+                        &mut state,
+                        login,
+                        header.as_deref(),
+                    ));
+                }
+                if let Some(wait) = state.waits.get(login) {
+                    return Err(CallError::RateLimited(wait.until));
+                }
+            }
+        }
+        outcome.map_err(|error| match error {
+            ProfileError::TooManyRequests(_) => {
+                CallError::Failed("Claude profile API returned 429".into())
+            }
+            ProfileError::Failed(message) => CallError::Failed(message),
+        })
     }
+}
+
+/// The login's locator, hashed: the key its 429 wait belongs to.
+fn login_key(route: &Route) -> String {
+    sha256_hex(&serde_json::to_string(route).unwrap_or_default())
 }
 
 async fn profile_request(
     http: reqwest::Client,
     url: String,
     token: String,
-) -> Result<Identity, String> {
+) -> Result<Identity, ProfileError> {
     let response = http
         .get(url)
         .timeout(HTTP_TIMEOUT)
@@ -437,16 +612,30 @@ async fn profile_request(
         .header("anthropic-beta", OAUTH_BETA)
         .send()
         .await
-        .map_err(|err| err.to_string())?;
+        .map_err(|err| ProfileError::Failed(err.to_string()))?;
     let status = response.status().as_u16();
+    if status == 429 {
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(String::from);
+        return Err(ProfileError::TooManyRequests(retry_after));
+    }
     if status == 401 || status == 403 {
         return Ok(Identity::Rejected(status));
     }
     if !response.status().is_success() {
-        return Err(format!("Claude profile API returned {status}"));
+        return Err(ProfileError::Failed(format!(
+            "Claude profile API returned {status}"
+        )));
     }
-    let body: Value = response.json().await.map_err(|err| err.to_string())?;
-    parse_profile(&body).ok_or_else(|| "Unexpected Claude profile response".into())
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|err| ProfileError::Failed(err.to_string()))?;
+    parse_profile(&body)
+        .ok_or_else(|| ProfileError::Failed("Unexpected Claude profile response".into()))
 }
 
 fn parse_profile(body: &Value) -> Option<Identity> {
@@ -483,23 +672,6 @@ fn retry_after_ms(header: Option<&str>, now: f64) -> Option<f64> {
     let at = httpdate::parse_http_date(header.trim()).ok()?;
     let at = at.duration_since(UNIX_EPOCH).ok()?.as_millis() as f64;
     Some((at - now).max(0.0))
-}
-
-fn rate_limited_error(wait_ms: Option<f64>) -> String {
-    let when = match wait_ms {
-        None => "later".to_string(),
-        Some(ms) => format!("in {}", format_wait(ms)),
-    };
-    format!("Rate limited by Claude. Try again {when}.")
-}
-
-fn format_wait(ms: f64) -> String {
-    let minutes = (ms / 60_000.0).ceil().max(1.0);
-    if minutes < 60.0 {
-        format!("{minutes}m")
-    } else {
-        format!("{}h", (minutes / 60.0).ceil())
-    }
 }
 
 /// JS `new Date(ms).toISOString()`; `None` where JS throws `RangeError`.
@@ -553,6 +725,7 @@ impl UsageSource for ClaudeUsage {
             .map(Into::into)
             .into(),
             refresh: Default::default(),
+            cache_ttl_ms: Some(CACHE_TTL_MS),
         }
     }
 
@@ -565,7 +738,10 @@ impl UsageSource for ClaudeUsage {
             Ok(report) => report,
             Err(error) => {
                 tracing::warn!(source_id = %self.meta().id, %error, "Usage fetch failed");
-                UsageReport::Error { error }
+                UsageReport::Error {
+                    error,
+                    retry_at: None,
+                }
             }
         }
     }

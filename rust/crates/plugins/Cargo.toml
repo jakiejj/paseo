@@ -17,6 +17,8 @@ dirs.workspace = true
 futures.workspace = true
 hex.workspace = true
 httpdate = "1"
+jiff = { version = "1.1", default-features = false, features = ["std"] }
+rand.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 schemars.workspace = true

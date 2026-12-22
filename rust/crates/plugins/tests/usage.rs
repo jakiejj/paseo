@@ -59,6 +59,7 @@ impl UsageSource for TestSource {
             providers: vec!["claude".into()],
             locator_env_keys: Vec::new(),
             refresh: self.refresh,
+            cache_ttl_ms: None,
         }
     }
 
@@ -92,6 +93,7 @@ impl UsageSource for TestSource {
         if self.fail.lock().map(|f| *f).unwrap_or(true) {
             return UsageReport::Error {
                 error: "boom".into(),
+                retry_at: None,
             };
         }
         UsageReport::Available(AvailableReport {
@@ -286,6 +288,441 @@ async fn concurrent_lists_share_one_fetch_and_accounts_dedupe() -> anyhow::Resul
     // Two lists, two accounts: two fetches, the forced list joined the running ones.
     assert_eq!(src.fetches.load(Ordering::SeqCst), 2);
     Ok(())
+}
+
+/// One account whose next report the test sets; counts fetches.
+struct ScriptedSource {
+    id: &'static str,
+    cache_ttl_ms: Option<u64>,
+    next: Mutex<UsageReport>,
+    delay: Mutex<Duration>,
+    fetches: AtomicUsize,
+}
+
+impl ScriptedSource {
+    fn new(id: &'static str, cache_ttl_ms: Option<u64>) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            cache_ttl_ms,
+            next: Mutex::new(reading(20.0)),
+            delay: Mutex::new(Duration::ZERO),
+            fetches: AtomicUsize::new(0),
+        })
+    }
+
+    fn answer(&self, report: UsageReport) {
+        *self.next.lock().expect("next") = report;
+    }
+
+    fn fetches(&self) -> usize {
+        self.fetches.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl UsageSource for ScriptedSource {
+    fn meta(&self) -> UsageSourceMeta {
+        UsageSourceMeta {
+            id: self.id.into(),
+            label: self.id.into(),
+            icon: None,
+            provider: None,
+            providers: vec![],
+            refresh: Refresh::Automatic,
+            cache_ttl_ms: self.cache_ttl_ms,
+        }
+    }
+
+    async fn discover(&self, _scope: &UsageScope) -> anyhow::Result<Vec<UsageAccount>> {
+        Ok(vec![UsageAccount {
+            key: "acct".into(),
+            label: None,
+            harness: None,
+            provider: None,
+            input: json!({}),
+        }])
+    }
+
+    async fn fetch(&self, _scope: &UsageScope, _input: &Value) -> UsageReport {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        let delay = *self.delay.lock().expect("delay");
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        self.next.lock().expect("next").clone()
+    }
+}
+
+fn reading(used_pct: f64) -> UsageReport {
+    UsageReport::Available(AvailableReport {
+        windows: vec![paseo_plugin::usage::window_from_used_pct(
+            "five_hour",
+            "Session",
+            Some(used_pct),
+            None,
+        )],
+        ..Default::default()
+    })
+}
+
+fn used_pct(report: &UsageReport) -> Option<f64> {
+    match report {
+        UsageReport::Available(a) => a.windows.first().and_then(|w| w.used_pct),
+        _ => None,
+    }
+}
+
+const MIN: Duration = Duration::from_secs(60);
+
+/// Tokio advances independently of the wall clock. Give each response its remaining wait.
+fn rate_limited(t0: i64, minutes: i64) -> (UsageReport, String) {
+    let retry_at = paseo_plugins::usage::iso_from_ms(t0 + minutes * 60_000);
+    (
+        UsageReport::Error {
+            error: "Rate limited by Claude.".into(),
+            retry_at: Some(retry_at.clone()),
+        },
+        retry_at,
+    )
+}
+
+async fn advance_to(start: tokio::time::Instant, at: Duration) {
+    let target = start + at;
+    let now = tokio::time::Instant::now();
+    if target > now {
+        tokio::time::advance(target - now).await;
+    }
+}
+
+async fn read_one(
+    e: &Arc<UsageEngine>,
+    ctx: &Ctx,
+    force: bool,
+) -> anyhow::Result<paseo_plugins::ReportEntry> {
+    let mut list = e
+        .list(
+            ctx,
+            ListOptions {
+                force,
+                ..Default::default()
+            },
+        )
+        .await?;
+    anyhow::ensure!(list.len() == 1, "one report");
+    Ok(list.remove(0))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_source_ttl_overrides_the_engine_ttl_for_that_source_only() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let fast = ScriptedSource::new("fast", None);
+    let slow = ScriptedSource::new("slow", Some(900_000));
+    let e = UsageEngine::new(
+        Arc::new(StaticSources(vec![
+            fast.clone() as Arc<dyn UsageSource>,
+            slow.clone() as Arc<dyn UsageSource>,
+        ])),
+        "/home/test".into(),
+        BTreeMap::new(),
+        Timing::default(),
+    );
+    let start = tokio::time::Instant::now();
+    let counts = || (fast.fetches(), slow.fetches());
+
+    e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(counts(), (1, 1));
+    advance_to(start, Duration::from_secs(300)).await;
+    e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(counts(), (2, 1));
+    advance_to(start, Duration::from_millis(899_999)).await;
+    e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(counts(), (3, 1));
+    advance_to(start, Duration::from_secs(900)).await;
+    e.list(&ctx, ListOptions::default()).await?;
+    assert_eq!(counts(), (3, 2));
+
+    // A forced refresh still skips the longer TTL.
+    e.list(
+        &ctx,
+        ListOptions {
+            force: true,
+            ids: Some(vec!["slow:acct".into()]),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(slow.fetches(), 3);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_vendor_backoff_stays_calm_for_30_minutes_then_shows_the_error_without_a_fetch()
+-> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let src = ScriptedSource::new("claude", Some(15 * 60_000));
+    let e = engine_of(src.clone());
+    let start = tokio::time::Instant::now();
+    let t0 = paseo_core::ids::now_ms();
+
+    let initial = read_one(&e, &ctx, false).await?;
+    assert!(matches!(initial.report, UsageReport::Available(_)));
+    assert!(initial.refresh_deferred.is_none());
+    let first_success = initial.successful_at.clone();
+    assert!(first_success.is_some());
+    assert_eq!(src.fetches(), 1);
+
+    // 15m: the first 429 (wait until 20m). The reading stands, with when it arrived.
+    advance_to(start, 15 * MIN).await;
+    let (limited, retry1) = rate_limited(t0, 5);
+    src.answer(limited);
+    let deferred = read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 2);
+    assert_eq!(used_pct(&deferred.report), Some(20.0));
+    assert_eq!(deferred.successful_at, first_success);
+    let d = deferred.refresh_deferred.as_ref().expect("deferred");
+    assert_eq!(
+        (d.reason.as_str(), d.retry_at.as_str()),
+        ("Rate limited by Claude.", retry1.as_str())
+    );
+    assert!(deferred.last_successful.is_none());
+    assert!(deferred.login_errors.is_empty());
+
+    // Before retry_at a list serves the cache.
+    advance_to(start, 17 * MIN).await;
+    read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 2);
+
+    // Refresh during the wait reaches the source, which still answers 429: still deferred.
+    advance_to(start, 18 * MIN).await;
+    let (limited, retry1) = rate_limited(t0, 2);
+    src.answer(limited);
+    let forced = read_one(&e, &ctx, true).await?;
+    assert_eq!(src.fetches(), 3);
+    assert!(matches!(forced.report, UsageReport::Available(_)));
+    assert_eq!(forced.successful_at, first_success);
+    assert_eq!(
+        forced
+            .refresh_deferred
+            .as_ref()
+            .map(|d| d.retry_at.as_str()),
+        Some(retry1.as_str())
+    );
+
+    // 20m: a second 429 (until 35m), 5m into the backoff.
+    advance_to(start, 20 * MIN).await;
+    let (limited, retry2) = rate_limited(t0, 15);
+    src.answer(limited);
+    let deferred = read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 4);
+    assert_eq!(deferred.refresh_deferred.map(|d| d.retry_at), Some(retry2));
+
+    // 35m: a third 429 (until 65m), 20m into the backoff.
+    advance_to(start, 35 * MIN).await;
+    let (limited, retry3) = rate_limited(t0, 30);
+    src.answer(limited);
+    let deferred = read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 5);
+    assert_eq!(
+        deferred.refresh_deferred.map(|d| d.retry_at),
+        Some(retry3.clone())
+    );
+
+    // 44m59s: still calm, no fetch.
+    advance_to(start, 45 * MIN - Duration::from_secs(1)).await;
+    let still = read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 5);
+    assert!(still.refresh_deferred.is_some());
+
+    // 45m, 30m into the backoff: the error shows, with no fetch.
+    advance_to(start, 45 * MIN).await;
+    let sustained = read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 5);
+    assert_eq!(
+        sustained.report,
+        UsageReport::Error {
+            error: "Rate limited by Claude.".into(),
+            retry_at: Some(retry3),
+        }
+    );
+    assert!(sustained.refresh_deferred.is_none());
+    let last = sustained.last_successful.expect("last successful");
+    assert_eq!(Some(last.fetched_at), first_success);
+    assert_eq!(used_pct(&last.report), Some(20.0));
+
+    // It still waits for retry_at.
+    advance_to(start, 65 * MIN - Duration::from_secs(1)).await;
+    read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 5);
+
+    // 65m: the vendor answers again.
+    advance_to(start, 65 * MIN).await;
+    src.answer(reading(45.0));
+    let recovered = read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 6);
+    assert_eq!(used_pct(&recovered.report), Some(45.0));
+    assert!(recovered.refresh_deferred.is_none());
+    assert!(recovered.successful_at.is_some());
+    assert!(recovered.last_successful.is_none());
+
+    // 80m: a later 429 starts a new 30m grace.
+    advance_to(start, 80 * MIN).await;
+    let (limited, retry4) = rate_limited(t0, 5);
+    src.answer(limited);
+    let fresh = read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 7);
+    assert_eq!(used_pct(&fresh.report), Some(45.0));
+    assert_eq!(fresh.refresh_deferred.map(|d| d.retry_at), Some(retry4));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_without_retry_at_shows_at_once_even_with_a_reading() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let src = ScriptedSource::new("claude", None);
+    let e = engine_of(src.clone());
+    read_one(&e, &ctx, false).await?;
+    tokio::time::advance(Duration::from_secs(300)).await;
+    src.answer(UsageReport::Error {
+        error: "Claude usage API returned 500".into(),
+        retry_at: None,
+    });
+    let failed = read_one(&e, &ctx, false).await?;
+    assert_eq!(
+        failed.report,
+        UsageReport::Error {
+            error: "Claude usage API returned 500".into(),
+            retry_at: None,
+        }
+    );
+    assert!(failed.refresh_deferred.is_none());
+    assert_eq!(
+        failed
+            .last_successful
+            .as_ref()
+            .and_then(|l| used_pct(&l.report)),
+        Some(20.0)
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_error_is_not_fetched_again_before_its_retry_at() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let src = ScriptedSource::new("claude", None);
+    let e = engine_of(src.clone());
+    let start = tokio::time::Instant::now();
+    let (limited, _) = rate_limited(paseo_core::ids::now_ms(), 10);
+    src.answer(limited);
+    // No earlier reading: the error shows at once, and waits for retry_at, not 30 s.
+    let failed = read_one(&e, &ctx, false).await?;
+    assert!(matches!(failed.report, UsageReport::Error { .. }));
+    assert!(failed.refresh_deferred.is_none());
+    advance_to(start, 10 * MIN - Duration::from_secs(1)).await;
+    read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 1);
+    advance_to(start, 10 * MIN).await;
+    read_one(&e, &ctx, false).await?;
+    assert_eq!(src.fetches(), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_grace_timer_streams_the_error_with_no_poll() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let src = ScriptedSource::new("claude", Some(15 * 60_000));
+    let e = engine_of(src.clone());
+    let start = tokio::time::Instant::now();
+    let t0 = paseo_core::ids::now_ms();
+    read_one(&e, &ctx, false).await?;
+    advance_to(start, 15 * MIN).await;
+    // retry_at (20m) comes before the grace ends (45m): the timer still promotes at 45m.
+    let (limited, retry_at) = rate_limited(t0, 5);
+    src.answer(limited);
+    assert!(read_one(&e, &ctx, false).await?.refresh_deferred.is_some());
+
+    let (_, _, mut rx) = e.subscribe();
+    advance_to(start, 45 * MIN - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(rx.try_recv().is_err(), "nothing before the grace ends");
+    advance_to(start, 45 * MIN).await;
+    let (_, promoted) = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await??;
+    assert_eq!(
+        promoted.report,
+        UsageReport::Error {
+            error: "Rate limited by Claude.".into(),
+            retry_at: Some(retry_at),
+        }
+    );
+    assert!(promoted.refresh_deferred.is_none());
+    assert_eq!(src.fetches(), 2);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_grace_timer_leaves_a_refresh_in_flight_alone() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let src = ScriptedSource::new("claude", Some(15 * 60_000));
+    let e = engine_of(src.clone());
+    let start = tokio::time::Instant::now();
+    let t0 = paseo_core::ids::now_ms();
+    read_one(&e, &ctx, false).await?;
+    advance_to(start, 15 * MIN).await;
+    let (limited, _) = rate_limited(t0, 60);
+    src.answer(limited);
+    read_one(&e, &ctx, false).await?;
+
+    // A slow Refresh is still running when the grace ends; it then succeeds.
+    *src.delay.lock().map_err(|_| anyhow::anyhow!("poisoned"))? = Duration::from_secs(10);
+    src.answer(reading(50.0));
+    advance_to(start, 45 * MIN - Duration::from_secs(5)).await;
+    let (_, _, mut rx) = e.subscribe();
+    let refresh = tokio::spawn({
+        let (e, ctx) = (e.clone(), ctx.clone());
+        async move { read_one(&e, &ctx, true).await }
+    });
+    while src.fetches() < 3 {
+        tokio::task::yield_now().await;
+    }
+    advance_to(start, 45 * MIN + Duration::from_secs(1)).await;
+    let done = refresh.await??;
+    assert_eq!(used_pct(&done.report), Some(50.0));
+    // The only report streamed is the success: the timer did not promote over it.
+    let (_, streamed) = rx.recv().await?;
+    assert_eq!(used_pct(&streamed.report), Some(50.0));
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn observations_preserve_the_backoff_and_update_the_last_reading() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let src = ScriptedSource::new("meter", None);
+    let e = engine_of(src.clone());
+    read_one(&e, &ctx, false).await?;
+    src.answer(rate_limited(paseo_core::ids::now_ms(), 50).0);
+    read_one(&e, &ctx, true).await?;
+    let observed = e.observe("meter", "acct", reading(40.0)).expect("known");
+    assert!(observed.refresh_deferred.is_some());
+    assert_eq!(used_pct(&observed.report), Some(40.0));
+    tokio::time::advance(30 * MIN).await;
+    let sustained = e.observe("meter", "acct", reading(60.0)).expect("known");
+    assert!(matches!(sustained.report, UsageReport::Error { .. }));
+    assert_eq!(
+        used_pct(&sustained.last_successful.expect("reading").report),
+        Some(60.0)
+    );
+    assert_eq!(read_one(&e, &ctx, false).await?.report, sustained.report);
+    assert_eq!(src.fetches(), 2);
+    Ok(())
+}
+
+fn engine_of(src: Arc<ScriptedSource>) -> Arc<UsageEngine> {
+    UsageEngine::new(
+        Arc::new(StaticSources(vec![src as Arc<dyn UsageSource>])),
+        "/home/test".into(),
+        BTreeMap::new(),
+        Timing::default(),
+    )
 }
 
 #[tokio::test]

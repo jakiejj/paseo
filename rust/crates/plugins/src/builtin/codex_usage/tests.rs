@@ -111,6 +111,7 @@ fn session(
         kind: ScopeKind::Session {
             provider: provider.into(),
             model: None,
+            offline: false,
         },
     }
 }
@@ -165,7 +166,7 @@ fn available(report: UsageReport) -> AvailableReport {
 
 fn error(report: UsageReport) -> String {
     match report {
-        UsageReport::Error { error } => error,
+        UsageReport::Error { error, .. } => error,
         other => panic!("expected an error report, got {other:?}"),
     }
 }

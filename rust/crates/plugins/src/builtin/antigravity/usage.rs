@@ -43,6 +43,7 @@ impl UsageSource for AntigravityUsage {
             providers: vec![super::ID.into()],
             locator_env_keys: vec!["ANTIGRAVITY_HOME".into()],
             refresh: Refresh::Manual,
+            cache_ttl_ms: None,
         }
     }
 
@@ -68,6 +69,7 @@ impl UsageSource for AntigravityUsage {
         let Some(launch) = usage_launch(scope) else {
             return UsageReport::Error {
                 error: NO_LAUNCH.into(),
+                retry_at: None,
             };
         };
         match run(&launch).await {
@@ -75,6 +77,7 @@ impl UsageSource for AntigravityUsage {
             Some((false, stdout)) => map_failure(&stdout),
             None => UsageReport::Error {
                 error: FETCH_FAILED.into(),
+                retry_at: None,
             },
         }
     }
@@ -205,6 +208,7 @@ pub(super) fn map_success(stdout: &str) -> UsageReport {
         Err(e) => {
             return UsageReport::Error {
                 error: format!("agy usage output is not valid: {e}"),
+                retry_at: None,
             };
         }
     };
@@ -215,6 +219,7 @@ pub(super) fn map_success(stdout: &str) -> UsageReport {
         Some(command) if command.name == "usage" => map_groups(command.data.groups),
         _ => UsageReport::Error {
             error: "agy did not return usage data".into(),
+            retry_at: None,
         },
     }
 }
@@ -225,6 +230,7 @@ pub(super) fn map_failure(stdout: &str) -> UsageReport {
         Ok(data) if data.status != "SUCCESS" => usage_error(&data),
         _ => UsageReport::Error {
             error: FETCH_FAILED.into(),
+            retry_at: None,
         },
     }
 }
@@ -243,7 +249,10 @@ fn usage_error(data: &Response) -> UsageReport {
             },
         };
     }
-    UsageReport::Error { error: message }
+    UsageReport::Error {
+        error: message,
+        retry_at: None,
+    }
 }
 
 /// agy has no subscription quota to report when it signs in with an API key.
@@ -451,20 +460,23 @@ mod tests {
         assert_eq!(
             map_failure(r#"{"status":"ERROR","error":"","response":"not signed in"}"#),
             UsageReport::Error {
-                error: "not signed in".into()
+                error: "not signed in".into(),
+                retry_at: None,
             }
         );
         assert_eq!(
             map_success(r#"{"status":"FAILED"}"#),
             UsageReport::Error {
-                error: "agy usage returned FAILED".into()
+                error: "agy usage returned FAILED".into(),
+                retry_at: None,
             }
         );
         for garbage in ["", "not json", r#"{"status":"SUCCESS"}"#] {
             assert_eq!(
                 map_failure(garbage),
                 UsageReport::Error {
-                    error: FETCH_FAILED.into()
+                    error: FETCH_FAILED.into(),
+                    retry_at: None,
                 }
             );
         }
@@ -518,6 +530,7 @@ mod tests {
             kind: ScopeKind::Session {
                 provider: "codex".into(),
                 model: None,
+                offline: false,
             },
             ..scope.clone()
         };

@@ -225,6 +225,7 @@ mod tests {
                 providers: vec!["claude".into()],
                 locator_env_keys: Vec::new(),
                 refresh: Default::default(),
+                cache_ttl_ms: None,
             }
         }
         async fn discover(&self, scope: &UsageScope) -> anyhow::Result<Vec<UsageAccount>> {
@@ -243,6 +244,7 @@ mod tests {
             }
             UsageReport::Error {
                 error: input["say"].as_str().unwrap_or_default().into(),
+                retry_at: None,
             }
         }
     }
