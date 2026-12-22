@@ -13,7 +13,6 @@ function unsupportedMember(name: string): (...args: unknown[]) => unknown {
     case "sendBrowserAutomationExecuteResponse":
       return () => undefined;
     case "sendHeartbeat":
-    case "sync":
     case "agentQueue":
     case "requireConnectedHosts":
     case "subscribeHostFrames":
@@ -30,11 +29,17 @@ function unsupportedMember(name: string): (...args: unknown[]) => unknown {
   }
 }
 
+/**
+ * Methods the app checks for before it calls them, so they stay undefined. A stand-in would pass
+ * the check and then throw: queueing a message failed with "sync is not supported by this host".
+ */
+const OPTIONAL = new Set(["sync"]);
+
 export function installUnsupported(proto: object): void {
   for (const name of OLD_CLIENT_METHODS) {
     if (name in proto) continue;
     Object.defineProperty(proto, name, {
-      value: unsupportedMember(name),
+      value: OPTIONAL.has(name) ? undefined : unsupportedMember(name),
       writable: true,
       configurable: true,
     });
