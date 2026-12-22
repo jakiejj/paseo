@@ -48,12 +48,29 @@ const FORCE_EXIT_WAIT: Duration = Duration::from_secs(2);
 /// Start `codex app-server` and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
     let inner = Arc::new(Inner::default());
-    let app = Conn::spawn_process(launch, cwd, Arc::new(AppSide(inner.clone())))?;
+    let launch = app_server_launch(launch);
+    let app = Conn::spawn_process(&launch, cwd, Arc::new(AppSide(inner.clone())))?;
     let (ours, agent) =
         Conn::in_process(client, Arc::new(AcpSide(inner.clone())), Some(app.clone()));
     let _ = inner.app.set(app);
     let _ = inner.acp.set(agent);
     Ok(ours)
+}
+
+/// `launch` with the agent's `PASEO_AGENT_ID` pinned in Codex's shell
+/// policy: Codex's shell inheritance can filter it out of tool shells, and the
+/// `paseo` CLI uses it to recognise (and refuse some commands from) agent
+/// shells. TS passes the same `-c` override.
+fn app_server_launch(launch: &Launch) -> Launch {
+    let mut launch = launch.clone();
+    if let Some(id) = launch.env.get("PASEO_AGENT_ID") {
+        let quoted = serde_json::to_string(id).expect("a string serializes");
+        launch.args.push("-c".into());
+        launch.args.push(format!(
+            "shell_environment_policy.set.PASEO_AGENT_ID={quoted}"
+        ));
+    }
+    launch
 }
 
 #[derive(Default)]
@@ -1358,11 +1375,37 @@ impl Inner {
 
 #[cfg(test)]
 mod tests {
-    use super::{failed_turn, may_change_tasks, paged};
-    use crate::acp::{Conn, Handler, RpcError};
+    use super::{app_server_launch, failed_turn, may_change_tasks, paged};
+    use crate::acp::{Adapter, Conn, Handler, Launch, RpcError};
     use async_trait::async_trait;
     use serde_json::{Value, json};
     use std::sync::Arc;
+
+    /// TS `keeps Paseo caller identity in the Codex shell policy` (create and
+    /// resume both spawn through [`super::spawn`]).
+    #[test]
+    fn shell_policy_keeps_the_paseo_agent_id() {
+        let id = "00000000-0000-4000-8000-000000000301";
+        let launch = Launch {
+            command: "codex".into(),
+            args: vec!["app-server".into()],
+            env: [("PASEO_AGENT_ID".to_string(), id.to_string())].into(),
+            adapter: Adapter::Acp,
+        };
+        assert_eq!(
+            app_server_launch(&launch).args,
+            [
+                "app-server".to_string(),
+                "-c".into(),
+                format!("shell_environment_policy.set.PASEO_AGENT_ID=\"{id}\""),
+            ]
+        );
+        let side = Launch {
+            env: Default::default(),
+            ..launch
+        };
+        assert_eq!(app_server_launch(&side).args, ["app-server"]);
+    }
 
     /// An app-server whose `model/list` answers each request's params.
     struct Pages(fn(&Value) -> Value);
