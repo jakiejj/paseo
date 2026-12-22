@@ -1138,6 +1138,8 @@ class AdapterDaemonClient {
         ...(info.capabilities.includes("mcp_injection_preference")
           ? { mcpInjectionPreference: true }
           : {}),
+        // agent.create answers permission requests from `tool_policy`; see agentCreationParams.
+        ...(info.capabilities.includes("tool_policy") ? { toolPolicyEvaluation: true } : {}),
         ...(info.capabilities.includes("idle_runtime_cleanup")
           ? {
               idleRuntimeCleanupSetting: true,
@@ -1785,7 +1787,22 @@ class AdapterDaemonClient {
     );
   }
 
+  // COMPAT(toolPolicyEvaluation): added in v0.21.0, remove after 2027-06-08.
+  private requireToolPolicyEvaluation(options: CreateAgentRequestOptions): void {
+    const policy = options.config?.toolPolicy ?? options.toolPolicy;
+    if (
+      policy &&
+      (policy.unmatched !== undefined ||
+        policy.denyMessage !== undefined ||
+        policy.preapproved.some((ref) => ref.kind === "tool")) &&
+      !this.serverInfo?.features?.toolPolicyEvaluation
+    ) {
+      throw new Error("Update the host to use this tool policy.");
+    }
+  }
+
   async createAgent(options: CreateAgentRequestOptions): Promise<AgentSnapshotPayload> {
+    this.requireToolPolicyEvaluation(options);
     const workspaceId =
       options.workspaceId ?? (await this.workspaceIdFor(options.cwd ?? options.config?.cwd ?? ""));
     const provider = options.provider ?? options.config?.provider;
@@ -1831,6 +1848,15 @@ class AdapterDaemonClient {
     if (Object.keys(launchOptions).length) params.options = launchOptions;
     const instructions = options.systemPrompt ?? options.config?.systemPrompt;
     if (instructions?.trim()) params.system_prompt = instructions;
+    const toolPolicy = options.config?.toolPolicy ?? options.toolPolicy;
+    if (toolPolicy) {
+      // The daemon answers the requests it covers on every provider (`tool_policy` capability).
+      params.tool_policy = {
+        preapproved: toolPolicy.preapproved,
+        ...(toolPolicy.unmatched ? { unmatched: toolPolicy.unmatched } : {}),
+        ...(toolPolicy.denyMessage !== undefined ? { deny_message: toolPolicy.denyMessage } : {}),
+      };
+    }
     if (mode) params.mode = mode;
     if (title) params.title = title;
     return params;
@@ -2806,6 +2832,7 @@ class AdapterDaemonClient {
     input: CreateWorkspaceRequestOptions,
     requestId?: string,
   ): Promise<WorkspaceCreatePayload> {
+    if (input.agent) this.requireToolPolicyEvaluation(input.agent);
     const rid = this.requestId(requestId ?? input.requestId);
     let workspace: Workspace;
     let project: Project | undefined;

@@ -1043,6 +1043,51 @@ describe("calls", () => {
     ]);
   });
 
+  it.each(["config", "top-level"])("sends a %s tool policy as agent.create's tool_policy", async (source) => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["tool_policy"],
+    }));
+    daemon.methods.set("agent.create", (params) => ({ ...agent("a9"), ...params, id: "a9" }));
+    const c = client();
+    await c.connect();
+    expect(c.getLastServerInfoMessage()?.features?.toolPolicyEvaluation).toBe(true);
+    const toolPolicy = {
+      preapproved: [
+        { kind: "mcp" as const, server: "paseo", tool: "speak" },
+        { kind: "tool" as const, name: "Bash" },
+      ],
+      unmatched: "deny" as const,
+      denyMessage: "Nobody is here.",
+    };
+    const settings = { provider: "claude", cwd: "/repo/", toolPolicy };
+    await c.createAgent(source === "config" ? { config: settings } : settings);
+    expect(calls("agent.create")[0].params).toEqual({
+      workspace_id: "w1",
+      provider: "claude",
+      tool_policy: {
+        preapproved: toolPolicy.preapproved,
+        unmatched: "deny",
+        deny_message: "Nobody is here.",
+      },
+    });
+  });
+
+  it.each([
+    { preapproved: [], unmatched: "deny" as const },
+    { preapproved: [{ kind: "tool" as const, name: "Bash" }] },
+  ])("refuses a tool policy an older host cannot evaluate", async (toolPolicy) => {
+    const c = client();
+    await c.connect();
+    await expect(c.createAgent({ provider: "claude", cwd: "/repo/", toolPolicy })).rejects.toThrow(
+      "Update the host to use this tool policy.",
+    );
+    expect(calls("agent.create")).toHaveLength(0);
+  });
+
   it("passes daemon errors through with their code", async () => {
     daemon.methods.set("agent.cancel", () => {
       throw new FakeError("not_found", "no agent");
