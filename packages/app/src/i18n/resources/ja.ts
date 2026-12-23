@@ -395,6 +395,8 @@ export const ja: TranslationResources = {
   },
   agentStream: {
     empty: "このエージェントとチャットを始めましょう...",
+    goToPrompt: "メッセージに移動",
+    pinnedPromptAttachments: "添付ファイル",
     scrollToBottom: "下にスクロール",
     historyLoadFailed: "エージェントの履歴を読み込めませんでした",
     messageCapped: "このメッセージは上限で切り詰められました（{{bytes}}バイト）。",

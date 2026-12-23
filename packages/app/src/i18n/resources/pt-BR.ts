@@ -394,6 +394,8 @@ export const ptBR: TranslationResources = {
   },
   agentStream: {
     empty: "Comece a conversar com este agente...",
+    goToPrompt: "Ir para a mensagem",
+    pinnedPromptAttachments: "Anexos",
     scrollToBottom: "Rolar para o fim",
     historyLoadFailed: "Não foi possível carregar o histórico do agente",
     messageCapped: "Esta mensagem foi truncada ({{bytes}} bytes).",

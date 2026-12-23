@@ -390,6 +390,8 @@ export const en = {
   },
   agentStream: {
     empty: "Start chatting with this agent...",
+    goToPrompt: "Go to message",
+    pinnedPromptAttachments: "Attachments",
     scrollToBottom: "Scroll to bottom",
     historyLoadFailed: "Couldn't load agent history",
     messageCapped: "This message was capped ({{bytes}} bytes).",

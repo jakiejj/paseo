@@ -474,6 +474,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onReadingPositionChange,
+    onVisibleRowsChange,
     onScrollSample,
     onNearHistoryStart,
     isLoadingOlderHistory,
@@ -952,19 +953,22 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (!isActiveRef.current) {
       return;
     }
-    if (!onReadingPositionChange) {
-      return;
-    }
     const scrollContainer = scrollContainerRef.current;
     const contentNode = contentRef.current;
     if (!scrollContainer || !contentNode) {
-      onReadingPositionChange(null);
+      onReadingPositionChange?.(null);
+      onVisibleRowsChange?.(null);
       return;
     }
     if (!hasLayoutBox(scrollContainer)) {
       return;
     }
-    onReadingPositionChange(readingAnchor.getReadingRowId(scrollContainer.scrollTop));
+    const { scrollTop, clientHeight } = scrollContainer;
+    const first = readingAnchor.getReadingRowId(scrollTop);
+    onReadingPositionChange?.(first);
+    if (!onVisibleRowsChange) return;
+    const last = readingAnchor.getLastVisibleRowId(scrollTop + clientHeight);
+    onVisibleRowsChange(first !== null && last !== null ? { first, last } : null);
   });
 
   const updateScrollMetrics = useCallback(() => {

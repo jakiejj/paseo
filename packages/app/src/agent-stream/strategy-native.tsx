@@ -71,6 +71,7 @@ import {
 } from "./history-start-pagination";
 import { useHistoryStartPagination } from "./use-history-start-pagination";
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
+import { findVisibleRows } from "./pinned-prompt/model";
 import { useStreamTopOverlayInset } from "./top-overlay";
 import {
   createHistoryStartSettleScheduler,
@@ -203,6 +204,7 @@ function NativeStreamViewport(
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onScrollSample,
+    onVisibleRowsChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
     hasOlderHistory,
@@ -754,6 +756,31 @@ function NativeStreamViewport(
     lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
   }, [disclosureHold, isEndPinned, readingRowReplacements, rowIndexById, rows]);
 
+  const reportVisibleRows = useStableEvent((viewportHeight: number) => {
+    const list = listRef.current;
+    if (!onVisibleRowsChange || !list || !isListPlacedRef.current) return;
+    // The anchor's offset is the viewport top in row coordinates, with list padding and header out.
+    const anchor = list.anchorVisibleContent({ hold: false });
+    const startIndex = anchor && rowIndexById.get(anchor.key);
+    const { positionAtIndex } = list.getState();
+    const anchorTop = startIndex === undefined ? undefined : positionAtIndex(startIndex);
+    if (!anchor || startIndex === undefined || anchorTop === undefined) {
+      onVisibleRowsChange(null);
+      return;
+    }
+    const top = anchorTop + anchor.offset;
+    onVisibleRowsChange(
+      findVisibleRows({
+        rows,
+        startIndex,
+        topOf: positionAtIndex,
+        // The floating header covers the rows under it.
+        viewportTop: top + topOverlayInset,
+        viewportBottom: top + viewportHeight,
+      }),
+    );
+  });
+
   const handleScroll = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     const previousOffsetY = streamViewportMetricsRef.current.offsetY;
@@ -774,6 +801,7 @@ function NativeStreamViewport(
     if (!isEndPinnedRef.current && isListPlacedRef.current) {
       lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
     }
+    reportVisibleRows(layoutMeasurement.height);
     onScrollSample?.({
       offsetY: contentOffset.y,
       contentHeight: contentSize.height,

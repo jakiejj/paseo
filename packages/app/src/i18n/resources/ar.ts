@@ -400,6 +400,8 @@ export const ar: TranslationResources = {
   },
   agentStream: {
     empty: "ابدأ الدردشة مع هذا الوكيل...",
+    goToPrompt: "الانتقال إلى الرسالة",
+    pinnedPromptAttachments: "المرفقات",
     scrollToBottom: "قم بالتمرير إلى الأسفل",
     historyLoadFailed: "تعذر تحميل سجل الوكيل",
     messageCapped: "تم اقتطاع هذه الرسالة ({{bytes}} بايت).",

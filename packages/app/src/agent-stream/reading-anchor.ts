@@ -96,6 +96,8 @@ export function createReadingAnchor() {
     getRowId,
     getReadingRowId: (scrollTop: number) =>
       readingRow(scrollTop)?.id ?? geometry.at(-1)?.id ?? null,
+    getLastVisibleRowId: (viewportBottom: number) =>
+      geometry.findLast((row) => row.top < viewportBottom)?.id ?? null,
     project,
     reset() {
       anchor = null;

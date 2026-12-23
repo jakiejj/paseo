@@ -398,6 +398,8 @@ export const ru: TranslationResources = {
   },
   agentStream: {
     empty: "Начните общаться с этим агентом...",
+    goToPrompt: "Перейти к сообщению",
+    pinnedPromptAttachments: "Вложения",
     scrollToBottom: "Прокрутить вниз",
     historyLoadFailed: "Не удалось загрузить историю агента",
     messageCapped: "Это сообщение было обрезано ({{bytes}} байт).",

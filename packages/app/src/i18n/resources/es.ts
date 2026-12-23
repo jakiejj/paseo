@@ -395,6 +395,8 @@ export const es: TranslationResources = {
   },
   agentStream: {
     empty: "Comience a chatear con este agente...",
+    goToPrompt: "Ir al mensaje",
+    pinnedPromptAttachments: "Archivos adjuntos",
     scrollToBottom: "Desplazarse hacia abajo",
     historyLoadFailed: "No se pudo cargar el historial del agente",
     messageCapped: "Este mensaje fue truncado ({{bytes}} bytes).",
