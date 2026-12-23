@@ -168,6 +168,8 @@ struct Session {
     invalid_mode: Option<String>,
     /// The model, thinking level and fast mode (`catalog::OptionState`).
     opts: catalog::OptionState,
+    /// The context window the catalog gives the model (`contextWindowMaxTokens`).
+    catalog_window: Option<f64>,
     /// `queryRestartNeeded`: the next launch replaces the running process.
     restart_needed: bool,
     /// The receipt of Claude Code's recorded system prompt (`promptSnapshot`).
@@ -348,6 +350,11 @@ impl Inner {
                 text(&meta["thinkingOptionId"]),
                 independent,
             ),
+            catalog_window: self
+                .catalog
+                .capabilities(text(&meta["model"]).as_deref())
+                .context_window_max_tokens
+                .map(|tokens| tokens as f64),
             restart_needed: false,
             prompt_snapshot: receipt,
             config,
@@ -510,6 +517,11 @@ impl Inner {
                 s.opts.thinking.as_ref().map(|t| json!(t)),
             );
             s.restart_needed |= change.relaunch;
+            s.catalog_window = self
+                .catalog
+                .capabilities(model.as_deref())
+                .context_window_max_tokens
+                .map(|tokens| tokens as f64);
             change
         };
         let mut applied = self.ensure_query(None).await;

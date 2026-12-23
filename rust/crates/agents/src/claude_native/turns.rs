@@ -1096,10 +1096,10 @@ impl St {
         if let Some(mode) = msg["permissionMode"].as_str() {
             self.observe_mode(mode);
         }
-        // The catalog's window for the model seeds the first turn's usage; the catalog is not
-        // ported yet, so the seed is absent and the first result sets it.
+        // The catalog's window for the model seeds the first turn's usage.
+        let window = self.session.as_ref().and_then(|s| s.catalog_window);
         self.metrics
-            .observe_init(msg["model"].as_str().unwrap_or_default(), None);
+            .observe_init(msg["model"].as_str().unwrap_or_default(), window);
         if let Some(session) = self.session.as_mut() {
             session.persisted = None;
         }
