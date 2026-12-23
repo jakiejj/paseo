@@ -117,11 +117,19 @@ fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
     ensure!(p.starts_with(root), "path outside build root: {relative}");
     Ok(p)
 }
-fn project_key(repo: &Path) -> Result<String> {
-    let project = output(git(repo)?.args(["remote", "get-url", "origin"]))
+fn project_url(repo: &Path) -> Result<String> {
+    Ok(output(git(repo)?.args(["remote", "get-url", "origin"]))
         .or_else(|_| output(git(repo)?.args(["remote", "get-url", "fork"])))
-        .unwrap_or_else(|_| repo.display().to_string());
-    Ok(digest([project.as_bytes()]))
+        .unwrap_or_else(|_| repo.display().to_string()))
+}
+fn project_key(repo: &Path) -> Result<String> {
+    Ok(digest([project_url(repo)?.as_bytes()]))
+}
+/// The repository's name for people. A URL can hold credentials, so never show all of it.
+fn project_name(repo: &Path) -> Result<String> {
+    let url = project_url(repo)?;
+    let name = url.trim_end_matches('/').rsplit(['/', ':']).next();
+    Ok(name.unwrap_or_default().trim_end_matches(".git").to_owned())
 }
 
 // Only look up repository metadata on hosts with local toolchain overrides.
@@ -709,7 +717,13 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
         (tree, cargo, workspace, toolchains.first())
     {
         let base = seed::namespace(pool, &project, rustc, &workspace);
-        seed::publish(pool, &base, &root, &tree, &cargo).await?;
+        let about = seed::About {
+            project: project_name(&repo)?,
+            workspace,
+            commit: rev,
+            rust: rustc.lines().next().unwrap_or_default().to_owned(),
+        };
+        seed::publish(pool, &base, &root, &tree, &cargo, &about).await?;
     }
     if !recipe.outputs.is_empty() {
         let out = pool.root.join("results");

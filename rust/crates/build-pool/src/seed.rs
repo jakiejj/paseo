@@ -366,6 +366,7 @@ pub async fn publish(
     source: &Path,
     before: &Tree,
     cargo: &Invocation,
+    about: &About,
 ) -> Result<()> {
     let target = &cargo.target;
     // New files are build output. An edited input was compiled in one of two versions.
@@ -396,12 +397,59 @@ pub async fn publish(
     fs::rename(target, stage.path().join("target"))?;
     fs::write(stage.path().join("record"), serde_json::to_vec(&record)?)?;
     fs::write(stage.path().join("probe"), "cow")?;
+    fs::write(stage.path().join("about"), serde_json::to_vec(about)?)?;
     let old = retire(base)?;
     fs::rename(stage.path(), base.join("snapshot"))?;
     if let Some(old) = old {
         old.close()?;
     }
     Ok(())
+}
+
+/// What `paseo-build status` shows of a snapshot. Nothing reads it to decide on reuse.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+pub struct About {
+    pub project: String,
+    /// The Cargo workspace inside the repository.
+    pub workspace: PathBuf,
+    pub commit: String,
+    pub rust: String,
+}
+
+/// The `snapshots` value of `paseo-build status`. A snapshot from before `about` existed shows its
+/// age only.
+pub fn list(pool: &Pool) -> serde_json::Value {
+    let mut all = vec![];
+    for entry in fs::read_dir(pool.root.join("rust"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let snapshot = entry.path().join("snapshot");
+        // Written once, when the snapshot is made.
+        let Ok(made) = snapshot
+            .join("record")
+            .metadata()
+            .and_then(|m| m.modified())
+        else {
+            continue;
+        };
+        let about: Option<About> = fs::read(snapshot.join("about"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let age = made.elapsed().unwrap_or_default().as_secs_f64() / 3600.;
+        let mut row = serde_json::json!(about.unwrap_or_default());
+        if let Some(row) = row.as_object_mut() {
+            row.retain(|_, v| v != "");
+            row.insert(
+                "ageHours".into(),
+                serde_json::json!((age * 10.).round() / 10.),
+            );
+        }
+        all.push((made, row));
+    }
+    all.sort_by_key(|(made, _)| std::cmp::Reverse(*made));
+    all.into_iter().map(|(_, row)| row).collect()
 }
 
 pub fn reclaim(pool: &Pool) -> bool {
@@ -798,7 +846,15 @@ edition="2024"
         crate::output(&mut Command::new(c.target.join("debug/x")))
     }
     async fn share(pool: &Pool, base: &Path, a: &Invocation) -> Result<()> {
-        publish(pool, base, &a.workspace, &tree("", &a.workspace)?, a).await
+        publish(
+            pool,
+            base,
+            &a.workspace,
+            &tree("", &a.workspace)?,
+            a,
+            &About::default(),
+        )
+        .await
     }
     fn clean(c: &Invocation) -> Result<()> {
         for entry in fs::read_dir(&c.workspace)? {
@@ -1095,14 +1151,29 @@ assert_eq!(std::path::Path::new(env!("ROOT")),root);
         run(&a, &["build"])?;
         fs::write(a.workspace.join("generated"), "")?;
         let base = root.join("base");
-        publish(&pool(&root), &base, &a.workspace, &before, &a).await?;
+        publish(
+            &pool(&root),
+            &base,
+            &a.workspace,
+            &before,
+            &a,
+            &About::default(),
+        )
+        .await?;
         run(&a, &["build"])?;
         fs::write(a.workspace.join("src/main.rs"), "fn main(){}")?;
         let other = root.join("other");
         assert!(
-            publish(&pool(&root), &other, &a.workspace, &before, &a)
-                .await
-                .is_err()
+            publish(
+                &pool(&root),
+                &other,
+                &a.workspace,
+                &before,
+                &a,
+                &About::default()
+            )
+            .await
+            .is_err()
         );
         assert!(!other.exists());
         Ok(())

@@ -5,7 +5,7 @@
 ## Use
 
 - **Read.** Nothing to do. A snapshot applies when `cargo` starts through the shim, or through `paseo-build exec -- cargo …`, and its target folder does not exist. An existing target is never touched. A `cargo` nested in a script that already holds a permit does not adopt.
-- **Write.** Run `paseo-build run rust-seed --seed --revision <commit>` on each host. The commit must be on the remote trunk as last fetched. Every step of the recipe must be a `cargo` build in one Cargo workspace. Nothing runs this on a schedule. An old snapshot still helps, because third-party crates and unedited workspace crates stay valid.
+- **Write.** Run `paseo-build run rust-seed --seed --revision <commit>` on each host. The commit must be on the remote trunk as last fetched. Every step of the recipe must be a `cargo` build in one Cargo workspace. Nothing runs this on a schedule. An old snapshot still helps, because third-party crates and unedited workspace crates stay valid. `paseo-build status` lists each snapshot's commit, Rust version and age under `snapshots`.
 - **Turn off.** `PASEO_BUILD_SEED=0`. Deploy builds (`PASEO_BUILD_PRIORITY=deploy`) and builds with `PASEO_BUILD_REVISION` set never read a snapshot.
 - **Reset.** Delete the contents of `rust/` in the pool root while the pool is idle.
 

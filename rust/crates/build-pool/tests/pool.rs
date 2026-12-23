@@ -442,6 +442,31 @@ fn trunk_target_seeds_new_checkouts() {
     let (ok, text) = seed();
     assert!(ok, "{text}");
 
+    let status = || {
+        let out = cmd(BIN, &one).arg("status").output().expect("status");
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).expect("json")["snapshots"].clone()
+    };
+    let head = run(cmd("git", &one).args(["rev-parse", "HEAD"])).1;
+    let shown = status();
+    assert_eq!(shown.as_array().map(Vec::len), Some(1), "{shown}");
+    assert_eq!(shown[0]["commit"], head.trim());
+    assert_eq!(shown[0]["project"], "origin");
+    assert!(
+        shown[0]["rust"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("rustc "))
+    );
+    assert!(shown[0]["ageHours"].as_f64().is_some_and(|h| h < 1.0));
+    // A snapshot made by an older binary.
+    let base = fs::read_dir(p.root().join("rust")).expect("rust").next();
+    let about = base
+        .expect("one")
+        .expect("entry")
+        .path()
+        .join("snapshot/about");
+    fs::remove_file(about).expect("remove");
+    assert_eq!(status(), serde_json::json!([{"ageHours": 0.0}]));
+
     let build = |name: &str| {
         let dir = p.root().join(name);
         run(cmd(BIN, &dir).args(["exec", "--", "cargo", "build", "-v", "--offline"]))
