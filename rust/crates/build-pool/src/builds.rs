@@ -1,9 +1,11 @@
-//! `builds.jsonl`: one line per finished pool job.
+//! `builds.jsonl`: one line per finished pool job. `pool-events.jsonl`: snapshots the pool
+//! removed or refused to publish, with the free disk at that moment.
 use crate::{cargo::Units, pool::Pool};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Write},
+    path::Path,
     time::Duration,
 };
 
@@ -12,6 +14,10 @@ pub struct Job<'a> {
     /// Program name without its directory (`cargo`, `npm`).
     pub tool: &'a str,
     pub subcommand: &'a str,
+    /// The job's working directory, which names the checkout.
+    pub cwd: Option<&'a str>,
+    /// The program and its arguments, cut to a fixed length.
+    pub command: &'a str,
     pub wait: Duration,
     pub run: Duration,
     pub code: i32,
@@ -23,6 +29,9 @@ pub struct Job<'a> {
 }
 
 const LIMIT: u64 = 10 * 1024 * 1024;
+const EVENTS: &str = "pool-events.jsonl";
+/// How many events `paseo-build status` shows.
+const RECENT: usize = 10;
 
 fn now() -> f64 {
     crate::pool::stamp() as f64 / 1e9
@@ -32,26 +41,13 @@ fn known(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
 }
 
-fn append(pool: &Pool, job: &Job) -> io::Result<()> {
-    let path = pool.root.join("builds.jsonl");
+/// Append one line to `root/file`, moving the file aside once it passes `LIMIT`.
+fn append_line(root: &Path, file: &str, row: &Value) -> io::Result<()> {
+    let path = root.join(file);
     if path.try_exists()? && path.metadata()?.len() > LIMIT {
-        fs::rename(&path, pool.root.join("builds.jsonl.1"))?;
+        fs::rename(&path, root.join(format!("{file}.1")))?;
     }
-    let seconds = |d: Duration| (d.as_secs_f64() * 10.).round() / 10.;
-    let mut line = json!({
-        "at": (now() * 10.).floor() / 10.,
-        "project": known(job.project),
-        "tool": known(job.tool),
-        "subcommand": known(job.subcommand),
-        "waitSecs": seconds(job.wait),
-        "runSecs": seconds(job.run),
-        "code": job.code,
-        "workspaceUnits": job.units.as_ref().map(|u| u.workspace),
-        "thirdPartyUnits": job.units.as_ref().map(|u| u.third_party),
-        "newTarget": job.new_target,
-        "seed": job.seed,
-    })
-    .to_string();
+    let mut line = row.to_string();
     line.push('\n');
     let mut file = File::options().create(true).append(true).open(path)?;
     if file.write(line.as_bytes())? != line.len() {
@@ -61,6 +57,52 @@ fn append(pool: &Pool, job: &Job) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+fn append(pool: &Pool, job: &Job) -> io::Result<()> {
+    let seconds = |d: Duration| (d.as_secs_f64() * 10.).round() / 10.;
+    let row = json!({
+        "at": (now() * 10.).floor() / 10.,
+        "project": known(job.project),
+        "tool": known(job.tool),
+        "subcommand": known(job.subcommand),
+        "cwd": job.cwd,
+        "command": known(job.command),
+        "waitSecs": seconds(job.wait),
+        "runSecs": seconds(job.run),
+        "code": job.code,
+        "workspaceUnits": job.units.as_ref().map(|u| u.workspace),
+        "thirdPartyUnits": job.units.as_ref().map(|u| u.third_party),
+        "newTarget": job.new_target,
+        "seed": job.seed,
+    });
+    append_line(&pool.root, "builds.jsonl", &row)
+}
+
+/// Record a pool event with its fields. Never fails the caller.
+pub fn event(pool: &Pool, name: &str, fields: Value) {
+    let mut row = json!({"at": (now() * 10.).floor() / 10., "event": name});
+    if let (Some(row), Value::Object(fields)) = (row.as_object_mut(), fields) {
+        row.extend(fields);
+    }
+    if let Err(error) = append_line(&pool.root, EVENTS, &row) {
+        eprintln!("build pool: recording event: {error}");
+    }
+}
+
+/// The newest events, oldest first. The `snapshotEvents` value of `paseo-build status`.
+pub fn recent_events(pool: &Pool) -> Vec<Value> {
+    let Ok(text) = fs::read_to_string(pool.root.join(EVENTS)) else {
+        return vec![];
+    };
+    let mut rows: Vec<Value> = text
+        .lines()
+        .rev()
+        .take(RECENT)
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    rows.reverse();
+    rows
 }
 
 /// Append one line. Never fails the job.
@@ -109,6 +151,8 @@ mod tests {
             project: "abc",
             tool: "cargo",
             subcommand: "check",
+            cwd: Some("/checkouts/a"),
+            command: "cargo check -p x",
             run: Duration::from_millis(1220),
             wait: Duration::from_millis(370),
             code: 0,
@@ -156,6 +200,8 @@ mod tests {
         let row: Value = serde_json::from_str(text.lines().next_back().expect("last job"))?;
         assert_eq!(row["waitSecs"], 0.4);
         assert_eq!(row["runSecs"], 1.2);
+        assert_eq!(row["cwd"], "/checkouts/a");
+        assert_eq!(row["command"], "cargo check -p x");
         assert!(row["workspaceUnits"].is_null() && row["subcommand"].is_null());
         assert_eq!(
             summary(&pool),
@@ -179,6 +225,25 @@ mod tests {
             assert_eq!(row["thirdPartyUnits"], 2);
         }
         assert_eq!(summary(&pool)["jobs"], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn events_keep_the_newest_in_order() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let pool = Pool {
+            root: tmp.path().into(),
+            limits: Default::default(),
+        };
+        assert!(recent_events(&pool).is_empty());
+        for n in 0..RECENT + 3 {
+            event(&pool, "snapshot-reclaimed", json!({"freeGib": n}));
+        }
+        let rows = recent_events(&pool);
+        assert_eq!(rows.len(), RECENT);
+        assert_eq!(rows[0]["freeGib"], 3);
+        assert_eq!(rows[RECENT - 1]["freeGib"], RECENT + 2);
+        assert_eq!(rows[0]["event"], "snapshot-reclaimed");
         Ok(())
     }
 }

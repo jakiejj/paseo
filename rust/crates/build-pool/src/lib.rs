@@ -415,6 +415,13 @@ async fn run_job(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    // A command without its own directory runs in the caller's, which is this process's.
+    let cwd = cmd
+        .get_current_dir()
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .map(|dir| dir.to_string_lossy().into_owned());
+    let command = describe(&cmd);
     let since = std::time::SystemTime::now();
     let started = std::time::Instant::now();
     let code = run_child(cmd, leases).await?;
@@ -424,6 +431,8 @@ async fn run_job(
             project,
             tool: &tool,
             subcommand: cargo.as_ref().map_or("", |c| c.subcommand.as_str()),
+            cwd: cwd.as_deref(),
+            command: &command,
             wait,
             run: started.elapsed(),
             code,
@@ -435,6 +444,59 @@ async fn run_job(
         },
     );
     Ok(code)
+}
+
+/// What `builds.jsonl` says a job ran. Arguments can hold secrets (`sh -c 'TOKEN=… cmd'`,
+/// `--token …`), so only Cargo's are logged, up to `--` and without `--config`. For any other
+/// program the log has its name and a plain first word such as `run` or `install`.
+fn describe(cmd: &Command) -> String {
+    let program = Path::new(cmd.get_program())
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let mut out = vec![program];
+    if out[0] == "cargo" {
+        let mut args = args.into_iter().take_while(|a| a != "--");
+        while let Some(arg) = args.next() {
+            if arg == "--config" {
+                args.next();
+            } else if !arg.starts_with("--config=") {
+                out.push(arg);
+            }
+        }
+    } else if let Some(first) = args.into_iter().next()
+        && first.len() <= 24
+        && first.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+        && !first.starts_with('-')
+    {
+        out.push(first);
+    }
+    out.join(" ").chars().take(240).collect()
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+
+    #[test]
+    fn logs_cargo_selections_and_no_other_arguments() {
+        let run = |program: &str, args: &[&str]| describe(Command::new(program).args(args));
+        assert_eq!(
+            run(
+                "/opt/bin/cargo",
+                &["test", "-p", "x", "--config", "k=secret", "--", "secret"]
+            ),
+            "cargo test -p x"
+        );
+        assert_eq!(run("npm", &["run", "deploy", "--token=secret"]), "npm run");
+        assert_eq!(run("sh", &["-c", "TOKEN=secret make"]), "sh");
+        assert_eq!(run("curl", &["https://user:secret@host"]), "curl");
+    }
 }
 
 struct JobDir(PathBuf);

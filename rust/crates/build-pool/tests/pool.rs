@@ -519,6 +519,15 @@ fn trunk_target_seeds_new_checkouts() {
         serde_json::json!(seeds),
         serde_json::json!([null, "hit", "hit", "off", null, null])
     );
+    // Every job says what it ran and where, so the log can be grouped by checkout and command.
+    for line in log.lines() {
+        let row: serde_json::Value = serde_json::from_str(line).expect("line");
+        assert!(
+            row["command"].as_str().is_some_and(|c| c.contains("cargo")),
+            "{line}"
+        );
+        assert!(row["cwd"].as_str().is_some_and(|c| !c.is_empty()), "{line}");
+    }
     let left: Vec<_> = fs::read_dir(&two)
         .expect("two")
         .filter_map(|e| e.ok()?.file_name().into_string().ok())

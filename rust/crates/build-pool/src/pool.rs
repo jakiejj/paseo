@@ -235,7 +235,7 @@ impl Pool {
         let (disk, memory) = self.capacity()?;
         println!(
             "{}",
-            serde_json::json!({"root":self.root,"limits":self.limits,"busy":busy,"availableMiB":memory,"availableGiB":disk,"waiting":self.waiters()?.len(),"cargo24h":crate::builds::summary(self),"snapshots":crate::seed::list(self)})
+            serde_json::json!({"root":self.root,"limits":self.limits,"busy":busy,"availableMiB":memory,"availableGiB":disk,"waiting":self.waiters()?.len(),"cargo24h":crate::builds::summary(self),"snapshots":crate::seed::list(self),"snapshotEvents":crate::builds::recent_events(self)})
         );
         Ok(())
     }
@@ -293,7 +293,7 @@ impl Pool {
         loop {
             let (mut disk, memory) = self.capacity()?;
             // Snapshots only save time, so they go before a build has to wait.
-            if disk < self.limits.free_disk_gib && crate::seed::reclaim(self) {
+            if disk < self.limits.free_disk_gib && crate::seed::reclaim(self, disk) {
                 disk = self.capacity()?.0;
             }
             let why = if disk < self.limits.free_disk_gib {
