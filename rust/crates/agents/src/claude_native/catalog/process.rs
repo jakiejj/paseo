@@ -12,7 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::manifest::{names_claude_code, parse_code_version};
 
-use super::super::super::acp::{Launch, which_in};
+use super::super::launch;
+use crate::acp::{Launch, which_in};
 use crate::procs;
 
 /// `CLAUDE_DISCOVERY_WAIT_MS`: long enough for Bedrock and Vertex initialize handshakes.
@@ -49,14 +50,10 @@ pub(crate) fn resolve_binary(launch: &Launch, env: &BTreeMap<String, String>) ->
     which_in(Path::new(&launch.command), OsStr::new(path))
 }
 
-/// The environment a `claude` process of this catalog runs in: the daemon's variables without
-/// `PASEO_*` (as `Conn::spawn_process` passes them), overlaid with the provider's environment.
+/// The environment a `claude` process of this catalog runs in, and the one its settings are read
+/// from: what any Claude Code child gets.
 pub(crate) fn process_env(launch: &Launch) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = std::env::vars()
-        .filter(|(key, _)| !key.starts_with("PASEO_"))
-        .collect();
-    env.extend(launch.env.iter().map(|(k, v)| (k.clone(), v.clone())));
-    env
+    launch::child_env(launch::inherited_env(), &launch.env, false)
 }
 
 /// `discoverClaudeModels`: runs `claude` in a private directory and returns the result of its
@@ -111,8 +108,8 @@ fn spawn(
         .args(launch_args)
         .args(DISCOVERY_ARGS)
         .arg("--settings={\"disableAllHooks\":true}")
-        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
-        .envs(env)
+        .env_clear()
+        .envs(launch::discovery_env(env))
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -273,6 +270,7 @@ pub(crate) async fn read_version(
     command
         .args(&launch.args)
         .arg("--version")
+        .env_clear()
         .envs(env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -341,5 +339,58 @@ touch '{}'"#,
             assert!(tokio::time::Instant::now() < deadline, "the CLI was killed");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    fn sh(script: &str) -> Launch {
+        Launch {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into(), "claude".into()],
+            env: BTreeMap::new(),
+            adapter: Default::default(),
+        }
+    }
+
+    /// Cargo sets CARGO_PKG_NAME for this test, and the given environment does not have it.
+    #[tokio::test]
+    async fn catalog_processes_get_only_the_given_environment() {
+        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
+        let env = BTreeMap::from([("PATH".to_string(), std::env::var("PATH").unwrap())]);
+        let closing = CancellationToken::new();
+        let version = sh(
+            r#"echo "2.1.357 (Claude Code)${CARGO_PKG_NAME:+ inherited}"; [ -z "$CARGO_PKG_NAME" ]"#,
+        );
+        assert_eq!(
+            read_version(&version, &env, &closing).await,
+            Ok(Some("2.1.357".into()))
+        );
+        let discovery = sh(r#"read -r line
+echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"paseo_discovery_1\",\"response\":{\"inherited\":\"$CARGO_PKG_NAME\",\"entrypoint\":\"$CLAUDE_CODE_ENTRYPOINT\",\"sdk\":\"$CLAUDE_AGENT_SDK_VERSION\"}}}""#);
+        assert_eq!(
+            discover(Path::new("/bin/sh"), &discovery.args, &env, &closing).await,
+            Ok(json!({"inherited": "", "entrypoint": "", "sdk": "0.3.354"}))
+        );
+    }
+
+    /// Runs itself again with a value that is not UTF-8, which a host's environment can hold.
+    #[test]
+    fn an_environment_value_that_is_not_utf8_is_read() {
+        use std::os::unix::ffi::OsStrExt;
+        const NAME: &str = "TEST_NOT_UTF8";
+        if std::env::var_os(NAME).is_some() {
+            assert!(process_env(&sh("")).contains_key(NAME));
+            return;
+        }
+        let test =
+            "claude_native::catalog::process::tests::an_environment_value_that_is_not_utf8_is_read";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([test, "--exact"])
+            .env(NAME, OsStr::from_bytes(b"\xff"))
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}"
+        );
     }
 }

@@ -82,30 +82,8 @@ pub(super) fn child_env(
     }
     apply_loopback_no_proxy(&mut env);
     if sdk {
-        for (key, value) in self::env() {
-            // The SDK's default: only when no spelling of the name is set.
-            if key == READS_SESSION_STATE
-                && env
-                    .keys()
-                    .any(|k| k.eq_ignore_ascii_case(READS_SESSION_STATE))
-            {
-                continue;
-            }
-            env.insert(key, value);
-        }
-        env.remove("NODE_OPTIONS");
-        // `xe` in sdk.mjs: `1`, `true`, `yes` or `on`, trimmed and case-insensitive.
-        let debugging = env.get("DEBUG_CLAUDE_AGENT_SDK").is_some_and(|value| {
-            matches!(
-                value.trim().to_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-        if debugging {
-            env.insert("DEBUG".into(), "1".into());
-        } else {
-            env.remove("DEBUG");
-        }
+        env.extend(session_env());
+        apply_sdk_env(&mut env);
     }
     for key in RUNTIME_CONTROL_ENV {
         env.remove(key);
@@ -114,6 +92,91 @@ pub(super) fn child_env(
 }
 
 const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
+
+/// The environment of a model discovery: `env` (a [`child_env`] without the SDK's changes) as
+/// the SDK changes it for any process. A discovery sets no session options.
+pub(super) fn discovery_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut env = env.clone();
+    apply_sdk_env(&mut env);
+    env
+}
+
+/// What the SDK changes for every process it starts (sdk.mjs `query` and `initialize`).
+fn apply_sdk_env(env: &mut BTreeMap<String, String>) {
+    env.insert("CLAUDE_AGENT_SDK_VERSION".into(), SDK_VERSION.into());
+    // The SDK's default: only when no spelling of the name is set.
+    if !env
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case(READS_SESSION_STATE))
+    {
+        env.insert(READS_SESSION_STATE.into(), "1".into());
+    }
+    env.remove("NODE_OPTIONS");
+    // `xe` in sdk.mjs: `1`, `true`, `yes` or `on`, trimmed and case-insensitive.
+    let debugging = env.get("DEBUG_CLAUDE_AGENT_SDK").is_some_and(|value| {
+        matches!(
+            value.trim().to_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    if debugging {
+        env.insert("DEBUG".into(), "1".into());
+    } else {
+        env.remove("DEBUG");
+    }
+    if cfg!(target_os = "linux")
+        && let Some(path) = env.get_mut("LD_LIBRARY_PATH")
+        && !path.is_empty()
+    {
+        *path = clean_library_path(path);
+    }
+    disable_bun_crash_reports(env);
+}
+
+/// `sG` in sdk.mjs: without the empty entries, which the loader reads as the working directory.
+fn clean_library_path(path: &str) -> String {
+    let separator = |c: char| matches!(c, ':' | ';' | '\n');
+    let mut out = String::new();
+    let mut rest = path.trim_matches(separator);
+    while let Some(start) = rest.find(separator) {
+        let (entry, tail) = rest.split_at(start);
+        let next = tail.trim_start_matches(separator);
+        let run = &tail[..tail.len() - next.len()];
+        let first = run.chars().next().unwrap_or(':');
+        out.push_str(entry);
+        out.push(if run.chars().all(|c| c == first) {
+            first
+        } else {
+            ':'
+        });
+        rest = next;
+    }
+    out.push_str(rest);
+    if out.is_empty() {
+        "/dev/null/none".into()
+    } else {
+        out
+    }
+}
+
+/// The SDK turns Bun's crash reports off unless one of their variables has a value.
+fn disable_bun_crash_reports(env: &mut BTreeMap<String, String>) {
+    const REPORTING: &str = "BUN_ENABLE_CRASH_REPORTING";
+    let named = |key: &str, name: &str| {
+        if cfg!(windows) {
+            key.eq_ignore_ascii_case(name)
+        } else {
+            key == name
+        }
+    };
+    let configured = env.iter().any(|(key, value)| {
+        !value.is_empty() && (named(key, REPORTING) || named(key, "BUN_CRASH_REPORT_URL"))
+    });
+    if !configured {
+        env.retain(|key, _| !named(key, REPORTING));
+        env.insert(REPORTING.into(), "0".into());
+    }
+}
 
 /// `applyLoopbackNoProxy` (provider-launch-config.ts), for the platform the daemon runs on.
 fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
@@ -189,7 +252,8 @@ fn normalize_no_proxy_entry(entry: &str) -> String {
 pub(super) async fn probe_version(launch: &crate::acp::Launch, cwd: &Path) -> Option<String> {
     let env = child_env(inherited_env(), &launch.env, false);
     let mut cmd = tokio::process::Command::new(&launch.command);
-    cmd.arg("--version")
+    cmd.args(&launch.args)
+        .arg("--version")
         .current_dir(cwd)
         .env_clear()
         .envs(&env)
@@ -269,18 +333,15 @@ pub(super) fn plan_prompt_snapshot(s: &Session) -> (Value, bool) {
     }
 }
 
-/// The environment variables the worker's SDK launch adds for every CLI process
-/// (sdk.mjs `initialize`, agent.ts `buildSdkEnv`).
-pub(super) fn env() -> Vec<(String, String)> {
+/// The environment variables of a session's launch (agent.ts `buildSdkEnv`, and the SDK's for
+/// `enableFileCheckpointing`).
+fn session_env() -> [(String, String); 2] {
     [
-        ("CLAUDE_AGENT_SDK_VERSION", SDK_VERSION),
         // Its "idle" closes an autonomous turn, as in TypeScript.
         ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"),
         ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"),
-        ("CLAUDE_CODE_SDK_READS_SESSION_STATE", "1"),
     ]
     .map(|(k, v)| (k.to_string(), v.to_string()))
-    .into()
 }
 
 /// An external MCP server as the SDK's `mcpServers` option holds it (agent.ts
@@ -589,5 +650,64 @@ mod tests {
         assert_eq!(lower["NO_PROXY"], "a.com,127.0.0.1,localhost,::1");
         let all = child_env(env_of(&[("NO_PROXY", "*")]), &BTreeMap::new(), true);
         assert_eq!(all["NO_PROXY"], "*");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_version_probe_runs_the_launch_with_its_own_arguments() {
+        let script = r#"[ "$1" = --version ] && echo "2.1.357 (Claude Code)""#;
+        let launch = crate::acp::Launch {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into(), "wrapper".into()],
+            env: BTreeMap::new(),
+            adapter: Default::default(),
+        };
+        let version = probe_version(&launch, &std::env::temp_dir()).await;
+        assert_eq!(version.as_deref(), Some("2.1.357"));
+    }
+
+    #[test]
+    fn a_configured_session_state_flag_is_kept_in_any_spelling() {
+        for name in [READS_SESSION_STATE, "claude_code_sdk_reads_session_state"] {
+            let env = child_env(BTreeMap::new(), &env_of(&[(name, "0")]), true);
+            assert_eq!(env[name], "0");
+            assert_eq!(
+                env.keys()
+                    .filter(|k| k.eq_ignore_ascii_case(READS_SESSION_STATE))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    const LIBRARY_PATHS: [(&str, &str); 8] = [
+        ("/a:/b", "/a:/b"),
+        (":/a::/b:", "/a:/b"),
+        ("/a;;/b", "/a;/b"),
+        ("/a:;/b;", "/a:/b"),
+        ("/a\n\n/b\n/c", "/a\n/b\n/c"),
+        ("/a;/b", "/a;/b"),
+        (":", "/dev/null/none"),
+        ("::;", "/dev/null/none"),
+    ];
+
+    /// Expected values from running `sG` of sdk.mjs in Node.
+    #[test]
+    fn a_library_path_loses_its_empty_entries() {
+        for (path, clean) in LIBRARY_PATHS {
+            assert_eq!(clean_library_path(path), clean, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn bun_crash_reports_are_off_unless_configured() {
+        const REPORTING: &str = "BUN_ENABLE_CRASH_REPORTING";
+        let sdk =
+            |configured: &[(&str, &str)]| child_env(BTreeMap::new(), &env_of(configured), true);
+        assert_eq!(sdk(&[])[REPORTING], "0");
+        assert_eq!(sdk(&[(REPORTING, "")])[REPORTING], "0");
+        assert_eq!(sdk(&[(REPORTING, "1")])[REPORTING], "1");
+        assert!(!sdk(&[("BUN_CRASH_REPORT_URL", "http://x")]).contains_key(REPORTING));
+        assert!(!child_env(BTreeMap::new(), &BTreeMap::new(), false).contains_key(REPORTING));
     }
 }

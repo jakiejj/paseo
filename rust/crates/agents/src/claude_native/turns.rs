@@ -1646,7 +1646,6 @@ impl Inner {
                 !external.is_empty(),
                 settings,
             ));
-            launch.env.extend(launch::env());
             let cwd = PathBuf::from(&s.cwd);
             // `buildOptions` keeps the model it launches with.
             if let Some(s) = st.session.as_mut() {
@@ -2037,6 +2036,37 @@ mod tests {
                 break;
             }
         }
+        inner.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_configured_session_state_flag_reaches_claude() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen");
+        let script = r#"case "$*" in *--session-id*) echo "$CLAUDE_CODE_SDK_READS_SESSION_STATE" > "$SEEN.new"; mv "$SEEN.new" "$SEEN";; esac"#;
+        let env = [
+            ("CLAUDE_CODE_SDK_READS_SESSION_STATE", "0".to_string()),
+            ("SEEN", seen.display().to_string()),
+        ];
+        let inner = Inner::new(&Launch {
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into(), "claude".into()],
+            env: env.map(|(k, v)| (k.to_string(), v)).into(),
+            adapter: Adapter::Native(crate::claude_native::spawn),
+        });
+        let params = json!({"cwd": dir.path(), "mcpServers": [], "_meta": {"paseo": {}}});
+        inner.open(&params, false).await.unwrap();
+        inner.ensure_query(None).await.unwrap();
+        let read = async {
+            loop {
+                if let Ok(text) = std::fs::read_to_string(&seen) {
+                    return text;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(20), read);
+        assert_eq!(read.await.unwrap(), "0\n");
         inner.close().await;
     }
 
