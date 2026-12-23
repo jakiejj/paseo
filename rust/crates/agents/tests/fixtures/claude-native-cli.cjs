@@ -448,8 +448,8 @@ function play(dir) {
 /**
  * What a run sent, in a form two runs share. `<dir>/frames.jsonl` has the raw frames the runtime
  * received and `<dir>/cli.jsonl` what the CLI received. This hides only:
- * - values that differ on every run: UUIDs (numbered as they appear), times, the run's directory
- *   and JSON-RPC and control request ids;
+ * - values that differ on every run: UUIDs (numbered as they appear), times, the run's directory,
+ *   the Paseo home images are written to, and JSON-RPC and control request ids;
  * - what the native transport leaves out on purpose: `paseo_claude_*` shadow frames, the
  *   recovery report on open and `probed` in inventories;
  * - an inventory equal to the one before it, as the worker sends one per event, and one sent
@@ -471,6 +471,8 @@ function normalize(dir) {
         .replaceAll(config, "<config>")
         .replaceAll(cwd, "<cwd>")
         .replaceAll(dir, "<home>")
+        // Native tests share one scratch Paseo home (timeline/images.rs), as HOME is per process.
+        .replace(/file:\/\/[^\s)]*\/paseo-home-test-\d+\//g, "file://<home>/.paseo/")
         .replaceAll(cwd.replace(/[^a-zA-Z0-9]/g, "-"), "<project>")
         .replaceAll(session ?? "<session>", "<session>")
         .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, uuid);

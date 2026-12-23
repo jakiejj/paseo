@@ -8,6 +8,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use sha2::{Digest, Sha256};
 
+use crate::claude_native::random_uuid;
+
 /// The directory under the Paseo home that holds the materialized images.
 const ATTACHMENT_DIR: &str = "paseo-attachments";
 /// The largest image written (`MAX_PROVIDER_IMAGE_BYTES`).
@@ -83,8 +85,9 @@ fn decode(payload: &str) -> Option<Vec<u8>> {
         .collect();
     let standard: String = cleaned.replace('-', "+").replace('_', "/");
     let trimmed = standard.trim_end_matches('=');
-    let padded_len = trimmed.len().div_ceil(4) * 4;
-    let padded = format!("{trimmed:=<padded_len$}");
+    // Not a format width: one over 65535 panics.
+    let padding = trimmed.len().next_multiple_of(4) - trimmed.len();
+    let padded = trimmed.to_string() + &"=".repeat(padding);
     let bytes = STANDARD.decode(padded).ok()?;
     (bytes.len() <= MAX_IMAGE_BYTES).then_some(bytes)
 }
@@ -96,7 +99,8 @@ fn write_once(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
         return Ok(());
     }
     create_private_dir(dir)?;
-    let staging = dir.join(format!(".pending-{}", name));
+    // Its own name, so a write of the same image at the same time, or one cut short, is no failure.
+    let staging = dir.join(format!(".pending-{}-{name}", random_uuid()));
     let mut file = private_file(&staging)?;
     file.write_all(bytes)?;
     file.sync_all().ok();
