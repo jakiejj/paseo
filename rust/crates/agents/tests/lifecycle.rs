@@ -322,6 +322,48 @@ async fn antigravity_background_tool_keeps_the_turn_open() -> anyhow::Result<()>
     Ok(())
 }
 
+/// agy ends a failed turn with `end_turn` and the error in its reply: the turn fails with it.
+#[tokio::test]
+async fn antigravity_error_reply_fails_the_turn() -> anyhow::Result<()> {
+    let dir = antigravity_home("")?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let agent = call_as(
+        &ctx,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "out of quota"}),
+    )
+    .await?;
+    let done = call_as(
+        &ctx,
+        &phone(),
+        "agent.wait",
+        json!({"id": agent["id"], "timeout_ms": 10_000}),
+    )
+    .await?;
+    assert_eq!(done["status"], "error");
+    let items: Vec<TimelineItem> = serde_json::from_value(
+        call_as(
+            &ctx,
+            &phone(),
+            "agent.timeline.get",
+            json!({"id": agent["id"]}),
+        )
+        .await?,
+    )?;
+    let error = items
+        .iter()
+        .find(|i| i.kind == TimelineKind::Error)
+        .ok_or_else(|| anyhow::anyhow!("no error item: {items:?}"))?;
+    assert_eq!(
+        error.data["message"],
+        "RESOURCE_EXHAUSTED (code 429): Quota exceeded for model."
+    );
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
 /// [`antigravity_home`] whose fake agy logs every message it receives to `acp.log`.
 fn antigravity_logged_home() -> anyhow::Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;

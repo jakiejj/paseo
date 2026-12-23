@@ -132,6 +132,18 @@ impl Timeline {
         })
     }
 
+    /// The error the plugin finds in the message the turn is ending on (see
+    /// `ProviderPlugin::turn_error`). A tool call after the message means it was not the last word.
+    pub fn turn_error(&self) -> Option<String> {
+        let last = &self.open.as_ref()?.item;
+        if last.kind != TimelineKind::AssistantMessage {
+            return None;
+        }
+        self.plugin
+            .as_ref()?
+            .turn_error(last.data["text"].as_str()?)
+    }
+
     fn new_item(&mut self, kind: TimelineKind, data: Value, done: bool) -> TimelineItem {
         let item = TimelineItem {
             id: new_id("itm"),

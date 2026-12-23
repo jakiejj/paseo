@@ -3,6 +3,7 @@
 
 mod subagents;
 mod tool_calls;
+mod turn_error;
 mod usage;
 
 use std::collections::HashMap;
@@ -229,6 +230,10 @@ impl ProviderPlugin for Antigravity {
                 .and_then(Value::as_str)
                 .is_some_and(|c| !c.trim().is_empty());
         !recurring_schedule
+    }
+
+    fn turn_error(&self, reply: &str) -> Option<String> {
+        turn_error::parse_turn_error(reply)
     }
 }
 

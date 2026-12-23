@@ -765,3 +765,38 @@ fn agy_transcripts_history_limit_keeps_lifecycle() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// The cases of TS `turn-error.test.ts`.
+#[test]
+fn finds_the_error_a_failed_turn_puts_in_its_reply() {
+    const NOT_FOUND: &str = "NOT_FOUND (code 404): Requested entity was not found.";
+    let p = provider();
+    for (reply, error) in [
+        (
+            "⚠\nagent executor error: bad".to_string(),
+            "agent executor error: bad",
+        ),
+        (
+            "⚠\u{a0}failed to construct executor: bad".to_string(),
+            "failed to construct executor: bad",
+        ),
+        (format!("⚠ {NOT_FOUND}"), NOT_FOUND),
+        (format!("\n⚠ {NOT_FOUND}"), NOT_FOUND),
+        (format!("⚠ {NOT_FOUND}\n"), NOT_FOUND),
+        (format!("⚠\u{fe0f} {NOT_FOUND}\r\n"), NOT_FOUND),
+        (
+            format!("Checking files.\r\n⚠\u{fe0f} {NOT_FOUND}\r\n"),
+            NOT_FOUND,
+        ),
+    ] {
+        assert_eq!(p.turn_error(&reply).as_deref(), Some(error), "{reply:?}");
+    }
+    for reply in [
+        format!("Checking files.\n⚠ {NOT_FOUND}"),
+        format!("Here is the error:\n```\n⚠ {NOT_FOUND}\n```"),
+        format!("I investigated:\n⚠ {NOT_FOUND}\nRoot cause is fixed."),
+        "NOT_FOUND (code 404): here is why the endpoint returned 404.".to_string(),
+    ] {
+        assert_eq!(p.turn_error(&reply), None, "{reply:?}");
+    }
+}

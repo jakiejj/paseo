@@ -27,6 +27,8 @@
 //!   call (agy's own `name`), then `end_turn`; 300ms later the call
 //!   completes, "Build finished." and a `usage_update` follow. With "daemon"
 //!   the call has `IsDaemon: true` and nothing follows
+//! - contains "quota": as agy does out of quota, replies "Checking files." with
+//!   the error as its last line, then `end_turn`
 //! - contains "stray text": after the prompt reply, streams `bg ` and
 //!   `done` as out-of-turn assistant text (200ms and 250ms later), as
 //!   adapters do for background work that finishes between turns
@@ -453,6 +455,15 @@ impl Fake {
                 json!({"sessionUpdate": "tool_call", "toolCallId": "bg-1", "name": "run_command",
                        "title": "Background build", "kind": "execute", "status": "in_progress",
                        "rawInput": {"CommandLine": "sleep 1", "IsDaemon": daemon}}),
+            );
+            return "end_turn";
+        }
+        if text.contains("quota") {
+            chunk(sid, "agent_message_chunk", "Checking files.\n⚠ RESOURCE_");
+            chunk(
+                sid,
+                "agent_message_chunk",
+                "EXHAUSTED (code 429): Quota exceeded for model.\n",
             );
             return "end_turn";
         }

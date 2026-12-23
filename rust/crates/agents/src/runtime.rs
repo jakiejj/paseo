@@ -2802,7 +2802,7 @@ impl AgentRt {
     async fn turn_loop(self: Arc<Self>, first: Prompt, mut turn: u64) {
         let mut p = first;
         loop {
-            let outcome = self.run_turn(&p, turn).await;
+            let mut outcome = self.run_turn(&p, turn).await;
             if self.ctx.cancel.is_cancelled() {
                 // Daemon shutdown: leave the record as it is; `start` recovers it next run.
                 return;
@@ -2816,6 +2816,11 @@ impl AgentRt {
             // A turn that ended before its prompt was sent.
             if let Err(e) = self.settle_inflight(&mut st).await {
                 tracing::error!(agent = %st.agent.id, "could not drop the unsent prompt from the queue: {e}");
+            }
+            if outcome.as_ref().is_ok_and(|reason| reason == "end_turn")
+                && let Some(error) = st.tl.turn_error()
+            {
+                outcome = Err(ApiError::internal(error));
             }
             let effects = st.tl.end_turn();
             self.apply(&mut st, effects).await;

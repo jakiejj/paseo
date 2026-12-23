@@ -19,6 +19,7 @@ hex.workspace = true
 httpdate = "1"
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 rand.workspace = true
+regex = "1"
 reqwest.workspace = true
 rusqlite.workspace = true
 schemars.workspace = true

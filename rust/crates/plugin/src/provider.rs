@@ -318,6 +318,14 @@ pub trait ProviderPlugin: Send + Sync {
         false
     }
 
+    /// For adapters that end a failed prompt with `end_turn` and put the error in the reply (TS
+    /// `AcpTransformer.turnEnd`): the error `reply`, the message the turn ended on, reports. The
+    /// turn then fails with it. `None`, the default: the turn finished.
+    fn turn_error(&self, reply: &str) -> Option<String> {
+        let _ = reply;
+        None
+    }
+
     /// Whether a tool call belongs in the timeline, asked once per call on its first update. An
     /// excluded call still backs permission requests, but adds no timeline item, does not end the
     /// streaming message and does not keep the turn open. All calls by default.
