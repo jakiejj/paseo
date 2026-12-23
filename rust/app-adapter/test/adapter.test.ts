@@ -753,13 +753,30 @@ describe("access accounts", () => {
     expect(c.helloRejection?.reason).toBe("invite_used");
   });
 
-  it("reconnects after an eviction (4401), which revokes nothing", async () => {
-    const c = client();
+  it("redials at once after an eviction and leaves its close reason unreported", async () => {
+    // A backoff this long would outlast the test, so only an immediate redial reconnects.
+    const c = client({ reconnect: { baseDelayMs: 60_000, maxDelayMs: 60_000 } });
+    await c.connect();
+    const states: unknown[] = [];
+    c.subscribeConnectionStatus((state) => states.push(state));
+
+    daemon.closeClients(4401, "session evicted");
+
+    await until(() => states.length > 1 && c.getConnectionState().status === "connected");
+    expect(states).toContainEqual({ status: "disconnected" });
+    expect(JSON.stringify(states)).not.toContain("session evicted");
+    expect(c.lastError).toBeNull();
+    // Nothing was revoked, so the login still counts.
+    expect(c.authFailureReason).toBeNull();
+  });
+
+  it("reports an eviction and stays disconnected when reconnecting is off", async () => {
+    const c = client({ reconnect: { enabled: false } });
     await c.connect();
     daemon.closeClients(4401, "session evicted");
-    await until(() => c.getConnectionState().status !== "connected");
-    await until(() => c.getConnectionState().status === "connected");
-    expect(c.authFailureReason).toBeNull();
+    await until(() => c.getConnectionState().status === "disconnected");
+    expect(c.getConnectionState()).toMatchObject({ reason: "session evicted" });
+    expect(c.lastError).toBe("session evicted");
   });
 });
 
@@ -1115,6 +1132,7 @@ describe("calls", () => {
     expect(c.relaySecurityFloor).toBeUndefined();
     expect(c.getFrameCodecs()).toEqual([]);
     expect(c.supportsDrain).toBe(false);
+    expect(c.isRelayed).toBe(false);
     expect(c.signedInAnew).toBe(false);
   });
 

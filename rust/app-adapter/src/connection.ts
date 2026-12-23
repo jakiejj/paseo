@@ -213,6 +213,8 @@ const LIVENESS_INTERVAL_MS = 10_000;
 const LIVENESS_TIMEOUT_MS = 15_000;
 /** The daemon closes a connection whose token was revoked with this code. */
 const TOKEN_REVOKED_CLOSE = 4003;
+/** The daemon evicted this session. Nothing is revoked, so the device may sign in again. */
+const SESSION_EVICTED_CLOSE = 4401;
 const utf8 = new TextDecoder();
 const FAILOVER_AFTER_ATTEMPTS = 3;
 const RETURN_PROBE_MS = 30_000;
@@ -566,7 +568,14 @@ export class Connection {
           (event as { reason?: string }).reason
             ? String((event as { reason: string }).reason)
             : "Connection closed";
-        if ((event as { code?: number } | undefined)?.code === TOKEN_REVOKED_CLOSE) {
+        const code = (event as { code?: number } | undefined)?.code;
+        // The answer to the next hello says whether access ended, so redial at once and leave the
+        // close reason unreported. A redial closed before its welcome backs off, so none loops.
+        if (code === SESSION_EVICTED_CLOSE && welcomed && this.shouldReconnect) {
+          this.handleClose(undefined);
+          return;
+        }
+        if (code === TOKEN_REVOKED_CLOSE) {
           // The token was revoked while connected: same as a rejected token, no retry.
           this.authFailure = new DaemonAuthenticationError("incorrect_password");
           this.shouldReconnect = false;
@@ -823,7 +832,8 @@ export class Connection {
     for (const w of waiters) w.reject(error);
   }
 
-  private handleClose(reason: string): void {
+  /** Without a `reason` the drop is unreported and the redial skips the backoff. */
+  private handleClose(reason: string | undefined): void {
     const wasConnected = this.state.status === "connected";
     this.stopLiveness();
     this.stopReturnProbe();
@@ -831,8 +841,9 @@ export class Connection {
     this.detach = [];
     this.transport = null;
     if (this.state.status === "disposed") return;
-    this.lastError = this.lastError ?? reason;
-    for (const [, call] of this.calls) call.reject(new DaemonConnectionError(reason));
+    this.lastError = this.lastError ?? reason ?? null;
+    const error = new DaemonConnectionError(reason ?? "Connection lost");
+    for (const [, call] of this.calls) call.reject(error);
     this.calls.clear();
     this.subsByWireId.clear();
     this.subsByChannel.clear();
@@ -842,12 +853,13 @@ export class Connection {
       sub.wireId = null;
       sub.channel = null;
     }
-    this.setState({ status: "disconnected", reason });
-    if (wasConnected) this.interruptSubs(new DaemonConnectionError(reason));
+    this.setState({ status: "disconnected", ...(reason === undefined ? {} : { reason }) });
+    if (wasConnected) this.interruptSubs(error);
     // Like the old client, connect() fails on a failed attempt while reconnects go on.
     // Waiting calls fail only when no retry will come.
-    this.failWaiters(this.authFailure ?? new DaemonConnectionError(reason), !this.shouldReconnect);
-    if (this.shouldReconnect) this.scheduleReconnect();
+    this.failWaiters(this.authFailure ?? error, !this.shouldReconnect);
+    if (reason === undefined) this.ensureOpen();
+    else if (this.shouldReconnect) this.scheduleReconnect();
     else this.stallSubs();
   }
 
@@ -872,6 +884,13 @@ export class Connection {
       this.reconnectTimer = null;
       if (this.state.status === "disconnected") this.open();
     }, delay);
+  }
+
+  /** Redial without a timer, unless a listener closed or reopened the connection meanwhile. */
+  private ensureOpen(): void {
+    if (this.shouldReconnect && this.state.status === "disconnected" && !this.reconnectTimer) {
+      this.open();
+    }
   }
 
   /** Reconnect now if waiting for a backoff timer. */

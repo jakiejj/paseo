@@ -1137,6 +1137,11 @@ class AdapterDaemonClient {
     return false;
   }
 
+  /** Paseo RS has no relay, so the app's relay-only upload limit never applies. */
+  get isRelayed(): boolean {
+    return false;
+  }
+
   /**
    * Plugin sign-in. The app gates it on `features.pluginAuthentication`, which RS never sets:
    * Rust plugins have no JS sign-in flow (PLUGINS-SPEC.md), so every call fails as unsupported.
