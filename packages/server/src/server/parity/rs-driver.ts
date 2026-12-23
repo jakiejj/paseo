@@ -67,6 +67,10 @@ export async function createRsDriver(): Promise<ParityDriver> {
       `listen = "${listen}"`,
       'et_listen = "off"',
       "",
+      // Probes start the real provider CLIs installed here; their helpers outlive the daemon.
+      "[agents]",
+      "probe = false",
+      "",
       "[agents.providers.fake]",
       `command = ${JSON.stringify(fakeAcp)}`,
       'name = "Fake"',

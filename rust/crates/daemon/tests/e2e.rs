@@ -624,7 +624,7 @@ async fn files_roundtrip(client: &Client, ws_id: &str, ws_path: &Path) -> anyhow
     Ok(())
 }
 
-/// An agent token reaches the workspace the agent created, but not others.
+/// An agent token lists every workspace, and reaches the files only of the one the agent created.
 async fn agent_creates_and_uses_a_workspace(
     url: &str,
     agent_token: &str,
@@ -676,8 +676,8 @@ async fn agent_creates_and_uses_a_workspace(
         "agent lists what it created: {listed}"
     );
     assert!(
-        !listed.contains(main_ws),
-        "but not the main workspace: {listed}"
+        listed.contains(main_ws),
+        "and the main workspace, as in TS: {listed}"
     );
     agent.close();
     Ok(())
