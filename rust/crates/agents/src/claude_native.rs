@@ -1176,14 +1176,19 @@ impl Inner {
             } else {
                 st.timeline.updates(&msg, &cwd)
             };
+            // The worker drops a canceled turn's late messages before they reach its usage, so
+            // they do not count either.
             let configured = st.session.as_ref().and_then(|s| s.model.clone());
-            let usage = st
-                .metrics
-                .updates(&msg, configured.as_deref())
-                .unwrap_or_else(|e| {
-                    tracing::warn!("claude usage: {e}");
-                    vec![]
-                });
+            let usage = if st.drain {
+                vec![]
+            } else {
+                st.metrics
+                    .updates(&msg, configured.as_deref())
+                    .unwrap_or_else(|e| {
+                        tracing::warn!("claude usage: {e}");
+                        vec![]
+                    })
+            };
             // A stream event's usage comes before its rows; other messages' comes after (agent.ts).
             let updates: Vec<Value> = if msg["type"] == "stream_event" {
                 usage.into_iter().chain(timeline).collect()
