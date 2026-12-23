@@ -130,6 +130,7 @@ cases! {
     claude_native_parity_resume_oversized: [],
     claude_native_parity_resume_todos: [],
     claude_native_parity_resume_images: [],
+    claude_native_parity_resume_handback: [],
     claude_native_parity_resume_long_records: [],
     claude_native_parity_resume_unreadable: [],
     claude_native_parity_resume_transcript: [],

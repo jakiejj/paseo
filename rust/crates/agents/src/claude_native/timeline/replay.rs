@@ -116,6 +116,10 @@ impl Timeline {
             let blocks = chunks(content);
             let at = structured_result_index(&blocks, structured);
             for (i, block) in blocks.iter().enumerate() {
+                // The acknowledgement of a subagent handback is hidden (`mapBlocksToTimeline`).
+                if self.handback(block, &mut items) {
+                    continue;
+                }
                 if is_tool_result_kind(block["type"].as_str().unwrap_or_default()) {
                     let result = if at == Some(i) {
                         structured
