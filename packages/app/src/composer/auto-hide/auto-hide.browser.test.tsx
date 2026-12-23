@@ -69,22 +69,35 @@ interface Harness {
   focus: Mock<() => void>;
   startDictation: Mock<() => void>;
   jumpToLatest: Mock<() => void>;
+  /** Moves the mounted chat to another conversation, as a phone does on a workspace switch. */
+  showConversation: (key: string) => void;
 }
 
 function Chat({
+  conversationKey,
   draft,
   attachmentCount,
   ...harness
-}: Harness & { draft: string; attachmentCount: number }) {
+}: Omit<Harness, "showConversation"> & {
+  conversationKey: string;
+  draft: string;
+  attachmentCount: number;
+}) {
   const target = useMemo(
     () => ({ focus: harness.focus, startDictation: harness.startDictation }),
     [harness.focus, harness.startDictation],
   );
   return (
-    <ComposerAutoHideProvider enabled needsInput={false} trackClearance={0} pillTransparency={0.75}>
+    <ComposerAutoHideProvider
+      conversationKey={conversationKey}
+      enabled
+      needsInput={false}
+      trackClearance={0}
+      pillTransparency={0.75}
+    >
       <View style={screenStyle}>
         <ComposerDock>
-          <Timeline onJumpToLatest={harness.jumpToLatest} />
+          <Timeline key={conversationKey} onJumpToLatest={harness.jumpToLatest} />
           <View testID="composer" style={composerStyle}>
             <input aria-label="Draft" data-testid="draft" defaultValue={draft} />
             <ComposerAutoHideReporter
@@ -103,7 +116,7 @@ function Chat({
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
 
 function mount(draft = "", attachmentCount = 0): Harness {
-  const harness: Harness = {
+  const harness = {
     focus: vi.fn<() => void>(),
     startDictation: vi.fn<() => void>(),
     jumpToLatest: vi.fn<() => void>(),
@@ -111,23 +124,26 @@ function mount(draft = "", attachmentCount = 0): Harness {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() =>
-    root.render(
-      <CoreRegistriesProvider>
-        <SafeAreaProvider>
-          <Chat
-            draft={draft}
-            attachmentCount={attachmentCount}
-            focus={harness.focus}
-            startDictation={harness.startDictation}
-            jumpToLatest={harness.jumpToLatest}
-          />
-        </SafeAreaProvider>
-      </CoreRegistriesProvider>,
-    ),
-  );
+  const showConversation = (conversationKey: string) =>
+    act(() =>
+      root.render(
+        <CoreRegistriesProvider>
+          <SafeAreaProvider>
+            <Chat
+              conversationKey={conversationKey}
+              draft={draft}
+              attachmentCount={attachmentCount}
+              focus={harness.focus}
+              startDictation={harness.startDictation}
+              jumpToLatest={harness.jumpToLatest}
+            />
+          </SafeAreaProvider>
+        </CoreRegistriesProvider>,
+      ),
+    );
+  showConversation("first");
   mounted.push({ root, container });
-  return harness;
+  return { ...harness, showConversation };
 }
 
 afterEach(() => {
@@ -358,5 +374,14 @@ describe("composer auto-hide on a phone", () => {
     await vi.waitFor(() => expect(isComposerFloating()).toBe(false));
     expect(element("draft")).toBe(input);
     expect(input.value).toBe("half-written reply");
+  });
+
+  it("shows the composer again when the mounted chat moves to another conversation", async () => {
+    const { showConversation } = mount();
+    await scrollUpFromEnd(800);
+    await vi.waitFor(expectPillResting);
+
+    showConversation("second");
+    expect(isComposerFloating()).toBe(false);
   });
 });

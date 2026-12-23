@@ -33,8 +33,13 @@ export function SideChatInput({ source, serverId, sideId, busy, onError }: SideC
   const [draft, setDraft] = useState("");
   const [textKey, setTextKey] = useState(0);
   const textReplacement = useMemo<TextReplacement>(
-    () => ({ kind: textKey === 0 ? "initial" : "replace", key: String(textKey), text: "" }),
-    [textKey],
+    () => ({
+      kind: textKey === 0 ? "initial" : "replace",
+      key: String(textKey),
+      documentKey: sideId,
+      text: "",
+    }),
+    [sideId, textKey],
   );
   const sending = useRef(false);
   const client = useHostRuntimeClient(serverId);

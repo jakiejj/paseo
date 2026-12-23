@@ -68,6 +68,8 @@ export function useQuoteReplyDictation({
   );
   const canConfirm = useCallback(() => client?.isConnected ?? false, [client]);
   const dictation = useDictation({
+    // The input mounts fresh for each quote, so its target never changes while it records.
+    targetKey: serverId,
     client,
     onTranscript: handleTranscript,
     onError: handleError,

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -49,12 +50,15 @@ const ComposerAutoHideContext = createContext<ComposerAutoHideContextValue | nul
  * on and off without changing which views are mounted, so the composer keeps its input.
  */
 export function ComposerAutoHideProvider({
+  conversationKey,
   enabled,
   needsInput,
   trackClearance,
   pillTransparency,
   children,
 }: {
+  /** The chat stays mounted across workspaces; the next conversation starts with its composer shown. */
+  conversationKey: string;
   enabled: boolean;
   /** A permission or question is waiting for the user. */
   needsInput: boolean;
@@ -72,6 +76,7 @@ export function ComposerAutoHideProvider({
   useEffect(() => {
     if (!enabled) store.reset();
   }, [enabled, store]);
+  useLayoutEffect(() => store.reset(), [conversationKey, store]);
 
   const value = useMemo(
     () => ({ store, enabled, progress, composerHeight, trackClearance, pillTransparency }),

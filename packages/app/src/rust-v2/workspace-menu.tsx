@@ -7,10 +7,11 @@ import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import History from "lucide-react-native/icons/rotate-ccw-clock";
 import MessagesSquare from "lucide-react-native/icons/messages-square";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
+import { useKeyedState } from "@/hooks/use-keyed-state";
 import type { Theme } from "@/styles/theme";
 import { useClusterHosts, useRustHostCapabilities, useThreads } from "./hooks";
 import { HistorySheet } from "./jj/history-sheet";
@@ -52,15 +53,16 @@ export function useRustWorkspaceMenu(
   const clusterHosts = useClusterHosts(host, enabled);
   const threads = useThreads(host, source, enabled);
   const unread = useUnreadThreads(host, source, enabled);
-  const [open, setOpen] = useState<RustWorkspaceSheet | null>(null);
+  // The header stays mounted across workspaces; an open sheet belongs to the one it acts on.
+  const [open, setOpen] = useKeyedState<RustWorkspaceSheet | null>(`${host}:${workspace}`, null);
   useEffect(() => {
     if (open) recordFeatureUse("workspace.menu.open");
   }, [open]);
-  const close = useCallback(() => setOpen(null), []);
-  const openHistory = useCallback(() => setOpen("history"), []);
-  const openPullRequest = useCallback(() => setOpen("pr"), []);
-  const openThreads = useCallback(() => setOpen("threads"), []);
-  const openMove = useCallback(() => setOpen("move"), []);
+  const close = useCallback(() => setOpen(null), [setOpen]);
+  const openHistory = useCallback(() => setOpen("history"), [setOpen]);
+  const openPullRequest = useCallback(() => setOpen("pr"), [setOpen]);
+  const openThreads = useCallback(() => setOpen("threads"), [setOpen]);
+  const openMove = useCallback(() => setOpen("move"), [setOpen]);
 
   const hasUnread = useMemo(
     () =>
