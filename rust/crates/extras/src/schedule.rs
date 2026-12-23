@@ -100,6 +100,11 @@ enum Target {
         /// work stays out of the sidebar and notifications.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<bool>,
+        /// The mode each run's agent starts in. Absent, the provider's unattended mode, since
+        /// nobody answers a run's permission prompts; the provider's default if it has none. An
+        /// agent that creates a schedule for its own provider without one stores its own mode.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
     },
 }
 
@@ -232,6 +237,9 @@ struct Update {
     /// Workspace targets only; applies to later runs.
     #[serde(default)]
     archive_on_finish: Option<bool>,
+    /// Workspace targets only; applies to later runs. `null` clears it.
+    #[serde(default, deserialize_with = "nullable")]
+    mode: Option<Option<String>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -331,6 +339,8 @@ fn publish_heartbeats(
 
 pub fn register(reg: &mut Registry) {
     reg.capability("heartbeat_counts");
+    // `mode` on a workspace target; without it a run is unattended.
+    reg.capability("schedule_mode");
     reg.topic::<Empty, _, _>(
         HEARTBEATS,
         MethodOpts::client("Active heartbeat counts by agent")
@@ -361,16 +371,21 @@ pub fn register(reg: &mut Registry) {
                     Target::Workspace {
                         workspace_id,
                         provider,
+                        mode,
                         ..
                     } => {
                         req.ctx.check_workspace(&req.caller, workspace_id).await?;
-                        if provider.trim().is_empty() {
-                            let agent = if req.ctx.is_local_host(Some(host)) {
-                                agent_id.clone()
-                            } else {
-                                format!("{host}/{agent_id}")
-                            };
-                            *provider = req.ctx.agent_get(&Caller::Internal, &agent).await?.provider;
+                        // As TS `buildCallerAgentScheduleConfig`. TS sets no limit on the mode:
+                        // it leaves that to the agent's harness.
+                        *mode = named(mode.take());
+                        if provider.trim().is_empty() || mode.is_none() {
+                            let me = calling_agent(&req.ctx, agent_id, host).await?;
+                            if provider.trim().is_empty() {
+                                provider.clone_from(&me.provider);
+                            }
+                            if mode.is_none() && *provider == me.provider {
+                                *mode = named(me.mode);
+                            }
                         }
                     }
                     Target::Agent { .. } => {
@@ -534,6 +549,16 @@ async fn agent_may_change(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()>
     ctx.check_workspace(caller, workspace_id).await
 }
 
+/// The calling agent, on whichever host it lives.
+async fn calling_agent(ctx: &Ctx, agent_id: &str, host: &str) -> ApiResult<AgentView> {
+    let agent = if ctx.is_local_host(Some(host)) {
+        agent_id.to_owned()
+    } else {
+        format!("{host}/{agent_id}")
+    };
+    ctx.agent_get(&Caller::Internal, &agent).await
+}
+
 /// The account a schedule's runs act for: the one that created it.
 fn acting_account(stored: Option<String>) -> String {
     // COMPAT(schedule-account): added in the schedule creator change, remove
@@ -593,6 +618,12 @@ async fn may_act_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()> {
     }
 }
 
+/// A blank mode is none, as on TS.
+fn named(mode: Option<String>) -> Option<String> {
+    let mode = mode?.trim().to_owned();
+    (!mode.is_empty()).then_some(mode)
+}
+
 fn require_found(changed: usize) -> ApiResult<Empty> {
     if changed == 0 {
         return Err(ApiError::not_found("schedule not found"));
@@ -602,7 +633,15 @@ fn require_found(changed: usize) -> ApiResult<Empty> {
 
 /// A new schedule records `caller`'s account ([`Caller::grant_account`]); a
 /// replace keeps the stored one, and needs [`may_act_as`] for it.
-async fn create(ctx: &Ctx, caller: &Caller, d: Definition, heartbeat: bool) -> ApiResult<Schedule> {
+async fn create(
+    ctx: &Ctx,
+    caller: &Caller,
+    mut d: Definition,
+    heartbeat: bool,
+) -> ApiResult<Schedule> {
+    if let Target::Workspace { mode, .. } = &mut d.target {
+        *mode = named(mode.take());
+    }
     let now = now_ms();
     if d.name.trim().is_empty() || d.prompt.trim().is_empty() {
         return Err(ApiError::bad_request("name and prompt are required"));
@@ -1126,17 +1165,21 @@ async fn update(ctx: &Ctx, p: Update) -> ApiResult<Schedule> {
             if let Some(expires_at) = p.expires_at {
                 d.expires_at = expires_at;
             }
-            if p.isolation.is_some() || p.archive_on_finish.is_some() {
+            if p.isolation.is_some() || p.archive_on_finish.is_some() || p.mode.is_some() {
                 let Target::Workspace {
                     isolation,
                     archive_on_finish,
+                    mode,
                     ..
                 } = &mut d.target
                 else {
                     return Ok(Err(ApiError::bad_request(
-                        "isolation and archive_on_finish apply to workspace targets",
+                        "isolation, archive_on_finish and mode apply to workspace targets",
                     )));
                 };
+                if let Some(value) = p.mode {
+                    *mode = named(value);
+                }
                 if let Some(value) = p.isolation {
                     *isolation = value;
                 }
@@ -1324,6 +1367,7 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
             isolation,
             archive_on_finish,
             background,
+            mode,
         } => {
             let archive = archive_on_finish.unwrap_or(true);
             let background = background.unwrap_or(true);
@@ -1357,6 +1401,8 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
                 title: Some(run.definition.name.clone()),
                 op: Some(run.run_id.clone()),
                 background: Some(background),
+                mode: mode.clone(),
+                unattended: true,
             };
             let created = ctx.agent_create(&caller, &new).await;
             let agent = created.as_ref().ok().map(|a| a.id.clone());

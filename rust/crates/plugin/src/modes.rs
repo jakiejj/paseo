@@ -153,7 +153,7 @@ pub fn resolve(new: NewMode<'_>) -> Result<Option<String>, String> {
     ))
 }
 
-/// Whether an agent in `caller` may start or schedule an agent in `target` (TS
+/// Whether an agent in `caller` may start an agent in `target` (TS
 /// `checkModeCeiling`). TS applies it only to an agent that changes its own mode, and leaves what
 /// an agent creates to its harness. Here an agent cannot pass on more than it has.
 pub fn check_ceiling(caller: &ModePrivilege, target: &ModePrivilege) -> Result<(), String> {

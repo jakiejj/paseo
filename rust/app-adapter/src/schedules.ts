@@ -48,6 +48,8 @@ type RsTarget =
       provider: string;
       isolation?: RsIsolation;
       archive_on_finish?: boolean;
+      /** Absent: the run is unattended. From daemons with `schedule_mode`. */
+      mode?: string;
     };
 interface RsSchedule {
   id: string;
@@ -160,6 +162,7 @@ function toSummary(rs: RsSchedule, workspaces: Map<string, Workspace>): Schedule
             ...(d.target.archive_on_finish === undefined
               ? {}
               : { archiveOnFinish: d.target.archive_on_finish }),
+            ...(d.target.mode ? { modeId: d.target.mode } : {}),
           },
         };
   return {
@@ -195,10 +198,10 @@ function withRuns(summary: ScheduleSummary, runs: RsRun[]): StoredSchedule {
 }
 
 /** Throws when a new-agent config asks for something the Rust daemon cannot store. */
-function refuseUnstorable(config: NewAgentConfigInput): void {
+function refuseUnstorable(config: NewAgentConfigInput, storesMode: boolean): void {
   const refused: string[] = [];
   if (config.model) refused.push("model");
-  if (config.modeId) refused.push("modeId");
+  if (config.modeId && !storesMode) refused.push("modeId");
   if (config.thinkingOptionId) refused.push("thinkingOptionId");
   if (config.providerOptions != null) refused.push("providerOptions");
   if (config.systemPrompt) refused.push("systemPrompt");
@@ -208,18 +211,28 @@ function refuseUnstorable(config: NewAgentConfigInput): void {
   }
 }
 
-/** The isolation and archive on finish a new-agent config sets, in the Rust daemon's names. */
-function runSettings(config: NewAgentConfigInput): {
+/** The run settings a new-agent config sets, in the Rust daemon's names. */
+function runSettings(
+  config: NewAgentConfigInput,
+  storesMode: boolean,
+): {
   isolation?: RsIsolation;
   archive_on_finish?: boolean;
+  mode?: string | null;
 } {
   return {
+    ...(storesMode && config.modeId !== undefined ? { mode: config.modeId || null } : {}),
     ...(config.isolation ? { isolation: config.isolation === "worktree" ? "jj" : "local" } : {}),
     ...(config.archiveOnFinish === undefined ? {} : { archive_on_finish: config.archiveOnFinish }),
   };
 }
 
-export function createScheduleApi(call: Call, normalizePath: (path: string) => string) {
+export function createScheduleApi(
+  call: Call,
+  normalizePath: (path: string) => string,
+  /** The daemon stores a schedule's mode (`schedule_mode`). */
+  storesMode: () => boolean,
+) {
   const workspaces = async (): Promise<Map<string, Workspace>> => {
     const list = await call<Workspace[]>("workspace.list", {});
     return new Map(list.map((ws) => [ws.id, ws]));
@@ -290,13 +303,15 @@ export function createScheduleApi(call: Call, normalizePath: (path: string) => s
         let target: RsTarget;
         if (options.target.type === "new-agent") {
           const config = options.target.config;
-          refuseUnstorable(config);
+          refuseUnstorable(config, storesMode());
           const ws = workspaceAt(await workspaces(), config.cwd);
+          const { mode, ...settings } = runSettings(config, storesMode());
           target = {
             kind: "workspace",
             workspace_id: ws.id,
             provider: config.provider,
-            ...runSettings(config),
+            ...settings,
+            ...(mode ? { mode } : {}),
           };
         } else {
           target = { kind: "agent", agent_id: options.target.agentId };
@@ -330,7 +345,7 @@ export function createScheduleApi(call: Call, normalizePath: (path: string) => s
           if (current.definition.target.kind !== "workspace") {
             throw new Error("not supported by this host: newAgentConfig on an agent schedule");
           }
-          refuseUnstorable(config);
+          refuseUnstorable(config, storesMode());
           const stored = ws.get(current.definition.target.workspace_id);
           const sameProvider =
             config.provider === undefined || config.provider === providerOf(current);
@@ -348,7 +363,7 @@ export function createScheduleApi(call: Call, normalizePath: (path: string) => s
           ...(options.prompt !== undefined ? { prompt: options.prompt } : {}),
           ...(options.cadence !== undefined ? { cadence: fromCadence(options.cadence) } : {}),
           ...(options.maxRuns !== undefined ? { max_runs: options.maxRuns } : {}),
-          ...(config ? runSettings(config) : {}),
+          ...(config ? runSettings(config, storesMode()) : {}),
           ...(options.expiresAt !== undefined
             ? { expires_at: options.expiresAt ? Date.parse(options.expiresAt) : null }
             : {}),

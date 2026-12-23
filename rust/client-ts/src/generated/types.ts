@@ -4213,6 +4213,12 @@ export type Target =
     isolation: Isolation;
     kind: "workspace";
     /**
+     * The mode each run's agent starts in. Absent, the provider's unattended mode, since
+     * nobody answers a run's permission prompts; the provider's default if it has none. An
+     * agent that creates a schedule for its own provider without one stores its own mode.
+     */
+    mode?: string;
+    /**
      * Required from clients. An agent may leave it out to use its own
      * provider, like TS's agent-scoped `create_schedule`.
      */
@@ -4239,6 +4245,12 @@ export type TargetInput =
     background?: boolean | null;
     isolation?: Isolation;
     kind: "workspace";
+    /**
+     * The mode each run's agent starts in. Absent, the provider's unattended mode, since
+     * nobody answers a run's permission prompts; the provider's default if it has none. An
+     * agent that creates a schedule for its own provider without one stores its own mode.
+     */
+    mode?: string | null;
     /**
      * Required from clients. An agent may leave it out to use its own
      * provider, like TS's agent-scoped `create_schedule`.
@@ -4735,6 +4747,8 @@ export interface Update {
   /** Workspace targets only. */
   isolation?: Isolation | null;
   max_runs?: number | null;
+  /** Workspace targets only; applies to later runs. `null` clears it. */
+  mode?: string | null;
   name?: string | null;
   prompt?: string | null;
 }
