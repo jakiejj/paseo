@@ -134,12 +134,17 @@ from the Cargo target directory at `~/.local/bin/paseo-build` on each host.
 Without it, installed scripts use their original serial commands. Put
 `~/.paseo-rs/build-pool` on Btrfs or APFS outside any watched project. You can
 override the root with an absolute `PASEO_BUILD_HOME`. Set `limits.json` there
-when the pool is idle. Defaults are
+when the pool is idle. Omitted fields use the host's defaults:
 
 ```json
-{ "slots": 2, "heavy": 1, "freeDiskGib": 20, "freeMemoryMib": 4096, "generations": 2 }
+{ "freeDiskGib": 20, "freeMemoryMib": 4096, "generations": 2 }
 ```
 
+The default `heavy` is one permit per three CPUs and per 12 GiB of memory, from
+1 to 16, and `slots` is twice that. A 12-core, 64 GiB Mac gets 4 heavy and 8
+slots. A heavy job defaults to two compiler threads, so fewer permits leave
+cores idle while agents queue. If you set only one of `heavy` and `slots`, the
+other adjusts to stay valid. `status` prints the limits in effect.
 Use one slot on M1. Each host schedules independently. The slot limit covers
 temporary build trees. It leaves agent editing workspaces and iOS installation
 slots alone. Jobs wait in arrival order within each class, except that

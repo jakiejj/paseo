@@ -6,8 +6,10 @@ description: Coordinate implementation, builds, tests and parallel agent work on
 # Shared builds
 
 From the project root, run `paseo-build list` and read the matching recipe in
-`paseo.json`. Use the project's test scope and approval rules. If the helper is
-unavailable, follow the project's documented commands and serialize heavy jobs.
+`paseo.json`. Use the project's test scope and approval rules. The pool sizes
+heavy capacity to the host, so submit independent checks in parallel and let it
+queue them. If the helper is unavailable, follow the project's documented
+commands and run a few heavy jobs at a time, sized to the host.
 
 - For parallel work, share the current workspace by default and split ownership
   by files or packages. If edits need isolation, use a Paseo-managed workspace.

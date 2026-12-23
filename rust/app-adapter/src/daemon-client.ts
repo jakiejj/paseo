@@ -3892,7 +3892,9 @@ class AdapterDaemonClient {
   }
 
   async reloadPlugin(pluginId: string): Promise<PluginListItem> {
-    await this.call("plugin.reload", { id: pluginId }, 0);
+    // A reload queues behind other plugin work and has no deadline, as in TS. A call timeout of 0
+    // would end it after 1 ms.
+    await this.call("plugin.reload", { id: pluginId }, 24 * 3600_000);
     return this.getPluginAfterManagement(pluginId);
   }
 

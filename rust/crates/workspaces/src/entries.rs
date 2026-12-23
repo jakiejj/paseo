@@ -364,6 +364,25 @@ fn child_path(parent: &Path, name: &str) -> ApiResult<String> {
     Ok(parent.join(name).to_string_lossy().into_owned())
 }
 
+// A recursive operation on a parent would also move, copy or erase daemon state.
+fn check_tree(ctx: &paseo_core::Ctx, root: &crate::FileRoot, path: &str) -> ApiResult<()> {
+    if root.id.is_none() {
+        let entry = Path::new(&root.path).join(path);
+        // A symlink is moved, copied or deleted as a link, even a broken one.
+        if std::fs::symlink_metadata(&entry).is_ok_and(|m| m.is_symlink()) {
+            return Ok(());
+        }
+        let target = std::fs::canonicalize(entry).map_err(|e| ApiError::from_io(&e))?;
+        if crate::daemon_homes(ctx)
+            .iter()
+            .any(|home| home.starts_with(&target))
+        {
+            return Err(ApiError::forbidden("directory contains daemon state"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
         "fs.entry.create",
@@ -414,13 +433,14 @@ pub(crate) fn register(reg: &mut Registry) {
                         &to,
                     )
                     .await?;
-                    if dest.id != w.id {
+                    if dest != w {
                         return Err(ApiError::forbidden("cross-workspace rename"));
                     }
                     rel
                 }
                 _ => return Err(ApiError::bad_request("specify exactly one of name or to")),
             };
+            check_tree(&req.ctx, &w, &path)?;
             tokio::task::spawn_blocking(move || rename(Path::new(&w.path), &path, &to))
                 .await
                 .map_err(internal)?
@@ -448,13 +468,14 @@ pub(crate) fn register(reg: &mut Registry) {
                     &to,
                 )
                 .await?;
-                if dest.id != w.id {
+                if dest != w {
                     return Err(ApiError::forbidden("cross-workspace copy"));
                 }
                 Some(rel)
             } else {
                 None
             };
+            check_tree(&req.ctx, &w, &path)?;
             tokio::task::spawn_blocking(move || duplicate(Path::new(&w.path), &path, to.as_deref()))
                 .await
                 .map_err(internal)?
@@ -473,6 +494,7 @@ pub(crate) fn register(reg: &mut Registry) {
                 &p.path,
             )
             .await?;
+            check_tree(&req.ctx, &w, &path)?;
             tokio::task::spawn_blocking(move || delete(Path::new(&w.path), &path))
                 .await
                 .map_err(internal)??;

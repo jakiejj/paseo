@@ -48,7 +48,9 @@ stop_if_agent_works() {
 import json, sys
 data = json.load(sys.stdin)
 agents = data["agents"] if isinstance(data, dict) else data
-print(next((a["status"] for a in agents if a["id"] == sys.argv[1] and not a.get("archived")), "gone"))' "$id")
+agent = next((a for a in agents if a["id"] == sys.argv[1] and not a.get("archived")), None)
+# An agent goes idle between turns while its checks run in the background.
+print("gone" if not agent else "running" if agent["status"] == "idle" and agent.get("background_tasks") else agent["status"])' "$id")
   case "$status" in running | blocked | starting) ;; *) return 0 ;; esac
   age=$(($(date +%s) - started))
   if [ "$(cat "$STATE/alerted" 2>/dev/null)" != "$id" ]; then

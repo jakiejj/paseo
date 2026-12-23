@@ -1124,6 +1124,12 @@ describe("calls", () => {
     expect(() => c.assertOpen()).toThrow("The host was removed");
   });
 
+  it("leaves sync undefined, since the composer checks for it before it queues a message", async () => {
+    const c = client();
+    expect(c.sync).toBeUndefined();
+    await c.close();
+  });
+
   it("reports unsupported requests, synchronous handles and owned observations", async () => {
     const c = client();
     const failure = { code: "unsupported" };
@@ -4872,7 +4878,11 @@ describe("plugins and usage", () => {
       plugin = { ...plugin, enabled: false, status: "stopped" };
       return {};
     });
-    daemon.methods.set("plugin.reload", () => ({ plugins: [] }));
+    // Slower than a call timeout of 0 would allow.
+    daemon.methods.set("plugin.reload", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { plugins: [] };
+    });
     daemon.methods.set("plugin.logs", () => ({ lines: ["plugin started"] }));
     const c = client();
     await c.connect();
