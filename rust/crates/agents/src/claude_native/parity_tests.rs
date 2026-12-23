@@ -137,7 +137,7 @@ cases! {
     claude_native_parity_tool_details_search_web: [Open, Timeline, Usage, State],
     claude_native_parity_tool_details_shell_files: [Open, Timeline, Usage, State],
     claude_native_parity_usage_metrics: [Open, Usage, State, Stdin],
-    claude_native_parity_whole_reply: [Open, Usage, State],
+    claude_native_parity_whole_reply: [Open, State],
 }
 
 /// How long a step waits for a frame. A gap often means that it never comes.

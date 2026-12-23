@@ -111,6 +111,8 @@ struct St {
     session: Option<Session>,
     labels: events::Labels,
     timeline: timeline::Timeline,
+    /// Context usage and session metrics (`usage_update`, `paseo_session_metrics`).
+    metrics: metrics::Usage,
     /// Numbers CLI processes; a late exit of a replaced one is ignored.
     generation: u64,
     /// The `session/prompt` being answered.
@@ -425,6 +427,7 @@ impl Inner {
         {
             let mut st = self.st();
             st.labels.clear();
+            st.metrics.query_started();
             st.tasks.clear();
             st.task_tools.clear();
             st.tool_commands.clear();
@@ -555,6 +558,7 @@ impl Inner {
             st.prompt = Some(tx);
             st.cancelled = false;
             st.timeline.error_kind = None;
+            st.metrics.begin_turn();
         }
         self.publish().await;
         self.frame(json!({"type": "prompt_sent"})).await;
@@ -1035,6 +1039,7 @@ impl Inner {
                     st.turn_seq += 1;
                     let id = format!("autonomous-{}", st.turn_seq);
                     st.autonomous = Some(id.clone());
+                    st.metrics.begin_turn();
                     spawned = Some(id);
                 }
             }
@@ -1123,11 +1128,31 @@ impl Inner {
                 .into_iter()
                 .map(|card| st.timeline.child_card(card))
                 .collect();
+            if system && subtype == "init" {
+                // The catalog's window for the model seeds the first turn's usage; the catalog
+                // is not ported yet, so the seed is absent and the first result sets it.
+                st.metrics
+                    .observe_init(msg["model"].as_str().unwrap_or_default(), None);
+            }
             // An interrupted turn's late output stays out of the timeline.
-            let updates = if st.drain {
+            let timeline = if st.drain {
                 vec![]
             } else {
                 st.timeline.updates(&msg, &cwd)
+            };
+            let configured = st.session.as_ref().and_then(|s| s.model.clone());
+            let usage = st
+                .metrics
+                .updates(&msg, configured.as_deref())
+                .unwrap_or_else(|e| {
+                    tracing::warn!("claude usage: {e}");
+                    vec![]
+                });
+            // A stream event's usage comes before its rows; other messages' comes after (agent.ts).
+            let updates: Vec<Value> = if msg["type"] == "stream_event" {
+                usage.into_iter().chain(timeline).collect()
+            } else {
+                timeline.into_iter().chain(usage).collect()
             };
             (input, cards, updates)
         };

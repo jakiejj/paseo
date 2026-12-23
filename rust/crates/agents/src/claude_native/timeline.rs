@@ -1,5 +1,5 @@
 //! The main conversation's session updates (`rs-worker-events.ts`): text,
-//! thinking, tool calls with their details, plans and usage. Pure.
+//! thinking, tool calls with their details and plans. Usage is in `metrics.rs`. Pure.
 
 use std::collections::{HashMap, HashSet};
 
@@ -64,8 +64,6 @@ pub(super) struct Timeline {
     /// Messages whose text and thinking arrived as stream deltas.
     streamed: HashSet<String>,
     current: Option<String>,
-    /// The main conversation's last request, for the context window.
-    last_usage: Option<Value>,
     /// The last assistant message's error (`rate_limit`, `authentication_failed`, ...).
     pub(super) error_kind: Option<String>,
 }
@@ -105,9 +103,6 @@ impl Timeline {
                 let message = &msg["message"];
                 if let Some(e) = msg["error"].as_str() {
                     self.error_kind = Some(e.into());
-                }
-                if message["usage"].is_object() {
-                    self.last_usage = Some(message["usage"].clone());
                 }
                 let streamed = message["id"]
                     .as_str()
@@ -151,7 +146,6 @@ impl Timeline {
                     out.extend(self.tool(id, status, Some(text), cwd));
                 }
             }
-            "result" => out.extend(self.usage(msg)),
             _ => {}
         }
         out
@@ -197,29 +191,6 @@ impl Timeline {
             self.open.remove(&card.id);
         }
         card.update(open)
-    }
-
-    fn usage(&self, result: &Value) -> Option<Value> {
-        let size = result["modelUsage"]
-            .as_object()?
-            .values()
-            .filter_map(|m| m["contextWindow"].as_u64())
-            .max()?;
-        let u = self.last_usage.as_ref()?;
-        let used: u64 = [
-            "input_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-            "output_tokens",
-        ]
-        .iter()
-        .filter_map(|k| u[*k].as_u64())
-        .sum();
-        let mut update = json!({"sessionUpdate": "usage_update", "used": used, "size": size});
-        if let Some(cost) = result["total_cost_usd"].as_f64() {
-            update["cost"] = json!({"amount": cost, "currency": "USD"});
-        }
-        Some(update)
     }
 }
 
