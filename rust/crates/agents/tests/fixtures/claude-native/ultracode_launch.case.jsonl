@@ -1,0 +1,11 @@
+{"about": "A session whose first prompt launches Claude with Ultracode."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "ultracode", "method": "session/set_config_option", "params": {"sessionId": "$SESSION", "configId": "effort", "value": "ultracode"}}
+{"rs": "wait", "for": {"id": "ultracode"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}

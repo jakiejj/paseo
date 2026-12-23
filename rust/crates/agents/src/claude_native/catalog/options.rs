@@ -20,6 +20,9 @@ use super::manifest::{
 pub(crate) struct OptionState {
     /// `config.model`: `None` is Claude Code's default model.
     pub model: Option<String>,
+    /// `lastOptionsModel`: the model of the last launch or change, or the one Claude reported
+    /// since. The options shown follow it.
+    pub last_model: Option<String>,
     /// `config.thinkingOptionId`: `None` is the default thinking.
     pub thinking: Option<String>,
     /// The worker's `effort`: what it last reported as the thinking level. It starts at
@@ -37,6 +40,7 @@ pub(crate) struct OptionState {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelChange {
     previous_model: Option<String>,
+    previous_last_model: Option<String>,
     previous_thinking: Option<String>,
     previous_ultracode: Option<bool>,
     /// `reconciledThinking`: the thinking level the new model falls back to (`Some(None)` is the
@@ -79,11 +83,26 @@ impl OptionState {
         .then_some(true);
         OptionState {
             model,
+            last_model: None,
             thinking,
             effort_seen: "default".into(),
             fast_mode: false,
             ultracode,
             independent_ultracode,
+        }
+    }
+
+    /// `getRuntimeInfo().model`.
+    pub(crate) fn shown_model(&self) -> Option<&str> {
+        self.last_model.as_deref().or(self.model.as_deref())
+    }
+
+    /// The model Claude reports at `init`, as the catalog resolves it (`resolveRuntimeModelId`).
+    pub(crate) fn observe_runtime_model(&mut self, resolved: Option<String>) {
+        if resolved.is_some() {
+            self.last_model = resolved;
+        } else if self.last_model.is_none() {
+            self.last_model = self.model.clone();
         }
     }
 
@@ -221,6 +240,7 @@ impl OptionState {
         }
         ModelChange {
             previous_model: std::mem::replace(&mut self.model, model),
+            previous_last_model: self.last_model.clone(),
             previous_thinking,
             previous_ultracode,
             reconciled,
@@ -230,6 +250,7 @@ impl OptionState {
     /// Claude did not take the model: back to the one before.
     pub(crate) fn undo_model_change(&mut self, change: ModelChange) {
         self.model = change.previous_model;
+        self.last_model = change.previous_last_model;
         self.thinking = change.previous_thinking;
     }
 
@@ -510,6 +531,15 @@ mod tests {
         );
         let change = opts.begin_model_change(None, caps_of);
         assert_eq!(opts.model_changed(&change, &none()), None);
+    }
+
+    #[test]
+    fn the_shown_model_is_the_one_claude_reported() {
+        let mut opts = state(None, true);
+        assert_eq!(opts.shown_model(), Some("claude-opus-5-6"));
+        opts.observe_runtime_model(Some("claude-fable-5-2".into()));
+        opts.observe_runtime_model(None);
+        assert_eq!(opts.shown_model(), Some("claude-fable-5-2"));
     }
 
     #[test]

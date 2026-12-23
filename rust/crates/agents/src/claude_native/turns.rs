@@ -1108,6 +1108,10 @@ impl St {
         if let Some(model) = msg["model"].as_str().filter(|m| !m.is_empty()) {
             self.metrics
                 .observe_init(model, catalog.context_window(Some(model)));
+            if let Some(session) = self.session.as_mut() {
+                let resolved = catalog.runtime_model_id(model);
+                session.opts.observe_runtime_model(resolved);
+            }
         }
         if let Some(session) = self.session.as_mut() {
             session.persisted = None;
@@ -1631,6 +1635,7 @@ impl Inner {
             let (receipt, keep_snapshot) = launch::plan_prompt_snapshot(s);
             let caps = self.catalog.capabilities(s.opts.model.as_deref());
             let settings = s.opts.launch_settings(&caps);
+            let model = s.opts.model.clone();
             let mut launch = self.launch.clone();
             // External servers go in `initialize` (`mcpServersDelivery: "initialize"`), so they
             // are not on argv.
@@ -1643,6 +1648,10 @@ impl Inner {
             ));
             launch.env.extend(launch::env());
             let cwd = PathBuf::from(&s.cwd);
+            // `buildOptions` keeps the model it launches with.
+            if let Some(s) = st.session.as_mut() {
+                s.opts.last_model = model;
+            }
             st.labels.clear();
             st.safety(json!({"type": "reset"}));
             st.emit(Event::Tasks(vec![]));

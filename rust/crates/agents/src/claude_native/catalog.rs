@@ -229,6 +229,16 @@ impl Catalog {
         tokens.map(|tokens| tokens as f64)
     }
 
+    /// `resolveRuntimeModelId(model)` of the client's catalog.
+    pub(crate) fn runtime_model_id(&self, model: &str) -> Option<String> {
+        let state = self.state();
+        let models = state
+            .active
+            .as_ref()
+            .map_or(&[][..], |active| &active.models);
+        models::resolve_catalog_runtime_model_id(Some(model), models)
+    }
+
     /// `supportsIndependentClaudeUltracode` of this client's Claude Code. Resolves the version
     /// on first use (`this.version ??= resolveVersion()`).
     pub(crate) async fn supports_independent_ultracode(&self) -> bool {

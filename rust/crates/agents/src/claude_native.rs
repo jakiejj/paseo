@@ -575,6 +575,7 @@ impl Inner {
             st.metrics
                 .configure_model(self.catalog.context_window(model.as_deref()));
             if let Some(s) = st.session.as_mut() {
+                s.opts.last_model = model;
                 s.persisted = None;
             }
         }
@@ -694,7 +695,7 @@ impl Inner {
             None => catalog::OptionState::open(None, None, false),
         };
         let caps = self.catalog.capabilities(opts.model.as_deref());
-        let levels = self.catalog.thinking_options(opts.model.as_deref());
+        let levels = self.catalog.thinking_options(opts.shown_model());
         opts.config_options(&levels, &caps)
     }
 
