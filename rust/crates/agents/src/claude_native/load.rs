@@ -28,6 +28,7 @@ impl Inner {
         let (tx, mut updates) = tokio::sync::mpsc::channel::<Value>(READ_AHEAD);
         let read = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let mut timeline = Timeline::default();
+            timeline.set_home_from_env(&env);
             let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
             let Some(state) = crate::sessions::Claude.state_dir(&var) else {
                 return Ok((history::Replay::default(), timeline));
