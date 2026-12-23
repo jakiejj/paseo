@@ -711,7 +711,7 @@ impl Inner {
         let request = &msg["request"];
         match request["subtype"].as_str().unwrap_or_default() {
             "can_use_tool" => self.can_use_tool(generation, &request_id, request),
-            "mcp_message" => self.mcp_message(cli, request_id, request).await,
+            "mcp_message" => self.mcp_message(cli, generation, request_id, request).await,
             "hook_callback" => {
                 self.with(|st| {
                     if EFFORT_HOOKS.contains(&request["callback_id"].as_str().unwrap_or_default()) {

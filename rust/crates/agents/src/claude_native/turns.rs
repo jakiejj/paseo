@@ -1768,6 +1768,7 @@ impl Inner {
             Some(query)
         });
         if let Some(query) = query {
+            self.end_mcp_calls(query.generation);
             self.clone().end_process(query).await;
         }
     }
@@ -1790,6 +1791,7 @@ impl Inner {
 
     /// The CLI's stdout closed, after [`Inner::process_exited`].
     pub(super) async fn exited(self: &Arc<Self>, conn: &Arc<Conn>, generation: u64) {
+        self.end_mcp_calls(generation);
         let (code, signal) = exit_facts(conn.exit_status().await);
         let error = turn_text::process_exit_error(code, signal.as_deref());
         // The pump waits for stderr, which holds the cause of a failed turn.
@@ -1883,6 +1885,7 @@ impl Inner {
             st.turns.query.take()
         };
         if let Some(q) = query {
+            self.end_mcp_calls(q.generation);
             q.conn.kill().await;
         }
         self.catalog.close();

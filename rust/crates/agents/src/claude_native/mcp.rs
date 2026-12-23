@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -34,6 +35,9 @@ const PROTOCOL_VERSIONS: [&str; 5] = [
 ];
 /// The SDK version the worker's bundled SDK reports, in the manifest capture's clientInfo.
 const SDK_VERSION: &str = "0.3.354";
+
+/// How long the SDK waits for the manifest capture (sdk.mjs `captureSdkMcpServerManifests`, `xce`).
+const MANIFEST_DEADLINE_MS: u64 = 250;
 
 /// The response to a notification in the SDK's `mcp_message` branch (sdk.mjs).
 fn notification_reply() -> Value {
@@ -122,8 +126,30 @@ pub(super) struct PaseoServer {
     client: reqwest::Client,
     /// The JSON-RPC id of the next call to the daemon (`++id` in rs-worker-mcp.ts).
     next_id: AtomicU64,
-    /// Calls awaiting a reply, by the CLI's request id (JSON text, so `1` and `"1"` differ).
-    calls: Mutex<HashMap<String, CancellationToken>>,
+    /// One cancellation scope per CLI process: its calls end with it (`end_generation`).
+    scopes: Mutex<HashMap<u64, CancellationToken>>,
+    /// Calls awaiting a reply, by CLI process and the CLI's request id (JSON text, so `1` and
+    /// `"1"` differ), with the registration number that identifies the call's own entry.
+    calls: Mutex<HashMap<(u64, String), (u64, CancellationToken)>>,
+    registrations: AtomicU64,
+}
+
+/// A call's entry in `calls`. Dropping it removes the entry unless a later call has taken the
+/// same key, so a call that ends late never removes a newer call's token.
+struct Registration<'a> {
+    server: &'a PaseoServer,
+    entry: Option<((u64, String), u64)>,
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        if let Some((key, number)) = self.entry.take() {
+            let mut calls = self.server.calls.lock().unwrap_or_else(|e| e.into_inner());
+            if calls.get(&key).is_some_and(|(n, _)| *n == number) {
+                calls.remove(&key);
+            }
+        }
+    }
 }
 
 impl PaseoServer {
@@ -138,20 +164,72 @@ impl PaseoServer {
             endpoint,
             client,
             next_id: AtomicU64::new(0),
+            scopes: Mutex::new(HashMap::new()),
             calls: Mutex::new(HashMap::new()),
+            registrations: AtomicU64::new(0),
         })
     }
 
+    /// Starts a call of the CLI process `generation`. `None` is the manifest capture, which
+    /// ends at its own deadline and is not tied to a process.
+    fn register(
+        &self,
+        generation: Option<u64>,
+        request_id: &str,
+    ) -> (Registration<'_>, CancellationToken) {
+        let Some(generation) = generation else {
+            return (
+                Registration {
+                    server: self,
+                    entry: None,
+                },
+                CancellationToken::new(),
+            );
+        };
+        let cancel = self
+            .scopes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(generation)
+            .or_insert_with(CancellationToken::new)
+            .child_token();
+        let number = self.registrations.fetch_add(1, Ordering::Relaxed) + 1;
+        let key = (generation, request_id.to_string());
+        self.calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone(), (number, cancel.clone()));
+        (
+            Registration {
+                server: self,
+                entry: Some((key, number)),
+            },
+            cancel,
+        )
+    }
+
     /// `notifications/cancelled`: stops the call the CLI names, which sends no reply.
-    fn cancel(&self, params: &Value) {
-        let key = params["requestId"].to_string();
-        if let Some(token) = self
+    fn cancel(&self, generation: u64, params: &Value) {
+        let key = (generation, params["requestId"].to_string());
+        if let Some((_, token)) = self
             .calls
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&key)
         {
             token.cancel();
+        }
+    }
+
+    /// The CLI process `generation` ended: its calls end with it, without a reply.
+    pub(super) fn end_generation(&self, generation: u64) {
+        let scope = self
+            .scopes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&generation);
+        if let Some(scope) = scope {
+            scope.cancel();
         }
     }
 
@@ -216,9 +294,11 @@ impl PaseoServer {
         }
     }
 
-    /// One request from the CLI, answered as the McpServer library answers it.
+    /// One request from the CLI, answered as the McpServer library answers it. `generation` is
+    /// the CLI process that sent it; `None` is a call the SDK makes itself.
     pub(super) async fn request(
         &self,
+        generation: Option<u64>,
         request_id: String,
         method: &str,
         params: &Value,
@@ -228,17 +308,8 @@ impl PaseoServer {
             "initialize" => Ok(initialize_result(params)),
             "ping" => Ok(json!({})),
             "tools/list" | "tools/call" => {
-                let cancel = CancellationToken::new();
-                self.calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(request_id.clone(), cancel.clone());
-                let result = self.forward(method, params, &cancel, progress).await;
-                self.calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&request_id);
-                let result = result?;
+                let (_registration, cancel) = self.register(generation, &request_id);
+                let result = self.forward(method, params, &cancel, progress).await?;
                 if method == "tools/list" {
                     tool_list(&result).ok_or_else(|| {
                         Failed::Rpc(RpcFailure::internal("Invalid Paseo MCP tool list"))
@@ -257,12 +328,25 @@ impl PaseoServer {
 
     /// The manifest of this server, as the SDK captures it before `initialize`
     /// (sdk.mjs `captureSdkMcpServerManifests`): the server's own `initialize` answer and,
-    /// when it advertises tools, its `tools/list`. None when either answers with an error.
+    /// when it advertises tools, its `tools/list`. None when either answers with an error, or
+    /// when the capture is not done within 250 ms: the SDK races it against that deadline and
+    /// then launches without a manifest.
     pub(super) async fn capture_manifest(&self) -> Option<Value> {
+        tokio::time::timeout(
+            Duration::from_millis(MANIFEST_DEADLINE_MS),
+            self.capture_manifest_now(),
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn capture_manifest_now(&self) -> Option<Value> {
         let mut quiet =
             |_: Value| -> futures::future::BoxFuture<'static, ()> { Box::pin(async {}) };
         let init = self
             .request(
+                None,
                 "sdk-manifest-capture:initialize".into(),
                 "initialize",
                 &json!({
@@ -276,12 +360,12 @@ impl PaseoServer {
             )
             .await
             .ok()?;
-        self.notify("notifications/initialized", &json!({}));
         let mut manifest = json!({"initializeResult": init.clone()});
         // `"tools" in capabilities`, not null (sdk.mjs captureSdkMcpServerManifests).
         if !init["capabilities"]["tools"].is_null() {
             let list = self
                 .request(
+                    None,
                     "sdk-manifest-capture:tools-list".into(),
                     "tools/list",
                     &json!({}),
@@ -298,9 +382,9 @@ impl PaseoServer {
     }
 
     /// A notification from the CLI: only cancellation has an effect.
-    pub(super) fn notify(&self, method: &str, params: &Value) {
+    pub(super) fn notify(&self, generation: u64, method: &str, params: &Value) {
         if method == "notifications/cancelled" {
-            self.cancel(params);
+            self.cancel(generation, params);
         }
     }
 }
@@ -376,10 +460,20 @@ fn server_notification(method: &str, params: &Value) -> Value {
 }
 
 impl Inner {
+    /// The CLI process `generation` ended (exited, was replaced, or the session closed): its
+    /// Paseo MCP calls end with it.
+    pub(super) fn end_mcp_calls(&self, generation: u64) {
+        let server = self.st().session.as_ref().and_then(|s| s.paseo.clone());
+        if let Some(server) = server {
+            server.end_generation(generation);
+        }
+    }
+
     /// An `mcp_message` control request from the CLI (the SDK's `mcp_message` branch).
     pub(super) async fn mcp_message(
         self: &Arc<Self>,
         cli: &Arc<Conn>,
+        generation: u64,
         request_id: String,
         request: &Value,
     ) {
@@ -400,7 +494,7 @@ impl Inner {
         if !is_request {
             // A notification gets the SDK's fixed reply; cancellation is its only effect here.
             if let Some(method) = message["method"].as_str() {
-                server.notify(method, &message["params"]);
+                server.notify(generation, method, &message["params"]);
             }
             let _ = cli
                 .send_raw(&super::control_success(
@@ -435,7 +529,13 @@ impl Inner {
             };
             let response = match server
                 // Keyed as `notifications/cancelled` names it: the JSON-RPC id, as JSON text.
-                .request(id.to_string(), &method, &params, &mut progress)
+                .request(
+                    Some(generation),
+                    id.to_string(),
+                    &method,
+                    &params,
+                    &mut progress,
+                )
                 .await
             {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -714,7 +814,7 @@ mod http_tests {
         let params = json!({"name": "x", "arguments": {"scenario": scenario},
             "_meta": {"progressToken": "t1"}});
         let result = server
-            .request("1".into(), "tools/call", &params, &mut progress)
+            .request(Some(1), "1".into(), "tools/call", &params, &mut progress)
             .await;
         let notes = notes.lock().unwrap().clone();
         (result, notes)
@@ -788,7 +888,7 @@ mod http_tests {
             tokio::spawn(async move { call(&s, "slow").await.0 })
         };
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        s.notify("notifications/cancelled", &json!({"requestId": 1}));
+        s.notify(1, "notifications/cancelled", &json!({"requestId": 1}));
         assert!(matches!(task.await.unwrap(), Err(Failed::Cancelled)));
     }
 
@@ -798,8 +898,60 @@ mod http_tests {
         let (notes, mut progress) = sink();
         let _ = notes;
         let result = server(url)
-            .request("2".into(), "resources/list", &json!({}), &mut progress)
+            .request(
+                None,
+                "2".into(),
+                "resources/list",
+                &json!({}),
+                &mut progress,
+            )
             .await;
         assert_eq!(rpc_error(result), (-32601, "Method not found".into()));
+    }
+
+    #[tokio::test]
+    async fn a_stuck_manifest_capture_gives_up_at_its_deadline() {
+        // A daemon that accepts and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut held = vec![];
+            while let Ok((sock, _)) = listener.accept().await {
+                held.push(sock);
+            }
+        });
+        let started = std::time::Instant::now();
+        assert!(server(url).capture_manifest().await.is_none());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn ending_a_cli_process_cancels_its_calls_without_a_reply() {
+        let (url, _) = daemon().await;
+        let s = StdArc::new(server(url));
+        let task = {
+            let s = s.clone();
+            tokio::spawn(async move { call(&s, "slow").await.0 })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        s.end_generation(1);
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .expect("the call outlived its process")
+            .unwrap();
+        assert!(matches!(outcome, Err(Failed::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn a_finished_call_leaves_a_newer_call_with_the_same_id_cancellable() {
+        let (url, _) = daemon().await;
+        let s = server(url);
+        // The old call's entry is replaced by a newer call with the same key, then the old
+        // call finishes: it must not remove the newer call's token.
+        let (old, _) = s.register(Some(1), "1");
+        let (_newer, token) = s.register(Some(1), "1");
+        drop(old);
+        s.cancel(1, &json!({"requestId": 1}));
+        assert!(token.is_cancelled());
     }
 }
