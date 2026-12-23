@@ -223,6 +223,12 @@ impl Catalog {
         models::resolve_model_capabilities(model, self.state().active.as_ref())
     }
 
+    /// `resolveCapabilities(model).contextWindowMaxTokens`.
+    pub(crate) fn context_window(&self, model: Option<&str>) -> Option<f64> {
+        let tokens = self.capabilities(model).context_window_max_tokens;
+        tokens.map(|tokens| tokens as f64)
+    }
+
     /// `supportsIndependentClaudeUltracode` of this client's Claude Code. Resolves the version
     /// on first use (`this.version ??= resolveVersion()`).
     pub(crate) async fn supports_independent_ultracode(&self) -> bool {

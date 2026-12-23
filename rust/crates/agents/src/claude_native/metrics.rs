@@ -849,12 +849,18 @@ impl Usage {
         let _ = self.meter.query_started();
     }
 
+    /// The configured model, at the start (the constructor in agent.ts) and once a change was
+    /// applied (`setModel`), with the window the catalog gives it.
+    pub fn configure_model(&mut self, catalog_window: Option<f64>) {
+        let _ = self
+            .state
+            .set_initial_context_window_max_tokens(catalog_window);
+        self.runtime_model = None;
+    }
+
     /// The init message (`captureSessionIdFromMessage`): the runtime model, and the window the
     /// model catalog gives it, which seeds usage before the first result.
     pub fn observe_init(&mut self, model: &str, catalog_window: Option<f64>) {
-        if model.is_empty() {
-            return;
-        }
         if self.runtime_model.as_deref() != Some(model)
             && let Some(window) = catalog_window
         {

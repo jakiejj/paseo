@@ -171,8 +171,6 @@ struct Session {
     invalid_mode: Option<String>,
     /// The model, thinking level and fast mode (`catalog::OptionState`).
     opts: catalog::OptionState,
-    /// The context window the catalog gives the model (`contextWindowMaxTokens`).
-    catalog_window: Option<f64>,
     /// `queryRestartNeeded`: the next launch replaces the running process.
     restart_needed: bool,
     /// The receipt of Claude Code's recorded system prompt (`promptSnapshot`).
@@ -366,11 +364,6 @@ impl Inner {
                 text(&meta["thinkingOptionId"]),
                 independent,
             ),
-            catalog_window: self
-                .catalog
-                .capabilities(text(&meta["model"]).as_deref())
-                .context_window_max_tokens
-                .map(|tokens| tokens as f64),
             restart_needed: false,
             prompt_snapshot: receipt,
             config,
@@ -386,6 +379,8 @@ impl Inner {
                 return Err(turn_error("Claude session already open", None));
             }
             st.permissions.observe_mode(&session.mode);
+            st.metrics
+                .configure_model(self.catalog.context_window(session.opts.model.as_deref()));
             st.session = Some(session);
         }
         self.start_writer();
@@ -575,13 +570,13 @@ impl Inner {
                 s.opts.fast_mode = false;
             }
         }
-        if let Some(s) = self.st().session.as_mut() {
-            s.catalog_window = self
-                .catalog
-                .capabilities(s.opts.model.as_deref())
-                .context_window_max_tokens
-                .map(|tokens| tokens as f64);
-            s.persisted = None;
+        {
+            let mut st = self.st();
+            st.metrics
+                .configure_model(self.catalog.context_window(model.as_deref()));
+            if let Some(s) = st.session.as_mut() {
+                s.persisted = None;
+            }
         }
         Ok(json!({"configOptions": self.config_options().await}))
     }

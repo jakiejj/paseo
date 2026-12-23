@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::catalog::Catalog;
 use super::launch::warnings;
 use super::worker_events::Event;
 use super::{CliSide, Inner, St, launch, now_ms, random_uuid, turn_error, turn_text};
@@ -806,7 +807,7 @@ impl St {
         // turn submitted by a Claude Code plugin.
         if !(msg["type"] == "user" && msg["isReplay"] == true && msg["origin"]["kind"] != "plugin")
         {
-            self.route(msg);
+            self.route(msg, &inner.catalog);
         }
         if tasks_changed {
             self.emit_tasks();
@@ -814,7 +815,7 @@ impl St {
     }
 
     /// Port of `routeSdkMessage` (agent.ts).
-    fn route(&mut self, msg: &Value) {
+    fn route(&mut self, msg: &Value, catalog: &Catalog) {
         let system = msg["type"] == "system";
         let init = system && msg["subtype"] == "init";
         let result = msg["type"] == "result";
@@ -868,7 +869,7 @@ impl St {
         if result && !foreground && self.turns.autonomous.is_none() {
             return;
         }
-        let events = self.translate(msg);
+        let events = self.translate(msg, catalog);
         if events
             .iter()
             .any(|e| matches!(e, Event::Update(u) if u["sessionUpdate"] == "agent_message_chunk"))
@@ -879,7 +880,7 @@ impl St {
     }
 
     /// Port of `buildPumpedMessageEvents` and `translateMessageToEvents` (agent.ts).
-    fn translate(&mut self, msg: &Value) -> Vec<Event> {
+    fn translate(&mut self, msg: &Value, catalog: &Catalog) -> Vec<Event> {
         let mut events = vec![];
         let cards = self.children.observe(msg, now_ms());
         events.extend(self.children_event());
@@ -902,7 +903,7 @@ impl St {
         match msg["type"].as_str().unwrap_or_default() {
             "system" => {
                 match msg["subtype"].as_str().unwrap_or_default() {
-                    "init" => self.system_init(msg, &mut events),
+                    "init" => self.system_init(msg, catalog, &mut events),
                     "status" => self.system_status(msg, &mut events),
                     _ => {}
                 }
@@ -1095,7 +1096,7 @@ impl St {
         events.push(Event::Unseen);
     }
 
-    fn system_init(&mut self, msg: &Value, events: &mut Vec<Event>) {
+    fn system_init(&mut self, msg: &Value, catalog: &Catalog, events: &mut Vec<Event>) {
         if session_id_of(msg).is_none() {
             return;
         }
@@ -1103,10 +1104,11 @@ impl St {
         if let Some(mode) = msg["permissionMode"].as_str() {
             self.observe_mode(mode);
         }
-        // The catalog's window for the model seeds the first turn's usage.
-        let window = self.session.as_ref().and_then(|s| s.catalog_window);
-        self.metrics
-            .observe_init(msg["model"].as_str().unwrap_or_default(), window);
+        // Claude Code names the model it runs, also when none was chosen or an alias was.
+        if let Some(model) = msg["model"].as_str().filter(|m| !m.is_empty()) {
+            self.metrics
+                .observe_init(model, catalog.context_window(Some(model)));
+        }
         if let Some(session) = self.session.as_mut() {
             session.persisted = None;
         }
@@ -2037,10 +2039,16 @@ mod tests {
     /// Port of "settles a prompt-check stop as canceled" for `trySettlePromptCheckStopAsCanceled`.
     #[test]
     fn a_prompt_check_stop_cancels_only_a_turn_claude_opened() {
+        let catalog = Catalog::new(&Launch {
+            command: "claude".into(),
+            args: vec![],
+            env: Default::default(),
+            adapter: Adapter::Native(crate::claude_native::spawn),
+        });
         let mut st = St::default();
         st.turns.autonomous = Some("a1".into());
         assert_eq!(
-            st.translate(&stopped_before_the_check()).last(),
+            st.translate(&stopped_before_the_check(), &catalog).last(),
             Some(&Event::TurnCanceled)
         );
         st.turns.foreground = Some(Foreground {
@@ -2048,7 +2056,7 @@ mod tests {
             uuid: "u1".into(),
         });
         assert!(matches!(
-            st.translate(&stopped_before_the_check()).last(),
+            st.translate(&stopped_before_the_check(), &catalog).last(),
             Some(Event::TurnFailed { .. })
         ));
     }
