@@ -82,14 +82,16 @@ A configured `[agents.providers.claude]` command or adapter wins over the switch
 client does not yet do what the worker does for these, so keep the worker until it does:
 
 - the in-process Paseo MCP server (the native client passes the Paseo server as HTTP MCP);
-- child subagents: their panels, inventory entries and forwarded text;
 - the model manifest (it lists only the aliases), per-model thinking levels, `ultracode`,
   fast mode and model discovery;
-- history replay on `session/load` (an import reads the transcript instead);
 - plan approval actions, MCP elicitation and user dialogs, rewind and file checkpoints,
   the model catalog's context window for usage before a turn's first result,
   and the daemon's or a plugin's appended system prompt;
 - images in tool results.
+
+Subagents and workflows of a session opened again come from its transcripts, read by the same
+code as the list of a session that no process runs. The runtime asks for the conversation itself only
+on import (`_meta.paseo.replay`), because it keeps its own copy of every other session.
 
 `claude_provider_parity_native_projection` replays the runtime safety recording through the
 native projection, and the `claude_native_transport` lifecycle test runs the `claude-resume.jsonl`
