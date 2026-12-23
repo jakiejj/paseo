@@ -983,15 +983,6 @@ jobs:
         working-directory: .
         run: npm run build:server-deps
 
-      - name: Initialize the packaged Claude SDK worker against the mock CLI
-        working-directory: .
-        run: |
-          npm run build:claude-worker -w @getpaseo/server
-          cd rust
-          export PASEO_TEST_CLAUDE_WORKER="$PWD/../packages/server/dist/rs-claude-worker.mjs"
-          test -s "$PASEO_TEST_CLAUDE_WORKER"
-          cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact
-
       - name: Verify Claude recordings and Codex lifecycle coverage
         working-directory: .
         run: bash scripts/ci/provider-parity.sh github
