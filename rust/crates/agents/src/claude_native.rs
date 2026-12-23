@@ -477,13 +477,17 @@ impl Inner {
     async fn set_model(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
         let model = match params["modelId"].as_str() {
             Some("default") => None,
-            _ => Some(js::trim(required(&params["modelId"])?).to_string()).filter(|m| !m.is_empty()),
+            _ => {
+                Some(js::trim(required(&params["modelId"])?).to_string()).filter(|m| !m.is_empty())
+            }
         };
         let (previous_query, previous) = {
             let st = self.st();
             (
                 st.turns.query.as_ref().map(|q| q.generation),
-                st.session.as_ref().map(|s| (s.opts.clone(), s.restart_needed)),
+                st.session
+                    .as_ref()
+                    .map(|s| (s.opts.clone(), s.restart_needed)),
             )
         };
         let Some((previous_opts, previous_restart)) = previous else {
@@ -501,7 +505,10 @@ impl Inner {
                 .opts
                 .set_model(model.clone(), |m| self.catalog.capabilities(m));
             s.set_config("model", model.as_ref().map(|m| json!(m)));
-            s.set_config("thinkingOptionId", s.opts.thinking.as_ref().map(|t| json!(t)));
+            s.set_config(
+                "thinkingOptionId",
+                s.opts.thinking.as_ref().map(|t| json!(t)),
+            );
             s.restart_needed |= change.relaunch;
             change
         };
@@ -527,10 +534,7 @@ impl Inner {
         if let Err(e) = applied {
             let mut st = self.st();
             if let Some(s) = st.session.as_mut() {
-                s.set_config(
-                    "model",
-                    previous_opts.model.as_ref().map(|m| json!(m)),
-                );
+                s.set_config("model", previous_opts.model.as_ref().map(|m| json!(m)));
                 s.set_config(
                     "thinkingOptionId",
                     previous_opts.thinking.as_ref().map(|t| json!(t)),
@@ -583,9 +587,12 @@ impl Inner {
                     (query.filter(|_| !restart), live)
                 };
                 if let (Some(query), Some(settings)) = (query, live) {
-                    self.control(query, json!({"subtype": "apply_flag_settings", "settings": settings}))
-                        .await
-                        .map_err(|e| turn_error(e, None))?;
+                    self.control(
+                        query,
+                        json!({"subtype": "apply_flag_settings", "settings": settings}),
+                    )
+                    .await
+                    .map_err(|e| turn_error(e, None))?;
                 }
                 if let Some(s) = self.st().session.as_mut() {
                     s.opts.fast_mode = enabled;

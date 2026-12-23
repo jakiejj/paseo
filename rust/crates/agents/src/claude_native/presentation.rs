@@ -1,7 +1,8 @@
 //! The one compact label under a subagent's title. Port of
 //! `subagents/presentation.ts`, with the model names it shows
-//! (`findClaudeModel` in models.ts, over model-manifest.ts). Pure.
+//! (`findClaudeModel` in models.ts). Pure.
 
+use super::catalog::manifest::{MANIFEST, normalize_runtime_model_id};
 use super::js;
 
 /// `ClaudeSubagentPresentationFacts`.
@@ -70,39 +71,10 @@ fn format_tokens(total: Option<f64>) -> Option<String> {
     })
 }
 
-const FAMILIES: [&str; 5] = ["mythos", "fable", "opus", "sonnet", "haiku"];
-
-/// `CLAUDE_MODEL_MANIFEST` (model-manifest.ts): each model's id and label.
-const MANIFEST: [(&str, &str); 20] = [
-    ("claude-opus-5-6", "Opus 5.6"),
-    ("claude-opus-5-5", "Opus 5.5"),
-    ("claude-opus-5", "Opus 5"),
-    ("claude-fable-5-2", "Fable 5.2"),
-    ("claude-fable-5-1", "Fable 5.1"),
-    ("claude-fable-5", "Fable 5"),
-    ("claude-opus-4-8[1m]", "Opus 4.8 1M"),
-    ("claude-opus-4-8", "Opus 4.8"),
-    ("claude-sonnet-5-6", "Sonnet 5.6"),
-    ("claude-sonnet-5-5", "Sonnet 5.5"),
-    ("claude-sonnet-5", "Sonnet 5"),
-    ("claude-sonnet-5[1m]", "Sonnet 5 1M"),
-    ("claude-opus-4-7[1m]", "Opus 4.7 1M"),
-    ("claude-opus-4-7", "Opus 4.7"),
-    ("claude-opus-4-6[1m]", "Opus 4.6 1M"),
-    ("claude-opus-4-6", "Opus 4.6"),
-    ("claude-sonnet-4-6[1m]", "Sonnet 4.6 1M"),
-    ("claude-sonnet-4-6", "Sonnet 4.6"),
-    ("claude-haiku-5-5", "Haiku 5.5"),
-    ("claude-haiku-4-5", "Haiku 4.5"),
-];
-
-fn manifest(id: &str) -> Option<(&'static str, &'static str)> {
-    MANIFEST.into_iter().find(|(known, _)| *known == id)
-}
-
 /// The label of `findClaudeModel(id)` (models.ts).
 fn find_model_label(id: &str) -> Option<&'static str> {
-    normalize_runtime_model(id).map(|(_, label)| label)
+    let id = normalize_runtime_model_id(Some(id))?;
+    MANIFEST.iter().find(|m| m.id == id).map(|m| m.label)
 }
 
 /// Port of `resolveObservedClaudeModelId` (models.ts): the manifest's id for a
@@ -113,97 +85,7 @@ pub(crate) fn resolve_observed_model(value: &str) -> Option<String> {
     if trimmed.is_empty() || trimmed == "<synthetic>" {
         return None;
     }
-    Some(
-        normalize_runtime_model(trimmed)
-            .map_or(trimmed, |(id, _)| id)
-            .into(),
-    )
-}
-
-/// Port of `normalizeClaudeRuntimeModelId` (model-manifest.ts).
-fn normalize_runtime_model(value: &str) -> Option<(&'static str, &'static str)> {
-    normalize_manifest_model(value).or_else(|| {
-        let mut id = embedded_runtime_id(value)?.to_string();
-        if value.to_ascii_lowercase().contains("[1m]") {
-            id.push_str("[1m]");
-        }
-        normalize_manifest_model(&id)
-    })
-}
-
-/// Port of `normalizeClaudeManifestModelId` (model-manifest.ts), with
-/// `normalizeSingleSegmentClaudeModelId` and `normalizeMajorMinorClaudeModelId`.
-fn normalize_manifest_model(value: &str) -> Option<(&'static str, &'static str)> {
-    let trimmed = js::trim(value);
-    if let Some(known) = manifest(trimmed) {
-        return Some(known);
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let named = strip_claude(&lower).unwrap_or(&lower);
-    let (family, rest) = family_version(named)?;
-    let (major, rest) = digits(rest)?;
-    let version = if version_tail(rest) {
-        major.to_string()
-    } else {
-        let (minor, rest) = digits(rest.strip_prefix(['-', '.'])?)?;
-        if !version_tail(rest) {
-            return None;
-        }
-        format!("{major}-{minor}")
-    };
-    let id = format!("claude-{family}-{version}");
-    lower
-        .contains("[1m]")
-        .then(|| manifest(&format!("{id}[1m]")))
-        .flatten()
-        .or_else(|| manifest(&id))
-}
-
-fn is_separator(c: char) -> bool {
-    matches!(c, '-' | '_' | ' ')
-}
-
-/// `claude[-_ ]`
-fn strip_claude(s: &str) -> Option<&str> {
-    s.strip_prefix("claude")?.strip_prefix(is_separator)
-}
-
-/// `(family)[-_ ]+`
-fn family_version(s: &str) -> Option<(&'static str, &str)> {
-    let family = FAMILIES.into_iter().find(|f| s.starts_with(f))?;
-    let rest = &s[family.len()..];
-    let version = rest.trim_start_matches(is_separator);
-    (version.len() < rest.len()).then_some((family, version))
-}
-
-/// `(\d+)`
-fn digits(s: &str) -> Option<(&str, &str)> {
-    let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-    (end > 0).then(|| s.split_at(end))
-}
-
-/// `(?:\[1m\])?(?:[-_ ]+\d{8})?(?:\[1m\])?$`
-fn version_tail(s: &str) -> bool {
-    let s = s.strip_prefix("[1m]").unwrap_or(s);
-    let date = s.trim_start_matches(is_separator);
-    let s = match digits(date) {
-        Some((d, rest)) if d.len() == 8 && date.len() < s.len() => rest,
-        _ => s,
-    };
-    s.is_empty() || s == "[1m]"
-}
-
-/// `CLAUDE_EMBEDDED_RUNTIME_ID_RE` (model-manifest.ts), such as the name in a Bedrock id.
-fn embedded_runtime_id(value: &str) -> Option<&str> {
-    let lower = value.to_ascii_lowercase();
-    lower.match_indices("claude").find_map(|(start, _)| {
-        let (_, version) = family_version(strip_claude(&lower[start..])?)?;
-        let (_, mut rest) = digits(version)?;
-        if let Some((_, after)) = rest.strip_prefix(['-', '.']).and_then(digits) {
-            rest = after;
-        }
-        Some(&value[start..value.len() - rest.len()])
-    })
+    Some(normalize_runtime_model_id(Some(trimmed)).unwrap_or_else(|| trimmed.into()))
 }
 
 #[cfg(test)]

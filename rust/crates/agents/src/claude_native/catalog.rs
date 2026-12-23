@@ -18,7 +18,7 @@ mod js;
         reason = "the repository uses the typed manifest API; the JSON boundary is for the rust-anything bridge"
     )
 )]
-mod manifest;
+pub(super) mod manifest;
 mod models;
 mod options;
 mod process;
