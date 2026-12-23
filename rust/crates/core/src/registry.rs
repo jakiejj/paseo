@@ -35,14 +35,14 @@ use crate::{ApiError, ApiResult, Ctx};
 ///    Agents are named host-qualified, `<host>/<agent id>` ([`Caller::agent_ref`]).
 ///
 /// Handlers on H check the full rule with [`Ctx::allows_workspace`] /
-/// [`Ctx::check_workspace`]. `paseo-agents` adds two narrower rules: an agent
-/// may start a child only in a workspace in its scope or, on its own host, in
-/// any workspace of its own project (the child records
-/// `parent = caller.agent_ref()`, so rule 2 then covers that workspace), and it
-/// may cancel, rename, archive, unarchive or delete only its own descendants,
-/// not siblings or parents sharing a workspace. Reading and prompting skip
-/// both rules: any agent may get, wait on, read the timeline of, prompt or
-/// steer any agent (`paseo_agents::api::open`). This is a guardrail against a
+/// [`Ctx::check_workspace`]. `paseo-agents` adds a narrower rule: an agent may
+/// cancel, rename, archive, unarchive or delete only its own descendants, not
+/// siblings or parents sharing a workspace. Discovery, creation, reading and
+/// prompting skip both rules, as in TS: any agent may list workspaces and
+/// agents, create either in any project or workspace (a child records
+/// `parent = caller.agent_ref()`, so rule 2 then covers that workspace), and
+/// get, wait on, read the timeline of, prompt or steer any agent
+/// (`paseo_agents::api::open`). This is a guardrail against a
 /// confused agent, not a security boundary.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]

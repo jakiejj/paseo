@@ -915,6 +915,30 @@ fn jj_project(project: &Project) -> ApiResult<()> {
     .with_data(json!({ "path": project.path, "command": repo::CONVERT })))
 }
 
+/// `background` of the calling agent or its workspace, read on the agent's own host. One that
+/// cannot be read (gone, no agents service, host unreachable) is not background; that must not
+/// stop the workspace from being created.
+async fn caller_background(ctx: &Ctx, caller: &Caller, host: &str, method: &str, id: &str) -> bool {
+    let params = json!({ "id": id });
+    let read = if host == ctx.host_id {
+        ctx.call_internal::<Value>(method, params).await
+    } else {
+        ctx.call(caller, Some(host), method, params).await
+    };
+    match read {
+        Ok(v) => v["background"].as_bool().unwrap_or(false),
+        Err(e) => {
+            tracing::debug!(
+                host,
+                id,
+                "workspace.create: {method} failed, not background: {}",
+                e.message
+            );
+            false
+        }
+    }
+}
+
 async fn create_workspace(
     ctx: &Ctx,
     cfg: &WorkspacesConfig,
@@ -940,9 +964,7 @@ async fn create_workspace(
         }
         _ => {}
     }
-    // Agents may branch off the project they work in, nothing else. Their
-    // workspace lives on their own host, so that is the only host where this
-    // can be checked: routed here from another host, refuse.
+    // As in TS `create_workspace`, an agent may create in any project on any host.
     let mut creator_root = None;
     let (mut caller_agent_bg, mut caller_workspace_bg) = (false, false);
     if let Caller::Agent {
@@ -952,34 +974,17 @@ async fn create_workspace(
         ..
     } = caller
     {
-        if host != &ctx.host_id {
-            return Err(ApiError::forbidden(
-                "agents can create workspaces only on their own host (drop `host`)",
-            ));
+        if host == &ctx.host_id {
+            let own = ws_for(ctx, caller, workspace_id).await?;
+            creator_root = Some(PathBuf::from(own.path));
+            caller_workspace_bg = own.background;
+        } else if p.background.is_none() {
+            caller_workspace_bg =
+                caller_background(ctx, caller, host, "workspace.get", workspace_id).await;
         }
-        let own = ws_for(ctx, caller, workspace_id).await?;
-        if p.project_id
-            .as_ref()
-            .is_some_and(|id| id != &own.project_id)
-        {
-            return Err(ApiError::forbidden(
-                "agents may only create workspaces in their own project",
-            ));
+        if p.background.is_none() {
+            caller_agent_bg = caller_background(ctx, caller, host, "agent.get", agent_id).await;
         }
-        creator_root = Some(PathBuf::from(own.path));
-        caller_workspace_bg = own.background;
-        // A caller agent that cannot be read (gone, or no agents service) is not background;
-        // that must not stop the workspace from being created.
-        caller_agent_bg = match ctx
-            .call_internal::<Value>("agent.get", json!({ "id": agent_id }))
-            .await
-        {
-            Ok(agent) => agent["background"].as_bool().unwrap_or(false),
-            Err(e) => {
-                tracing::debug!(agent_id = %agent_id, "workspace.create: caller agent unreadable, not background: {}", e.message);
-                false
-            }
-        };
     }
     let background = inherit_background(p.background, caller_agent_bg, caller_workspace_bg);
     let hidden = default_hidden(p.hidden, caller);
@@ -2532,9 +2537,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 Some(p.archived.unwrap_or(false)),
             )
             .await?;
-            req.ctx
-                .retain_in_scope(&req.caller, &mut out, |w| &w.id)
-                .await;
+            req.ctx.retain_in_session(&mut out, |w| &w.id).await;
             let projects =
                 if p.limit.is_some() || p.query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
                     store::projects(&req.ctx).await?
@@ -2547,7 +2550,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.method(
         "workspace.get",
         MethodOpts::agent("Get a workspace").permission(Permission::WorkspaceRead),
-        |req, p: IdParams| async move { ws_for(&req.ctx, &req.caller, &p.id).await },
+        |req, p: IdParams| async move { store::workspace(&req.ctx, &p.id).await },
     );
     reg.method(
         "workspace.inspect",
@@ -2564,7 +2567,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
                 }
                 _ => return Err(ApiError::bad_request("workspace_id is required")),
             };
-            let w = ws_for(&req.ctx, &req.caller, &id).await?;
+            let w = store::workspace(&req.ctx, &id).await?;
             if w.archived {
                 return Err(ApiError::not_found("workspace is archived"));
             }
@@ -2598,7 +2601,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let c = cfg.clone();
     reg.method(
         "workspace.create",
-        MethodOpts::agent("Create an empty directory with isolation managed (omit project_id), or a jj workspace in your project with project_id and optional on (default trunk()).").permission(Permission::WorkspaceManage).mcp(),
+        MethodOpts::agent("Create an empty directory with isolation managed (omit project_id), or a jj workspace in any project with project_id and optional on (default trunk()).").permission(Permission::WorkspaceManage).mcp(),
         move |req, p: CreateParams| {
             let c = c.clone();
             async move { create_workspace(&req.ctx, &c, &req.caller, p).await }

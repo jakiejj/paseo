@@ -5415,11 +5415,11 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
         account_id: None,
         grants: None,
     };
-    // Known agents are readable across workspaces. Discovery remains scoped.
+    // Agents see every agent on the host, as in TS `list_agents`.
     e.ctx
         .call_local(other.clone(), "agent.get", json!({"id": a.id}), None, None)
         .await?;
-    let r = e
+    let listed = e
         .ctx
         .call_local(
             other.clone(),
@@ -5428,14 +5428,13 @@ async fn archive_scoping_and_unsupported() -> anyhow::Result<()> {
             None,
             None,
         )
-        .await;
-    assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
+        .await?;
+    assert_eq!(listed.as_array().map(Vec::len), Some(2));
     let listed = e
         .ctx
         .call_local(other, "agent.list", json!({}), None, None)
         .await?;
-    assert_eq!(listed.as_array().map(Vec::len), Some(1));
-    assert_eq!(listed[0]["id"], json!(far.id));
+    assert_eq!(listed.as_array().map(Vec::len), Some(3));
     let listed = e
         .ctx
         .call_local(me.clone(), "agent.list", json!({}), None, None)
@@ -6070,21 +6069,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         account_id: None,
         grants: None,
     };
-    // Only into a workspace already in its scope, such as one it created.
-    let r = e
-        .ctx
-        .call_local(
-            remote.clone(),
-            "agent.create",
-            json!({"workspace_id": "wks_2", "provider": "fake"}),
-            None,
-            None,
-        )
-        .await;
-    assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
-    e.ctx
-        .scopes
-        .add(Arc::new(Grant("hst_other/agt_far", "wks_2")));
+    // Into a workspace someone else made, which the child then brings into its scope.
+    assert!(!e.ctx.allows_workspace(&remote, "wks_2").await);
     let kid: Agent = serde_json::from_value(
         e.ctx
             .call_local(
@@ -6097,6 +6083,7 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
             .await?,
     )?;
     assert_eq!(kid.parent.as_deref(), Some("hst_other/agt_far"));
+    assert!(e.ctx.allows_workspace(&remote, "wks_2").await);
     assert_eq!(
         kid.mode.as_deref(),
         Some("default"),
@@ -8314,7 +8301,7 @@ fn agent_caller(e: &Env, id: &str) -> Caller {
 }
 
 #[tokio::test]
-async fn agents_start_children_only_in_their_project() -> anyhow::Result<()> {
+async fn agents_start_children_in_any_workspace() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create(Some("hi")).await?;
     e.wait(&a.id).await?;
@@ -8328,10 +8315,9 @@ async fn agents_start_children_only_in_their_project() -> anyhow::Result<()> {
             None,
         )
     };
-    let r = create("wks_3").await;
-    assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
+    // Its own project, then another one, as in TS `create_agent`.
     create("wks_2").await?;
-    // Clients start agents anywhere.
+    create("wks_3").await?;
     e.call(
         "agent.create",
         json!({"workspace_id": "wks_3", "provider": "fake"}),

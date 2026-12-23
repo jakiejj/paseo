@@ -954,58 +954,26 @@ pub(crate) async fn caller_mode(
     serde_json::from_value(v).map_err(internal)
 }
 
-/// Where an agent may start a child: a workspace already in its scope, or,
-/// on its own host, any workspace of its own project. The child records the
-/// caller as parent, which keeps that workspace in the caller's scope.
+/// Where a new agent starts: the workspace named, else the calling agent's own. As in TS
+/// `create_agent`, an agent may name any workspace on any host. A child records the caller as
+/// parent, which brings that workspace into the caller's scope.
 pub(crate) async fn check_child_workspace(
     ctx: &Ctx,
     caller: &Caller,
     requested: Option<String>,
 ) -> ApiResult<String> {
-    let workspace = match (requested, caller) {
-        (Some(id), _) => id,
+    match (requested, caller) {
+        (Some(id), _) => Ok(id),
         (
             None,
             Caller::Agent {
                 host, workspace_id, ..
             },
-        ) if host == &ctx.host_id => workspace_id.clone(),
-        _ => {
-            return Err(ApiError::bad_request(
-                "workspace_id is required unless creating a child on the same host",
-            ));
-        }
-    };
-    authorize_child_workspace(ctx, caller, &workspace).await?;
-    Ok(workspace)
-}
-
-async fn authorize_child_workspace(
-    ctx: &Ctx,
-    caller: &Caller,
-    workspace_id: &str,
-) -> ApiResult<()> {
-    let Caller::Agent {
-        workspace_id: own,
-        host,
-        ..
-    } = caller
-    else {
-        return Ok(());
-    };
-    if ctx.allows_workspace(caller, workspace_id).await {
-        return Ok(());
+        ) if host == &ctx.host_id => Ok(workspace_id.clone()),
+        _ => Err(ApiError::bad_request(
+            "workspace_id is required unless creating a child on the same host",
+        )),
     }
-    if host == &ctx.host_id {
-        let target = ctx.workspace(workspace_id).await?;
-        let mine = ctx.workspace(own).await?;
-        if !mine.project_id.is_empty() && mine.project_id == target.project_id {
-            return Ok(());
-        }
-    }
-    Err(ApiError::forbidden(format!(
-        "agents may start children only in their own project or in workspaces in their scope, not {workspace_id}"
-    )))
 }
 
 /// An archived agent comes back only into a live workspace whose directory
@@ -1571,15 +1539,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: ListParams| {
             let a = a.clone();
             async move {
-                if let Some(ws) = &p.workspace_id {
-                    req.ctx.check_workspace(&req.caller, ws).await?;
-                }
                 let mut all = a.list(p.workspace_id.clone(), p.archived).await?;
                 if p.include_background != Some(true) {
                     without_background(&req.ctx, &mut all).await;
                 }
                 req.ctx
-                    .retain_in_scope(&req.caller, &mut all, |a| &a.workspace_id)
+                    .retain_in_session(&mut all, |a| &a.workspace_id)
                     .await;
                 query_agents(&req.ctx, all, &p).await
             }

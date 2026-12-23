@@ -1343,6 +1343,8 @@ async fn session_scope_filters_directories_and_checks_resolved_file_targets() ->
         assert_eq!(rows.as_array().map(Vec::len), Some(1));
         assert_eq!(rows[0]["id"], expected.as_str());
     }
+    let page = call("workspace.list", json!({"limit": 20})).await?;
+    assert_eq!(page["total_count"], 1, "counts nothing outside the scope");
     assert_eq!(
         call("file.read", json!({"cwd":e.repo,"path":"note"})).await?["text"],
         "ok"

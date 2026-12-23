@@ -5,7 +5,7 @@ description: Paseo reference for managing hosts, projects, workspaces, workspace
 
 Use only Paseo MCP tools for management. The CLI uses device permissions and can lose agent ownership. If a tool is missing, report the limitation.
 
-If your tools include `workspace_create`, you are using Paseo RS. Use the advertised tool schemas and skip the TypeScript reference below. Use `workspace_list` to find your project, then `workspace_create` with `project_id` on your own host. Keep the returned ID. Once the work has landed and nobody needs the checkout, call `workspace_archive` with `id` from your original workspace. Leave blocked workspaces for review.
+If your tools include `workspace_create`, you are using Paseo RS. Use the advertised tool schemas and skip the TypeScript reference below. Use `list_workspaces` to find the project, then `workspace_create` with its `project_id`. Default to your own project and host. Keep the returned ID. Once the work has landed and nobody needs the checkout, call `workspace_archive` with `id` from your original workspace. Leave blocked workspaces for review.
 
 # TypeScript daemon reference
 

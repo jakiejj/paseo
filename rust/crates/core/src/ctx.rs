@@ -614,6 +614,27 @@ impl Ctx {
         items.retain(|i| allowed.get(workspace_of(i)).copied().unwrap_or(false));
     }
 
+    /// Keep only the items inside this connection's session scope, whoever calls. For discovery
+    /// lists, which show agents every workspace on the host.
+    pub async fn retain_in_session<T>(
+        &self,
+        items: &mut Vec<T>,
+        workspace_of: impl Fn(&T) -> &str,
+    ) {
+        let Some(scope) = self.session_scope() else {
+            return;
+        };
+        let mut allowed: HashMap<String, bool> = HashMap::new();
+        for item in items.iter() {
+            let ws = workspace_of(item);
+            if !allowed.contains_key(ws) {
+                let ok = scope.allows_workspace(self, ws).await;
+                allowed.insert(ws.to_string(), ok);
+            }
+        }
+        items.retain(|i| allowed.get(workspace_of(i)).copied().unwrap_or(false));
+    }
+
     /// Every capability this host advertises: the registered ones plus those
     /// from [`Registry::dynamic_capability`] callbacks (2s each, sorted, deduped).
     pub async fn capabilities(&self) -> Vec<String> {

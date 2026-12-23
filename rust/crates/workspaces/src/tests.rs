@@ -3846,8 +3846,8 @@ async fn projectless_agent_scope_and_visibility() -> anyhow::Result<()> {
     assert!(
         e.call_as(
             common::agent(&e, "other", &main),
-            "workspace.get",
-            json!({"id":managed["id"]})
+            "file.list",
+            json!({"workspace_id":managed["id"]})
         )
         .await
         .is_err()
@@ -3946,5 +3946,109 @@ async fn projectless_reconciles_only_its_own_checkout() -> anyhow::Result<()> {
     std::fs::rename(root, root.with_extension("gone"))?;
     reconcile::pass(&e.ctx).await?;
     assert_eq!(e.call("workspace.get", id).await?["archived"], true);
+    Ok(())
+}
+
+/// The home host of `hst_far/agt_far`, a background agent.
+struct FarHost;
+
+#[async_trait]
+impl paseo_core::Router for FarHost {
+    async fn call(
+        &self,
+        host: &str,
+        _caller: &Caller,
+        method: &str,
+        params: Value,
+    ) -> ApiResult<Value> {
+        match (host, method, params["id"].as_str()) {
+            ("hst_far", "agent.get", Some("agt_far")) => Ok(json!({"background": true})),
+            ("hst_far", "workspace.get", Some("wks_far")) => Ok(json!({})),
+            _ => Err(ApiError::not_found("nothing there")),
+        }
+    }
+    async fn subscribe(
+        &self,
+        _host: &str,
+        _caller: &Caller,
+        _topic: &str,
+        _params: Value,
+        _from: Option<u64>,
+    ) -> ApiResult<paseo_core::Subscription> {
+        Err(ApiError::unsupported("not in tests"))
+    }
+    fn cluster_id(&self) -> Option<String> {
+        None
+    }
+}
+
+/// TS `list_workspaces`, `inspect_workspace` and `create_workspace`: an agent sees every workspace
+/// on the host and creates in any project, from any host. Files keep their scope check.
+#[tokio::test]
+async fn agents_discover_and_create_workspaces_like_ts() -> anyhow::Result<()> {
+    let e = env().await?;
+    let (project, main) = e.open().await?;
+    let elsewhere = tempfile::tempdir()?;
+    let home = e
+        .call("project.open", json!({"path": elsewhere.path()}))
+        .await?["workspace"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!home.is_empty());
+    let local = common::agent(&e, "agt_1", &home);
+    let remote = |id: &str| Caller::Agent {
+        name: id.into(),
+        agent_id: id.into(),
+        workspace_id: "wks_far".into(),
+        host: "hst_far".into(),
+        account_id: None,
+        grants: None,
+    };
+    let main_id = json!({"id": main});
+    for caller in [local.clone(), remote("agt_far")] {
+        let page = e
+            .call_as(caller.clone(), "workspace.list", json!({"limit": 20}))
+            .await?;
+        assert_eq!(page["total_count"], 2, "{page}");
+        e.call_as(caller.clone(), "workspace.get", main_id.clone())
+            .await?;
+        let one = e
+            .call_as(
+                caller.clone(),
+                "workspace.inspect",
+                json!({"workspace_id": main}),
+            )
+            .await?;
+        assert_eq!(one["projectId"], project.as_str());
+        let files = e
+            .call_as(caller, "file.list", json!({"workspace_id": main}))
+            .await;
+        assert_eq!(files.err().map(|e| e.code).as_deref(), Some("forbidden"));
+    }
+
+    e.ctx.set_router(Arc::new(FarHost));
+    let create = |caller: Caller, bookmark: &str| {
+        e.call_as(
+            caller,
+            "workspace.create",
+            json!({"project_id": project, "bookmark": bookmark}),
+        )
+    };
+    let w = create(local, "other-project").await?;
+    assert_eq!(w["project_id"], project.as_str());
+    // A background agent's workspace is background too, on whichever host it is made.
+    let w = create(remote("agt_far"), "from-afar").await?;
+    assert_eq!(w["origin"]["source_id"], "hst_far/agt_far");
+    assert_eq!(w["background"], true);
+    e.call_as(
+        remote("agt_far"),
+        "file.list",
+        json!({"workspace_id": w["id"]}),
+    )
+    .await?;
+    // An agent its home host cannot describe still gets its workspace.
+    let w = create(remote("agt_gone"), "unknown").await?;
+    assert!(w.get("background").is_none(), "{w}");
     Ok(())
 }
