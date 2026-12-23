@@ -11,7 +11,16 @@
 //! catalog probe starts no Claude process. A setting that needs a new process
 //! (thinking effort) relaunches it with `--resume` before the next prompt.
 
+mod catalog;
+mod children;
 mod events;
+mod history;
+mod launch;
+mod mcp;
+mod metrics;
+mod permissions;
+mod rewind;
+mod timeline;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -96,7 +105,7 @@ struct Inner {
 struct St {
     session: Option<Session>,
     labels: events::Labels,
-    timeline: events::Timeline,
+    timeline: timeline::Timeline,
     /// Numbers CLI processes; a late exit of a replaced one is ignored.
     generation: u64,
     /// The `session/prompt` being answered.
@@ -110,7 +119,7 @@ struct St {
     autonomous: Option<String>,
     turn_seq: u64,
     /// `can_use_tool` requests awaiting the runtime, by CLI request id.
-    permissions: HashMap<String, (u64, Arc<events::Permission>)>,
+    permissions: HashMap<String, (u64, Arc<permissions::Permission>)>,
     /// Our control requests awaiting the CLI.
     controls: HashMap<String, oneshot::Sender<Result<Value, String>>>,
     control_seq: u64,
@@ -784,7 +793,7 @@ impl Inner {
         let request = &msg["request"];
         match request["subtype"].as_str().unwrap_or_default() {
             "can_use_tool" => {
-                let permission = events::Permission::new(&self.session_id(), request);
+                let permission = permissions::Permission::new(&self.session_id(), request);
                 let permission = match permission {
                     Ok(p) => Arc::new(p),
                     Err(e) => {
