@@ -53,7 +53,7 @@ import {
 } from "./native-disclosure-hold";
 import { EndPinnedScrollView, getInitialEndPinMode, type EndPinMode } from "./native-end-pin";
 import { createNewRowEstimates } from "./new-row-estimates";
-import { estimateInitialStreamItemHeight } from "./initial-row-estimate";
+import { createInitialRowEstimates } from "./initial-row-estimate";
 import { createInitialDrawDistanceExpansion } from "./initial-draw-distance";
 import type {
   DisclosureTriggerEdge,
@@ -179,6 +179,8 @@ export function computeEstimatedNativeListSize(centerLayout: CenterRegionGeometr
   };
 }
 
+const initialRowEstimates = createInitialRowEstimates(512);
+
 function NativeStreamViewport(
   props: StreamRenderInput & { strategy: StreamStrategy; afterPaint: AfterPaintScheduler },
 ) {
@@ -301,13 +303,10 @@ function NativeStreamViewport(
   const rowIndexById = useMemo(() => new Map(rows.map((item, index) => [item.id, index])), [rows]);
   const lastReadingAnchorRef = useRef<{ key: string; offset: number } | null>(null);
   const isEndPinnedRef = useRef(false);
+  const columnWidth = Math.min(estimatedListSize.width, contentMaxWidth ?? estimatedListSize.width);
   const getEstimatedItemSize = useStableEvent(
     (item: StreamItem) =>
-      newRowEstimates.estimate(item) ??
-      estimateInitialStreamItemHeight(
-        item,
-        Math.min(estimatedListSize.width, contentMaxWidth ?? estimatedListSize.width),
-      ),
+      newRowEstimates.estimate(item) ?? initialRowEstimates.estimate(agentId, columnWidth, item),
   );
   const getHistoryStartPaginationInput = useStableEvent((): HistoryStartPaginationInput => {
     const metrics = streamViewportMetricsRef.current;
@@ -520,6 +519,10 @@ function NativeStreamViewport(
   );
   const handleItemSizeChanged = useStableEvent(
     (info: { size: number; previous: number; itemKey: string; itemData: StreamItem }) => {
+      // Later measurements include transient disclosure and expansion state.
+      if (!isListPlacedRef.current) {
+        initialRowEstimates.noteMeasured(agentId, columnWidth, info.itemData, info.size);
+      }
       newRowEstimates.noteMeasured(info.itemData, info.size);
       disclosureHold.noteItemSizeChanged();
     },

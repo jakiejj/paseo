@@ -86,7 +86,6 @@ export interface SidebarSectionCallbacks {
   onAddProject?: () => void;
   onImportSession?: () => void;
   parentGestureRef?: MutableRefObject<GestureType | undefined>;
-  dragGestureHostActive?: boolean;
 }
 
 export interface SidebarSectionViewProps {
@@ -449,8 +448,7 @@ function DraggableRowsBlock({
   testID: string;
   callbacks: SidebarSectionCallbacks;
 }) {
-  const { onToggleWorkspacePin, onReorderRows, parentGestureRef, dragGestureHostActive } =
-    callbacks;
+  const { onToggleWorkspacePin, onReorderRows, parentGestureRef } = callbacks;
 
   const renderRow = useCallback(
     ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarRowPlacement>) => (
@@ -481,7 +479,6 @@ function DraggableRowsBlock({
       testID={testID}
       extraData={onToggleWorkspacePin}
       parentGestureRef={parentGestureRef}
-      dragGestureHostActive={dragGestureHostActive}
     />
   );
 }
@@ -497,7 +494,7 @@ function DraggableSectionsBlock({
   testID?: string;
   callbacks: SidebarSectionCallbacks;
 }) {
-  const { onReorderSections, parentGestureRef, dragGestureHostActive } = callbacks;
+  const { onReorderSections, parentGestureRef } = callbacks;
 
   const renderSection = useCallback(
     ({ item, drag, isActive, dragHandleProps }: DraggableRenderItemInfo<SidebarSection>) => (
@@ -529,7 +526,6 @@ function DraggableSectionsBlock({
       containerStyle={styles.sectionsListContainer}
       extraData={callbacks}
       parentGestureRef={parentGestureRef}
-      dragGestureHostActive={dragGestureHostActive}
     />
   );
 }

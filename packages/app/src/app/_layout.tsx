@@ -17,10 +17,10 @@ import {
 } from "@/shell-layout/provider";
 import { RegionSlot } from "@/shell-layout/region-slot";
 import type { ShellIntent } from "@/shell-layout/types";
-import { AddHostProvider, AddHostFlowHost } from "@/hosts/add-host";
+import { AddHostProvider, AddHostFlowHost, useOpenAddHost } from "@/hosts/add-host";
+import { onLinkOpened } from "@/hosts/opened-links";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { HostRefusalSheetHost } from "@/hosts/host-refusal-sheet";
-// FORK(connect-link-password): the pairing modal asks for a link's daemon password.
-import { PairLinkModal } from "@/hosts/add-host/internal/pair-link-modal";
 import { useActiveWorkspaceExplorerIntent } from "@/shell-layout/use-active-workspace-explorer-intent";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { useUsageInSidebar } from "@/usage";
@@ -30,8 +30,6 @@ import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
-import * as Linking from "expo-linking";
-import { getHelloRejectionMessage } from "@/utils/test-daemon-connection";
 import { useNavigationContainerRef, useRouter } from "expo-router";
 import {
   createContext,
@@ -41,7 +39,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -105,7 +102,7 @@ import { isWeb } from "@/constants/platform";
 import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
-import { ToastProvider, useToast } from "@/contexts/toast-context";
+import { ToastProvider } from "@/contexts/toast-context";
 import { WorkspaceTabCloseErrorToasts } from "@/workspace-tabs/close";
 import { VoiceProvider } from "@/contexts/voice-context";
 import {
@@ -162,7 +159,6 @@ import {
   getHostRuntimeStore,
   hasConfiguredLocalDaemonOverride,
   stripConnectFragment,
-  type PasswordRequiredPairing,
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
   useHosts,
@@ -751,81 +747,23 @@ function DesktopWindowControlsSync() {
 
 function OfferLinkListener() {
   const router = useRouter();
-  // FORK(connect-link-password): a link whose host wants a password: the pairing modal asks for it.
-  const [passwordRequired, setPasswordRequired] = useState<PasswordRequiredPairing | null>(null);
-  // The toast API changes with the language, and the pairing link must not be read again for that.
-  const toast = useToast();
-  const toastRef = useRef(toast);
-  toastRef.current = toast;
+  const openAddHost = useOpenAddHost();
 
-  useEffect(() => {
-    let cancelled = false;
-    const reportFailure = (message: string, cause: unknown) => {
-      console.warn("[OfferLinkListener] Pairing link failed", cause);
-      if (!cancelled) toastRef.current.error(message);
-    };
-    const handleUrl = async (url: string | null) => {
-      if (!url) return;
-      if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
-        return;
-      if (isWeb && typeof window !== "undefined") stripConnectFragment(window);
-      const outcome = await getHostRuntimeStore().importConnectionLink(url, "openProject");
-      switch (outcome.status) {
-        case "connected":
-          if (!cancelled) router.replace(buildNewWorkspaceRoute({ serverId: outcome.serverId }));
-          return;
-        case "cancelled":
-          return;
-        // FORK(connect-link-password): prompt for the daemon password. Upstream: a toast.
-        case "password_required":
-          if (!cancelled) {
-            setPasswordRequired({ link: outcome.link, pairing: outcome.pairing });
-          }
-          return;
-        case "refused":
-          reportFailure(getHelloRejectionMessage(outcome.rejection), outcome.rejection);
-          return;
-        case "failed": {
-          const { error } = outcome;
-          const message =
-            error instanceof Error ? error.message : "Could not open the pairing link";
-          reportFailure(message, error);
-          return;
-        }
-        default:
-          outcome satisfies never;
-      }
-    };
-
-    void Linking.getInitialURL()
-      .then((url) => handleUrl(url))
-      .catch(() => undefined);
-
-    const subscription = Linking.addEventListener("url", (event) => {
-      void handleUrl(event.url);
-    });
-
-    return () => {
-      cancelled = true;
-      subscription.remove();
-    };
-  }, [router]);
-
-  const closePasswordPrompt = useCallback(() => setPasswordRequired(null), []);
-  const openPairedHost = useCallback(() => {
-    setPasswordRequired(null);
-    router.replace(buildNewWorkspaceRoute());
-  }, [router]);
-
-  if (!passwordRequired) return null;
-  return (
-    <PairLinkModal
-      visible
-      passwordRequired={passwordRequired}
-      onClose={closePasswordPrompt}
-      onSaved={openPairedHost}
-    />
+  useEffect(
+    () =>
+      onLinkOpened((url) => {
+        if (!isImportableConnectionLink(url)) return;
+        // FORK(connect-link-password): a `#connect=` link can carry the host password.
+        if (isWeb) stripConnectFragment(window);
+        openAddHost({
+          openedLink: url,
+          onAdded: (serverId) => router.replace(buildNewWorkspaceRoute({ serverId })),
+        });
+      }),
+    [openAddHost, router],
   );
+
+  return null;
 }
 
 interface OpenProjectEventPayload {

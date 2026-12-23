@@ -517,7 +517,6 @@ function SidebarWorkspaceBody({
             onImportSession={onImportSession}
             parentGestureRef={parentGestureRef}
             onBeforeCreateNavigate={closeSidebar}
-            dragGestureHostActive={active}
           />
         )}
         <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />

@@ -106,7 +106,7 @@ import {
 } from "@/utils/test-daemon-connection";
 import { canRecoverWithPassword } from "@/hosts/host-refusal";
 import { keepsSavedPassword } from "@/hosts/saved-password";
-import { revokeCredentialAndClose } from "./revoke-credential";
+import { revocableCredentialId, revokeCredentialAndClose } from "./revoke-credential";
 // FORK(rs-clusters): routed probes share a slot limit and back off on limit_exceeded.
 import { acquireProbeSlot, isLimitExceededError, limitRetryDelayMs } from "./host-probe-limits";
 
@@ -195,7 +195,6 @@ import {
 const CLIENT_CALLS_IN_FLIGHT = 48;
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
-export type PairingNavigationTarget = "openProject" | "hostRoot" | "hostSettings";
 export type HostRegistryStatus = "loading" | "ready";
 
 /**
@@ -209,6 +208,11 @@ export type HostRegistryStatus = "loading" | "ready";
 export interface LinkPairing {
   /** Probes the linked host and saves it. */
   submit(link: string, password?: string, signal?: AbortSignal): Promise<PairingOutcome>;
+  /**
+   * As `submit`, for a link that was opened or scanned rather than typed, so it asks before the
+   * link's login replaces a saved one.
+   */
+  submitExternal(link: string, signal?: AbortSignal): Promise<PairingOutcome>;
   /** Probes a direct address and saves it, redeeming the invite if there is one. */
   submitDirect(
     target: { endpoint: string; useTls: boolean; invite?: string },
@@ -3432,20 +3436,6 @@ export class HostRuntimeStore {
    * password retry) does not ask again. A new flow asks again.
    */
   beginLinkPairing(expectedServerId?: string): LinkPairing {
-    return this.createLinkPairing(expectedServerId).pairing;
-  }
-
-  /**
-   * One pairing flow. `submitExternalLink` and `openExternalLink` take the opened or scanned link
-   * that started it; everything submitted through `pairing` was typed into the form.
-   */
-  private createLinkPairing(expectedServerId?: string): {
-    pairing: LinkPairing;
-    /** Signs in to the linked host, then saves it. */
-    submitExternalLink: (link: string) => Promise<PairingOutcome>;
-    /** As `submitExternalLink`, but a link without a login of its own is saved unprobed. */
-    openExternalLink: (link: string) => Promise<PairingOutcome>;
-  } {
     let approvedOffer: ConnectionOffer | null = null;
     // FORK(rs-lan-pairing)
     let approvedDirect: DirectConnectionLink | null = null;
@@ -3496,6 +3486,8 @@ export class HostRuntimeStore {
       settlePairing(async () => {
         const directInvite = readDirectInviteLink(link);
         if (directInvite.status === "valid") {
+          // A link can launch the app, and a host saved before the saved ones load would be lost.
+          await this.loadRegistry();
           return submitDirect(directInvite, password ?? directInvite.password, signal);
         }
         // FORK(rs-lan-pairing): a `tcp://` link, or an app `#connect=` link holding one, pairs
@@ -3518,44 +3510,20 @@ export class HostRuntimeStore {
         const result = await this.probeAndUpsertOffer(offer, effectivePassword, signal);
         return { status: "connected", ...result };
       }, signal);
-    const openExternalLink = (link: string): Promise<PairingOutcome> =>
-      settlePairing(async () => {
-        // FORK(rs-lan-pairing): a direct link has no server id until the app connects, and a
-        // link meant for one saved host must reach it, so both sign in before saving.
-        if (expectedServerId || parseDirectConnectionLink(link)) {
-          return submit("external", link);
-        }
-        const { offer, password, carriesLogin } = parseOfferConnectionUrl(link);
-        if (!(await approve(offer, { source: "external", carriesLogin }))) {
-          return { status: "cancelled" };
-        }
-        // A credential is checked with the host before anything is saved.
-        if (carriesLogin) {
-          const result = await this.probeAndUpsertOffer(offer, password);
-          return { status: "connected", ...result };
-        }
-        const profile = await this.upsertConnectionFromOffer(offer);
-        return { status: "connected", profile, serverId: profile.serverId, hostname: null };
-      });
     return {
-      pairing: {
-        submitDirect,
-        submit: (link, password, signal) => submit("typed", link, password, signal),
-      },
-      submitExternalLink: (link) => submit("external", link),
-      openExternalLink,
+      submitDirect,
+      submit: (link, password, signal) => submit("typed", link, password, signal),
+      submitExternal: (link, signal) => submit("external", link, undefined, signal),
     };
   }
 
+  /** Pairs a scanned link. */
   async importConnectionLink(
     url: string,
-    target: PairingNavigationTarget,
     expectedServerId?: string,
   ): Promise<ConnectionLinkImport> {
-    const { pairing, submitExternalLink, openExternalLink } =
-      this.createLinkPairing(expectedServerId);
-    const open = target === "openProject" ? openExternalLink : submitExternalLink;
-    const outcome = await open(url);
+    const pairing = this.beginLinkPairing(expectedServerId);
+    const outcome = await pairing.submitExternal(url);
     switch (outcome.status) {
       case "connected":
         return { status: "connected", serverId: outcome.serverId };
@@ -3566,14 +3534,6 @@ export class HostRuntimeStore {
       case "failed":
         return outcome;
     }
-  }
-
-  private async upsertConnectionFromOffer(offer: ConnectionOffer): Promise<HostProfile> {
-    const connection = relayConnectionFromOffer(offer);
-    if (!connection.daemonPublicKeyB64) {
-      throw new Error("daemonPublicKeyB64 is required");
-    }
-    return this.upsertHostConnection({ serverId: offer.serverId, connection });
   }
 
   private async probeAndUpsertOffer(
@@ -4665,6 +4625,20 @@ export function useHostRuntimeIsConnected(serverId: string): boolean {
     (onStoreChange) => store.subscribe(serverId, onStoreChange),
     () => isHostRuntimeConnected(store.getSnapshot(serverId)),
     () => isHostRuntimeConnected(store.getSnapshot(serverId)),
+  );
+}
+
+/** Whether removing this host now would also revoke this device's access on it. */
+export function useHostRemovalRevokesAccess(serverId: string): boolean {
+  const store = useHostRuntimeStore();
+  const read = () => {
+    const client = store.getSnapshot(serverId)?.client;
+    return client ? revocableCredentialId(client) !== null : false;
+  };
+  return useSyncExternalStore(
+    (onStoreChange) => store.subscribe(serverId, onStoreChange),
+    read,
+    read,
   );
 }
 
