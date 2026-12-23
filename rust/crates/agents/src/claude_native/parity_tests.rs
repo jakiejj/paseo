@@ -138,7 +138,7 @@ cases! {
     claude_native_parity_subagent_background: [Open, Usage],
     claude_native_parity_subagent_foreground: [Open, Usage],
     claude_native_parity_subagents: [Open, Usage],
-    claude_native_parity_todo_lists: [Open, Timeline, Usage],
+    claude_native_parity_todo_lists: [Open, Usage],
     claude_native_parity_tool_details_other: [Open, Timeline, Usage],
     claude_native_parity_tool_details_search_web: [Open, Usage],
     claude_native_parity_tool_details_shell_files: [Open, Usage],

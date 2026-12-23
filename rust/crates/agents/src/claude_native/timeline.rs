@@ -3,6 +3,7 @@
 //! their details and plans, as the worker sent them over ACP. Usage is in `metrics.rs`. Pure.
 
 mod assembler;
+mod images;
 mod noise;
 mod replay;
 mod task_state;
@@ -19,6 +20,7 @@ use super::tool_detail::utils::js_trim;
 use super::tool_mapper::{self as mapper, ToolCall};
 use assembler::{Assembler, Item as AssembledItem};
 use noise::is_transcript_noise_text;
+use task_state::TaskState;
 use tools::{Cache, handle_tool_input_delta, handle_tool_result, handle_tool_use_start, truthy};
 
 type Owned<'a> = &'a dyn Fn(Option<&str>, Option<&str>) -> bool;
@@ -26,6 +28,8 @@ type Owned<'a> = &'a dyn Fn(Option<&str>, Option<&str>) -> bool;
 /// A timeline item the worker forwards (`AgentTimelineItem` for the types it sends).
 #[derive(Debug, Clone)]
 enum Item {
+    /// The todo list (`todo`), shown as the plan.
+    Todo(Value),
     UserMessage(String),
     Assistant(String),
     Reasoning(String),
@@ -37,6 +41,8 @@ enum Item {
 pub(super) struct Timeline {
     cache: Cache,
     assembler: Assembler,
+    /// Claude's todo list, from its task tools and `TodoWrite` snapshots (`ClaudeTaskState`).
+    tasks: TaskState,
     /// Calls the turn cancelled: a late denial for one of them is dropped (`canceledCalls`).
     canceled_calls: HashSet<String>,
     /// Calls shown as running (`openCalls`): the next update for them is `tool_call_update`.
@@ -55,13 +61,20 @@ impl Timeline {
         if msg["type"] == "user" && msg["isReplay"] == true && msg["origin"]["kind"] != "plugin" {
             return vec![];
         }
-        let items = match msg["type"].as_str().unwrap_or_default() {
+        // The task state sees every message, ahead of the message's own items (`appendTaskStateEvent`).
+        let mut items: Vec<Item> = self
+            .tasks
+            .observe(msg)
+            .map(Item::Todo)
+            .into_iter()
+            .collect();
+        items.extend(match msg["type"].as_str().unwrap_or_default() {
             "stream_event" => self.stream_event(msg),
             "assistant" => self.assistant_content(msg),
             "user" => self.user(msg, owned),
             "system" if msg["subtype"] == "task_notification" => self.task_ended(msg, owned),
             _ => vec![],
-        };
+        });
         self.frames(items)
     }
 
@@ -124,6 +137,21 @@ impl Timeline {
     /// `ClaudeWorkerEvents.timeline`: one item as the session update the worker sends.
     fn frame(&mut self, item: Item) -> Option<Value> {
         match item {
+            Item::Todo(todo) => {
+                let entries: Vec<Value> = todo["items"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|task| {
+                        json!({
+                            "content": task["text"],
+                            "priority": "medium",
+                            "status": task["status"],
+                        })
+                    })
+                    .collect();
+                Some(json!({"sessionUpdate": "plan", "entries": entries}))
+            }
             Item::UserMessage(text) => Some(json!({
                 "sessionUpdate": "user_message_chunk",
                 "content": {"type": "text", "text": text},
@@ -281,6 +309,21 @@ impl Timeline {
 
     /// Port of `mapBlocksToTimeline` for the blocks the stream and assistant messages carry:
     /// text and thinking are shown by the assembler, so only tool calls and results remain.
+    /// A tool result: the settled call, then each image it carried as a markdown image
+    /// (`handleToolResult`). Live messages and the history replay both use it.
+    fn tool_result(&mut self, block: &Value, result: &Value) -> Vec<Item> {
+        let (call, images) = handle_tool_result(&mut self.cache, block, result, &[]);
+        let mut items: Vec<Item> = call.into_iter().map(|c| Item::Tool(Box::new(c))).collect();
+        for image in &images {
+            let text = match images::materialize(&image.data, image.mime_type.as_deref()) {
+                Some(path) => images::markdown(&path),
+                None => images::omitted().to_string(),
+            };
+            items.push(Item::Assistant(text));
+        }
+        items
+    }
+
     fn block_items(&mut self, blocks: &[Value]) -> Vec<Item> {
         let mut items = vec![];
         for block in blocks {
@@ -291,8 +334,7 @@ impl Timeline {
                     }
                 }
                 kind if is_tool_result_kind(kind) => {
-                    let (call, _) = handle_tool_result(&mut self.cache, block, &Value::Null, &[]);
-                    items.extend(call.map(|c| Item::Tool(Box::new(c))));
+                    items.extend(self.tool_result(block, &Value::Null));
                 }
                 _ => {}
             }
@@ -377,8 +419,7 @@ impl Timeline {
                     } else {
                         &Value::Null
                     };
-                    let (call, _) = handle_tool_result(&mut self.cache, block, result, &[]);
-                    items.extend(call.map(|c| Item::Tool(Box::new(c))));
+                    items.extend(self.tool_result(block, result));
                 }
                 _ => {}
             }
