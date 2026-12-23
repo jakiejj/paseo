@@ -35,6 +35,7 @@ pub static MIGRATIONS: Migrations = Migrations {
         agent_tool_policy,
         subagent_archives,
         crate::subscriptions::init_delivery_schema,
+        agent_list_index,
     ],
 };
 
@@ -150,6 +151,15 @@ fn resume_metadata(c: &Connection) -> anyhow::Result<()> {
 // user's archive decisions belong to Paseo, with the parent row's lifetime.
 fn subagent_archives(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch("ALTER TABLE agents ADD COLUMN subagent_archives TEXT NOT NULL DEFAULT '{}';")?;
+    Ok(())
+}
+
+/// Covers `LIST_AGENTS`. An agent's row also holds its config options (15 KB and more), so reading
+/// a few hundred agents out of the table takes most of a second when they are not in memory.
+fn agent_list_index(c: &Connection) -> anyhow::Result<()> {
+    c.execute_batch(
+        "CREATE INDEX agents_list ON agents(created_at, workspace_id, archived, json);",
+    )?;
     Ok(())
 }
 
@@ -566,6 +576,8 @@ pub async fn directory(ctx: &Ctx) -> ApiResult<Vec<(Agent, Value)>> {
         .map_err(internal)
 }
 
+const LIST_AGENTS: &str = "SELECT json FROM agents WHERE (?1 IS NULL OR workspace_id=?1) AND (?2 IS NULL OR archived=?2) ORDER BY created_at";
+
 pub async fn list_agents(
     ctx: &Ctx,
     workspace_id: Option<String>,
@@ -574,9 +586,7 @@ pub async fn list_agents(
     let rows: Vec<String> = ctx
         .db
         .call(move |c| {
-            let mut s = c.prepare(
-                "SELECT json FROM agents WHERE (?1 IS NULL OR workspace_id=?1) AND (?2 IS NULL OR archived=?2) ORDER BY created_at",
-            )?;
+            let mut s = c.prepare(LIST_AGENTS)?;
             let rows = s.query_map(params![workspace_id, archived], |r| r.get(0))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
@@ -1074,6 +1084,35 @@ pub async fn open_items_closed(ctx: &Ctx, agent_id: &str) -> ApiResult<Vec<Timel
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listing_agents_reads_only_the_index() -> anyhow::Result<()> {
+        let c = Connection::open_in_memory()?;
+        c.execute_batch(
+            "CREATE TABLE agents (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL,
+                archived INTEGER NOT NULL, json TEXT NOT NULL, config_options TEXT NOT NULL,
+                created_at INTEGER NOT NULL);
+             INSERT INTO agents VALUES ('late', 'w1', 0, 'late', 'big', 3);
+             INSERT INTO agents VALUES ('first', 'w1', 1, 'first', 'big', 1);
+             INSERT INTO agents VALUES ('other', 'w2', 0, 'other', 'big', 2);",
+        )?;
+        agent_list_index(&c)?;
+        let plan: Vec<String> = c
+            .prepare(&format!("EXPLAIN QUERY PLAN {LIST_AGENTS}"))?
+            .query_map(params![None::<String>, None::<bool>], |r| r.get("detail"))?
+            .collect::<Result<_, _>>()?;
+        assert_eq!(plan, ["SCAN agents USING COVERING INDEX agents_list"]);
+        let list =
+            |workspace: Option<&str>, archived: Option<bool>| -> anyhow::Result<Vec<String>> {
+                Ok(c.prepare(LIST_AGENTS)?
+                    .query_map(params![workspace, archived], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?)
+            };
+        assert_eq!(list(None, None)?, ["first", "other", "late"]);
+        assert_eq!(list(Some("w1"), None)?, ["first", "late"]);
+        assert_eq!(list(None, Some(false))?, ["other", "late"]);
+        Ok(())
+    }
 
     #[test]
     fn backfill_takes_the_newest_turn_row_and_leaves_turnless_agents_null() -> anyhow::Result<()> {
