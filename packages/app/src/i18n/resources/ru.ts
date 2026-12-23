@@ -2129,6 +2129,28 @@ export const ru: TranslationResources = {
     actions: {
       settings: "Настройки",
     },
+    install: {
+      npm: {
+        install: "Установите Paseo на компьютер",
+        start: "Запустите его",
+        getPairingLink: "Включите ретрансляцию, чтобы получить ссылку для сопряжения",
+        getQrCode: "Включите ретрансляцию, чтобы получить QR-код",
+      },
+      docker: {
+        run: "Задайте свой пароль и выполните",
+        connect: "Выберите «{{label}}» и введите этот пароль",
+        guide: "Руководство",
+      },
+      desktop: {
+        label: "Десктоп",
+        install: "Установите приложение на компьютер",
+        download: "Скачать",
+        openSettings: "Откройте настройки",
+        selectHost: "Выберите свой хост",
+        pairDevice: "Выберите «{{label}}»",
+      },
+    },
+    alreadyRunning: "Paseo уже запущен?",
   },
   modelSelector: {
     title: "Выберите провайдера",
@@ -2277,6 +2299,9 @@ export const ru: TranslationResources = {
       expiresDays: "Одноразовое · Истекает через {{count}} д",
       expired: "Срок приглашения истёк",
       createNew: "Создать новое приглашение",
+      joined: "{{name}}: приглашение принято",
+      devicePaired: "Устройство подключено",
+      noLongerActive: "Приглашение больше не действует",
       createFailed: "Не удалось создать приглашение",
       noLink: "Адрес хоста изменился во время создания приглашения. Повторите попытку.",
     },
@@ -2572,6 +2597,7 @@ export const ru: TranslationResources = {
       hostLabel: "Хост",
       fingerprintLabel: "Отпечаток ключа",
       relayLabel: "Реле",
+      addressLabel: "Адрес",
       connect: "Подключить",
       savedHostLabel: "Сохранённый хост",
       replaceLogin: {
@@ -2593,7 +2619,10 @@ export const ru: TranslationResources = {
     },
     connectionMethods: {
       title: "Подключиться к хосту",
-      manual: "Ввести данные подключения",
+      manual: {
+        title: "Подключить вручную",
+        details: "Ввести данные подключения",
+      },
       direct: {
         title: "Прямое подключение",
         description: "Локальная сеть или VPN.",
@@ -2792,7 +2821,6 @@ export const ru: TranslationResources = {
       cameraPermissionBody:
         "Разрешите доступ к камере, чтобы отсканировать QR-код для сопряжения с вашим демоном.",
       grantPermission: "Предоставить разрешение",
-      pairing: "Сопряжение...",
       unableToPair: "Не удалось выполнить сопряжение с хостом",
       errorTitle: "Ошибка",
     },
@@ -4338,7 +4366,16 @@ export const ru: TranslationResources = {
         name: "Название",
         description: "Описание",
         optional: "Необязательно",
-        namePlaceholder: "например, Работа",
+        namePlaceholder: "например, {{baseLabel}} (Работа)",
+        defaultMode: "По умолчанию",
+        managedMode: "Управляемая",
+        customMode: "Своя",
+        managedHint: "Paseo управляет этой папкой и удаляет её вместе с провайдером.",
+        folderPath: "Путь к папке",
+        copyField: "Копировать {{label}}",
+        customHint: "Папки за пределами папки под управлением Paseo сохраняются.",
+        removeDirectory:
+          "Удаляет провайдера, его сохранённые ключи и все папки, которыми Paseo управляет для него. Остальные папки сохраняются.",
         signInTitle: "Вход из терминала",
         command: "команда",
         copySignInCommand: "Копировать команду входа",
@@ -4346,20 +4383,13 @@ export const ru: TranslationResources = {
         duplicateHint: "Ещё одна копия со своими настройками и входом",
         duplicateProvider: "Дублировать провайдера",
         base: "Провайдер",
-        separateFolder: "Отдельная папка",
-        separateFolderHint: "Свой вход и сеансы, если провайдер это поддерживает",
         create: "Создать",
         advanced: "Дополнительно",
         advancedHint: "Читается из config.json",
-        on: "Вкл.",
-        off: "Выкл.",
         launchCommand: "Команда запуска",
         defaultValue: "По умолчанию",
         environment: "Переменные окружения",
         none: "Нет",
-        removeHint: "Удаляет вместе с папкой и сохранёнными ключами",
-        removeMessage:
-          "Будут удалены провайдер, его отдельная папка и сохранённые ключи. Это нельзя отменить.",
         copyLabel: "Создать копию",
         secretRequiredTitle: "Требуется: {{field}}",
         secretRequiredDescription:

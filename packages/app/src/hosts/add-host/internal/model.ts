@@ -1,5 +1,4 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { EtPairing } from "./et-pairing";
 import { parseEtTransportUri } from "@getpaseo/protocol/et-transport";
 import { parseSshTransportUri } from "@getpaseo/protocol/ssh-transport";
 import { normalizeNativeEtIdentity } from "@/types/host-connection";
@@ -10,7 +9,9 @@ import {
   getConnectionHelloRejection,
 } from "@/utils/test-daemon-connection";
 import type { LinkPairing } from "@/runtime/host-runtime";
+import { type EtPairing, isEtPairingLink, parseEtPairingLink } from "./et-pairing";
 import { openPairLink, type PairLink } from "./pair-link-model";
+import { pairingLinkFromScan } from "./scan-link";
 
 export type RemoteHostMethod = "ssh" | "et";
 /** `etTunnel` is the Rust daemon over the native ET tunnel; `et` is Remote ET. */
@@ -177,11 +178,45 @@ export function openRemoteHostForm(options: {
   };
 }
 
+/**
+ * Which methods the list offers. `"manual"` is the ones the user types or pastes, for a surface
+ * that already offers the QR scanner beside it.
+ */
+export type AddHostMenu = "all" | "manual";
+
+/** The methods that depend on where the app runs. Direct connections and links work everywhere. */
+export interface AddHostCapabilities {
+  scan: boolean;
+  ssh: boolean;
+  // FORK(host-routes): Eternal Terminal, and saving access to a cluster.
+  /** Remote ET, through the desktop or native client. */
+  et?: boolean;
+  /** The Rust daemon over the native ET tunnel. */
+  etTunnel?: boolean;
+  cluster?: boolean;
+}
+
+export function addHostMenuMethods(
+  menu: AddHostMenu,
+  capabilities: AddHostCapabilities,
+): AddHostMethod[] {
+  const methods: AddHostMethod[] = ["direct"];
+  if (menu === "all" && capabilities.ssh) methods.push("ssh");
+  if (capabilities.et) methods.push("et");
+  if (capabilities.etTunnel) methods.push("etTunnel");
+  if (menu === "all" && capabilities.scan) methods.push("scan");
+  methods.push("link");
+  return methods;
+}
+
 export interface AddHostOptions {
   expectedServerId?: string;
+  /** Opens this method. Without one the flow opens on the list of methods. */
   method?: AddHostMethod;
   /** A link the app was opened with. The session starts on the pairing sheet, already pairing it. */
   openedLink?: string;
+  /** The list the flow opens on and returns to. Defaults to every method. */
+  menu?: AddHostMenu;
   onAdded?: (serverId: string) => void;
   onDismiss?: () => void;
   /** Fills in the ET tunnel step's address (Add cluster given an et:// address). */
@@ -199,8 +234,14 @@ export interface AddHostSession {
   etAddress: string | null;
   /** A `paseo-et` QR code, once scanned: the ET step prefills from it and pins its host key. */
   etPairing: EtPairing | null;
+  menu: AddHostMenu;
   step: StoreApi<AddHostStep>;
   choose(method: AddHostMethod | null): void;
+  /**
+   * Takes what the camera read. A pairing link moves a scanning session to the pairing sheet;
+   * any other code, or a later frame of the same one, does nothing.
+   */
+  scan(data: string): void;
   /** Leaves a method for the list. An opened link came from no list, so this closes. */
   back(): void;
   close(): void;
@@ -228,9 +269,23 @@ export function createAddHostFlow(deps: {
       expectedServerId: options.expectedServerId,
       etAddress: options.etAddress ?? null,
       etPairing: null,
+      menu: options.menu ?? "all",
       step,
       choose(method: AddHostMethod | null) {
         step.setState(stepFor(method), true);
+      },
+      scan(data) {
+        if (step.getState().method !== "scan") return;
+        // FORK(rs-lan-pairing): ET pairing codes, and the direct codes `paseo pair` prints.
+        const link = pairingLinkFromScan(data);
+        if (!link) return;
+        if (isEtPairingLink(link)) {
+          const parsed = parseEtPairingLink(link);
+          if (parsed.ok) session.pairEt(parsed.pairing);
+          else step.setState(rejectedLinkSheet(link, parsed.error), true);
+          return;
+        }
+        step.setState(pairingSheet(link), true);
       },
       back() {
         if (openedLink !== undefined) session.close();
@@ -258,15 +313,26 @@ export function createAddHostFlow(deps: {
         return run(running.signal);
       },
     };
-    function pairingSheet(link?: string): AddHostStep {
+    function pairingSheet(
+      externalLink?: string,
+      pairing = deps.beginLinkPairing(options.expectedServerId),
+    ): AddHostStep {
       const pairLink = openPairLink({
-        pairing: deps.beginLinkPairing(options.expectedServerId),
+        pairing,
         attempt: session.attempt,
-        openedLink: link,
+        externalLink,
         onConnected: (serverId) => session.complete({ serverId }),
-        onDeclined: session.close,
+        onDeclined: session.back,
       });
       return { method: "link", pairLink };
+    }
+    /** The pairing sheet explaining a scanned code that names no host to pair with. */
+    function rejectedLinkSheet(link: string, reason: string): AddHostStep {
+      const pairing = deps.beginLinkPairing(options.expectedServerId);
+      return pairingSheet(link, {
+        ...pairing,
+        submitExternal: async () => ({ status: "failed", error: new Error(reason) }),
+      });
     }
     function stepFor(method: AddHostMethod | null): AddHostStep {
       return method === "link" ? pairingSheet() : { method };

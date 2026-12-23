@@ -7,6 +7,20 @@ import {
   type HostProfile,
 } from "@/types/host-connection";
 
+/** What a relay link says about where it connects. */
+interface RelayLinkDetails {
+  /** Fingerprint of the key in the link. */
+  keyFingerprint: string;
+  relayEndpoint: string;
+}
+
+/** An opened or scanned link would sign in to a saved host again. */
+type ReplaceLoginQuestion = { kind: "replaceLogin"; savedLabel: string } & (
+  | RelayLinkDetails
+  /** A direct link names no key, only the address it dials. */
+  | { directEndpoint: string }
+);
+
 /**
  * The question shown before a pairing link adds a host that is not saved,
  * adds or changes a route to a saved host, replaces a saved host's daemon
@@ -14,19 +28,13 @@ import {
  * Fingerprints are grouped daemon public keys the user can compare with the one
  * their daemon shows.
  */
-type HostConfirmationQuestion = {
-  serverId: string;
-  /** Fingerprint of the key in the link. */
-  keyFingerprint: string;
-  relayEndpoint: string;
-} & (
-  | { kind: "newHost" }
+type HostConfirmationQuestion = { serverId: string } & (
+  | ({ kind: "newHost" } & RelayLinkDetails)
   /** The saved host has no relay key yet, or the link uses its key through another relay or TLS setting. */
-  | { kind: "changedConnection"; savedLabel: string }
-  /** An opened or scanned link would sign in to a saved host again. */
-  | { kind: "replaceLogin"; savedLabel: string }
+  | ({ kind: "changedConnection"; savedLabel: string } & RelayLinkDetails)
+  | ReplaceLoginQuestion
   /** The saved host uses a different relay key. Approving replaces it and clears the saved password. */
-  | { kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string }
+  | ({ kind: "keyChanged"; savedLabel: string; savedKeyFingerprint: string } & RelayLinkDetails)
 );
 
 export type RelayHostConfirmation = HostConfirmationQuestion & {
@@ -64,7 +72,8 @@ interface PendingConfirmation {
 
 /**
  * Owns the one host confirmation the app is waiting on. The host runtime asks
- * through `confirmLink`; the view reads `getPending` and replies with `answer`.
+ * through `confirmLink` and `confirmDirectLogin`; the view reads `getPending` and
+ * replies with `answer`.
  * A question waits until it is answered, whether or not a view is showing it.
  */
 export class HostConfirmations {
@@ -103,11 +112,25 @@ export class HostConfirmations {
     submission: LinkSubmission,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    // Asking would cancel the question a newer attempt is waiting on.
-    if (signal?.aborted) return Promise.resolve(false);
     const question = describeLink(offer, savedHosts, submission);
-    if (!question) return Promise.resolve(true);
-    return this.askUntilAborted({ ...question, id: this.nextRequestId++ }, signal);
+    if (!question) return Promise.resolve(!signal?.aborted);
+    return this.askUntilAborted(question, signal);
+  }
+
+  /**
+   * Asks before an opened or scanned direct link signs in to `savedHost`, which
+   * only the host at its address can name. `signal` works as in `confirmLink`.
+   */
+  confirmDirectLogin(
+    savedHost: Pick<HostProfile, "serverId" | "label">,
+    directEndpoint: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const { serverId, label: savedLabel } = savedHost;
+    return this.askUntilAborted(
+      { kind: "replaceLogin", serverId, savedLabel, directEndpoint },
+      signal,
+    );
   }
 
   /**
@@ -121,24 +144,22 @@ export class HostConfirmations {
     savedHosts: HostProfile[],
     signal?: AbortSignal,
   ): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false);
     const known = savedHosts.some(
       (host) => hostHasConnection(host, connection) && (!password || host.password === password),
     );
-    if (known) return Promise.resolve(true);
-    return this.askUntilAborted(
-      { id: this.nextRequestId++, endpoint: connection.endpoint, kind: "directHost" },
-      signal,
-    );
+    if (known) return Promise.resolve(!signal?.aborted);
+    return this.askUntilAborted({ kind: "directHost", endpoint: connection.endpoint }, signal);
   }
 
-  /** Asks, and withdraws the question once `signal` aborts, which answers it no. */
   private askUntilAborted(
-    request: HostConfirmationRequest,
-    signal?: AbortSignal,
+    question: HostConfirmationQuestion | Omit<DirectHostConfirmation, "id">,
+    signal: AbortSignal | undefined,
   ): Promise<boolean> {
-    const answered = this.ask(request);
-    const withdraw = () => this.answer(request.id, false);
+    // Asking would cancel the question a newer attempt is waiting on.
+    if (signal?.aborted) return Promise.resolve(false);
+    const id = this.nextRequestId++;
+    const answered = this.ask({ ...question, id });
+    const withdraw = () => this.answer(id, false);
     signal?.addEventListener("abort", withdraw, { once: true });
     return answered.finally(() => signal?.removeEventListener("abort", withdraw));
   }

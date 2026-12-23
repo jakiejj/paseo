@@ -614,6 +614,24 @@ function answerHostConfirmations(
   return requests;
 }
 
+/** Resolves when the store next asks, or withdraws, a host confirmation. */
+function nextHostConfirmationChange(store: HostRuntimeStore): Promise<void> {
+  return new Promise((resolve) => {
+    const unsubscribe = store.subscribeHostConfirmation(() => {
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+/** A dial that hangs until its attempt aborts, as a host that never answers does. */
+function dialUntilAborted(signal: AbortSignal | undefined, onDialing: () => void): Promise<void> {
+  return new Promise((_resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(new Error("Connection attempt ended")));
+    onDialing();
+  });
+}
+
 function requirePendingConfirmation(store: HostRuntimeStore): HostConfirmationRequest {
   const pending = store.getPendingHostConfirmation();
   if (!pending) throw new Error("Expected a pending host confirmation");
@@ -2980,6 +2998,26 @@ describe("HostRuntimeController", () => {
 
     expect(controller.getSnapshot()).toMatchObject({
       connectionStatus: "connecting",
+      hasEverSettledConnection: true,
+    });
+  });
+
+  it("ends a host's first connection when none of its connections answer", async () => {
+    const deps = makeDeps({}, []);
+    const controller = new HostRuntimeController({
+      host: makeHost(),
+      deps: {
+        ...deps,
+        connectToDaemon: async () => {
+          throw new Error("connection refused");
+        },
+      },
+    });
+
+    await controller.start({ autoProbe: false });
+
+    expect(controller.getSnapshot()).toMatchObject({
+      activeConnectionId: null,
       hasEverSettledConnection: true,
     });
   });
@@ -5915,11 +5953,8 @@ describe("HostRuntimeStore", () => {
     const offerUrl = encodeOfferUrl(makeOffer());
     const relayLink = "relay://relay.example:443/srv_relay?key=AAAA&ssl=true";
 
-    // `#offer=` in the app URL, then a QR scan, then the pair-link and add-host modals.
+    // An opened or scanned link, then the pair-link and add-host modals.
     await expect(store.beginLinkPairing().submitExternal(offerUrl)).resolves.toEqual({
-      status: "cancelled",
-    });
-    await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
       status: "cancelled",
     });
     await expect(store.beginLinkPairing().submit(offerUrl)).resolves.toEqual({
@@ -5930,7 +5965,7 @@ describe("HostRuntimeStore", () => {
     });
 
     expect(requests).toEqual([
-      ...Array.from({ length: 3 }, () => ({
+      ...Array.from({ length: 2 }, () => ({
         id: expect.any(Number),
         serverId: "srv_offer",
         keyFingerprint: "pkte stof fer",
@@ -5958,10 +5993,6 @@ describe("HostRuntimeStore", () => {
     expect(requests).toHaveLength(1);
 
     await expect(store.beginLinkPairing().submitExternal(offerUrl)).resolves.toMatchObject({
-      status: "connected",
-      serverId: "srv_offer",
-    });
-    await expect(store.importConnectionLink(offerUrl)).resolves.toEqual({
       status: "connected",
       serverId: "srv_offer",
     });
@@ -6628,12 +6659,13 @@ describe("HostRuntimeStore", () => {
     const requests = answerHostConfirmations(store, true);
     const link = "relay://relay.example:443/srv_pair?key=AAAA&ssl=true";
 
-    const outcome = await store.importConnectionLink(link);
-    expect(outcome).toMatchObject({ status: "password_required", link });
+    const pairing = store.beginLinkPairing();
+    await expect(pairing.submitExternal(link)).resolves.toMatchObject({
+      status: "password_required",
+    });
     expect(store.getHosts()).toHaveLength(0);
-    if (outcome.status !== "password_required") throw new Error("expected password_required");
 
-    await outcome.pairing.submit(outcome.link, "correct-password");
+    await pairing.submit(link, "correct-password");
     expect(requests).toHaveLength(1);
     expect(store.getHosts()[0]).toMatchObject({
       serverId: "srv_pair",
@@ -6784,7 +6816,7 @@ describe("HostRuntimeStore", () => {
     const requests = answerHostConfirmations(store, () => approve);
     const qrCode = "tcp://192.168.1.20:7767?password=psk_secret";
 
-    await expect(store.importConnectionLink(qrCode)).resolves.toEqual({
+    await expect(store.beginLinkPairing().submitExternal(qrCode)).resolves.toMatchObject({
       status: "connected",
       serverId: "srv_direct",
     });
@@ -6804,7 +6836,7 @@ describe("HostRuntimeStore", () => {
       `https://app.paseo.sh/#connect=${qrCode}`,
       `https://app.paseo.sh/#connect=${encodeURIComponent(qrCode)}`,
     ]) {
-      await expect(store.importConnectionLink(link)).resolves.toEqual({
+      await expect(store.beginLinkPairing().submitExternal(link)).resolves.toMatchObject({
         status: "connected",
         serverId: "srv_direct",
       });
@@ -6814,7 +6846,7 @@ describe("HostRuntimeStore", () => {
     // A new address asks, and Cancel adds nothing. Loopback reads as localhost, as saved.
     approve = false;
     await expect(
-      store.importConnectionLink("tcp://[::1]:7767?password=psk_secret&ssl=true"),
+      store.beginLinkPairing().submitExternal("tcp://[::1]:7767?password=psk_secret&ssl=true"),
     ).resolves.toEqual({ status: "cancelled" });
     expect(requests[1]).toMatchObject({ kind: "directHost", endpoint: "localhost:7767" });
     expect(store.getHosts()).toHaveLength(1);
@@ -6827,11 +6859,11 @@ describe("HostRuntimeStore", () => {
       serverIdForHost: () => "srv_direct",
     });
     const requests = answerHostConfirmations(store, true);
-    await store.importConnectionLink("tcp://10.0.0.9:7767?password=psk_secret");
+    await store.beginLinkPairing().submitExternal("tcp://10.0.0.9:7767?password=psk_secret");
 
     await expect(
-      store.importConnectionLink("https://app.paseo.sh/#connect=tcp://10.0.0.9:7767"),
-    ).resolves.toEqual({ status: "connected", serverId: "srv_direct" });
+      store.beginLinkPairing().submitExternal("https://app.paseo.sh/#connect=tcp://10.0.0.9:7767"),
+    ).resolves.toMatchObject({ status: "connected", serverId: "srv_direct" });
     expect(requests).toHaveLength(1);
     store.syncHosts([]);
   });
@@ -6844,11 +6876,12 @@ describe("HostRuntimeStore", () => {
     const requests = answerHostConfirmations(store, true);
     const link = "tcp://10.0.0.9:7767";
 
-    const outcome = await store.importConnectionLink(link);
-    expect(outcome).toMatchObject({ status: "password_required", link });
-    if (outcome.status !== "password_required") throw new Error("expected password_required");
+    const pairing = store.beginLinkPairing();
+    await expect(pairing.submitExternal(link)).resolves.toMatchObject({
+      status: "password_required",
+    });
 
-    await outcome.pairing.submit(outcome.link, "psk_secret");
+    await pairing.submit(link, "psk_secret");
     expect(requests).toHaveLength(1);
     expect(store.getHosts()[0]).toMatchObject({ serverId: "srv_direct", password: "psk_secret" });
     store.syncHosts([]);
@@ -7889,30 +7922,12 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
     );
 
-    const scannedLink = `${relayLink}&password=stale`;
-
-    it.each(probeEndings)("reports $ending from a scanned link", async ({ error, outcome }) => {
-      const store = createFailingStore(error);
-      // Only a password refusal hands back the flow to continue.
-      const retry =
-        outcome.status === "password_required"
-          ? { link: scannedLink, pairing: expect.anything() }
-          : {};
-
-      await expect(store.importConnectionLink(scannedLink)).resolves.toEqual({
-        ...outcome,
-        ...retry,
-      });
-      store.syncHosts([]);
-    });
-
     it("reports a scanned link it cannot read as failed", async () => {
       const store = createFailingStore(failure);
 
-      await expect(store.importConnectionLink("https://app.paseo.sh/#offer=%")).resolves.toEqual({
-        status: "failed",
-        error: expect.any(Error),
-      });
+      await expect(
+        store.beginLinkPairing().submitExternal("https://app.paseo.sh/#offer=%"),
+      ).resolves.toEqual({ status: "failed", error: expect.any(Error) });
       store.syncHosts([]);
     });
 
@@ -7921,9 +7936,11 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       const requests = answerHostConfirmations(store, true);
       const link = "relay://relay.example:443/srv_offer?key=AAAA&ssl=true&password=stale";
 
-      const imported = await store.importConnectionLink(link);
-      if (imported.status !== "password_required") throw new Error(imported.status);
-      const retried = await imported.pairing.submit(imported.link, "correct-password");
+      const pairing = store.beginLinkPairing();
+      await expect(pairing.submitExternal(link)).resolves.toMatchObject({
+        status: "password_required",
+      });
+      const retried = await pairing.submit(link, "correct-password");
 
       expect(retried).toMatchObject({ status: "connected", serverId: "srv_offer" });
       expect(requests).toHaveLength(1);
@@ -8946,16 +8963,30 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     useSessionStore.getState().clearSession("srv_invite_probe");
   });
 
-  /** A host that accepts every probe and records the invite each one carried. Disposed after the test. */
-  function createInvitedProbeStore(): {
+  interface InvitedHostScript {
+    /** Hosts already in the registry. */
+    saved?: HostProfile[];
+    /** The password the host asks of an invited sign-in. */
+    password?: string;
+    /** Runs before each invited dial reaches the host. Rejecting is a dial that never did. */
+    dial?: (signal: AbortSignal | undefined) => Promise<void>;
+  }
+
+  /**
+   * A host that names itself `srv_invite_probe` and records the invites it redeemed. Disposed after
+   * the test.
+   */
+  function createInvitedProbeStore(script: InvitedHostScript = {}): {
     store: HostRuntimeStore;
     storage: ReturnType<typeof createMemoryHostRuntimeStorage>;
-    invites: Array<string | undefined>;
+    invites: string[];
     connectionIds: string[];
   } {
-    const invites: Array<string | undefined> = [];
+    const invites: string[] = [];
     const connectionIds: string[] = [];
-    const storage = createMemoryHostRuntimeStorage();
+    const storage = createMemoryHostRuntimeStorage(
+      script.saved ? { "@paseo:daemon-registry": JSON.stringify(script.saved) } : {},
+    );
     const enrollment = enrollmentFixture();
     const store = new HostRuntimeStore({
       deviceKeys: enrollment.deviceKeys,
@@ -8963,9 +8994,19 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async (probe) => {
-          const { connection, invite } = probe;
-          invites.push(invite);
-          connectionIds.push(connection.id);
+          const { host, connection, invite, signal, acceptServerId } = probe;
+          if (invite) await script.dial?.(signal);
+          // As DaemonClient does: the host names itself before anything is signed.
+          if (acceptServerId?.("srv_invite_probe") === false) {
+            throw new DaemonConnectionError("Daemon not accepted", "DAEMON_IDENTITY_MISMATCH");
+          }
+          if (invite) {
+            if (script.password && host.password !== script.password) {
+              throw new DaemonAuthenticationError("password_required");
+            }
+            invites.push(invite);
+            connectionIds.push(connection.id);
+          }
           return enrollment.answerProbe(probe, {
             client: makeConnectedProbeClient(0),
             serverId: "srv_invite_probe",
@@ -8982,12 +9023,14 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {
     const { store, storage, invites, connectionIds } = createInvitedProbeStore();
     const link = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+    // The second time round the host is saved, and the scanned link asks first.
+    answerHostConfirmations(store, true);
 
     await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
       status: "connected",
       serverId: "srv_invite_probe",
     });
-    await expect(store.importConnectionLink(link)).resolves.toEqual({
+    await expect(store.beginLinkPairing().submitExternal(link)).resolves.toMatchObject({
       status: "connected",
       serverId: "srv_invite_probe",
     });
@@ -9008,7 +9051,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     await expect(
       store.beginLinkPairing().submit("tcp://100.87.114.102:33367"),
     ).resolves.toMatchObject({ status: "connected", serverId: "srv_invite_probe" });
-    expect(invites).toEqual(["paseo_inv_test", "paseo_inv_test", undefined]);
+    expect(invites).toEqual(["paseo_inv_test", "paseo_inv_test"]);
   });
 
   it("keeps the saved hosts when an invited direct link is opened before they load", async () => {
@@ -9026,6 +9069,175 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       "srv_saved",
       "srv_invite_probe",
     ]);
+  });
+
+  describe("an invited direct link and a saved host", () => {
+    const invitedLink = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+    const relay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      daemonPublicKeyB64: "pk_test",
+    };
+    /** The invited host, saved through another route. */
+    const savedOverRelay = makeHost({
+      serverId: "srv_invite_probe",
+      label: "MacBook Pro",
+      password: "saved-secret",
+      connections: [relay],
+      preferredConnectionId: relay.id,
+    });
+    const replaceLoginQuestion = {
+      id: expect.any(Number),
+      kind: "replaceLogin",
+      serverId: "srv_invite_probe",
+      savedLabel: "MacBook Pro",
+      directEndpoint: "100.87.114.102:33367",
+    };
+
+    it("does not ask about an opened link for a host that is not saved", async () => {
+      const { store, invites } = createInvitedProbeStore({
+        saved: [makeHost({ serverId: "srv_other" })],
+      });
+      const requests = answerHostConfirmations(store, false);
+
+      await expect(store.beginLinkPairing().submitExternal(invitedLink)).resolves.toMatchObject({
+        status: "connected",
+      });
+
+      expect(requests).toEqual([]);
+      expect(invites).toEqual(["paseo_inv_test"]);
+    });
+
+    it("asks before an opened link replaces the saved login, and Cancel redeems nothing", async () => {
+      const { store, invites } = createInvitedProbeStore({ saved: [savedOverRelay] });
+      const requests = answerHostConfirmations(store, false);
+
+      await expect(store.beginLinkPairing().submitExternal(invitedLink)).resolves.toEqual({
+        status: "cancelled",
+      });
+
+      expect(requests).toEqual([replaceLoginQuestion]);
+      expect(invites).toEqual([]);
+      expect(store.getHosts()).toEqual([savedOverRelay]);
+    });
+
+    it("redeems the opened link once confirmed", async () => {
+      const { store, invites } = createInvitedProbeStore({ saved: [savedOverRelay] });
+      answerHostConfirmations(store, true);
+
+      await expect(store.beginLinkPairing().submitExternal(invitedLink)).resolves.toMatchObject({
+        status: "connected",
+        serverId: "srv_invite_probe",
+      });
+
+      expect(invites).toEqual(["paseo_inv_test"]);
+      expect(store.getHosts()[0]?.connections).toEqual([
+        relay,
+        expect.objectContaining({ type: "directTcp", endpoint: "100.87.114.102:33367" }),
+      ]);
+      expect(store.getHosts()[0]?.password).toBeUndefined();
+    });
+
+    it("keeps the invite when an opened link reaches another host than the one it was for", async () => {
+      const { store, invites } = createInvitedProbeStore({ saved: [savedOverRelay] });
+      const requests = answerHostConfirmations(store, true);
+
+      await expect(
+        store.beginLinkPairing("srv_other").submitExternal(invitedLink),
+      ).resolves.toMatchObject({
+        status: "failed",
+        error: new Error("This connection reaches a different host."),
+      });
+
+      expect(requests).toEqual([]);
+      expect(invites).toEqual([]);
+      expect(store.getHosts()).toEqual([savedOverRelay]);
+    });
+
+    it("does not ask about a pasted link", async () => {
+      const { store, invites } = createInvitedProbeStore({ saved: [savedOverRelay] });
+      const requests = answerHostConfirmations(store, false);
+
+      await expect(store.beginLinkPairing().submit(invitedLink)).resolves.toMatchObject({
+        status: "connected",
+      });
+
+      expect(requests).toEqual([]);
+      expect(invites).toEqual(["paseo_inv_test"]);
+    });
+
+    it("still asks when an opened link that never reached the host is sent from the form", async () => {
+      let reachable = false;
+      const { store, invites } = createInvitedProbeStore({
+        saved: [savedOverRelay],
+        dial: async () => {
+          if (!reachable) throw new Error("Connection timed out");
+        },
+      });
+      const requests = answerHostConfirmations(store, false);
+      const pairing = store.beginLinkPairing();
+      await expect(pairing.submitExternal(invitedLink)).resolves.toMatchObject({
+        status: "failed",
+      });
+
+      reachable = true;
+      await expect(pairing.submit(invitedLink)).resolves.toEqual({ status: "cancelled" });
+
+      expect(requests).toEqual([replaceLoginQuestion]);
+      expect(invites).toEqual([]);
+    });
+
+    it("does not ask again when the approved link is retried with a password", async () => {
+      const { store, invites } = createInvitedProbeStore({
+        saved: [savedOverRelay],
+        password: "host-secret",
+      });
+      const requests = answerHostConfirmations(store, true);
+      const pairing = store.beginLinkPairing();
+      await expect(pairing.submitExternal(invitedLink)).resolves.toMatchObject({
+        status: "password_required",
+      });
+
+      await expect(pairing.submit(invitedLink, "host-secret")).resolves.toMatchObject({
+        status: "connected",
+      });
+
+      expect(requests).toEqual([replaceLoginQuestion]);
+      expect(invites).toEqual(["paseo_inv_test"]);
+    });
+
+    it("reports cancelled when aborted before the host names itself", async () => {
+      const dialing = createDeferred<void>();
+      const { store, invites } = createInvitedProbeStore({
+        saved: [savedOverRelay],
+        dial: (signal) => dialUntilAborted(signal, dialing.resolve),
+      });
+      const requests = answerHostConfirmations(store, true);
+      const attempt = new AbortController();
+      const outcome = store.beginLinkPairing().submitExternal(invitedLink, attempt.signal);
+      await dialing.promise;
+
+      attempt.abort();
+
+      await expect(outcome).resolves.toEqual({ status: "cancelled" });
+      expect(requests).toEqual([]);
+      expect(invites).toEqual([]);
+    });
+
+    it("withdraws the question and reports cancelled when aborted while asking", async () => {
+      const { store, invites } = createInvitedProbeStore({ saved: [savedOverRelay] });
+      const asked = nextHostConfirmationChange(store);
+      const attempt = new AbortController();
+      const outcome = store.beginLinkPairing().submitExternal(invitedLink, attempt.signal);
+      await asked;
+
+      attempt.abort();
+
+      await expect(outcome).resolves.toEqual({ status: "cancelled" });
+      expect(store.getPendingHostConfirmation()).toBeNull();
+      expect(invites).toEqual([]);
+    });
   });
 
   it("redeems invited opened links before reporting connected and propagates rejections", async () => {

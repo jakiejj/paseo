@@ -9,7 +9,6 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { openAddClusterSheet } from "@/clusters/cluster-form-request";
-import { isRustDaemonAdapterBuild } from "@/rust-host/adapter-build";
 import { ExpectedConnectionHostContext } from "@/runtime/host-runtime";
 import { useStore } from "zustand";
 import { AddHostMethodModal } from "./internal/add-host-method-modal";
@@ -21,6 +20,10 @@ import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { PairScanContent } from "./internal/scan";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { createAddHostFlow, type AddHostOptions, type AddHostSession } from "./internal/model";
+
+export { getAddHostCapabilities } from "./internal/capabilities";
+export { ADD_HOST_METHOD_PRESENTATION } from "./internal/method-presentation";
+export type { AddHostCapabilities, AddHostMethod } from "./internal/model";
 
 const Context = createContext<ReturnType<typeof createAddHostFlow> | null>(null);
 
@@ -46,14 +49,15 @@ export function AddHostFlowHost() {
 
 export function useAddHost({
   method,
+  menu,
   onAdded,
   onDismiss,
 }: Omit<AddHostOptions, "openedLink"> = {}) {
   const flow = useContext(Context);
   if (!flow) throw new Error("useAddHost requires AddHostProvider");
   return useCallback(
-    () => flow.open({ method, onAdded, onDismiss }),
-    [flow, method, onAdded, onDismiss],
+    () => flow.open({ method, menu, onAdded, onDismiss }),
+    [flow, method, menu, onAdded, onDismiss],
   );
 }
 
@@ -81,13 +85,6 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
     session.close();
     openAddClusterSheet();
   }, [session]);
-  const direct = useCallback(() => session.choose("direct"), [session]);
-  const ssh = useCallback(() => session.choose("ssh"), [session]);
-  const et = useCallback(() => session.choose("et"), [session]);
-  const etTunnel = useCallback(() => session.choose("etTunnel"), [session]);
-  const link = useCallback(() => session.choose("link"), [session]);
-  const scan = useCallback(() => session.choose("scan"), [session]);
-  const scanned = useCallback((serverId: string) => session.complete({ serverId }), [session]);
   const header = useMemo(
     () => ({ title: t("pairing.scan.title"), back: { onPress: session.back } }),
     [t, session],
@@ -95,18 +92,12 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
   return (
     <ExpectedConnectionHostContext.Provider value={session.expectedServerId}>
       <AddHostMethodModal
+        menu={session.menu}
         visible={method === null}
         forExistingHost={!!session.expectedServerId}
         onClose={session.close}
-        onDirectConnection={direct}
-        onRemoteSsh={ssh}
-        onRemoteEt={et}
-        onEtTunnel={etTunnel}
-        onPasteLink={link}
-        onScanQr={scan}
-        onSaveClusterAccess={
-          isRustDaemonAdapterBuild && !session.expectedServerId ? saveClusterAccess : undefined
-        }
+        onChoose={session.choose}
+        onSaveClusterAccess={session.expectedServerId ? undefined : saveClusterAccess}
       />
       <AddHostModal
         visible={method === "direct"}
@@ -144,12 +135,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
           snapPoints={SCAN_SNAP_POINTS}
           desktopHeight="85%"
         >
-          <PairScanContent
-            expectedServerId={session.expectedServerId}
-            onConnected={scanned}
-            onEtPairing={session.pairEt}
-            onClose={session.back}
-          />
+          <PairScanContent onScan={session.scan} onClose={session.back} />
         </AdaptiveModalSheet>
       ) : null}
     </ExpectedConnectionHostContext.Provider>
