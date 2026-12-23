@@ -289,13 +289,23 @@ export async function readTimelinePage(
   );
 }
 
-/** The latest page, as the value the subscription starts from. */
+/**
+ * The latest page, as the value the subscription starts from. It replaces `held` whole, since rows
+ * kept from before could be out of date; the new generation drops older pages still being read
+ * for the window it replaced.
+ */
 export async function loadLatestTimelinePage(
   source: TopicSource,
   agentId: string,
+  held?: AgentTimeline,
 ): Promise<AgentTimeline> {
   const page = await readTimelinePage(source, agentId);
-  return mergeTimelineItems(EMPTY_TIMELINE, page.items, page.has_more && page.items.length > 0);
+  const latest = mergeTimelineItems(
+    EMPTY_TIMELINE,
+    page.items,
+    page.has_more && page.items.length > 0,
+  );
+  return held ? { ...latest, generation: (held.generation ?? 0) + 1 } : latest;
 }
 
 /** The page of items before the oldest one held. */
@@ -326,7 +336,7 @@ export const agentTimelineTopic: TopicDefinition<AgentTimeline> = {
     return applyAppend(state, delta);
   },
   resume: {
-    load: (source, params) => loadLatestTimelinePage(source, agentIdOf(params)),
+    load: (source, params, held) => loadLatestTimelinePage(source, agentIdOf(params), held),
     params: (params, state) =>
       state && state.maxRev > 0 ? { id: agentIdOf(params), since_rev: state.maxRev } : params,
     snapshot: (state, value) => mergeTimelineItems(state, parse(snapshotSchema, value)),

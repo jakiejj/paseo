@@ -347,6 +347,7 @@ describe("agent.timeline catch-up always terminates", () => {
   }
 
   const never = () => new Promise<never>(() => {});
+  const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
   it("a page load that never answers is refetched once, then fails visibly", async () => {
     const { store, subs, call } = setupCalls((n) =>
@@ -376,30 +377,63 @@ describe("agent.timeline catch-up always terminates", () => {
     expect(call.mock.calls.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("a delta this client cannot parse reopens without since_rev", async () => {
-    const { store, subs } = setupCalls(() =>
-      Promise.resolve({ items: [item(0), item(1)], has_more: false }),
+  it("a delta this client cannot parse reopens from a fresh page", async () => {
+    const { store, subs, call } = setupCalls((n) =>
+      Promise.resolve(
+        n === 1
+          ? { items: [item(0), item(1)], has_more: false }
+          : { items: [item(1), item(2)], has_more: true },
+      ),
     );
     store.acquire("h1", agentTimelineTopic, { id: "a1" });
     await vi.waitFor(() => expect(subs).toHaveLength(1));
-    subs[0]?.handlers.snapshot([item(0), item(1)], { resumed: false });
+    subs[0]?.handlers.snapshot([], { resumed: false });
     subs[0]?.handlers.delta({ op: "a-future-op" });
 
     vi.advanceTimersByTime(REOPEN_BASE_MS * 2);
     await vi.waitFor(() => expect(subs).toHaveLength(2));
-    expect(subs[1]?.params()).toEqual({ id: "a1" });
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(subs[1]?.params()).toEqual({ id: "a1", since_rev: 3 });
+    const state = value(store.read("h1", agentTimelineTopic, { id: "a1" }));
+    expect(state && ids(state)).toEqual(["it_1", "it_2"]);
+    // A page read for the replaced window must not land in this one.
+    expect(state?.generation).toBe(1);
   });
 
-  it("a resume that never sends a snapshot is retried without since_rev", async () => {
-    const { store, subs } = setupCalls(() =>
-      Promise.resolve({ items: [item(0), item(1)], has_more: false }),
+  it("a stalled resume refetches the latest page and never asks for the whole history", async () => {
+    const { store, subs, call } = setupCalls(() =>
+      Promise.resolve({ items: [item(8), item(9)], has_more: true }),
     );
     store.acquire("h1", agentTimelineTopic, { id: "a1" });
     await vi.waitFor(() => expect(subs).toHaveLength(1));
-    expect(subs[0]?.params()).toEqual({ id: "a1", since_rev: 2 });
 
     vi.advanceTimersByTime(TOPIC_STALL_MS);
     await vi.waitFor(() => expect(subs).toHaveLength(2));
-    expect(subs[1]?.params()).toEqual({ id: "a1" });
+    vi.advanceTimersByTime(TOPIC_STALL_MS);
+    expect(store.read("h1", agentTimelineTopic, { id: "a1" })).toMatchObject({
+      status: "stale",
+      error: expect.any(Error),
+    });
+    vi.advanceTimersByTime(REOPEN_BASE_MS);
+    await vi.waitFor(() => expect(subs).toHaveLength(3));
+
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(subs.map((sub) => sub.params())).toEqual(subs.map(() => ({ id: "a1", since_rev: 10 })));
+    subs[2]?.handlers.snapshot([], { resumed: false });
+    expect(store.read("h1", agentTimelineTopic, { id: "a1" }).status).toBe("live");
+  });
+
+  it("a host slower than the first allowance still gets there", async () => {
+    const answerMs = TOPIC_STALL_MS * 1.6;
+    const { store, subs } = setupCalls(async () => {
+      await delay(answerMs);
+      return { items: [item(0)], has_more: false };
+    });
+    store.acquire("h1", agentTimelineTopic, { id: "a1" });
+
+    await vi.advanceTimersByTimeAsync(TOPIC_STALL_MS * 2 + REOPEN_BASE_MS + answerMs);
+    expect(subs).toHaveLength(1);
+    subs[0]?.handlers.snapshot([], { resumed: false });
+    expect(store.read("h1", agentTimelineTopic, { id: "a1" }).status).toBe("live");
   });
 });
