@@ -23,6 +23,11 @@ fn verified(adapter: &str, cli: &str) -> Option<VerifiedVersions> {
     })
 }
 
+/// The pair for `crate::claude_native`; [`Claude`]'s own describes claude-agent-acp.
+pub(crate) fn claude_native_verified() -> Option<VerifiedVersions> {
+    verified("claude stream-json", "2.1.357")
+}
+
 /// A built-in provider: its plugin, and the native adapter it may run with
 /// instead of ACP (`[agents.providers.<id>] adapter = "native"`).
 pub(crate) struct Builtin {

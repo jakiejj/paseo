@@ -186,7 +186,7 @@ async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Re
     let dir = tempfile::tempdir()?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
     for (provider, adapter) in [
-        ("claude", "claude-agent-acp"),
+        ("claude", "claude stream-json"),
         ("codex", "codex app-server"),
     ] {
         let answer = call_as(
@@ -197,11 +197,6 @@ async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Re
         )
         .await?;
         let verified = &answer["verified"];
-        let adapter = if provider == "claude" && cfg!(bundled_claude_worker) {
-            "claude-agent-sdk"
-        } else {
-            adapter
-        };
         assert!(
             verified["adapter"]
                 .as_str()
@@ -9343,7 +9338,7 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
 
 // Compare the same protocol boundaries as the direct SDK session in rs-worker.test.ts.
 // A resolved permission updates its original row, so compare cumulative events.
-// The native transport (`claude_transport = "native"`) sends no TypeScript
+// The native transport sends no TypeScript
 // decisions, so it is held to the same events with nothing compared.
 #[cfg(unix)]
 async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
@@ -9548,10 +9543,7 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         return Ok(());
     }
     std::fs::create_dir(home.join("repo"))?;
-    std::fs::write(
-        home.join("config.toml"),
-        "[agents]\nprobe = false\nclaude_transport = \"native\"\n",
-    )?;
+    std::fs::write(home.join("config.toml"), "[agents]\nprobe = false\n")?;
     let e = Env {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
@@ -9751,7 +9743,7 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
     };
     std::fs::write(
         home.join("config.toml"),
-        format!("[agents]\nprobe = false\n{settings}\n"),
+        format!("[agents]\nprobe = false\nclaude_transport = \"sdk-worker\"\n{settings}\n"),
     )?;
     let e = Env {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,

@@ -1,5 +1,5 @@
-//! The native Claude transport (`[agents] claude_transport = "native"`): drives
-//! the `claude` CLI over its stream-json protocol, the one the Claude Agent SDK
+//! The native Claude transport (the default for Claude): drives the
+//! `claude` CLI over its stream-json protocol, the one the Claude Agent SDK
 //! speaks (`--input-format stream-json --output-format stream-json`, control
 //! requests for initialize, `can_use_tool`, hooks, interrupt and settings), and
 //! presents it to the runtime as the TypeScript SDK worker (`rs-worker.ts`): the

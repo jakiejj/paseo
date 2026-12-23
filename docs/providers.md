@@ -73,21 +73,14 @@ Permission decisions have a shadow of their own (see the inventory below). Switc
 subagent, permission and recovery decisions once live sessions agree. Test recovery with work
 still pending across a turn boundary.
 
-The worker stays the default transport. `[agents] claude_transport = "native"` replaces it with
-a Rust client for the `claude` CLI ([`claude_native.rs`](../rust/crates/agents/src/claude_native.rs)),
+The native transport is the default. `[agents] claude_transport = "sdk-worker"` selects the
+worker described above. Native is a Rust client for the `claude` CLI ([`claude_native.rs`](../rust/crates/agents/src/claude_native.rs)),
 which speaks the CLI's stream-json protocol as the SDK does and sends the worker's events, so
 the runtime drives both the same way. Its runtime safety frames carry no TypeScript decision or labels:
 Rust decides, `compared` stays 0, task fields come from its inventory, and `claude_runtime_safety = "typescript"` has no effect.
-A configured `[agents.providers.claude]` command or adapter wins over the switch. The native
-client does not yet do what the worker does for these, so keep the worker until it does:
-
-- the in-process Paseo MCP server (the native client passes the Paseo server as HTTP MCP);
-- the model manifest (it lists only the aliases), per-model thinking levels, `ultracode`,
-  fast mode and model discovery;
-- plan approval actions, MCP elicitation and user dialogs, rewind and file checkpoints,
-  the model catalog's context window for usage before a turn's first result,
-  and the daemon's or a plugin's appended system prompt;
-- images in tool results.
+A configured `[agents.providers.claude]` command or adapter wins over the switch. `cases!`
+in [`parity_tests.rs`](../rust/crates/agents/src/claude_native/parity_tests.rs) lists where the
+native client still differs from the worker.
 
 Subagents and workflows of a session opened again come from its transcripts, read by the same
 code as the list of a session that no process runs. The runtime asks for the conversation itself only
