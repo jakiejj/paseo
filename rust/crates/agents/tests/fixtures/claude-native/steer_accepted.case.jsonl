@@ -4,7 +4,7 @@
 {"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
 {"cli": "turn"}
 {"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "sleep 6 && echo one"}}
-{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update", "rawInput": {"command": "sleep 6 && echo one"}}}}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"rawInput": {"command": "sleep 6 && echo one"}}}}}
 {"rs": "sleep", "ms": 250}
 {"rs": "send", "id": "steer", "method": "_session/steering", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "Also say banana."}]}}
 {"rs": "wait", "for": {"id": "steer"}}

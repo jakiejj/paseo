@@ -4,7 +4,7 @@
 {"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "sleep"}]}}
 {"cli": "turn"}
 {"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "sleep 60"}}
-{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update", "rawInput": {"command": "sleep 60"}}}}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"rawInput": {"command": "sleep 60"}}}}}
 {"rs": "sleep", "ms": 200}
 {"rs": "notify", "method": "session/cancel", "params": {"sessionId": "$SESSION"}}
 {"cli": "expect", "match": {"type": "control_request", "request": {"subtype": "interrupt"}}}

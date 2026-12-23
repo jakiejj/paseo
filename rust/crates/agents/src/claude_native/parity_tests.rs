@@ -97,9 +97,13 @@ macro_rules! cases {
 }
 
 cases! {
+    claude_native_parity_autonomous_cancel: [Open, Timeline, Usage, Work, State, Stdin],
+    claude_native_parity_autonomous_prompt: [Open, Timeline, Usage, Work, State, Stdin],
+    claude_native_parity_autonomous_steer: [Open, Timeline, Usage, Work, State, Stdin],
     claude_native_parity_background_shell: [Open, Timeline, Usage, Work, State],
     claude_native_parity_background_stop: [Open, Timeline, Usage, Work, State, Replies, Stdin],
     claude_native_parity_bad_requests: [Open, Replies],
+    claude_native_parity_cancel_before_start: [Open, Usage, Work, State, Stdin],
     claude_native_parity_cancel_permission: [Open, Timeline, Usage, Work, State, Replies, Stdin],
     claude_native_parity_cancel_subagent: [Open, Usage, Work, State],
     claude_native_parity_cancel_subagents: [Open, Usage, Work, State],
