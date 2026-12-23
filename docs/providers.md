@@ -93,6 +93,10 @@ Subagents and workflows of a session opened again come from its transcripts, rea
 code as the list of a session that no process runs. The runtime asks for the conversation itself only
 on import (`_meta.paseo.replay`), because it keeps its own copy of every other session.
 
+One difference from the worker is deliberate. When Claude refuses the mode of a plan the user
+approved, the native client shows the plan again. The worker drops the ask, and Claude waits for an
+answer that never comes.
+
 `claude_provider_parity_native_projection` replays the runtime safety recording through the
 native projection, and the `claude_native_transport` lifecycle test runs the `claude-resume.jsonl`
 steps against the worker's scripted CLI.

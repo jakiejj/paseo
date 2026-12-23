@@ -34,6 +34,8 @@ mod turns;
 mod worker_events;
 
 #[cfg(test)]
+mod ask_tests;
+#[cfg(test)]
 mod parity_tests;
 
 use std::collections::HashMap;
@@ -54,6 +56,10 @@ use worker_events::{Event, WorkerEvents};
 /// that name a subagent's effort (`buildSubagentEffortHooks`), then Stop.
 const EFFORT_HOOKS: [&str; 3] = ["hook_0", "hook_1", "hook_2"];
 const STOP_HOOK: &str = "hook_3";
+
+/// The pause before a plan whose mode change failed is shown again. A tool policy can approve
+/// it at once each time, so this keeps the two from spinning.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `DEFAULT_MODES` in claude/agent.ts.
 const MODES: [(&str, &str, &str); 5] = [
@@ -128,8 +134,8 @@ struct St {
     metrics: metrics::Usage,
     /// What Claude asks the user, and what it may do without asking.
     permissions: permissions::Ledger,
-    /// The tool call each shown ask is about, by the CLI's id of the ask.
-    asked_tools: HashMap<String, Option<Value>>,
+    /// Where each pending ask came from, by its Paseo request id.
+    asks: HashMap<String, AskSource>,
     children: children::Children,
     /// Numbers CLI processes; a late exit of a replaced one is ignored.
     generation: u64,
@@ -138,6 +144,14 @@ struct St {
     control_seq: u64,
     config_dir: String,
     closed: bool,
+}
+
+/// The control request a pending ask answers. An ask ends with the process that sent it
+/// ([`St::withdraw_asks`]).
+struct AskSource {
+    generation: u64,
+    cli_id: String,
+    tool_use_id: Option<Value>,
 }
 
 struct Session {
@@ -388,7 +402,7 @@ impl Inner {
         if !is_mode(mode) {
             return Err(turn_error(invalid_mode(mode), None));
         }
-        self.apply_mode(mode)
+        self.apply_mode(mode, None)
             .await
             .map_err(|e| turn_error(e, None))?;
         Ok(json!({}))
@@ -396,7 +410,10 @@ impl Inner {
 
     /// Port of `setMode` (agent.ts), for the mode RPC and a plan approval that enters a mode.
     /// Like it, this sends no mode update: the runtime knows the mode it asked for.
-    async fn apply_mode(self: &Arc<Self>, mode: &str) -> Result<(), String> {
+    ///
+    /// `asked_by` is the process whose plan the user approved. Only it can take the mode: a new
+    /// Claude has no such plan, so none is launched for it.
+    async fn apply_mode(self: &Arc<Self>, mode: &str, asked_by: Option<u64>) -> Result<(), String> {
         let (previous, previous_mode, previous_invalid) = {
             let mut st = self.st();
             let query = st.turns.query.as_ref().map(|q| q.generation);
@@ -411,7 +428,11 @@ impl Inner {
                 }
             });
         };
-        let live = match self.ensure_query(Some(mode)).await {
+        let launched = match asked_by {
+            Some(generation) => Ok(generation),
+            None => self.ensure_query(Some(mode)).await,
+        };
+        let live = match launched {
             Ok(live) => live,
             Err(e) => {
                 restore(false);
@@ -426,18 +447,21 @@ impl Inner {
             .await
         {
             // The query was launched in the rejected mode; relaunch in the current one next time.
-            restore(previous != Some(live));
+            restore(asked_by.is_none() && previous != Some(live));
             return Err(launch::warnings::normalize_sdk_error_message(&e));
         }
         self.with(|st| {
+            if asked_by.is_some_and(|generation| !st.turns.owns(generation)) {
+                return Err("Claude exited before the plan was approved".to_string());
+            }
             st.permissions.set_mode(Some(&previous_mode), mode);
             if let Some(s) = st.session.as_mut() {
                 s.mode = mode.into();
                 s.set_config("modeId", Some(json!(mode)));
                 s.persisted = None;
             }
-        });
-        Ok(())
+            Ok(())
+        })
     }
 
     /// A control request to the query `generation`.
@@ -567,10 +591,14 @@ impl Inner {
     /// itself, as `processControlRequest` does: `elicitation` declines, and a dialog nothing
     /// answers is left silent for the CLI to settle.
     async fn on_control_request(self: &Arc<Self>, cli: &Arc<Conn>, generation: u64, msg: Value) {
+        // The SDK skips what a process still sends after its query closed.
+        if !self.st().turns.owns(generation) {
+            return;
+        }
         let request_id = msg["request_id"].as_str().unwrap_or_default().to_string();
         let request = &msg["request"];
         match request["subtype"].as_str().unwrap_or_default() {
-            "can_use_tool" => self.can_use_tool(&request_id, request),
+            "can_use_tool" => self.can_use_tool(generation, &request_id, request),
             "mcp_message" => self.mcp_message(cli, request_id, request).await,
             "hook_callback" => {
                 self.with(|st| {
@@ -625,7 +653,7 @@ impl Inner {
 
     /// A `can_use_tool` ask (`canUseTool` in agent.ts): Bypass approves it, the user decides
     /// it over ACP, or it is denied.
-    fn can_use_tool(&self, cli_id: &str, request: &Value) {
+    fn can_use_tool(&self, generation: u64, cli_id: &str, request: &Value) {
         let paseo_id = format!("permission-{}", random_uuid());
         let options = permissions::sdk_options(request);
         let tool_use_id = options.get("toolUseID").cloned();
@@ -636,6 +664,12 @@ impl Inner {
             json!({})
         };
         self.with(|st| {
+            // A retired process gets no answer, and one ask is shown once however often it is
+            // delivered (the SDK's `handleControlRequest`).
+            if st.closed || !st.turns.owns(generation) || st.ask_from(generation, cli_id).is_some()
+            {
+                return;
+            }
             let (session_id, mode, cwd, servers) = match &st.session {
                 Some(s) => (
                     s.id.clone(),
@@ -648,7 +682,6 @@ impl Inner {
             let asked = st.permissions.ask(
                 permissions::Asking {
                     id: &paseo_id,
-                    cli_id,
                     tool,
                     input: &input,
                     options: &options,
@@ -672,15 +705,22 @@ impl Inner {
                     result, timeline, ..
                 }) => {
                     // Denied at once: nothing awaits it, so it is withdrawn here.
-                    st.permissions.withdraw(cli_id);
+                    st.permissions.withdraw(&paseo_id);
                     st.emit_answer(timeline);
                     let result = permissions::sdk_result(result, tool_use_id.as_ref());
                     st.to_cli(control_success(cli_id, result));
                 }
                 Ok(Asked::Prompt { method, params, .. }) => {
-                    st.asked_tools.insert(cli_id.into(), tool_use_id);
+                    st.asks.insert(
+                        paseo_id.clone(),
+                        AskSource {
+                            generation,
+                            cli_id: cli_id.into(),
+                            tool_use_id,
+                        },
+                    );
                     st.send(Out::Ask {
-                        cli_id: cli_id.into(),
+                        id: paseo_id.clone(),
                         method,
                         params,
                     });
@@ -692,33 +732,40 @@ impl Inner {
 
     /// The runtime's reply to an ask (`respondToPermission` in agent.ts). A reply that cannot be
     /// delivered shows the ask again, and the ask stays pending until one can be.
-    async fn answered(self: &Arc<Self>, cli_id: String, reply: Option<Value>) {
+    async fn answered(self: &Arc<Self>, id: String, reply: Option<Value>) {
         let answer = self.with(|st| {
-            let cwd = st.cwd();
-            // None: withdrawn while it was shown, and Claude has moved on.
-            let answer = st.permissions.answer(&cli_id, reply.as_ref(), &cwd)?;
+            // None: withdrawn while it was shown, or its Claude is gone.
+            let answer = st.permissions.decide(&id, reply.as_ref(), &st.cwd())?;
             if answer.outcome.get("error").is_some() {
-                let (method, params) = st.permissions.reprompt(&cli_id)?;
-                st.send(Out::Ask {
-                    cli_id: cli_id.clone(),
-                    method,
-                    params,
-                });
+                st.show_again(&id);
                 return None;
             }
-            Some(answer)
+            Some((st.asks.get(&id)?.generation, answer))
         });
-        let Some(answer) = answer else { return };
+        let Some((generation, answer)) = answer else {
+            return;
+        };
         if let Some(mode) = answer.outcome["mode"].as_str()
-            && let Err(e) = self.apply_mode(mode).await
+            && let Err(e) = self.apply_mode(mode, Some(generation)).await
         {
-            tracing::debug!("claude plan approval mode: {e}");
+            // TypeScript forgets the ask here and leaves Claude waiting. The plan must not run in
+            // a mode the user did not choose, so the user decides again.
+            tracing::warn!("claude refused the mode of an approved plan: {e}");
+            tokio::time::sleep(ASK_AGAIN).await;
+            self.with(|st| st.show_again(&id));
+            return;
         }
         self.with(|st| {
-            let tool_use_id = st.asked_tools.remove(&cli_id).flatten();
+            // The turn was canceled or Claude exited while the mode changed.
+            if !st.permissions.settle(&id, &answer) {
+                return;
+            }
+            let Some(ask) = st.asks.remove(&id) else {
+                return;
+            };
             let result =
-                permissions::sdk_result(answer.outcome["result"].clone(), tool_use_id.as_ref());
-            st.to_cli(control_success(&cli_id, result));
+                permissions::sdk_result(answer.outcome["result"].clone(), ask.tool_use_id.as_ref());
+            st.to_cli(control_success(&ask.cli_id, result));
             st.emit_answer(answer.timeline);
         });
     }
@@ -742,12 +789,15 @@ impl Inner {
             }
             "control_request" => self.on_control_request(cli, generation, msg).await,
             "control_cancel_request" => {
-                let id = msg["request_id"].as_str().unwrap_or_default();
+                let cli_id = msg["request_id"].as_str().unwrap_or_default();
                 self.with(|st| {
-                    if st.permissions.withdraw(id) {
-                        st.asked_tools.remove(id);
-                        st.to_cli(control_error(id, permissions::ABORTED));
-                        st.send(Out::Withdraw(id.into()));
+                    if st.turns.owns(generation)
+                        && let Some(id) = st.ask_from(generation, cli_id)
+                    {
+                        st.permissions.withdraw(&id);
+                        st.asks.remove(&id);
+                        st.to_cli(control_error(cli_id, permissions::ABORTED));
+                        st.send(Out::Withdraw(id));
                         st.emit(Event::Unseen);
                     }
                 });

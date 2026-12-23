@@ -42,7 +42,7 @@ pub(super) enum Out {
     Update(Value),
     /// Show a permission ask. Its reply goes to [`Inner::answered`].
     Ask {
-        cli_id: String,
+        id: String,
         method: &'static str,
         params: Value,
     },
@@ -136,7 +136,7 @@ impl Turns {
             .or(self.autonomous.as_deref())
     }
 
-    fn owns(&self, generation: u64) -> bool {
+    pub(super) fn owns(&self, generation: u64) -> bool {
         self.query
             .as_ref()
             .is_some_and(|q| q.generation == generation)
@@ -1133,17 +1133,46 @@ impl St {
 
     // ---- Interrupting.
 
+    /// The pending ask that process `generation` sent as `cli_id`.
+    pub(super) fn ask_from(&self, generation: u64, cli_id: &str) -> Option<String> {
+        self.asks
+            .iter()
+            .find(|(_, ask)| ask.generation == generation && ask.cli_id == cli_id)
+            .map(|(id, _)| id.clone())
+    }
+
+    /// Shows an ask again whose reply could not be used. Nothing, once it is withdrawn.
+    pub(super) fn show_again(&mut self, id: &str) {
+        if let Some((method, params)) = self.permissions.reprompt(id) {
+            self.send(Out::Ask {
+                id: id.into(),
+                method,
+                params,
+            });
+        }
+    }
+
+    /// Takes back every pending ask. Returns the CLI's ids of them, in arrival order.
+    ///
+    /// The end of a process does this too (`performCleanup` in the SDK aborts `canUseTool`): a
+    /// later reply must not reach, or start, another one.
+    fn withdraw_asks(&mut self) -> Vec<String> {
+        let mut cli_ids = vec![];
+        for id in self.permissions.withdraw_all() {
+            cli_ids.extend(self.asks.remove(&id).map(|ask| ask.cli_id));
+            self.send(Out::Withdraw(id));
+            self.emit(Event::Unseen);
+        }
+        cli_ids
+    }
+
     /// Port of `rejectAllPendingPermissions` (agent.ts). Returns what Claude is told: the SDK
     /// writes it once the promises settle, after the interrupt.
     fn reject_permissions(&mut self, error: &str) -> Vec<Value> {
-        let mut answers = vec![];
-        for cli_id in self.permissions.withdraw_all() {
-            self.asked_tools.remove(&cli_id);
-            answers.push(super::control_error(&cli_id, error));
-            self.send(Out::Withdraw(cli_id));
-            self.emit(Event::Unseen);
-        }
-        answers
+        self.withdraw_asks()
+            .iter()
+            .map(|cli_id| super::control_error(cli_id, error))
+            .collect()
     }
 
     /// The Stop hook (`observeStop` in agent.ts): what Claude scheduled to wake it.
@@ -1174,6 +1203,7 @@ impl St {
         self.turns
             .unstarted
             .retain(|(_, kind)| *kind != Unstarted::Steer);
+        self.withdraw_asks();
         query
     }
 
@@ -1229,6 +1259,7 @@ impl St {
     fn pump_ended(&mut self, error: Option<&str>) {
         // An interrupted request ends the SDK's stream like any other end.
         let error = error.filter(|e| !e.to_lowercase().contains("request was aborted"));
+        self.withdraw_asks();
         self.fail_active_turns(error.unwrap_or("Claude stream ended before terminal result"));
         self.detach_query();
     }
@@ -1283,7 +1314,7 @@ impl Inner {
         self.st().out = Some(tx);
         let inner = Arc::downgrade(self);
         tokio::spawn(async move {
-            // The JSON-RPC ids of the asks shown, by the CLI's id.
+            // The JSON-RPC ids of the asks shown, by the Paseo id.
             let mut shown = HashMap::new();
             while let Some(out) = rx.recv().await {
                 let Some(inner) = inner.upgrade() else { return };
@@ -1293,25 +1324,22 @@ impl Inner {
                         let params = json!({"sessionId": inner.session_id(), "update": update});
                         let _ = acp.notify("session/update", params).await;
                     }
-                    Out::Ask {
-                        cli_id,
-                        method,
-                        params,
-                    } => {
-                        if let Ok((id, reply)) = acp.send_request_with_id(method, params).await {
-                            shown.insert(cli_id.clone(), id);
+                    Out::Ask { id, method, params } => {
+                        if let Ok((rpc_id, reply)) = acp.send_request_with_id(method, params).await
+                        {
+                            shown.insert(id.clone(), rpc_id);
                             let inner = Arc::downgrade(&inner);
                             tokio::spawn(async move {
                                 let reply = reply.await.ok();
                                 if let Some(inner) = Weak::upgrade(&inner) {
-                                    inner.answered(cli_id, reply).await;
+                                    inner.answered(id, reply).await;
                                 }
                             });
                         }
                     }
-                    Out::Withdraw(cli_id) => {
-                        if let Some(id) = shown.remove(&cli_id) {
-                            let params = json!({"requestId": id});
+                    Out::Withdraw(id) => {
+                        if let Some(rpc_id) = shown.remove(&id) {
+                            let params = json!({"requestId": rpc_id});
                             let _ = acp.notify("$/cancel_request", params).await;
                         }
                     }
@@ -1784,6 +1812,8 @@ impl Inner {
             st.turns.reply = None;
             st.turns.launching = None;
             st.controls.clear();
+            st.permissions.withdraw_all();
+            st.asks.clear();
             st.turns.query.take()
         };
         if let Some(q) = query {

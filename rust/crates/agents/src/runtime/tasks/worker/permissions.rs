@@ -137,7 +137,6 @@ impl Shadow {
                     .ask(
                         Asking {
                             id: &id,
-                            cli_id: &id,
                             tool: &tool_name,
                             input: &input,
                             options: &options,

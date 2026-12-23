@@ -442,10 +442,8 @@ pub(crate) enum Asked {
 
 /// The ask's question, as `canUseTool` receives it.
 pub(crate) struct Asking<'a> {
-    /// The Paseo request id.
+    /// The Paseo request id, which the ask is pending under.
     pub id: &'a str,
-    /// The CLI's request id, which the answer goes back under.
-    pub cli_id: &'a str,
     pub tool: &'a str,
     pub input: &'a Value,
     /// The SDK's options (`sdk_options`).
@@ -482,7 +480,7 @@ struct Pending {
 /// itself, and the mode a plan returns to.
 #[derive(Default)]
 pub(crate) struct Ledger {
-    /// Pending by CLI request id, in the order the asks came (`withdraw_all` keeps it).
+    /// Pending by Paseo request id, in the order the asks came (`withdraw_all` keeps it).
     pending: Vec<(String, Pending)>,
     /// Commands granted "for this session": Claude Code keeps the rule for the session.
     granted: HashSet<String>,
@@ -551,9 +549,8 @@ impl Ledger {
             Some(_) => None,
             None => self.denied_row(&request, &json!({"behavior": "deny"}), scope.cwd),
         };
-        self.pending.retain(|(id, _)| id != ask.cli_id);
         self.pending.push((
-            ask.cli_id.into(),
+            ask.id.into(),
             Pending {
                 request: request.clone(),
                 prompt,
@@ -573,34 +570,39 @@ impl Ledger {
         })
     }
 
-    fn get(&self, cli_id: &str) -> Option<&Pending> {
+    fn get(&self, id: &str) -> Option<&Pending> {
         self.pending
             .iter()
-            .find(|(id, _)| id == cli_id)
+            .find(|(pending, _)| pending == id)
             .map(|(_, p)| p)
     }
 
-    fn take(&mut self, cli_id: &str) -> Option<Pending> {
-        let at = self.pending.iter().position(|(id, _)| id == cli_id)?;
+    fn take(&mut self, id: &str) -> Option<Pending> {
+        let at = self.pending.iter().position(|(pending, _)| pending == id)?;
         Some(self.pending.remove(at).1)
     }
 
     /// The prompt again, for a reply that could not be delivered.
-    pub(crate) fn reprompt(&self, cli_id: &str) -> Option<(&'static str, Value)> {
-        self.get(cli_id)
+    pub(crate) fn reprompt(&self, id: &str) -> Option<(&'static str, Value)> {
+        self.get(id)
             .and_then(|p| p.prompt.as_ref())
             .map(|p| (p.method, p.params.clone()))
     }
 
     /// `respondToPermission`: the user's reply (`reply` is the ACP result, `None` when there is
     /// none) as the SDK's result. `None` when the ask is not pending.
-    pub(crate) fn answer(
-        &mut self,
-        cli_id: &str,
-        reply: Option<&Value>,
-        cwd: &str,
-    ) -> Option<Answer> {
-        let pending = self.get(cli_id)?;
+    pub(crate) fn answer(&mut self, id: &str, reply: Option<&Value>, cwd: &str) -> Option<Answer> {
+        let answer = self.decide(id, reply, cwd)?;
+        if answer.outcome.get("error").is_none() {
+            self.settle(id, &answer);
+        }
+        Some(answer)
+    }
+
+    /// [`Ledger::answer`] that leaves the ask pending, for an answer that must wait for a
+    /// mode change. [`Ledger::settle`] ends it.
+    pub(crate) fn decide(&self, id: &str, reply: Option<&Value>, cwd: &str) -> Option<Answer> {
+        let pending = self.get(id)?;
         let response = match (&pending.prompt, reply) {
             (Some(prompt), Some(reply)) => prompt.answer(reply),
             _ => json!({"behavior": "deny"}),
@@ -621,8 +623,6 @@ impl Ledger {
         } else {
             self.denied_row(&pending.request, &response, cwd)
         };
-        self.take(cli_id)?;
-        self.retain(&outcome["result"]);
         Some(Answer {
             response,
             outcome,
@@ -630,12 +630,21 @@ impl Ledger {
         })
     }
 
-    /// Forgets an ask that is no longer wanted. False when it was already answered.
-    pub(crate) fn withdraw(&mut self, cli_id: &str) -> bool {
-        self.take(cli_id).is_some()
+    /// Ends an answered ask. False when it was withdrawn meanwhile.
+    pub(crate) fn settle(&mut self, id: &str, answer: &Answer) -> bool {
+        let pending = self.take(id).is_some();
+        if pending {
+            self.retain(&answer.outcome["result"]);
+        }
+        pending
     }
 
-    /// Forgets every ask still pending, and returns their CLI ids in arrival order.
+    /// Forgets an ask that is no longer wanted. False when it was already answered.
+    pub(crate) fn withdraw(&mut self, id: &str) -> bool {
+        self.take(id).is_some()
+    }
+
+    /// Forgets every ask still pending, and returns their ids in arrival order.
     pub(crate) fn withdraw_all(&mut self) -> Vec<String> {
         self.pending.drain(..).map(|(id, _)| id).collect()
     }
@@ -848,7 +857,6 @@ mod tests {
                         .ask(
                             Asking {
                                 id: &id,
-                                cli_id: &id,
                                 tool: input["toolName"].as_str().unwrap_or_default(),
                                 input: &input["input"],
                                 options: &options,
@@ -948,7 +956,6 @@ mod tests {
         let options = Map::new();
         let bash = Asking {
             id: "p1",
-            cli_id: "c1",
             tool: "Bash",
             input: &json!({"command": "ls"}),
             options: &options,
@@ -958,7 +965,7 @@ mod tests {
             panic!("a Bash ask is shown")
         };
         let answer = ledger
-            .answer("c1", Some(&json!({"outcome": {"outcome": "selected", "optionId": "reject_once"}, "_meta": {"paseo": {"denyMessage": "Not here."}}})), "/w")
+            .answer("p1", Some(&json!({"outcome": {"outcome": "selected", "optionId": "reject_once"}, "_meta": {"paseo": {"denyMessage": "Not here."}}})), "/w")
             .expect("pending");
         assert_eq!(
             answer.outcome["result"],
@@ -974,7 +981,6 @@ mod tests {
         let plan = json!({"plan": "1. Build"});
         let plan_input = Asking {
             id: "p2",
-            cli_id: "c2",
             tool: "ExitPlanMode",
             input: &plan,
             options: &options,
@@ -987,7 +993,7 @@ mod tests {
         assert_eq!(params["toolCall"]["title"], "ExitPlanMode");
         let answer = ledger
             .answer(
-                "c2",
+                "p2",
                 Some(&json!({"outcome": {"outcome": "selected", "optionId": "implement_resume"}})),
                 "/w",
             )
@@ -1003,7 +1009,6 @@ mod tests {
         let input = json!({"questions": [{"question": "  ", "options": [{"label": "A"}]}]});
         let ask = Asking {
             id: "q1",
-            cli_id: "q1",
             tool: "AskUserQuestion",
             input: &input,
             options: &options,

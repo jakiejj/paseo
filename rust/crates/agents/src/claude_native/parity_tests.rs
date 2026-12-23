@@ -113,6 +113,7 @@ cases! {
     claude_native_parity_compaction: [Open, Usage],
     claude_native_parity_crash_idle: [Open, Usage],
     claude_native_parity_crash_mid_turn: [Open, Usage],
+    claude_native_parity_crash_plan: [Open, Usage],
     claude_native_parity_error_api: [Open, Usage],
     claude_native_parity_error_auth: [Open, Usage],
     claude_native_parity_error_max_turns: [Open, Usage],
