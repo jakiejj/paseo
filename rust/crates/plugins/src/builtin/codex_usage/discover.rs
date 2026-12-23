@@ -1,4 +1,4 @@
-//! Which `auth.json` files a scope can see. Port of `globalRoutes`, `sessionRoutes` and
+//! Which Codex logins a scope can see. Port of `globalRoutes`, `sessionRoutes` and
 //! `shouldSuppressLocalCodexAuth`; the OpenCode, Pi and OMP routes are deferred past v1.
 
 use std::collections::BTreeMap;
@@ -6,8 +6,9 @@ use std::path::Path;
 
 use paseo_plugin::usage::{Launch, ScopeKind, UsageAccount, UsageScope};
 
-use super::auth::{Input, account_identity, read_auth};
+use super::auth::{Input, Route, account_identity, read_auth};
 use super::js::path_join;
+use super::keyring::KeyringLogins;
 
 type Env = BTreeMap<String, String>;
 
@@ -56,37 +57,49 @@ fn launch_env(scope: &UsageScope) -> Env {
     env
 }
 
-fn global_routes(scope: &UsageScope, home: &str) -> Vec<Input> {
+/// The login files a scope reads, and the home the Codex it launches would sign in from.
+#[derive(Default)]
+struct Routes {
+    paths: Vec<String>,
+    codex_home: Option<String>,
+}
+
+fn global_routes(scope: &UsageScope, home: &str) -> Routes {
     let launch = scope.launch.as_ref();
     let codex_env = launch_env(scope);
-    let codex_home = match launch {
+    let user_home = match launch {
         Some(_) => var(&codex_env, "HOME")
             .or_else(|| var(&codex_env, "USERPROFILE"))
             .unwrap_or(home),
         None => home,
     };
-    let mut candidates = Vec::new();
-    if !should_suppress_local_codex_auth(&codex_env, launch) {
-        let mut paths = Vec::new();
-        if let Some(codex_home_var) = var(&codex_env, "CODEX_HOME") {
-            paths.push(path_join(&[codex_home_var, "auth.json"]));
-        }
-        paths.push(path_join(&[codex_home, ".codex", "auth.json"]));
-        for path in paths {
-            let input = Input::codex(path);
-            if !candidates.contains(&input) {
-                candidates.push(input);
-            }
-        }
-    }
     // OpenCode (auth.json and opencode.db), Pi and OMP logins are deferred past v1.
-    candidates
+    if should_suppress_local_codex_auth(&codex_env, launch) {
+        return Routes::default();
+    }
+    let codex_home = codex_home(&codex_env, user_home);
+    let mut paths = vec![
+        path_join(&[&codex_home, "auth.json"]),
+        path_join(&[user_home, ".codex", "auth.json"]),
+    ];
+    paths.dedup();
+    Routes {
+        paths,
+        codex_home: Some(codex_home),
+    }
 }
 
-fn session_routes(scope: &UsageScope, provider: &str, home: &str) -> Vec<Input> {
+fn codex_home(env: &Env, user_home: &str) -> String {
+    match var(env, "CODEX_HOME") {
+        Some(dir) => dir.to_owned(),
+        None => path_join(&[user_home, ".codex"]),
+    }
+}
+
+fn session_routes(scope: &UsageScope, provider: &str, home: &str) -> Routes {
     if provider != "codex" {
         // OpenCode, Pi and OMP sessions on `openai/*` models are deferred past v1.
-        return Vec::new();
+        return Routes::default();
     }
     // A provider's launch carries its whole environment; the scope's is only locators.
     let launch = scope.launch.as_ref();
@@ -98,18 +111,72 @@ fn session_routes(scope: &UsageScope, provider: &str, home: &str) -> Vec<Input> 
         None => home,
     };
     if should_suppress_local_codex_auth(&codex_env, launch) {
-        return Vec::new();
+        return Routes::default();
     }
-    let dir = match var(&codex_env, "CODEX_HOME") {
-        Some(dir) => dir.to_owned(),
-        None => path_join(&[home, ".codex"]),
-    };
-    vec![Input::codex(path_join(&[&dir, "auth.json"]))]
+    let codex_home = codex_home(&codex_env, home);
+    Routes {
+        paths: vec![path_join(&[&codex_home, "auth.json"])],
+        codex_home: Some(codex_home),
+    }
 }
 
-pub async fn discover(scope: &UsageScope) -> Vec<UsageAccount> {
+/// How this scope starts Codex. A launch carries the provider's whole environment.
+fn keyring_launch(scope: &UsageScope) -> Launch {
+    let mut launch = scope.launch.clone().unwrap_or_else(|| Launch {
+        command: "codex".into(),
+        args: Vec::new(),
+        env: scope.env.clone(),
+    });
+    // The native adapter's command already ends in the subcommand the keyring lookup adds.
+    if let Some(at) = launch.args.iter().position(|arg| arg == "app-server") {
+        launch.args.truncate(at);
+    }
+    // Ask the Codex that agents run: without a configured command, `CODEX_PATH` selects it.
+    if launch.command == "codex"
+        && let Some(path) = var(&launch.env, "CODEX_PATH")
+    {
+        launch.command = path.to_owned();
+    }
+    launch
+}
+
+/// `auth.json` is Codex's default store. Without it the login may be in the keyring, which only
+/// Codex reads.
+async fn keyring_account(
+    scope: &UsageScope,
+    codex_home: &str,
+    keyring: &KeyringLogins,
+) -> Option<UsageAccount> {
+    let home = Path::new(codex_home);
+    if !home.exists() || home.join("auth.json").exists() {
+        return None;
+    }
+    let offline = matches!(scope.kind, ScopeKind::Session { offline: true, .. });
+    let login = keyring
+        .find(codex_home, keyring_launch(scope), offline)
+        .await?;
+    let input = Input {
+        route: Route::CodexAppServer {
+            launch: login.launch,
+            account_key: login.key.clone(),
+        },
+    };
+    Some(account(login.key, login.label, &input))
+}
+
+fn account(key: String, label: Option<String>, input: &Input) -> UsageAccount {
+    UsageAccount {
+        key,
+        label,
+        harness: Some("Codex".into()),
+        provider: Some("codex".into()),
+        input: serde_json::to_value(input).unwrap_or_default(),
+    }
+}
+
+pub async fn discover(scope: &UsageScope, keyring: Option<&KeyringLogins>) -> Vec<UsageAccount> {
     let default_home = scope.home.to_string_lossy();
-    let candidates = match &scope.kind {
+    let Routes { paths, codex_home } = match &scope.kind {
         ScopeKind::Global => global_routes(scope, &default_home),
         ScopeKind::Session { provider, .. } => {
             let home = var(&scope.env, "HOME")
@@ -119,18 +186,16 @@ pub async fn discover(scope: &UsageScope) -> Vec<UsageAccount> {
         }
     };
     let mut present = Vec::new();
-    for input in candidates {
-        let Some(auth) = read_auth(Path::new(&input.route.path)).await else {
+    if let (Some(keyring), Some(codex_home)) = (keyring, codex_home) {
+        present.extend(keyring_account(scope, &codex_home, keyring).await);
+    }
+    for path in paths {
+        let Some(auth) = read_auth(Path::new(&path)).await else {
             continue;
         };
+        let input = Input::codex(path);
         let (key, label) = account_identity(&auth, &input);
-        present.push(UsageAccount {
-            key,
-            label,
-            harness: Some("Codex".into()),
-            provider: Some("codex".into()),
-            input: serde_json::to_value(&input).unwrap_or_default(),
-        });
+        present.push(account(key, label, &input));
     }
     present
 }

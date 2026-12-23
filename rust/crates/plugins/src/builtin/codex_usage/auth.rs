@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-/// The account input, `{route: {store, path}}`. Field order matters: the fallback account key
+/// The account input, `{route: {store, ...}}`. Field order matters: the fallback account key
 /// hashes `JSON.stringify(route)`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -19,38 +19,51 @@ pub struct Input {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Route {
-    pub store: String,
-    pub path: String,
+#[serde(
+    tag = "store",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Route {
+    Codex {
+        path: String,
+    },
+    /// A login only Codex can read, located by the launch that reported it.
+    CodexAppServer {
+        launch: String,
+        account_key: String,
+    },
 }
 
 impl Input {
     pub fn codex(path: String) -> Self {
         Self {
-            route: Route {
-                store: "codex".into(),
-                path,
-            },
+            route: Route::Codex { path },
         }
     }
 
     /// The TS `inputSchema`, restricted to the stores this port reads.
     pub fn parse(value: &Value) -> Result<Self, String> {
+        // OpenCode (file and database), Pi and OMP stores are deferred past v1.
+        if let Some(store @ ("opencode" | "opencode-db" | "pi" | "omp")) =
+            value.pointer("/route/store").and_then(Value::as_str)
+        {
+            return Err(format!("The {store} login store is not supported yet"));
+        }
         let input: Self =
             serde_json::from_value(value.clone()).map_err(|e| format!("Invalid input: {e}"))?;
-        if input.route.path.is_empty() {
-            return Err("Invalid input: route.path is empty".into());
+        let empty = match &input.route {
+            Route::Codex { path } => path.is_empty(),
+            Route::CodexAppServer {
+                launch,
+                account_key,
+            } => launch.is_empty() || account_key.is_empty(),
+        };
+        if empty {
+            return Err("Invalid input: a route field is empty".into());
         }
-        match input.route.store.as_str() {
-            "codex" => Ok(input),
-            // OpenCode (file and database), Pi and OMP stores are deferred past v1.
-            "opencode" | "opencode-db" | "pi" | "omp" => Err(format!(
-                "The {} login store is not supported yet",
-                input.route.store
-            )),
-            other => Err(format!("Invalid input: unknown store {other:?}")),
-        }
+        Ok(input)
     }
 }
 

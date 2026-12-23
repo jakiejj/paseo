@@ -1,5 +1,6 @@
 //! Port of `plugins/codex-usage-source`: Codex plan quota for the Codex CLI login in
-//! `$CODEX_HOME/auth.json` (default `~/.codex`). The OpenCode, Pi and OMP stores the TS plugin
+//! `$CODEX_HOME/auth.json` (default `~/.codex`), or in the OS keyring when there is no such file
+//! ([`keyring`]). The OpenCode, Pi and OMP stores the TS plugin
 //! also reads are deferred past v1.
 
 use std::path::Path;
@@ -15,12 +16,14 @@ use serde_json::Value;
 mod auth;
 mod discover;
 mod js;
+mod keyring;
 mod report;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use auth::hash_account_key;
-use auth::{Input, read_auth};
+use auth::{Input, Route, read_auth};
+use keyring::KeyringLogins;
 
 pub const SOURCE_ID: &str = "codex";
 const ICON: &str = include_str!("icon.svg");
@@ -41,7 +44,9 @@ impl Plugin for P {
     }
 
     fn usage_sources(&self) -> Vec<Arc<dyn UsageSource>> {
-        vec![Arc::new(CodexUsage::new(DEFAULT_BASE_URL))]
+        vec![Arc::new(
+            CodexUsage::new(DEFAULT_BASE_URL).with_keyring(KeyringLogins::default()),
+        )]
     }
 }
 
@@ -53,6 +58,8 @@ pub fn plugin() -> Arc<dyn Plugin> {
 pub struct CodexUsage {
     base_url: String,
     http: reqwest::Client,
+    /// Reads logins Codex keeps outside `auth.json`; without it only files are read.
+    keyring: Option<KeyringLogins>,
 }
 
 impl CodexUsage {
@@ -60,12 +67,30 @@ impl CodexUsage {
         Self {
             base_url: base_url.trim_end_matches('/').to_owned(),
             http: reqwest::Client::new(),
+            keyring: None,
         }
     }
 
+    fn with_keyring(mut self, keyring: KeyringLogins) -> Self {
+        self.keyring = Some(keyring);
+        self
+    }
+
     async fn fetch_usage(&self, input: &Value) -> Result<UsageReport, String> {
-        let input = Input::parse(input)?;
-        let auth = read_auth(Path::new(&input.route.path))
+        let path = match Input::parse(input)?.route {
+            Route::Codex { path } => path,
+            Route::CodexAppServer {
+                launch,
+                account_key,
+            } => {
+                let keyring = self
+                    .keyring
+                    .as_ref()
+                    .ok_or("Codex login store cannot be read")?;
+                return report::map_usage_value(&keyring.read(&launch, &account_key).await?);
+            }
+        };
+        let auth = read_auth(Path::new(&path))
             .await
             .ok_or("Codex login store no longer exists")?;
         // The codex store carries no expiry, so the TS "expired" problem never applies here.
@@ -127,7 +152,7 @@ impl UsageSource for CodexUsage {
     }
 
     async fn discover(&self, scope: &UsageScope) -> anyhow::Result<Vec<UsageAccount>> {
-        Ok(discover::discover(scope).await)
+        Ok(discover::discover(scope, self.keyring.as_ref()).await)
     }
 
     async fn fetch(&self, _scope: &UsageScope, input: &Value) -> UsageReport {

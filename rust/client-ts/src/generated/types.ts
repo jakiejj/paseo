@@ -3157,6 +3157,13 @@ export interface ProviderInstallationInfo {
   verified?: Verified;
 }
 
+/** A provider as usage reports name the logins it runs on. */
+export interface ProviderInstanceRef {
+  /** Provider id. */
+  id: string;
+  label: string;
+}
+
 export interface ProviderListParams {
   /** `false`: answer from the cache without starting catalog probes. */
   probe?: boolean | null;
@@ -3407,6 +3414,8 @@ export interface ReportEntry {
   last_successful?: LastSuccessful;
   /** Every login's failure when none succeeded, in login order. */
   login_errors?: LoginError[];
+  /** The providers running on this account; empty when no provider owns its logins. */
+  provider_instances?: ProviderInstanceRef[];
   /** `manual` when the source fetches only on the user's Refresh; absent means `automatic`. */
   refresh?: string;
   /**

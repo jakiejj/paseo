@@ -4664,6 +4664,7 @@ describe("plugins and usage", () => {
     fetched_at: "2026-12-03T10:00:00.000Z",
     successful_at: "2026-12-03T10:00:00.000Z",
     default_enabled: true,
+    provider_instances: [{ id: "claude", label: "Claude (Work)" }],
     report: {
       status: "available",
       plan_label: "Max",
@@ -4690,6 +4691,7 @@ describe("plugins and usage", () => {
     fetchedAt: "2026-12-03T10:00:00.000Z",
     successfulAt: "2026-12-03T10:00:00.000Z",
     defaultEnabled: true,
+    providerInstances: [{ id: "claude", label: "Claude (Work)" }],
     report: {
       status: "available",
       planLabel: "Max",
