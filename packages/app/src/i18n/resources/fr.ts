@@ -1832,7 +1832,7 @@ export const fr: TranslationResources = {
         pause: "Suspendre la gestion",
         daemonUpdated: "Daemon mis à jour vers la version {{version}}",
         supervisorRefresh:
-          "Le superviseur en cours d’exécution conserve son code d’origine. Son lanceur doit l’arrêter puis le redémarrer pour le mettre à jour.",
+          "Pour terminer la mise à jour, arrêtez complètement Paseo sur cet hôte, puis relancez-le.",
       },
       title: "Daemon",
       status: {
