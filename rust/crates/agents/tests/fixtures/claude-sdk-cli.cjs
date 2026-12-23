@@ -6,6 +6,13 @@ if (process.argv.includes("--version")) {
   process.exit();
 }
 const args = process.argv.slice(2);
+if (args.includes("--no-session-persistence")) {
+  // Model discovery answers once a session runs: only a catalog probe may wait for it.
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 600 && !require("node:fs").existsSync(`${__filename}.new.snapshot`); i++) {
+    Atomics.wait(pause, 0, 0, 50);
+  }
+}
 const value = (k) =>
   args.find((arg) => arg.startsWith(k + "="))?.slice(k.length + 1) ??
   (args.includes(k) ? args[args.indexOf(k) + 1] : undefined);
@@ -13,7 +20,32 @@ const session_id = value("--resume") || value("--session-id") || randomUUID();
 const send = (x) => console.log(JSON.stringify({ uuid: randomUUID(), session_id, ...x }));
 const permissionId = randomUUID();
 let refusedPlan = false;
-function acknowledge(x) {
+rl.on("line", (s) => {
+  const x = JSON.parse(s);
+  if (x.type === "control_request") onControlRequest(x);
+  if (x.type === "user") onUser(x);
+  if (
+    x.type === "control_response" &&
+    x.response.request_id === permissionId &&
+    x.response.response?.behavior === "allow"
+  ) {
+    finish();
+  }
+  if (refusedPlan && x.type === "control_response" && x.response.request_id === permissionId) {
+    finish(x.response.response?.message);
+  }
+});
+
+function onControlRequest(x) {
+  // A plan whose mode this CLI refuses ("refused-plan").
+  if (x.request.subtype === "set_permission_mode" && refusedPlan) {
+    const error = "no such mode";
+    send({
+      type: "control_response",
+      response: { subtype: "error", request_id: x.request_id, error },
+    });
+    return;
+  }
   if (x.request.subtype === "initialize") {
     // Each launch's systemPrompt.snapshot: false re-renders Claude Code's recorded prompt.
     require("node:fs").appendFileSync(
@@ -22,7 +54,6 @@ function acknowledge(x) {
     );
   }
   if (x.request.subtype === "initialize" && x.request.sdkMcpServers?.includes("paseo")) {
-    // Both the direct TS provider and the packaged RS worker run a private copy of this CLI.
     require("node:fs").writeFileSync(
       `${__filename}.${value("--resume") ? "resume" : "new"}.sdk`,
       "paseo",
@@ -46,118 +77,156 @@ function acknowledge(x) {
     },
   });
 }
-rl.on("line", (s) => {
-  const x = JSON.parse(s);
-  // A plan whose mode this CLI refuses ("refused-plan").
-  if (x.type === "control_request" && x.request.subtype === "set_permission_mode" && refusedPlan) {
-    const error = "no such mode";
+
+function onUser(x) {
+  send({
+    type: "system",
+    subtype: "init",
+    cwd: process.cwd(),
+    tools: [],
+    mcp_servers: [],
+    model: "claude-sonnet-4-6",
+    permissionMode: "default",
+    slash_commands: [],
+    apiKeySource: "none",
+    claude_code_version: "2.1.346",
+    output_style: "default",
+    skills: [],
+    plugins: [],
+  });
+  if (JSON.stringify(x.message.content).includes("refused-plan")) {
+    refusedPlan = true;
     send({
-      type: "control_response",
-      response: { subtype: "error", request_id: x.request_id, error },
+      type: "control_request",
+      request_id: permissionId,
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "ExitPlanMode",
+        input: { plan: "1. Go" },
+        tool_use_id: "plan-tool",
+      },
     });
     return;
   }
-  if (x.type === "control_request") acknowledge(x);
-  if (x.type === "user") {
-    send({
-      type: "system",
-      subtype: "init",
-      cwd: process.cwd(),
-      tools: [],
-      mcp_servers: [],
-      model: "claude-sonnet-4-6",
-      permissionMode: "default",
-      slash_commands: [],
-      apiKeySource: "none",
-      claude_code_version: "2.1.346",
-      output_style: "default",
-      skills: [],
-      plugins: [],
-    });
-    if (JSON.stringify(x.message.content).includes("refused-plan")) {
-      refusedPlan = true;
-      send({
-        type: "control_request",
-        request_id: permissionId,
-        request: {
-          subtype: "can_use_tool",
-          tool_name: "ExitPlanMode",
-          input: { plan: "1. Go" },
-          tool_use_id: "plan-tool",
-        },
-      });
-      return;
-    }
-    if (JSON.stringify(x.message.content).includes("worker-approval")) {
-      // The first worker is reloaded at the approval. Exercise child routing
-      // before that boundary so its summary proves the holder answered.
-      if (!value("--resume")) {
-        send({
-          type: "system",
-          subtype: "task_started",
-          task_id: "smoke-child",
-          task_type: "local_agent",
-          tool_use_id: "child-call",
-          description: "Inspect",
-          prompt: "Inspect",
-        });
-        send({
-          type: "system",
-          subtype: "task_updated",
-          task_id: "smoke-child",
-          patch: { status: "completed" },
-        });
-      }
-      // The resumed CLI reannounces an outstanding job before it needs input.
-      send({
-        type: "system",
-        subtype: "background_tasks_changed",
-        tasks: [{ task_id: "resumed-shell", task_type: "local_bash", description: "scan" }],
-      });
-      send({
-        type: "control_request",
-        request_id: permissionId,
-        request: {
-          subtype: "can_use_tool",
-          tool_name: "Bash",
-          input: { command: "pwd" },
-          tool_use_id: "test-tool",
-          permission_suggestions: [],
-        },
-      });
-      return;
-    }
+  if (JSON.stringify(x.message.content).includes("worker-approval")) {
+    // The first process is reloaded at the approval. Run a child before that boundary.
     if (!value("--resume")) {
       send({
         type: "system",
-        subtype: "background_tasks_changed",
-        tasks: [
-          { task_id: "smoke-task", task_type: "local_bash", description: "private smoke task" },
-        ],
+        subtype: "task_started",
+        task_id: "smoke-child",
+        task_type: "local_agent",
+        tool_use_id: "child-call",
+        description: "Inspect",
+        prompt: "Inspect",
+      });
+      send({
+        type: "system",
+        subtype: "task_updated",
+        task_id: "smoke-child",
+        patch: { status: "completed" },
       });
     }
-    send({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    // The resumed CLI reannounces an outstanding job before it needs input.
     send({
       type: "system",
-      subtype: "task_notification",
-      task_id: value("--resume") ? "resumed-shell" : "smoke-task",
-      status: "completed",
-      output_file: "/tmp/smoke-task",
-      summary: "done",
+      subtype: "background_tasks_changed",
+      tasks: [{ task_id: "resumed-shell", task_type: "local_bash", description: "scan" }],
     });
+    send({
+      type: "control_request",
+      request_id: permissionId,
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        input: { command: "pwd" },
+        tool_use_id: "test-tool",
+        permission_suggestions: [],
+      },
+    });
+    return;
+  }
+  const [, inventory] = /(active|empty|settled) inventory/.exec(JSON.stringify(x.message)) ?? [];
+  if (inventory) {
+    send({ type: "command_lifecycle", command_uuid: x.uuid, state: "started" });
+    INVENTORY[inventory]().forEach(send);
     finish();
+    return;
   }
-  if (
-    x.type === "control_response" &&
-    x.response.request_id === permissionId &&
-    x.response.response?.behavior === "allow"
-  ) {
-    finish();
+  if (!value("--resume")) {
+    send({
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [
+        { task_id: "smoke-task", task_type: "local_bash", description: "private smoke task" },
+      ],
+    });
   }
-  if (refusedPlan && x.type === "control_response" && x.response.request_id === permissionId) {
-    finish(x.response.response?.message);
-  }
-});
+  send({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+  send({
+    type: "system",
+    subtype: "task_notification",
+    task_id: value("--resume") ? "resumed-shell" : "smoke-task",
+    status: "completed",
+    output_file: "/tmp/smoke-task",
+    summary: "done",
+  });
+  finish();
+}
+
+// Background work across three turns: running, gone from the roster, and delivered.
+const INVENTORY = {
+  active: () => [
+    {
+      type: "system",
+      subtype: "task_started",
+      task_id: "child-1",
+      task_type: "local_agent",
+      tool_use_id: "child-call",
+      description: "Inspect",
+      prompt: "Inspect",
+    },
+    {
+      type: "system",
+      subtype: "background_tasks_changed",
+      tasks: [{ task_id: "mcp-1", task_type: "mcp_task", description: "index" }],
+    },
+    stopHook([{ id: "cron-1", schedule: "30 14 26 11 *", recurring: false, prompt: "check" }]),
+  ],
+  empty: () => [
+    {
+      type: "system",
+      subtype: "task_updated",
+      task_id: "child-1",
+      patch: { status: "completed" },
+    },
+    { type: "system", subtype: "background_tasks_changed", tasks: [] },
+    stopHook([]),
+  ],
+  settled: () => [
+    {
+      type: "system",
+      subtype: "task_notification",
+      task_id: "mcp-1",
+      status: "completed",
+      output_file: "/tmp/mcp-1",
+      summary: "done",
+    },
+    stopHook([]),
+  ],
+};
+
+function stopHook(session_crons) {
+  return {
+    type: "control_request",
+    request_id: randomUUID(),
+    request: {
+      subtype: "hook_callback",
+      callback_id: "hook_3",
+      input: { hook_event_name: "Stop", session_crons },
+    },
+  };
+}
 
 function finish(text = "worker-smoke-reply") {
   const usage = {

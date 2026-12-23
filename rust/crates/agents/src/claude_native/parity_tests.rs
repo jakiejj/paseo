@@ -3,13 +3,8 @@
 //! `claude` CLI. `<case>.jsonl` is what the worker (real agent.ts and Claude Agent
 //! SDK) sent for it; these tests play the same case against the native transport.
 //!
-//! To add a case:
-//! 1. Write `<case>.case.jsonl`. `tests/fixtures/claude-native-cli.cjs` documents
-//!    the steps. Take CLI messages from a real run or a TypeScript test.
-//! 2. Record the worker, from `packages/server`:
-//!    `npx vitest run src/server/agent/providers/claude/rs-native-parity.test.ts -t <case> -u`.
-//!    Never write or edit a recording by hand.
-//! 3. Add the case to `cases!` below, with the parts that still differ.
+//! The recordings are frozen: the worker that made them is gone. Never write or edit one
+//! by hand. Cover new behavior with a unit test beside the code.
 //!
 //! A part listed as differing must differ: once it matches, its test fails until
 //! you remove it from the list. `CLAUDE_NATIVE_PARITY_DUMP=<dir>` writes what native
@@ -208,6 +203,49 @@ const EXTRAS: &[Extra] = &[Extra {
     update: r#"{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}"#,
 }];
 
+/// An error text that native words differently, on purpose.
+struct Reworded {
+    name: &'static str,
+    case: &'static str,
+    recorded: &'static str,
+    native: &'static str,
+}
+
+/// People see these texts, and there is no worker anymore.
+const REWORDED: &[Reworded] = &[
+    Reworded {
+        name: "request with bad parameters",
+        case: "bad_requests",
+        recorded: "Invalid Claude worker parameters",
+        native: "Invalid Claude request parameters",
+    },
+    Reworded {
+        name: "unknown method",
+        case: "bad_requests",
+        recorded: "Unsupported Claude worker method",
+        native: "Unsupported Claude method",
+    },
+];
+
+/// Puts the [`REWORDED`] texts of a case in its recording. Each must be there.
+fn reword(case: &str, lines: &mut [Value], failures: &mut Vec<String>) {
+    for text in REWORDED.iter().filter(|t| t.case == case) {
+        let mut found = false;
+        for message in lines
+            .iter_mut()
+            .filter_map(|l| l.pointer_mut("/error/message"))
+        {
+            if message == text.recorded {
+                *message = json!(text.native);
+                found = true;
+            }
+        }
+        if !found {
+            failures.push(format!("{}: not in the recording", text.name));
+        }
+    }
+}
+
 /// Takes the [`EXTRAS`] of a case out of what native sent. Each must be there exactly once.
 fn without_extras(case: &str, lines: &mut Vec<Value>, failures: &mut Vec<String>) {
     for extra in EXTRAS.iter().filter(|e| e.cases.contains(&case)) {
@@ -242,12 +280,13 @@ async fn check(case: &str, gaps: &[Part]) {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     };
-    let (expected, mut actual) = (parse(&expected), parse(&actual));
+    let (mut expected, mut actual) = (parse(&expected), parse(&actual));
     let mut failures: Vec<String> = altered
         .iter()
         .map(|a| format!("the daemon reads another value than the worker's, {a}"))
         .collect();
     without_extras(case, &mut actual, &mut failures);
+    reword(case, &mut expected, &mut failures);
     let mut compare = |part: Part, keep: &dyn Fn(Part) -> bool| {
         let pick = |lines: &[Value]| -> Vec<Value> {
             lines

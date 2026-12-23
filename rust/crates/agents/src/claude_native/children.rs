@@ -609,14 +609,6 @@ impl State {
             .collect()
     }
 
-    /// Declared children still running, with whether each is in the background.
-    pub(crate) fn running(&self) -> impl Iterator<Item = (&String, bool)> {
-        self.declared
-            .iter()
-            .filter(|id| self.status.get(*id) == Some(&RUNNING))
-            .map(|id| (id, self.backgrounded.contains(id)))
-    }
-
     /// Port of `resolveSubagentId` (live-source.ts).
     fn resolve(&self, tool: &str) -> Option<&String> {
         self.canonical
@@ -1568,7 +1560,12 @@ mod tests {
             assert_eq!(actual, expected, "frame {}: {line}", n + 1);
         }
         assert!(messages > 0);
-        assert_eq!(state.running().count(), 0, "every child settled");
+        let running = |id: &&String| state.status.get(*id) == Some(&RUNNING);
+        assert_eq!(
+            state.declared.iter().filter(running).count(),
+            0,
+            "every child settled"
+        );
     }
 
     #[test]

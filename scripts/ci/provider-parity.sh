@@ -12,7 +12,7 @@ case "$mode" in
       packages/server/src/server/agent/providers/codex* \
       packages/server/src/server/agent/{agent-sdk-types.ts,background-work,provider-subagents} \
       rust/crates/agents/src/{runtime.rs,runtime/holder/stop.rs,runtime/tasks.rs,runtime/tasks/worker.rs,runtime/tasks/worker} \
-      rust/crates/agents/src/{background/claude,background/claude.rs,subagents.rs} \
+      rust/crates/agents/src/{claude_native,claude_native.rs,background/claude,background/claude.rs,subagents.rs} \
       rust/crates/agents/tests/{codex_native.rs,fixtures/fake_codex.rs,fixtures/claude-sdk-cli.cjs} \
       rust/crates/agents/src/{codex,codex.rs,acp.rs,rewind.rs,jj/shell.rs} rust/crates/agents/tests/fixtures/{claude,codex}-*.jsonl | git hash-object --stdin)
     if [[ -n "$key" && -f "$stamp" && "$(cat "$stamp")" = "$key" ]]; then
@@ -32,9 +32,6 @@ trap 'rm -f "$report"' EXIT
 npm run test:unit --workspace=@getpaseo/server -- \
   src/server/agent/providers/claude/agent.sub-agent-replay.test.ts \
   src/server/agent/providers/claude/background-work.test.ts \
-  src/server/agent/providers/claude/rs-worker-events.test.ts \
-  src/server/agent/providers/claude/rs-worker.test.ts \
-  src/server/agent/providers/claude/runtime-safety.test.ts \
   src/server/agent/providers/codex-interrupted-turn-terminals.test.ts \
   src/server/agent/providers/codex-app-server-agent.test.ts -t "for RS parity" --bail=1 --maxWorkers="${VITEST_MAX_WORKERS:-2}" \
   --reporter=default --reporter=json --outputFile.json="$report"
@@ -42,16 +39,6 @@ npm run test:unit --workspace=@getpaseo/server -- \
 node - "$report" <<'JS'
 const { testResults } = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
 const required = {
-  "claude/rs-worker-events": [
-    "ignores a denied result after cancellation of the same tool for RS parity",
-  ],
-  "claude/rs-worker": [
-    "offers only an exact session Bash grant for RS parity",
-    "declines unoffered session choices for RS parity",
-    "records Claude interrupted approval and in-flight resume for RS parity",
-    "keeps built-in SDK tools on old Claude during resume for RS parity",
-    "custom paseo overrides built-in tools for RS parity",
-  ],
   "codex-app-server-agent": [
     "records Codex runtime safety with loaded child threads for RS parity",
     "records plan approval and compaction for RS parity",
@@ -60,7 +47,7 @@ const required = {
   ],
 };
 for (const file of [
-  "claude/agent.sub-agent-replay", "claude/background-work", "claude/runtime-safety", "claude/rs-worker", "claude/rs-worker-events",
+  "claude/agent.sub-agent-replay", "claude/background-work",
   "codex-interrupted-turn-terminals", "codex-app-server-agent",
 ]) {
   const result = testResults.find((row) => row.name.endsWith("/" + file + ".test.ts"));
@@ -96,13 +83,13 @@ else
 fi
 (
   cd rust
-  unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP PASEO_BUNDLED_CLAUDE_WORKER
+  unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP
   export CARGO_TERM_COLOR=never
   cargo test -p paseo-agents --lib provider_parity -- --color never --format pretty
   cargo test -p paseo-agents --test codex_native -- codex_provider_parity_ --color never --format pretty
 ) | tee "$replay_log"
 # A filter matching no tests also exits successfully.
-for case_name in claude_provider_parity_{tasks,subagents,runtime_safety,events,wakeups} \
+for case_name in claude_provider_parity_{tasks,subagents,runtime_safety,events,wakeups,native_projection,native_subagents} \
   provider_parity_bash_preserves_user_startup_and_restores_shims \
   codex_provider_parity_{withdrawn_sibling,interrupted_terminals,runtime_safety,child_compaction,plan_compaction,conversation,conversation_rewind}; do
   grep -Eq "^test (.*::)?${case_name} [.][.][.] ok$" "$replay_log" || {
@@ -116,15 +103,23 @@ if [[ "$mode" = deploy ]]; then
 fi
 
 # The scheduled merge runs outside GitHub Actions. Use this checkout for both drivers.
-npm run build:claude-worker -w @getpaseo/server
-export PASEO_TEST_CLAUDE_WORKER="$PWD/packages/server/dist/rs-claude-worker.mjs"
-test -s "$PASEO_TEST_CLAUDE_WORKER"
-unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP PASEO_BUNDLED_CLAUDE_WORKER
+unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP
 (
   cd rust
-  cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact --color never --format pretty
+  export CARGO_TERM_COLOR=never
+  cargo test -p paseo-agents --lib claude_native -- --color never --format pretty
+  cargo test -p paseo-agents --test lifecycle -- claude_native --color never --format pretty
 ) | tee "$report"
-grep -Fxq 'test claude_sdk_worker ... ok' "$report"
+native_cases=(claude_native_transport claude_native_inventory)
+for recording in rust/crates/agents/tests/fixtures/claude-native/*.case.jsonl; do
+  native_cases+=("claude_native_parity_$(basename "$recording" .case.jsonl)")
+done
+for case_name in "${native_cases[@]}"; do
+  grep -Eq "^test (.*::)?${case_name} [.][.][.] ok$" "$report" || {
+    echo "error: Native Claude test $case_name did not pass" >&2
+    exit 1
+  }
+done
 
 artifact() {
   local name=$1

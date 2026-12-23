@@ -87,15 +87,7 @@ try {
   if (cargoProfile === "deploy" && process.env.PASEO_RS_SKIP_APP_DEPS === "1") {
     phase("provider parity", () => run("bash", ["scripts/ci/provider-parity.sh", "deploy"], root));
   }
-  // Cargo embeds the provider code. It changes independently of the cached renderer.
-  phase("Claude worker", () =>
-    run("npm", ["run", "build:claude-worker", "--workspace=@getpaseo/server"], root),
-  );
-  phase("cargo", () =>
-    run("cargo", cargoArgs, rustDir, {
-      PASEO_BUNDLED_CLAUDE_WORKER: path.join(root, "packages/server/dist/rs-claude-worker.mjs"),
-    }),
-  );
+  phase("cargo", () => run("cargo", cargoArgs, rustDir));
 } finally {
   if (originalLock) writeFileSync(lockPath, originalLock);
 }

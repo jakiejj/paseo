@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -20,8 +20,6 @@ export const CLAUDE_DISCOVERY_WAIT_MS = 10_000;
 // Long enough for the CLI to finish an OAuth token refresh it started before the wait ended.
 const DISCOVERY_EXIT_GRACE_MS = 60_000;
 const DISCOVERY_CWD_PREFIX = "paseo-claude-model-discovery-";
-// Past the wait and the exit grace together, so no live discovery still uses the directory.
-const ABANDONED_DISCOVERY_CWD_AGE_MS = 10 * 60_000;
 
 export type ClaudeApiProvider = NonNullable<AccountInfo["apiProvider"]>;
 
@@ -68,10 +66,7 @@ type OpenDiscoveryQuery = (
 type DiscoveryQuery = ReturnType<OpenDiscoveryQuery>;
 
 // Discovery processes left to exit on their own after their caller stopped waiting.
-const exitingDiscoveries = new Map<
-  ChildProcess,
-  { kill: () => Promise<void>; retired: Promise<void> }
->();
+const exitingDiscoveries = new Map<ChildProcess, () => Promise<void>>();
 
 /**
  * Validate and extract the catalog metadata from Claude Code's `initializationResult()` payload.
@@ -240,46 +235,11 @@ export async function discoverClaudeModels(
 
 /** Kills discovery processes still exiting after their wait ended. Called on daemon shutdown. */
 export async function killExitingClaudeModelDiscoveries(): Promise<void> {
-  await Promise.all(Array.from(exitingDiscoveries.values(), ({ kill }) => kill()));
-}
-
-/**
- * FORK(rs-claude-worker): waits up to `timeoutMs` for discovery processes to exit on their own.
- * RS kills a catalog probe's whole process group once it has the reply, and killing Claude Code
- * during a token refresh logs the user out.
- */
-export async function waitForExitingClaudeModelDiscoveries(timeoutMs: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, timeoutMs);
-  });
-  const retired = Array.from(exitingDiscoveries.values(), (discovery) => discovery.retired);
-  await Promise.race([Promise.allSettled(retired), timeout]);
-  clearTimeout(timer);
-}
-
-/** FORK(rs-claude-worker): removes directories left by workers killed before they could clean up. */
-export async function removeAbandonedClaudeDiscoveryDirs(): Promise<void> {
-  const tmp = os.tmpdir();
-  const names = await readdir(tmp).catch(() => []);
-  for (const name of names.filter((entry) => entry.startsWith(DISCOVERY_CWD_PREFIX))) {
-    const dir = path.join(tmp, name);
-    const modified = await stat(dir).then(
-      ({ mtimeMs }) => mtimeMs,
-      () => undefined,
-    );
-    if (modified !== undefined && Date.now() - modified > ABANDONED_DISCOVERY_CWD_AGE_MS) {
-      await removeDiscoveryCwd(dir);
-    }
-  }
+  await Promise.all(Array.from(exitingDiscoveries.values(), (kill) => kill()));
 }
 
 function letDiscoveryExit(query: DiscoveryQuery, child: ChildProcess, discoveryCwd: string): void {
   let retiring: Promise<void> | undefined;
-  let markRetired!: () => void;
-  const retired = new Promise<void>((resolve) => {
-    markRetired = resolve;
-  });
 
   function disarm(): void {
     clearTimeout(graceTimer);
@@ -289,7 +249,6 @@ function letDiscoveryExit(query: DiscoveryQuery, child: ChildProcess, discoveryC
   function trackRetirement(work: Promise<void>): Promise<void> {
     retiring = work.finally(() => {
       exitingDiscoveries.delete(child);
-      markRetired();
     });
     return retiring;
   }
@@ -315,7 +274,7 @@ function letDiscoveryExit(query: DiscoveryQuery, child: ChildProcess, discoveryC
   }, DISCOVERY_EXIT_GRACE_MS);
   graceTimer.unref();
   child.once("exit", onExit);
-  exitingDiscoveries.set(child, { kill, retired });
+  exitingDiscoveries.set(child, kill);
 }
 
 async function retireDiscovery(

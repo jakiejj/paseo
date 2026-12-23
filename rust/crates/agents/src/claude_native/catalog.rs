@@ -378,7 +378,7 @@ impl Catalog {
             return Ok(Some(version));
         }
         if self.closing.is_cancelled() {
-            return Err("Claude worker closed".into());
+            return Err("Claude session closed".into());
         }
         match process::read_version(&self.launch, &self.env, &self.closing).await {
             Ok(version) => Ok(version),

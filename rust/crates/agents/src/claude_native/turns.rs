@@ -185,7 +185,7 @@ fn session_id_of(msg: &Value) -> Option<String> {
 
 /// Port of `toSdkUserMessage` (agent.ts). The text and images are the worker's `prompt` schema.
 fn user_message(prompt: &Value, session_id: &str) -> Result<(String, Value), RpcError> {
-    let invalid = || turn_error("Invalid Claude worker parameters", None);
+    let invalid = || turn_error("Invalid Claude request parameters", None);
     let given = prompt
         .as_array()
         .filter(|b| !b.is_empty())
@@ -396,7 +396,7 @@ impl St {
         if !labels.is_empty() {
             update["labels"] = Value::Object(labels);
         }
-        let changed = self.decisions.compare(&update);
+        let changed = self.decisions.apply(&update);
         self.send(Out::Update(update));
         changed
     }

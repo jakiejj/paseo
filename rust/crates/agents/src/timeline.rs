@@ -979,8 +979,8 @@ pub fn tool_detail(data: &Value) -> Value {
                 .map(|l| l.iter().filter_map(|l| l["path"].as_str()).collect());
             let action = web_search_action(output);
             let results = web_search_results(output, action, content);
-            // The Claude SDK worker and Codex name the search tool (`rawOutput.toolName`); the
-            // Claude worker also sends the model's notes on its results (`rawOutput.annotations`).
+            // The native Claude and Codex clients name the search tool (`rawOutput.toolName`);
+            // Claude's also sends the model's notes on its results (`rawOutput.annotations`).
             let named = output["toolName"]
                 .as_str()
                 .filter(|n| matches!(*n, "search" | "grep" | "glob" | "web_search"));
@@ -1904,7 +1904,7 @@ mod tests {
     }
 
     /// TS claude/agent.test.ts: "maps a WebSearch result from the structured Output on
-    /// the SDK user message", as the Claude SDK worker forwards it.
+    /// the SDK user message", as the native Claude client forwards it.
     #[test]
     fn claude_web_search_keeps_results_annotations_and_tool_name() {
         let d = completed_search(

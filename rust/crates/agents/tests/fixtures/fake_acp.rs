@@ -710,9 +710,6 @@ impl Fake {
                     if std::env::var_os("FAKE_ACP_LIST").is_some() {
                         r["agentCapabilities"]["sessionCapabilities"]["list"] = json!({});
                     }
-                    if std::env::var_os("FAKE_ACP_WORKER").is_some() {
-                        r["_meta"]["paseo"]["claudeSdkWorker"] = json!(1);
-                    }
                     if std::env::var_os("FAKE_ACP_STEERING").is_some() {
                         r["_meta"] = json!({"steering": {"supported": true}});
                     }
@@ -750,9 +747,6 @@ impl Fake {
                             .unwrap_or_default();
                         r["models"]["availableModels"][1]["modelId"] =
                             json!(format!("model-for-{dir}"));
-                    }
-                    if std::env::var_os("FAKE_ACP_WORKER").is_some() {
-                        r["_meta"]["paseo"]["inventory"] = json!({"sessionUpdate":"paseo_background_tasks","tasks":[],"subagents":[],"canStopRuntime":true});
                     }
                     r["sessionId"] =
                         json!(format!("sess-{}-{}", std::process::id(), self.sessions));
@@ -837,70 +831,6 @@ impl Fake {
                         send(&json!({"jsonrpc": "2.0", "id": id,
                             "error": {"code": -32603, "message": "request cancelled"}}));
                         continue;
-                    }
-                    if text.contains("inventory") {
-                        let active = text.contains("active");
-                        let settled = text.contains("settled");
-                        // The worker's runtime safety frame (labels only) comes
-                        // before the inventory with the real fields.
-                        let (input, expected) = if active {
-                            (
-                                json!({"type":"tasks","tasks":[{"task_id":"v1","task_type":"other"}]}),
-                                json!({"canStopRuntime":false,"hasPendingWakeup":true,
-                                    "inventory":[{"id":"v1","kind":"other","description":null,"canStop":false}]}),
-                            )
-                        } else if settled {
-                            (
-                                json!({"type":"notification","id":"v1"}),
-                                json!({"canStopRuntime":true,"hasPendingWakeup":false}),
-                            )
-                        } else {
-                            // The completion is not delivered yet.
-                            (
-                                json!({"type":"tasks","tasks":[]}),
-                                json!({"canStopRuntime":false,"hasPendingWakeup":true,"inventory":[]}),
-                            )
-                        };
-                        update(
-                            &sid,
-                            json!({"sessionUpdate":"paseo_claude_runtime_safety",
-                                "input":input,"expected":expected}),
-                        );
-                        // The worker's subagent shadow: the child starts with the active
-                        // inventory and finishes before the next one.
-                        let (child, decided) = if active {
-                            (
-                                json!({"subtype":"task_started","taskId":"t1","toolId":"child",
-                                    "taskType":"local_agent","skipTranscript":false}),
-                                json!([{"kind":"declared","id":"child","toolCallId":"child"}]),
-                            )
-                        } else {
-                            (
-                                json!({"subtype":"task_updated","taskId":"t1","status":"completed"}),
-                                if text.contains("empty") {
-                                    json!([{"kind":"status","id":"child","status":"completed"}])
-                                } else {
-                                    json!([])
-                                },
-                            )
-                        };
-                        update(
-                            &sid,
-                            json!({"sessionUpdate":"paseo_claude_subagents",
-                                "inputs":[{"type":"message","kind":"system","system":child}],
-                                "expected":decided}),
-                        );
-                        update(
-                            &sid,
-                            json!({
-                                "sessionUpdate":"paseo_background_tasks",
-                                "tasks":if active {json!([{"id":"wake","kind":"other","canStop":false,"safetyId":"v1"}])} else {json!([])},
-                                "subagents":if active {json!([{"id":"child","status":"running","created_at":1,"updated_at":2}])} else {json!([])},
-                                "canStopRuntime": settled,
-                                "idle": !active,
-                                "probed": true
-                            }),
-                        );
                     }
                     if self.async_tasks && text.contains("schedule loop") {
                         update(

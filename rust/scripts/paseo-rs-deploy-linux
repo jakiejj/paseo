@@ -114,8 +114,8 @@ rm -f .paseo-appdeps-key node_modules/.paseo-deps-key.tmp
 APPDEPS_KEY=$(printf '%s %s %s %s' "$hl" "$pr" "$cl" "$pl" | hash_of)
 log "timing: app deps $((SECONDS-T0))s (rebuilt: protocol=$redo_pr client=$redo_cl highlight/plugin as stale)"
 if [ -f scripts/ci/provider-parity.sh ]; then build_phase bash scripts/ci/provider-parity.sh deploy; fi
-# The worker ships inside the daemon. Rebundle it even on web-cache hits. This installed
-# wrapper can also build revisions from before the worker existed.
+# COMPAT(claude-worker-deploy): added in v0.1.0, remove after 2027-06-30. A commit from before
+# the native Claude transport embeds its worker, so a rollback to one still builds it.
 T0=$SECONDS
 unset PASEO_BUNDLED_CLAUDE_WORKER
 if [ -f packages/server/scripts/build-claude-worker.mjs ]; then

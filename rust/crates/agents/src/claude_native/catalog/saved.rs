@@ -1,6 +1,5 @@
-//! The saved catalog file that the TypeScript worker and the native transport share, and its
-//! fingerprint. Port of `defaultClaudeCatalogFile`, `readFileStamp` (utils/file-stamp.ts), the
-//! fingerprint and the read and write of `ClaudeWorkerCatalog` (rs-worker-catalog.ts).
+//! The saved model catalog and its fingerprint. The path and format are those of the
+//! TypeScript worker this transport replaced, so a catalog that it saved still loads.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

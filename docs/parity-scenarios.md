@@ -96,25 +96,36 @@ complete at launch. Strip private messages, paths and identifiers from the input
 
 Claude's `agent.sub-agent-replay.test.ts` records the parent, child and sidecar together.
 `background-work.test.ts` pairs SDK task inventories with the corresponding transcript rows
-because the readers consume different formats. `runtime-safety.test.ts` records shutdown,
-wakeups and inventory changes from the same observer used in packaged Claude sessions, and,
-in `claude-task-details.jsonl`, the labels and real inventory Rust resolves them against.
-`rs-subagents.test.ts` records a Claude session's subagent decisions through the worker's
-recorder. `rs-recovery.test.ts` records the worker's resume, replay, turn, prompt and CLI exit
-decisions. The observers substitute opaque labels for private values. Preserve equality and event
-order when extending the recording. CI checks these snapshots and the [Codex recordings](providers.md#paseo-rs-provider-transports) against TS.
-To refresh them after an intentional TS change, run the affected test with `-u`, inspect
-the diff in `rust/crates/agents/tests/fixtures/`, then run
-`cargo test -p paseo-agents --lib provider_parity` from `rust/`. For the Codex app-server,
-run `cargo test -p paseo-agents --test codex_native -- codex_provider_parity` there too.
-Fix any drift in RS. Never hand-edit the recorded expectations.
+because the readers consume different formats. CI checks these snapshots and the
+[Codex recordings](providers.md#paseo-rs-provider-transports) against TS. To refresh them after
+an intentional TS change, run the affected test with `-u` and inspect the diff in
+`rust/crates/agents/tests/fixtures/`.
 
-For a transport change, build the worker with `npm run build:claude-worker -w @getpaseo/server`
-at the repo root. From `rust/`, run
-`PASEO_TEST_CLAUDE_WORKER="$PWD/../packages/server/dist/rs-claude-worker.mjs" cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact`.
-The scripted CLI exercises the bundled SDK without a live account. On a live holder,
-enable debug tracing for `paseo_agents::runtime::tasks::worker` to verify comparisons
-are running. Warnings flag invalid frames or disagreements without logging task content.
+The other Claude recordings there are frozen: `claude-runtime-safety.jsonl`,
+`claude-task-details.jsonl`, `claude-subagent-decisions.jsonl`, `claude-permissions.jsonl`,
+`claude-resume.jsonl` and `claude-native/`. `claude-recovery.jsonl` and
+`claude-recovery-live.jsonl` are kept for reference; no Rust test replays them. No TS test regenerates them, so CI cannot tell you when upstream moves away from
+them. Review upstream Claude changes against
+[`agent.ts`](../packages/server/src/server/agent/providers/claude/agent.ts) and cover new
+behavior with a Rust test.
+
+Run the replays from `rust/`:
+
+- `cargo test -p paseo-agents --lib provider_parity` for provider decisions.
+- `cargo test -p paseo-agents --test codex_native -- codex_provider_parity` for the Codex
+  app-server.
+
+Fix any drift in RS. Never hand-edit the recorded expectations. Private values in them are opaque
+labels, so preserve equality and event order when you extend a recording.
+
+For a Claude transport change, run `bash scripts/ci/provider-parity.sh sync` from the repo root,
+then the native client's own tests from `rust/`:
+
+- `cargo test -p paseo-agents --lib claude_native`
+- `cargo test -p paseo-agents --test lifecycle claude_native`
+
+They play a scripted `claude` CLI, so they need no live account. Put `node` on `PATH`: the
+lifecycle test skips without it.
 
 ## CI
 

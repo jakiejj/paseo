@@ -2,12 +2,14 @@
 //! `claude` CLI over its stream-json protocol, the one the Claude Agent SDK
 //! speaks (`--input-format stream-json --output-format stream-json`, control
 //! requests for initialize, `can_use_tool`, hooks, interrupt and settings), and
-//! presents it to the runtime as the TypeScript SDK worker (`rs-worker.ts`): the
-//! same ACP requests, `paseo_claude_runtime_safety` frames and
-//! `paseo_background_tasks` inventories. The runtime drives both the same way.
+//! presents it to the runtime as an ACP agent that also sends
+//! `paseo_claude_runtime_safety` frames and `paseo_background_tasks` inventories.
 //!
-//! Frames carry no TypeScript decision, so Rust decides runtime safety alone.
-//! As the worker does, the CLI starts with the session's first prompt or setting, so a
+//! Its behavior is ported from `claude/agent.ts` and from the TypeScript worker that ran
+//! it for Paseo RS before. The worker's files (`rs-*.ts` beside agent.ts) are deleted;
+//! comments that name one refer to its last version in the repository history.
+//!
+//! The CLI starts with the session's first prompt or setting, so a
 //! catalog probe starts no Claude process. This file opens the session, serves the
 //! runtime's requests and changes settings; `turns.rs` runs the turns and the process.
 
@@ -301,7 +303,7 @@ impl Inner {
     }
 
     async fn open(self: &Arc<Self>, params: &Value, resuming: bool) -> Result<Value, RpcError> {
-        let invalid = || turn_error("Invalid Claude worker parameters", None);
+        let invalid = || turn_error("Invalid Claude request parameters", None);
         let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
         if self.st().session.is_some() {
             return Err(turn_error("Claude session already open", None));
@@ -603,7 +605,7 @@ impl Inner {
                 let enabled = match params["value"].as_str() {
                     Some("on") => true,
                     Some("off") => false,
-                    _ => return Err(turn_error("Invalid Claude worker parameters", None)),
+                    _ => return Err(turn_error("Invalid Claude request parameters", None)),
                 };
                 let (query, live) = {
                     let mut st = self.st();
@@ -902,7 +904,7 @@ impl Inner {
         }
         self.with(|st| {
             // The turn was canceled or Claude exited while the mode changed.
-            if !st.permissions.settle(&id, &answer) {
+            if !st.permissions.withdraw(&id) {
                 return;
             }
             let Some(ask) = st.asks.remove(&id) else {
@@ -957,7 +959,7 @@ fn required(value: &Value) -> Result<&str, RpcError> {
     value
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| turn_error("Invalid Claude worker parameters", None))
+        .ok_or_else(|| turn_error("Invalid Claude request parameters", None))
 }
 
 fn control_success(request_id: &str, response: Value) -> Value {
@@ -998,7 +1000,7 @@ impl AcpSide {
                         "mcpCapabilities": {"http": true},
                         "promptCapabilities": {"image": true},
                     },
-                    "_meta": {"paseo": {"claudeSdkWorker": 1, "claudeNative": 1}, "steering": {"supported": true}},
+                    "_meta": {"steering": {"supported": true}},
                 }));
             }
             "session/new" => return i.open(params, false).await,
@@ -1031,7 +1033,7 @@ impl AcpSide {
             "session/set_mode" => i.set_mode(params).await,
             "session/set_model" => i.set_model(params).await,
             "session/set_config_option" => i.set_option(params).await,
-            _ => Err(turn_error("Unsupported Claude worker method", None)),
+            _ => Err(turn_error("Unsupported Claude method", None)),
         }
     }
 }

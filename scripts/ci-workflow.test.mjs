@@ -1709,13 +1709,10 @@ test(
   },
 );
 
-test("Rust CI checks the packaged Claude worker and TS provider recordings", () => {
+test("Rust CI verifies the TS provider recordings against the Rust replays", () => {
   const rust = readFileSync(ciWorkflowPath, "utf8").split("\n  rust:\n")[1];
-  assert.match(
-    rust,
-    /npm run build:server-deps[\s\S]*npm run build:claude-worker -w @getpaseo\/server[\s\S]*PASEO_TEST_CLAUDE_WORKER=.*rs-claude-worker\.mjs[\s\S]*cargo test -p paseo-agents --test lifecycle -- claude_sdk_worker --exact/,
-  );
   assert.match(rust, /bash scripts\/ci\/provider-parity\.sh github/);
+  assert.doesNotMatch(rust, /claude-worker|PASEO_TEST_CLAUDE_WORKER/);
 });
 
 test(
@@ -1771,12 +1768,6 @@ test(
       const testResults = Object.entries({
         "claude/agent.sub-agent-replay": [""],
         "claude/background-work": [""],
-        "claude/runtime-safety": [""],
-        "claude/rs-worker": [
-          "records Claude interrupted approval and in-flight resume for RS parity",
-          "keeps built-in SDK tools on old Claude during resume for RS parity",
-          "custom paseo overrides built-in tools for RS parity",
-        ],
         "codex-interrupted-turn-terminals": [""],
         "codex-app-server-agent": [
           "records Codex runtime safety with loaded child threads for RS parity",
@@ -1792,9 +1783,10 @@ test(
         "npm",
         `case "$*" in
   "run build:server-deps"|*"Codex runtime safety"*) exit 0 ;;
-  "run build:claude-worker "*)
-    mkdir -p packages/server/dist
-    echo worker > packages/server/dist/rs-claude-worker.mjs
+  *"-w @getpaseo/app"*)
+    for arg in "$@"; do
+      if [[ "$arg" = --outputFile.json=* ]]; then cp "$SCENARIOS" "\${arg#*=}"; fi
+    done
     exit 0 ;;
   "run test:parity "*)
     test -x "$PASEO_PARITY_RS_BIN"
@@ -1803,13 +1795,13 @@ test(
       if [[ "$arg" = --outputFile.json=* ]]; then
         status=passed
         if [[ "$FAIL" = skip-rs ]]; then status=skipped; fi
-        echo '{"testResults":[{"assertionResults":[{"title":"ts: case","status":"passed"},{"title":"rs: case","status":"'$status'"}]}]}' > "\${arg#*=}"
+        sed 's/"rs-status"/"'"$status"'"/g' "$SCENARIOS" > "\${arg#*=}"
       fi
     done
     exit 0 ;;
 esac
 echo ts >> "$LOG"
-[[ "$*" = *runtime-safety.test.ts* && "$*" = *codex-interrupted-turn-terminals.test.ts* && "$*" = *"for RS parity"* ]]
+[[ "$*" = *codex-interrupted-turn-terminals.test.ts* && "$*" = *"for RS parity"* ]]
 [ "$FAIL" != ts ]
 for arg in "$@"; do
   if [[ "$arg" = --outputFile.json=* ]]; then
@@ -1821,13 +1813,51 @@ for arg in "$@"; do
   fi
 done`,
       );
+      mkdirSync(join(root, "packages/server"), { recursive: true });
+      stub(
+        "npx",
+        `for arg in "$@"; do
+  if [[ "$arg" = --outputFile.json=* ]]; then cp "$SCENARIOS" "\${arg#*=}"; fi
+done`,
+      );
+      const scenarios = join(root, "scenarios.json");
+      const passed = (title) => ({ title, status: "passed" });
+      const parity = [
+        "paged catch-up returns the whole timeline across pages",
+        "answering a permission after the turn was cancelled is rejected",
+        "two permission requests can be pending at once",
+      ];
+      const assertionResults = [
+        ...parity.map((title) => passed(`ts: ${title}`)),
+        ...parity.map((title) => ({ title: `rs: ${title}`, status: "rs-status" })),
+        ...[
+          "routed PTY accepts SGR input after resize and ignores legacy mouse messages",
+          "one result per destination",
+          "offline update once",
+          "scopes failover",
+          "external trial ending in pass",
+          "external trial ending in fail",
+          "sends xterm SGR",
+          "ordinary shell clicks",
+        ].map(passed),
+      ];
+      writeFileSync(scenarios, JSON.stringify({ testResults: [{ assertionResults }] }));
+      // The script requires a passing test for each recording in the checkout.
+      const recordings = join(root, "rust/crates/agents/tests/fixtures/claude-native");
+      mkdirSync(recordings, { recursive: true });
+      writeFileSync(join(recordings, "question.case.jsonl"), "");
       stub(
         "cargo",
         `case "$*" in
-  *"--test lifecycle"*)
-    test -s "$PASEO_TEST_CLAUDE_WORKER"
-    if [[ "$FAIL" != skip-worker ]]; then echo "test claude_sdk_worker ... ok"; fi
+  *"--lib claude_native"*)
+    if [ "$FAIL" != native_case ]; then echo "test parity::claude_native_parity_question ... ok"; fi
     exit 0 ;;
+  *"--test lifecycle"*)
+    for name in transport inventory; do
+      if [ "$FAIL" != "native_$name" ]; then echo "test claude_native_$name ... ok"; fi
+    done
+    exit 0 ;;
+  *"--test upgrade"*) echo "test holder_fixture_routed_failover ... ok"; exit 0 ;;
   *"--bin paseo"*|*"--test e2e"*)
     name=paseo
     if [[ "$*" = *"--test e2e"* ]]; then name=e2e; fi
@@ -1835,7 +1865,7 @@ done`,
     exit 0 ;;
 esac
 if [[ "$*" = *"--test codex_native"* ]]; then
-  for name in plan_compaction conversation conversation_rewind; do
+  for name in plan_compaction conversation conversation_rewind withdrawn_sibling; do
     if [ "$FAIL" != "codex_$name" ]; then echo "test codex_provider_parity_$name ... ok"; fi
   done
   exit 0
@@ -1843,9 +1873,10 @@ fi
 echo rs >> "$LOG"
 [[ "$*" = *provider_parity* && "$CARGO_TERM_COLOR" = never ]]
 [ "$FAIL" != rs ]
-for name in tasks subagents runtime_safety events wakeups; do
+for name in tasks subagents runtime_safety events wakeups native_projection native_subagents; do
   if [ "$FAIL" != "$name" ]; then echo "test fixture::claude_provider_parity_$name ... ok"; fi
 done
+echo "test fixture::provider_parity_bash_preserves_user_startup_and_restores_shims ... ok"
 for name in interrupted_terminals runtime_safety child_compaction; do
   if [ "$FAIL" != "codex_$name" ]; then echo "test fixture::codex_provider_parity_$name ... ok"; fi
 done`,
@@ -1862,6 +1893,7 @@ done`,
             KEY: key,
             FAIL: fail,
             LOG: log,
+            SCENARIOS: scenarios,
             CARGO_TERM_COLOR: "always",
           },
         });
@@ -1872,6 +1904,7 @@ done`,
         "tasks",
         "subagents",
         "runtime_safety",
+        "native_projection",
         "codex_interrupted_terminals",
         "codex_runtime_safety",
         "codex_plan_compaction",
@@ -1888,10 +1921,16 @@ done`,
       assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), [
         "ts",
         "ts",
-        ...Array(12).fill(["ts", "rs"]).flat(),
+        ...Array(13).fill(["ts", "rs"]).flat(),
       ]);
       // Same inputs already passed deploy. A merge must still exercise both drivers.
-      for (const failure of ["rs", "skip-worker", "skip-rs"]) {
+      for (const failure of [
+        "rs",
+        "skip-rs",
+        "native_case",
+        "native_transport",
+        "native_inventory",
+      ]) {
         assert.notEqual(run("two", failure, "sync").status, 0);
       }
       const sync = run("two", "", "sync");
@@ -1908,51 +1947,34 @@ done`,
 );
 
 test(
-  "RS deploys embed a fresh Claude worker even when reusing the web export",
+  "RS deploys run the provider check before Cargo, even when reusing the web export",
   { skip: process.platform === "win32" },
   () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo rs build ")));
     try {
-      for (const dir of [
-        "rust",
-        "scripts/ci",
-        "bin",
-        "node_modules",
-        "packages/server/dist",
-        "packages/server/scripts",
-      ]) {
+      for (const dir of ["rust", "scripts/ci", "bin", "node_modules", "packages/app"]) {
         mkdirSync(join(root, dir), { recursive: true });
       }
+      writeFileSync(
+        join(root, "packages/app/build-env.cjs"),
+        readFileSync(new URL("packages/app/build-env.cjs", repoRoot)),
+      );
       for (const name of ["build-desktop-rs.mjs", "build-revision.mjs"]) {
         writeFileSync(
           join(root, "scripts", name),
           readFileSync(new URL(`scripts/${name}`, repoRoot)),
         );
       }
-      writeFileSync(join(root, "packages/server/scripts/build-claude-worker.mjs"), "");
       writeFileSync(
         join(root, "scripts/ci/provider-parity.sh"),
         'test "$1" = deploy && echo "$TEST_VERSION" >> "$TEST_GATE"',
       );
-      const worker = join(root, "packages/server/dist/rs-claude-worker.mjs");
-      const captured = join(root, "cargo-input");
       const command = (name, source) =>
         writeFileSync(join(root, "bin", name), "#!/bin/sh\nset -eu\n" + source, { mode: 0o755 });
       command("git", "echo fixture");
-      command(
-        "npm",
-        `if [ "$*" = "run build:claude-worker --workspace=@getpaseo/server" ]; then
-  printf '%s' "$TEST_VERSION" > "$PWD/packages/server/dist/rs-claude-worker.mjs"
-fi`,
-      );
+      command("npm", "exit 0");
       // Stop at the Cargo boundary so neither wrapper can stage or install anything.
-      command(
-        "cargo",
-        `if [ "\${PASEO_BUNDLED_CLAUDE_WORKER:-}" = "$TEST_FILE" ]; then
-  cat "$PASEO_BUNDLED_CLAUDE_WORKER" > "$TEST_CAPTURE"
-fi
-exit 47`,
-      );
+      command("cargo", 'echo "$TEST_VERSION" > "$TEST_CAPTURE"\nexit 47');
       const env = {
         ...process.env,
         HOME: root,
@@ -1966,25 +1988,45 @@ exit 47`,
         PASEO_RS_SKIP_WEB: "1",
         PASEO_RS_CARGO_PROFILE: "deploy",
         TEST_GATE: join(root, "gates"),
-        TEST_FILE: worker,
-        TEST_CAPTURE: captured,
+        TEST_CAPTURE: join(root, "cargo-input"),
       };
       delete env.PASEO_ET_TUNNEL_SDK_DIR;
-      delete env.PASEO_BUNDLED_CLAUDE_WORKER;
       for (const [executable, args, version] of [
         ["bash", [fileURLToPath(new URL("rust/scripts/paseo-rs-deploy-linux", repoRoot))], "linux"],
         [process.execPath, ["scripts/build-desktop-rs.mjs", "--mac", "dir"], "mac"],
       ]) {
-        writeFileSync(worker, "stale");
-        writeFileSync(captured, "missing");
         const result = spawnSync(executable, args, {
           cwd: root,
           env: { ...env, TEST_VERSION: version },
           encoding: "utf8",
         });
-        assert.equal(readFileSync(captured, "utf8"), version, result.stderr);
+        assert.equal(readFileSync(env.TEST_CAPTURE, "utf8"), version + "\n", result.stderr);
+        rmSync(env.TEST_CAPTURE);
       }
       assert.equal(readFileSync(env.TEST_GATE, "utf8"), "linux\nmac\n");
+      // A rollback to a commit from before the native Claude transport embeds that commit's worker.
+      const workerScript = join(root, "packages/server/scripts/build-claude-worker.mjs");
+      const worker = join(root, "packages/server/dist/rs-claude-worker.mjs");
+      mkdirSync(join(root, "packages/server/scripts"), { recursive: true });
+      mkdirSync(join(root, "packages/server/dist"));
+      writeFileSync(workerScript, "");
+      writeFileSync(worker, "stale");
+      command(
+        "npm",
+        `if [ "$*" = "run build:claude-worker --workspace=@getpaseo/server" ]; then
+  printf '%s' "$TEST_VERSION" > "${worker}"
+fi`,
+      );
+      command("cargo", 'cat "$PASEO_BUNDLED_CLAUDE_WORKER" > "$TEST_CAPTURE"\nexit 47');
+      const rollback = spawnSync(
+        "bash",
+        [fileURLToPath(new URL("rust/scripts/paseo-rs-deploy-linux", repoRoot))],
+        { cwd: root, env: { ...env, TEST_VERSION: "rollback" }, encoding: "utf8" },
+      );
+      assert.equal(readFileSync(env.TEST_CAPTURE, "utf8"), "rollback", rollback.stderr);
+      rmSync(workerScript);
+      command("npm", "exit 0");
+      command("cargo", 'echo "$TEST_VERSION" > "$TEST_CAPTURE"\nexit 47');
       // A host can install the standalone pool after the wrappers. Reuse the same checkout
       // to exercise warm dependency stamps. Stop at Cargo as above.
       mkdirSync(join(root, ".local/bin"), { recursive: true });
@@ -1996,7 +2038,8 @@ exit 47`,
 set -eu
 [ "$1 $2" = "exec --" ] || exit 91
 shift 2
-echo "$*" >> "$TEST_PHASES"
+phase="$*"
+echo "\${phase##* claim }" >> "$TEST_PHASES"
 exec "$@"
 `,
         { mode: 0o755 },
@@ -2010,10 +2053,9 @@ exec "$@"
         });
       const pooled = build();
       assert.equal(pooled.status, 47, pooled.stderr);
-      assert.equal(readFileSync(captured, "utf8"), "pooled");
+      assert.equal(readFileSync(env.TEST_CAPTURE, "utf8"), "pooled\n");
       assert.deepEqual(readFileSync(phases, "utf8").trim().split("\n"), [
         "bash scripts/ci/provider-parity.sh deploy",
-        "npm run build:claude-worker --workspace=@getpaseo/server",
         "nice cargo build --profile deploy -j2 -p paseo-daemon",
       ]);
 

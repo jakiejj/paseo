@@ -210,7 +210,7 @@ describe("Claude runtime exit", () => {
     }
   });
 
-  // A live CLI (rs-recovery.real.e2e.test.ts, claude-recovery-live.jsonl) stops its background
+  // A live CLI (recorded in claude-recovery-live.jsonl) stops its background
   // shell and exits 143 on SIGTERM; killed by a signal it reports nothing and the shell survives.
   test.each([
     [143, null, "were terminated with it"],

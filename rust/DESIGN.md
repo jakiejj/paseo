@@ -99,14 +99,14 @@ Each optional feature crate is an optional dependency of `crates/daemon` behind 
 
 **Built:** The Rust runtime owns the queue, lifecycle decisions and durable timeline. It uses an ACP-shaped interface internally. The transport must expose enough information to decide when a session can stop. A provider can finish a turn with background work still running or a completion message still on its way.
 
-- Packaged Linux and desktop builds run the TypeScript Claude provider in an SDK worker and drive `codex app-server` directly for Codex. Keep ACP for providers that supply the required events through it. See [provider transports](../docs/providers.md#paseo-rs-provider-transports) for the parity checks and [build and install](README.md#build-and-install) for local build defaults.
+- Native Rust clients drive the `claude` CLI and `codex app-server` directly. Keep ACP for providers that supply the required events through it. See [provider transports](../docs/providers.md#paseo-rs-provider-transports) for the parity checks and [build and install](README.md#build-and-install) for overrides.
 - Gate controls on the agent's reported capabilities. Steering changes the running turn. A prompt queued during that turn waits for its end. Sessions can also expose model, mode and thinking options.
 - With `background_tasks`, list work with `agent.tasks`. Respect each task’s `can_stop` flag before offering `agent.task.stop`. For example, only the agent can stop a Claude background MCP call. An unavailable inventory gives the runtime no evidence that the session is idle.
 - Rewind keeps the agent ID and retires later timeline items in place. The provider can fork its session or start from the retained transcript. File restore is optional because a [jj checkpoint](../docs/jj.md) covers the workspace, which other agents can share.
 
 The shared **Host → Daemon** controls follow the runtime's `idle_runtime_cleanup` capability. The runtime owns [cleanup settings](README.md#idle-agents) so a host daemon replacement can reconnect to a holder that still runs the previous build. Force release bypasses provider vetoes and pending deliveries after the idle period. Active turns, pending approvals and working descendants still block release. The hook runs only when a sweep releases the final runtime.
 
-**Cost:** The worker adds a Node dependency to packaged builds. Provider-specific decisions need [replay and live comparisons](../docs/parity-scenarios.md) as the TypeScript providers change.
+**Cost:** Provider-specific decisions need [replay and live comparisons](../docs/parity-scenarios.md) as the TypeScript providers change.
 
 ## D5. A smaller domain model
 

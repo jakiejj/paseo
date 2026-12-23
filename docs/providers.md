@@ -10,90 +10,31 @@ provider. Check permissions, cancellation, background work and session recovery 
 prompt streaming. Record a missing signal as a [parity gap](parity-scenarios.md). An empty
 task list and an unavailable inventory have different consequences for archive and shutdown.
 
-For Claude, run the existing [TypeScript provider](../packages/server/src/server/agent/providers/claude/agent.ts)
-as a worker behind the Rust daemon. The provider owns SDK calls, hooks and provider-specific
-events. Rust owns durable agent records, queues and lifecycle decisions. Keep the worker
-boundary limited to translating commands and structured events. Use transcripts for history.
-A transcript write alone cannot establish that a live session is safe to stop.
+For Claude, use the native Rust client for the `claude` CLI
+([`claude_native.rs`](../rust/crates/agents/src/claude_native.rs)). It speaks the CLI's
+stream-json protocol, the one the Claude Agent SDK uses, and Rust makes every decision:
+idleness, subagents, permissions, recovery and when the runtime can stop. The
+[TypeScript provider](../packages/server/src/server/agent/providers/claude/agent.ts) is the
+reference for its behavior. Compare a change with the
+[recordings](parity-scenarios.md#provider-recordings).
 
-The worker reports what TypeScript persists in a session's handle metadata, such as Claude's
-prompt snapshot receipt, as a `paseo_resume_metadata` session update. Rust stores it per agent
-for that provider and session, and returns it on `session/load` as `_meta.paseo.resumeMetadata`.
-Without it, every resume after a restart re-renders Claude Code's recorded system prompt. The
-worker leaves out `cwd` and `mcpServers`, which Rust sends on every open.
+Use Claude's transcripts for history. A transcript write alone cannot establish that a live
+session is safe to stop. An empty task roster can also precede delivery of the final task
+notification, so the runtime is held until the notification arrives.
 
-Port Claude one decision at a time. Compare each transition with the
-[TypeScript recordings](parity-scenarios.md#provider-recordings) and run Rust alongside the
-worker on live sessions. Keep TypeScript in control during comparison. Investigate every
-mismatch and verify that the comparison actually ran before switching ownership. After the
-switch, keep comparing with TypeScript on every transition and keep the recordings, so
-upstream changes stay visible.
-
-The background inventory, pending wakeups, whether the runtime can stop and each task's real
-fields have switched. The worker sends each SDK transition as a `paseo_claude_runtime_safety`
-frame with opaque labels in place of task ids, descriptions and commands, TypeScript's decision,
-and the real value of each label the frame introduces. Rust replays the frames
-([`safety.rs`](../rust/crates/agents/src/runtime/tasks/worker/safety.rs)) and the runtime follows
-Rust. Rust resolves each task's id, description and command from the labels and dates the task
-from the frame that first listed it. It keeps the real values in memory and never logs them; cron
-prompts never get a label. An empty roster can precede delivery of the final task notification,
-so Rust holds the runtime until it arrives. A task whose labels are unresolved (an older worker)
-takes its fields from the worker's `paseo_background_tasks` inventory by `safetyId`. A task Rust
-lists that TypeScript does not still holds the runtime and cannot be stopped. A frame Rust cannot
-parse holds the runtime until the worker's next reset.
-
-Idleness and subagent decisions still come from TypeScript, with Rust computing its own beside
-them. `idle` in the inventory (no prompt, turn, queued message, permission or running subagent)
-is compared on each safety probe with what Rust derives from `paseo_claude_activity` frames (the
-prompt RPC, Claude's turn brackets and command lifecycle, permission requests) and its own
-subagent state ([`idle.rs`](../rust/crates/agents/src/runtime/tasks/worker/idle.rs)). Rust cannot
-see a message the worker is still routing, so a probe during routing can disagree.
-[`rs-subagents.ts`](../packages/server/src/server/agent/providers/claude/rs-subagents.ts) records
-what the task protocol source and sidechain tracker see and decide as `paseo_claude_subagents`
-frames: child declarations and status, the entries each child's history gains, and whether a
-finished task's completion goes to the parent or to the subagent that started it. Rust replays
-them ([`children.rs`](../rust/crates/agents/src/runtime/tasks/worker/children.rs)). Model, effort
-and usage subtitles and workflow results read from output files are not compared.
-
-Turn and session recovery is in comparison, with TypeScript in charge. The worker sends each
-decision as a `paseo_claude_recovery` frame. Frames recorded while a session opens travel in
-the open response's `_meta.paseo.recovery`, because Rust drops session updates until the
-session is live. [`recovery.rs`](../rust/crates/agents/src/runtime/tasks/worker/recovery.rs)
-recomputes, by kind: the resumed session id and stored model (`open`); the resume binding and
-whether Claude Code keeps its recorded system prompt (`launch`); subagents replayed from history
-on resume (`child`), where a child still running before the restart is not listed; prompt and
-turn starts and ends, stale terminals and cancellation (`turn`); a prompt's stop reason and
-error code (`prompt`); and the CLI exiting (`exit`). A receipt naming another session, such as a
-fork's parent, never keeps the record; the session drops it when it opens. Restart recovery of
-an interrupted turn, the error item and the decision to reprompt, belongs to the daemon in both
-implementations and has no frame. The native transport below sends no recovery frames, so its
-`recovery` counts stay 0.
-
-Permission decisions have a shadow of their own (see the inventory below). Switch idleness,
-subagent, permission and recovery decisions once live sessions agree. Test recovery with work
-still pending across a turn boundary.
-
-The native transport is the default. `[agents] claude_transport = "sdk-worker"` selects the
-worker described above. Native is a Rust client for the `claude` CLI ([`claude_native.rs`](../rust/crates/agents/src/claude_native.rs)),
-which speaks the CLI's stream-json protocol as the SDK does and sends the worker's events, so
-the runtime drives both the same way. Its runtime safety frames carry no TypeScript decision or labels:
-Rust decides, `compared` stays 0, task fields come from its inventory, and `claude_runtime_safety = "typescript"` has no effect.
-A configured `[agents.providers.claude]` command or adapter wins over the switch. `cases!`
-in [`parity_tests.rs`](../rust/crates/agents/src/claude_native/parity_tests.rs) lists where the
-native client still differs from the worker.
+The client reports Claude's prompt snapshot receipt as a `paseo_resume_metadata` session
+update. Rust stores it per agent for that provider and session, and returns it on
+`session/load` as `_meta.paseo.resumeMetadata`. Without it, every resume after a restart
+re-renders Claude Code's recorded system prompt.
 
 Subagents and workflows of a session opened again come from its transcripts, read by the same
 code as the list of a session that no process runs. The runtime asks for the conversation itself only
 on import (`_meta.paseo.replay`), because it keeps its own copy of every other session.
 
-One difference from the worker is deliberate. When Claude refuses the mode of a plan the user
+One difference from `agent.ts` is deliberate. When Claude refuses the mode of a plan the user
 approved, the native client shows the plan again, once. It denies the plan with the reason if Claude
-refuses a second time, or if a tool policy or the unattended mode gave the approval. The worker drops
+refuses a second time, or if a tool policy or the unattended mode gave the approval. `agent.ts` drops
 the ask, and Claude waits for an answer that never comes.
-
-`claude_provider_parity_native_projection` replays the runtime safety recording through the
-native projection, and the `claude_native_transport` lifecycle test runs the `claude-resume.jsonl`
-steps against the worker's scripted CLI.
 
 For Codex, use the native Rust client for `codex app-server`. The
 [TypeScript provider](../packages/server/src/server/agent/providers/codex-app-server-agent.ts)
@@ -101,41 +42,37 @@ uses the same service. Compare both clients against the same app-server events b
 changing their behavior. Reconsider using the TypeScript provider directly if keeping two
 implementations aligned would duplicate substantial provider logic.
 
-The session protocol inside RS still uses ACP-shaped messages. Neither built-in needs an
-external ACP adapter in a packaged build. A running holder keeps its existing transports
-until it can stop safely. See [build and install](../rust/README.md#build-and-install)
-for packaging and explicit overrides.
+The session protocol inside RS uses ACP-shaped messages. Neither built-in needs an external ACP
+adapter. See [build and install](../rust/README.md#build-and-install) for explicit overrides and
+[holder refreshes](rs-deploy.md#holder-refreshes) for when a running holder picks up a transport
+change.
 
 ### Paseo RS saved model lists
 
 RS saves each provider's catalog and probes again at daemon startup and when the provider's CLI or
 settings change. A plugin names those files in `ProviderPlugin::catalog_files`; the runtime has no
-per-provider cases. Name the vendor CLI, not Paseo's worker or an ACP shim, because the shim stays
+per-provider cases. Name the vendor CLI, not an ACP shim, because the shim stays
 the same file when the CLI is upgraded. A failed probe keeps the saved list. A CLI behind a wrapper
 script that does not change waits for the next daemon start.
-
-The Claude worker discovers models live only for a catalog probe, which is a `session/new` without
-`_meta.paseo`. Agent sessions read the list the last probe wrote, so opening one starts no second
-`claude` process.
 
 ### Provider comparison inventory
 
 A recording compares the Rust decision with the TypeScript output after the same input.
 A scripted test checks one implementation against a fixture. Keep those evidence levels
-separate when judging whether a decision can move into Rust. Verify permission retention
+separate when judging whether Rust matches TypeScript. Verify permission retention
 with [live provider checks](qa-evidence/phase4-providers.md). Check the next matching
 request, the next unrelated request and a fresh session.
 
-| Boundary                                                                    | Evidence                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | Remaining comparison                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude background work, wakeups, task details and runtime release           | Rust decides; the worker's decision is compared on every frame. [Provider recordings](parity-scenarios.md#provider-recordings) replay through the same code, and `claude-task-details.jsonl` resolves each recorded inventory to the worker's real fields. Read a live session's counts with `paseo-rs call agent.tasks '{"id":"<agent>"}'` (`runtime_safety`): `authority` is the side in charge, `compared` restarts with each worker session, `task_details` compares each inventory's real fields (start times within 2 s), and every mismatch is logged at warn. The holder log (the daemon log without a holder) has `Claude runtime safety summary` with all counts when a session's worker ends.                                                                                                                                                                                                                                                                                                             | Put TypeScript back in charge with `[agents] claude_runtime_safety = "typescript"`, or only for task fields with `claude_task_details = "typescript"`, and a daemon restart; sessions opened after it follow the worker.                                                                                                                                                                                                                                    |
-| Claude idleness and subagents                                               | TypeScript decides idleness. Rust decides child status, history and completion routing before the SDK worker publishes events. TypeScript supplies rich event payloads, subtitles and workflow files. Compare the independent TypeScript answers in `subagents`. Check `subagents_routed_rust` and `subagents_fallbacks` in the worker summary for actual use.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Set `[agents] claude_subagents = "typescript"` to revert routing for new sessions after restart. A missing or invalid reply falls back to TypeScript for that message. The recorded replay covers cancellation, background handback and nested shell delivery.                                                                                                                                                                                              |
-| Claude permission decisions                                                 | TypeScript decides; Rust ([`permissions.rs`](../rust/crates/agents/src/runtime/tasks/worker/permissions.rs)) recomputes each one from the worker's `paseo_claude_permission` frames: Bypass approval, the Paseo request (kind, MCP tool, title, description, normalized input, suggestions, plan actions, metadata), the ACP prompt and session grant, the reply's response, the SDK result and plan mode switch, and whether a command the session granted covers the ask. `claude-permissions.jsonl`, recorded from the worker in `rs-worker.test.ts`, replays tool, question and plan prompts, Bypass, a grant across the next matching ask, an unrelated ask and a fresh session. Read a live session's counts in `agent.tasks` (`permissions`): mismatches by kind (`bypass`, `retention`, `request`, `prompt`, `response`, `outcome`) and `invalid`, restarting with each worker session. Mismatch warnings name the fields only. The holder log has `Claude permission summary` when a session's worker ends. | Tool policy (preapproved tools, voice `speak`) is Rust's own and stays out of the frames. The native transport sends no permission frames, so its sessions count nothing. A retained ask means Claude Code asked despite the session rule; watch `retention_mismatches` live. The app's `more answers than questions` errors come from RS's own question mapping (`elicitation.rs`), before the reply reaches the worker, so this shadow does not see them. |
-| Claude prompt, permission, cancellation and resume                          | `claude/rs-worker.test.ts` records the direct SDK session in `claude-resume.jsonl`. The packaged `claude_sdk_worker` test checks the ordered turns, approvals, replies and task inventory at each pause on the same scripted CLI. `claude/rs-recovery.test.ts` records the worker's recovery decisions in `claude-recovery.jsonl`, replayed by `provider_parity`; a live session counts them in `agent.tasks` `recovery` by kind and logs `Claude recovery summary` when its worker ends. `rs-recovery.real.e2e.test.ts` records a signed-in CLI killed between prompts with a background shell running in `claude-recovery-live.jsonl`.                                                                                                                                                                                                                                                                                                                                                                             | On SIGTERM the CLI stops the shell, empties its roster and exits 143; on SIGKILL it reports nothing and the shell survives as an orphan; the turn failure then says the work may still be running. A CLI exiting by itself with code 0 and a child running is only scripted.                                                                                                                                                                                |
-| Codex interrupt                                                             | `codex-interrupt.jsonl` compares the exact thread and process IDs sent for termination, including late and duplicate starts.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Delayed and refused termination replies have separate TS coverage.                                                                                                                                                                                                                                                                                                                                                                                          |
-| Codex runtime release                                                       | `codex-runtime-safety.jsonl` checks the root and loaded child terminal inventories, malformed responses, unsupported requests and recovery.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Compare stop races against an app-server reconnect.                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Codex streaming, steering, approval, user input, model selection and rewind | `codex-conversation.jsonl` compares the model, effort, steering request, assembled text and answers. `codex-rewind.jsonl` checks a bounded fork against TS.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Compare live streamed timing and older Codex versions that use rollback instead of a bounded fork.                                                                                                                                                                                                                                                                                                                                                          |
-| Codex plan approval and compaction                                          | `codex-plan-compaction.jsonl` compares current and legacy proposals, explicit approval, dismissal, failed and cancelled turns, duplicate compaction messages and child settlement.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Child timelines use rollout records. Verify live rollout timing and manual compaction triggers separately.                                                                                                                                                                                                                                                                                                                                                  |
+| Boundary                                                                    | Evidence                                                                                                                                                                                                                                                                            | Remaining comparison                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claude background work, wakeups and runtime release                         | `claude-background.jsonl` and `claude-wakeups.jsonl` compare the inventory with TS. `claude-runtime-safety.jsonl` replays shutdown, wakeup and inventory transitions, and checks that the native client derives the same inputs from the CLI's messages.                            | Test recovery with work still pending across a turn boundary.                                                                                                                                                                                                            |
+| Claude subagents                                                            | `claude-subagents.jsonl` compares replayed children with TS. `claude-subagent-decisions.jsonl` replays child status, history and completion routing, including cancellation, background handback and nested shell delivery.                                                         | Compare model, effort and usage subtitles and workflow results on live sessions.                                                                                                                                                                                         |
+| Claude permission decisions                                                 | `claude-permissions.jsonl` replays tool, question and plan prompts, Bypass, a grant across the next matching ask, an unrelated ask and a fresh session.                                                                                                                             | A repeated ask after a session grant means Claude Code asked despite the session rule. Check for it on live sessions.                                                                                                                                                    |
+| Claude prompt, permission, cancellation and resume                          | The `claude_native_transport` lifecycle test checks the ordered turns, approvals, replies and task inventory at each pause in `claude-resume.jsonl`. The `claude_native_parity_*` cases compare what the client sends to the runtime and to the CLI with `fixtures/claude-native/`. | `cases!` in [`parity_tests.rs`](../rust/crates/agents/src/claude_native/parity_tests.rs) lists the parts of each case that still differ. On SIGTERM the CLI stops its background shell and exits 143. On SIGKILL it reports nothing and the shell survives as an orphan. |
+| Codex interrupt                                                             | `codex-interrupt.jsonl` compares the exact thread and process IDs sent for termination, including late and duplicate starts.                                                                                                                                                        | Delayed and refused termination replies have separate TS coverage.                                                                                                                                                                                                       |
+| Codex runtime release                                                       | `codex-runtime-safety.jsonl` checks the root and loaded child terminal inventories, malformed responses, unsupported requests and recovery.                                                                                                                                         | Compare stop races against an app-server reconnect.                                                                                                                                                                                                                      |
+| Codex streaming, steering, approval, user input, model selection and rewind | `codex-conversation.jsonl` compares the model, effort, steering request, assembled text and answers. `codex-rewind.jsonl` checks a bounded fork against TS.                                                                                                                         | Compare live streamed timing and older Codex versions that use rollback instead of a bounded fork.                                                                                                                                                                       |
+| Codex plan approval and compaction                                          | `codex-plan-compaction.jsonl` compares current and legacy proposals, explicit approval, dismissal, failed and cancelled turns, duplicate compaction messages and child settlement.                                                                                                  | Child timelines use rollout records. Verify live rollout timing and manual compaction triggers separately.                                                                                                                                                               |
 
 Refresh Codex recordings with the `for RS parity` tests in
 `codex-interrupted-turn-terminals.test.ts` and `codex-app-server-agent.test.ts`.

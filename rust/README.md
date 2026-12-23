@@ -13,18 +13,9 @@ State lives in `$PASEO_RS_HOME` (default `~/.paseo-rs`, also when the variable i
 
 Upgrades keep the database: the daemon applies schema migrations at start. It refuses to start on a database written by a newer build and names the version; install that version again rather than downgrading. A database from before v3.0 is renamed to `paseo.db.<version>.bak` (with its `-wal` / `-shm`) and the daemon starts empty, logging the rename. Cluster membership and tokens live in that database, so after that one upgrade re-create or re-join the cluster and re-issue tokens.
 
-Packaged Linux and desktop builds use the [Claude SDK worker and native Codex client](../docs/providers.md#paseo-rs-provider-transports). Put Node 22.16 or newer, `claude` and `codex` on the runtime's `PATH` and sign in to the CLIs you use. The worker is a Node process per live Claude session. The daemon embeds the worker so a retained holder can still start sessions after an upgrade removes its old application directory.
+Every build drives Claude and Codex with [native Rust clients](../docs/providers.md#paseo-rs-provider-transports). Put `claude` and `codex` on the runtime's `PATH` and sign in to the CLIs you use. To use an installed external adapter instead, set `adapter = "acp"` under `[agents.providers.claude]` or `[agents.providers.codex]`. Custom commands retain their configured transports.
 
-To include the same worker in a local build, run these commands from the repository root after installing npm dependencies. The test uses a simulated Claude CLI in an isolated home.
-
-```sh
-npm run build:claude-worker --workspace=@getpaseo/server
-export PASEO_BUNDLED_CLAUDE_WORKER="$PWD/packages/server/dist/rs-claude-worker.mjs"
-cargo test --manifest-path rust/Cargo.toml -p paseo-agents --test lifecycle claude_sdk_worker -- --exact
-cargo install --path rust/crates/daemon
-```
-
-A Cargo build without a bundle still uses `claude-agent-acp` unless you set `PASEO_CLAUDE_SDK_WORKER` to an absolute worker path at runtime. To explicitly use an installed external adapter, set `adapter = "acp"` under `[agents.providers.claude]` or `[agents.providers.codex]`. Custom commands retain their configured transports. An invalid worker setting fails the launch.
+Claude chats ignore `CLAUDE_CODE_EXECUTABLE`. To run another `claude`, set `command` to its path and `adapter = "native"` under `[agents.providers.claude]`. Side conversations ignore `command` and use `CLAUDE_CODE_EXECUTABLE`, or else `claude` on `PATH`; set the variable in that section's `env` to run the same binary there.
 
 Antigravity (the built-in Antigravity plugin) runs the installed `agy acp` CLI directly and reads its model catalog over ACP. It starts disabled, as does any plugin's provider; turn it on in the app's provider settings.
 Install `agy` 1.5.1 or later on the daemon host and sign in there; an older `agy` shows as unavailable with the reason in `provider.list`. agy reads a different sign-in under SSH (`SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` set), and the provider's report says which applies. If the daemon cannot find it on `PATH`,
@@ -164,8 +155,8 @@ resume_prompt = "Resume working."      # the prompt sent then
 # idle_stop_secs = 3600                # idle period for either mode
 # idle_release_hook = "notify-idle"    # run in PASEO_RS_HOME when a sweep releases the final agent runtime
 probe = true                           # start each installed provider once to learn its models and modes
-# claude_runtime_safety = "rust"       # who decides Claude worker background work and runtime release; "typescript" puts the worker back in charge (docs/providers.md)
-# claude_transport = "native"         # "sdk-worker" runs Claude through the TypeScript SDK worker instead of the Rust client (docs/providers.md)
+# claude_transport, claude_runtime_safety, claude_task_details and claude_subagents are accepted for
+# compatibility and ignored: Claude always uses the native client
 
 [agents.providers.gemini]              # add an ACP agent (claude and codex are built in)
 command = "gemini"

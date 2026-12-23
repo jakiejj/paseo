@@ -28,7 +28,7 @@ export class ClaudeRuntimeSafety {
   // One-shot wakeups (ScheduleWakeup) start a turn by themselves; recurring crons never settle.
   private oneShotWakeups: string[] = [];
 
-  private clear(): void {
+  reset(): void {
     this.sessionCrons = 0;
     this.oneShotWakeups = [];
     this.sessionCronsUnknown = false;
@@ -43,12 +43,8 @@ export class ClaudeRuntimeSafety {
     this.taskTools.clear();
   }
 
-  reset(): void {
-    this.clear();
-  }
-
   retire(): void {
-    this.clear();
+    this.reset();
     this.inventoryState = "retired";
   }
 

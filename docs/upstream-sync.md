@@ -70,9 +70,9 @@ Run `bash scripts/ci/provider-parity.sh sync` from the candidate root after `npm
 Skip it for logging, comments, docs and other edits that leave behavior alone. Run the tests
 for the files you changed instead. CI and deploys run their own parity step.
 
-The check compares TS recordings with Rust replays, exercises the packaged Claude worker
-and runs [shared scenarios](parity-scenarios.md) on isolated TS and RS daemons built from
-the candidate. A pass covers the recorded cases. New behavior can still arrive in a clean merge.
+The check compares TS recordings with native Rust replays and runs
+[shared scenarios](parity-scenarios.md) on isolated TS and RS daemons built from the candidate.
+A pass covers the recorded cases. New behavior can still arrive in a clean merge.
 
 Review each incoming range and work through older open entries every day. Prioritize
 lifecycle and provider regressions. Take the oldest independent group through verification
