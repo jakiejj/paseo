@@ -230,7 +230,7 @@ type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 pub struct Conn {
     /// The native Claude transport's client end: it reports its background work
     /// and safety inputs to the runtime (`runtime::tasks::worker`).
-    pub(crate) claude_native: bool,
+    pub claude_native: bool,
     stdin: tokio::sync::Mutex<Option<Writer>>,
     pending: Mutex<Pending>,
     /// The agent's requests being handled, by JSON id, for `$/cancel_request`.
@@ -274,7 +274,7 @@ impl Conn {
     /// [`Conn::spawn_process`] with exactly `launch.env` as the child's environment, for a
     /// caller that has decided what a child inherits (`launch::child_env`). A process that
     /// cleans up on SIGTERM gets `grace` before a kill becomes SIGKILL.
-    pub(crate) fn spawn_exact(
+    pub fn spawn_exact(
         launch: &Launch,
         cwd: &Path,
         handler: Arc<dyn Handler>,
@@ -385,7 +385,7 @@ impl Conn {
 
     /// [`Conn::in_process`] for the native Claude transport, which sets
     /// [`Conn::claude_native`] on the client end.
-    pub(crate) fn in_process_as(
+    pub fn in_process_as(
         client: Arc<dyn Handler>,
         agent: Arc<dyn Handler>,
         linked: Option<Arc<Conn>>,
@@ -400,8 +400,8 @@ impl Conn {
 
     /// [`Conn::in_process`] with the client end left as a raw stream, for a test
     /// that reads the agent's frames in the order it wrote them.
-    #[cfg(test)]
-    pub(crate) fn in_process_raw(agent: Arc<dyn Handler>) -> (tokio::io::DuplexStream, Arc<Conn>) {
+    #[cfg(feature = "test-support")]
+    pub fn in_process_raw(agent: Arc<dyn Handler>) -> (tokio::io::DuplexStream, Arc<Conn>) {
         let (a, b) = tokio::io::duplex(IN_PROCESS_BUF);
         (a, Self::in_process_end(b, agent, None, false))
     }
@@ -460,7 +460,7 @@ impl Conn {
                             .await
                     }
                     Ok(StdoutLine::Oversized(head)) => {
-                        tracing::warn!(
+                        tracing::warn!(target: "paseo_agents::acp",
                             head = %head,
                             "acp stdout line exceeds {PROVIDER_LINE_BYTES} bytes; ending this agent's stream"
                         );
@@ -471,7 +471,7 @@ impl Conn {
                     }
                     Ok(StdoutLine::End) => break,
                     Err(e) => {
-                        tracing::warn!("acp read failed: {e}");
+                        tracing::warn!(target: "paseo_agents::acp", "acp read failed: {e}");
                         break;
                     }
                 }
@@ -504,7 +504,7 @@ impl Conn {
             Ok(v) => v,
             Err(_) => {
                 // Some adapters log to stdout; skip anything that is not JSON.
-                tracing::debug!("acp: ignoring non-JSON line: {line}");
+                tracing::debug!(target: "paseo_agents::acp", "acp: ignoring non-JSON line: {line}");
                 return;
             }
         };
@@ -583,7 +583,7 @@ impl Conn {
     }
 
     /// Write one JSON line as is, outside JSON-RPC framing.
-    pub(crate) async fn send_raw(&self, msg: &Value) -> Result<(), RpcError> {
+    pub async fn send_raw(&self, msg: &Value) -> Result<(), RpcError> {
         self.write(msg).await
     }
 
@@ -667,18 +667,18 @@ impl Conn {
 
     /// Put `process` behind this in-process end, in place of the one before it:
     /// killing this end kills it.
-    pub(crate) fn link(&self, process: Option<Arc<Conn>>) {
+    pub fn link(&self, process: Option<Arc<Conn>>) {
         let pid = process.as_ref().and_then(|p| p.pid);
         *paseo_core::lock(&self.linked) = process;
         self.linked_pid.send_replace(pid);
     }
 
     /// The pid of each process [`Conn::link`] puts behind this end.
-    pub(crate) fn linked_pids(&self) -> tokio::sync::watch::Receiver<Option<u32>> {
+    pub fn linked_pids(&self) -> tokio::sync::watch::Receiver<Option<u32>> {
         self.linked_pid.subscribe()
     }
 
-    pub(crate) fn has_pending_requests(&self) -> bool {
+    pub fn has_pending_requests(&self) -> bool {
         paseo_core::lock(&self.pending)
             .values()
             .any(|tx| !tx.is_closed())
@@ -689,7 +689,7 @@ impl Conn {
     }
 
     /// The process ended, though its stdout may still be open.
-    pub(crate) fn has_exited(&self) -> bool {
+    pub fn has_exited(&self) -> bool {
         self.process_exited.is_cancelled()
     }
 
@@ -702,14 +702,14 @@ impl Conn {
     }
 
     /// All of the stderr kept, for an adapter that looks for a cause in it.
-    pub(crate) fn stderr_text(&self) -> String {
+    pub fn stderr_text(&self) -> String {
         let lines = paseo_core::lock(&self.stderr);
         lines.iter().map(|l| format!("{l}\n")).collect()
     }
 
     /// The exit status, once stdout closed. None when the process was killed from
     /// here, or did not exit within two seconds and was killed then.
-    pub(crate) async fn exit_status(&self) -> Option<std::process::ExitStatus> {
+    pub async fn exit_status(&self) -> Option<std::process::ExitStatus> {
         if let Some(supervised) = &self.supervised {
             return supervised.status();
         }
@@ -912,7 +912,7 @@ pub fn which(cmd: &str) -> Option<std::path::PathBuf> {
 }
 
 /// [`which`] on another `PATH`.
-pub(crate) fn which_in(cmd: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+pub fn which_in(cmd: &Path, path: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
     if cmd.components().count() > 1 {
         return cmd.is_file().then(|| cmd.to_path_buf());
     }

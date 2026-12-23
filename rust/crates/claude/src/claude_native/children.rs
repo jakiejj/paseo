@@ -813,16 +813,16 @@ fn read_handback(block: &Value) -> Option<Handback> {
 
 /// A subagent the session's inventory lists.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct Child {
-    pub(crate) id: String,
-    pub(crate) title: Option<String>,
-    pub(crate) description: Option<String>,
-    pub(crate) subtitle: Option<String>,
-    pub(crate) parent_subagent_id: Option<String>,
-    pub(crate) tool_call_id: Option<String>,
-    pub(crate) status: &'static str,
-    pub(crate) created_at: i64,
-    pub(crate) updated_at: i64,
+pub struct Child {
+    pub id: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub subtitle: Option<String>,
+    pub parent_subagent_id: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub status: &'static str,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// A `ProviderSubagentInputEvent` upsert: an omitted field keeps its value.
@@ -1539,7 +1539,7 @@ mod tests {
     /// Native reads CLI messages into the decisions the TypeScript worker recorded.
     #[test]
     fn claude_provider_parity_native_subagents() {
-        let cases = include_str!("../../tests/fixtures/claude-subagent-decisions.jsonl");
+        let cases = include_str!("../../../agents/tests/fixtures/claude-subagent-decisions.jsonl");
         let mut state = State::default();
         let mut messages = 0;
         for (n, line) in cases.lines().enumerate() {

@@ -478,7 +478,7 @@ pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
                     task_notification(bare, v["uuid"].as_str()),
                 ));
             } else if let Some(t) =
-                sessions::typed_text(&joined).and_then(sessions::user_prompt_text)
+                sessions::typed_text(&joined).and_then(paseo_claude::sessions::user_prompt_text)
             {
                 out.push((TimelineKind::UserMessage, message(&t)));
             }
@@ -543,7 +543,7 @@ fn is_synthetic_user(v: &Value) -> bool {
 /// the summary as its label, never the raw XML.
 fn task_notification(text: &str, uuid: Option<&str>) -> Value {
     let tag = |name: &str| {
-        sessions::tag_body(text, name)
+        paseo_claude::sessions::tag_body(text, name)
             .map(str::trim)
             .filter(|s| !s.is_empty())
     };
@@ -848,7 +848,7 @@ mod tests {
         let agents = Arc::new(Agents::new(ctx.clone())?);
 
         // The transcript as adopted: history already in the timeline.
-        let path = sessions::claude_transcript(&claude_dir, &repo, "sess-1");
+        let path = paseo_claude::sessions::claude_transcript(&claude_dir, &repo, "sess-1");
         std::fs::create_dir_all(path.parent().unwrap_or(&repo))?;
         std::fs::write(
             &path,

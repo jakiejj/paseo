@@ -1,5 +1,5 @@
 //! The native transport against the TypeScript worker. Each case in
-//! `tests/fixtures/claude-native/<case>.case.jsonl` scripts the runtime and the
+//! `../agents/tests/fixtures/claude-native/<case>.case.jsonl` scripts the runtime and the
 //! `claude` CLI. `<case>.jsonl` is what the worker (real agent.ts and Claude Agent
 //! SDK) sent for it; these tests play the same case against the native transport.
 //!
@@ -23,7 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHal
 use tokio::time::Instant;
 
 use super::{AcpSide, Inner};
-use crate::acp::{Adapter, Conn, Launch};
+use paseo_provider::acp::{Adapter, Conn, Launch};
 
 /// A part of a case, compared on its own so that a gap in one area does not hide another.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -169,7 +169,7 @@ fn case_name(test: &str) -> &str {
 }
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../agents/tests/fixtures")
 }
 
 #[test]

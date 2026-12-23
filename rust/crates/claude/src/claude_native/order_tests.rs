@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::AcpSide;
 use super::ask_tests::Session;
-use crate::acp::{Handler, STEER_METHOD};
+use paseo_provider::acp::{Handler, STEER_METHOD};
 
 /// Waits until `done`.
 async fn until(what: &str, done: impl Fn() -> bool) {

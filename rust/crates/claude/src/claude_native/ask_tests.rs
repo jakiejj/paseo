@@ -10,7 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 use tokio::io::{ReadHalf, WriteHalf};
 
 use super::{AcpSide, Inner};
-use crate::acp::{Adapter, Conn, Launch};
+use paseo_provider::acp::{Adapter, Conn, Launch};
 
 /// Records its arguments and its input, answers control requests unless `mute` exists, refuses a
 /// mode while `refuse` exists, prints `before` and `after` around the answer to a mode, prints `say` for a prompt, and then exits with the code in `quit`.

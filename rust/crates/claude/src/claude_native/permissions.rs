@@ -749,7 +749,7 @@ mod tests {
     /// reply is answered by the ledger.
     #[test]
     fn native_path_replays_the_worker_fixture() {
-        let cases = include_str!("../../tests/fixtures/claude-permissions.jsonl");
+        let cases = include_str!("../../../agents/tests/fixtures/claude-permissions.jsonl");
         let mut ledgers: HashMap<u64, Ledger> = HashMap::new();
         let mut kinds = HashSet::new();
         for (n, line) in cases.lines().enumerate() {

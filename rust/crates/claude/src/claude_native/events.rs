@@ -295,7 +295,7 @@ mod tests {
     // worker recorded, so Rust's decisions see the same transitions.
     #[test]
     fn claude_provider_parity_native_projection() {
-        let cases = include_str!("../../tests/fixtures/claude-runtime-safety.jsonl");
+        let cases = include_str!("../../../agents/tests/fixtures/claude-runtime-safety.jsonl");
         let mut labels = Labels::default();
         for (n, line) in cases.lines().enumerate() {
             let frame: Value = serde_json::from_str(line).unwrap();

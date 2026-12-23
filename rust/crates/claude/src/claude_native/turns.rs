@@ -19,7 +19,7 @@ use super::catalog::Catalog;
 use super::launch::warnings;
 use super::worker_events::Event;
 use super::{CliSide, Inner, St, launch, now_ms, random_uuid, turn_error, turn_text};
-use crate::acp::{Conn, RpcError};
+use paseo_provider::acp::{Conn, RpcError};
 
 /// How long `awaitWithTimeout` waits for an interrupt.
 const INTERRUPT_WAIT: Duration = Duration::from_secs(3);
@@ -976,7 +976,7 @@ impl St {
             .metrics
             .updates(msg, configured.as_deref())
             .unwrap_or_else(|e| {
-                tracing::warn!("claude usage: {e}");
+                tracing::warn!(target: "paseo_agents::claude_native::turns", "claude usage: {e}");
                 vec![]
             });
         // A stream event's usage comes before its rows; other messages' comes after (agent.ts).
@@ -1088,7 +1088,7 @@ impl St {
             Some(old) if old == id => return,
             // A hook can make Claude restart with a new session mid-turn. Accept the new id.
             Some(old) => {
-                tracing::warn!("claude session id changed; accepting the new session");
+                tracing::warn!(target: "paseo_agents::claude_native::turns", "claude session id changed; accepting the new session");
                 events.push(Event::Update(chunk(&format!(
                     "Claude switched to a new session: {old} -> {id}"
                 ))));
@@ -1502,7 +1502,7 @@ impl Inner {
                 tokio::time::timeout(INTERRUPT_WAIT, interrupt).await,
                 Ok(Ok(Ok(_)))
             ) {
-                tracing::warn!("claude did not acknowledge an interrupt");
+                tracing::warn!(target: "paseo_agents::claude_native::turns", "claude did not acknowledge an interrupt");
             }
         }
     }
@@ -1594,7 +1594,7 @@ impl Inner {
         };
         let mut names: Vec<String> = servers.into_iter().map(|(name, _)| name).collect();
         names.sort();
-        tracing::warn!(
+        tracing::warn!(target: "paseo_agents::claude_native::turns",
             "{}",
             warnings::skipped_external_servers_warning(&names, version.as_deref())
         );
@@ -1668,7 +1668,7 @@ impl Inner {
             });
             // The CLI gets what a Claude Code child gets (`launch::child_env`), nothing else.
             let env = launch::child_env(launch::inherited_env(), &launch.env, true);
-            let launch = crate::acp::Launch {
+            let launch = paseo_provider::acp::Launch {
                 env,
                 ..launch.clone()
             };
@@ -1987,8 +1987,8 @@ impl Drop for Arrived<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::{Adapter, Launch};
     use crate::claude_native::AcpSide;
+    use paseo_provider::acp::{Adapter, Launch};
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     /// A failed turn never quotes Claude's stderr, which can hold a key.

@@ -17,8 +17,8 @@ use paseo_plugin::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::acp::{Adapter, Launch, which, which_in};
 use crate::builtin::Native;
+use paseo_provider::acp::{Adapter, Launch, which, which_in};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -87,7 +87,7 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
     crate::profiles::init_schema(c)?;
     crate::external_sessions::init_schema(c)?;
     crate::seed::init_schema(c)?;
-    crate::procs::init_schema(c)?;
+    paseo_provider::procs::init_schema(c)?;
     // The `npx_bins` table outlived its only reader; kept so existing and fresh
     // databases share one schema history.
     c.execute_batch(

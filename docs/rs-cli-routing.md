@@ -26,7 +26,7 @@ Consume only a leading global `--daemon ts|rs`. Reject duplicate or invalid sele
 ## Resolve ownership
 
 1. Honor an explicit implementation selector. Resolve the target using that implementation's settings. Reject incompatible or ambiguous instance selectors before sending a request.
-2. For implicit selection, check the calling process against the live provider registry. Bind an RS launch to its home, instance identity, adapter PID and start time. Reuse the process tracking in [procs.rs](../rust/crates/agents/src/procs.rs). Verify ancestry and guard against PID reuse. Keep the mapping valid through holder handover.
+2. For implicit selection, check the calling process against the live provider registry. Bind an RS launch to its home, instance identity, adapter PID and start time. Reuse the process tracking in [procs.rs](../rust/crates/provider/src/procs.rs). Verify ancestry and guard against PID reuse. Keep the mapping valid through holder handover.
 3. Clear inherited TS agent identity when RS starts its own provider. A fresh TS identity inside an RS process tree can indicate a nested TS agent. Check the nearest identifiable provider boundary. TS sets `PASEO_AGENT_ID` and workspace metadata in [agent-manager.ts](../packages/server/src/server/agent/agent-manager.ts). Treat these as hints. A distant RS ancestor or inherited shell variables alone cannot establish ownership.
 4. If the evidence conflicts, the provider detached or a managed session lost its identity, stop and show both explicit selectors. With no managed context, preserve the original user default. Never switch implementations on timeout, missing socket, authorization failure or unsupported command.
 

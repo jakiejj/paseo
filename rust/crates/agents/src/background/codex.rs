@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-use crate::acp::{RpcError, TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD};
+use paseo_provider::acp::{
+    RpcError, TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
+};
 
 /// Change events within this window make one re-list.
 const DEBOUNCE: Duration = Duration::from_millis(100);

@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 /// The workspace crates `src/holder_owner.rs` calls into.
 pub const ROOTS: &[&str] = &[
     "paseo-agents",
+    "paseo-provider",
     "paseo-forge",
     "paseo-plugins",
     "paseo-workspaces",
@@ -220,6 +221,8 @@ mod tests {
 members = ["crates/*"]
 [workspace.dependencies]
 paseo-agents = { path = "crates/agents" }
+paseo-provider = { path = "crates/provider" }
+paseo-claude = { path = "crates/claude" }
 paseo-core = { path = "crates/core" }
 paseo-forge = { path = "crates/forge" }
 paseo-plugins = { path = "crates/plugins" }
@@ -231,7 +234,7 @@ paseo-terminals = { path = "crates/terminals" }
         write(
             root,
             "crates/agents/Cargo.toml",
-            "[dependencies]\npaseo-core.workspace = true\n[dev-dependencies]\npaseo-terminals.workspace = true\n",
+            "[dependencies]\npaseo-core.workspace = true\npaseo-claude.workspace = true\n[dev-dependencies]\npaseo-terminals.workspace = true\n",
         );
         write(root, "crates/agents/src/lib.rs", "pub fn agents() {}\n");
         write(root, "crates/agents/tests/it.rs", "#[test] fn t() {}\n");
@@ -240,6 +243,14 @@ paseo-terminals = { path = "crates/terminals" }
             "crates/plugins/Cargo.toml",
             "[target.'cfg(unix)'.dependencies]\nspeech = { path = \"../speech\" }\n",
         );
+        write(root, "crates/provider/Cargo.toml", "\n");
+        write(root, "crates/provider/src/lib.rs", "\n");
+        write(
+            root,
+            "crates/claude/Cargo.toml",
+            "[dependencies]\npaseo-provider.workspace = true\n",
+        );
+        write(root, "crates/claude/src/lib.rs", "\n");
         write(root, "crates/forge/Cargo.toml", "\n");
         write(root, "crates/forge/src/lib.rs", "\n");
         write(root, "crates/plugins/src/lib.rs", "\n");
@@ -288,6 +299,8 @@ paseo-terminals = { path = "crates/terminals" }
         // In the holder: each changes the id, and putting it back restores it.
         for rel in [
             "crates/agents/src/lib.rs",
+            "crates/provider/src/lib.rs",
+            "crates/claude/src/lib.rs",
             "crates/core/src/lib.rs",
             "crates/forge/src/lib.rs",
             "crates/plugins/src/lib.rs",
@@ -321,6 +334,8 @@ paseo-terminals = { path = "crates/terminals" }
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let inputs = inputs(&workspace).expect("inputs");
         for dir in [
+            "provider",
+            "claude",
             "agents",
             "core",
             "forge",

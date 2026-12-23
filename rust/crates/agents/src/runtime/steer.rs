@@ -1,10 +1,10 @@
 //! Steering (V9): `agent.steer` and the steering form of
 //! `agent.queue.promote`, over the ACP steering extension
-//! ([`crate::acp::STEER_METHOD`]). An agent has the `steer` capability when
+//! ([`paseo_provider::acp::STEER_METHOD`]). An agent has the `steer` capability when
 //! its adapter advertised the extension in `initialize`.
 
 use super::*;
-use crate::acp::{STEER_METHOD, SteerOutcome, steer_outcome, steer_params};
+use paseo_provider::acp::{STEER_METHOD, SteerOutcome, steer_outcome, steer_params};
 
 /// `agent.steer`'s result.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

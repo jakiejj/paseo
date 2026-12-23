@@ -2589,30 +2589,28 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
- "bytes",
  "dirs",
  "futures",
  "notify",
+ "paseo-claude",
  "paseo-core",
  "paseo-jj",
  "paseo-plugin",
  "paseo-plugins",
  "paseo-protocol",
+ "paseo-provider",
  "paseo-skills",
  "percent-encoding",
  "rand 0.9.5",
- "regex",
  "reqwest",
  "rusqlite",
  "rustix",
  "schemars",
  "serde",
  "serde_json",
- "sha1",
  "sha2 0.10.9",
  "subtle",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2651,6 +2649,33 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "paseo-claude"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "dirs",
+ "futures",
+ "paseo-core",
+ "paseo-plugin",
+ "paseo-protocol",
+ "paseo-provider",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -2763,6 +2788,7 @@ dependencies = [
  "paseo-plugin",
  "paseo-plugins",
  "paseo-protocol",
+ "paseo-provider",
  "paseo-relay",
  "paseo-skills",
  "paseo-speech-local",
@@ -2940,6 +2966,24 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "zstd",
+]
+
+[[package]]
+name = "paseo-provider"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "paseo-core",
+ "paseo-plugin",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

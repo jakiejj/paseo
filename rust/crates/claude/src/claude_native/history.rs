@@ -49,8 +49,8 @@ pub(crate) fn parse_meta(contents: &str) -> Option<Meta> {
 
 /// Port of `ClaudeWorkflowRun`: a run's summary, `<session>/workflows/<run>.json`.
 #[derive(Clone, Debug)]
-pub(crate) struct Workflow {
-    pub(crate) run_id: String,
+pub struct Workflow {
+    pub run_id: String,
     timestamp: Option<String>,
     summary: Option<String>,
     workflow_name: Option<String>,
@@ -58,7 +58,7 @@ pub(crate) struct Workflow {
     start_time: Option<f64>,
     default_model: Option<String>,
     total_tokens: Option<f64>,
-    pub(crate) result: Value,
+    pub result: Value,
 }
 
 /// Port of `parseClaudeWorkflowRun`.
@@ -549,12 +549,12 @@ pub(crate) struct Task {
 
 /// What a session's transcripts hold.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Replay {
+pub struct Replay {
     /// Subagents, then workflows. One that reached no outcome is `running`.
-    pub(crate) children: Vec<Child>,
+    pub children: Vec<Child>,
     pub(crate) tasks: Vec<Task>,
     /// Workflow rows' run ids, by row id.
-    pub(crate) runs: HashMap<String, String>,
+    pub runs: HashMap<String, String>,
     /// The main conversation's calls that launched a subagent.
     pub(crate) launches: HashMap<String, Identity>,
     /// The calls the listed subagents made.
@@ -784,7 +784,7 @@ fn observe_workflows(out: &mut Replay, parent: &Digest, workflows: &[Workflow], 
 
 impl Workflow {
     /// What the run was asked to do, which its panel shows as the prompt.
-    pub(crate) fn description(&self) -> Option<String> {
+    pub fn description(&self) -> Option<String> {
         [&self.summary, &self.workflow_name]
             .into_iter()
             .flatten()
@@ -801,11 +801,11 @@ impl Workflow {
         }
     }
 
-    pub(crate) fn finished_at(&self) -> Option<i64> {
+    pub fn finished_at(&self) -> Option<i64> {
         self.timestamp.as_deref().and_then(js::date_parse)
     }
 
-    pub(crate) fn started_at(&self) -> Option<i64> {
+    pub fn started_at(&self) -> Option<i64> {
         self.start_time.and_then(epoch)
     }
 }
@@ -814,7 +814,7 @@ impl Workflow {
 const MAX_WORKFLOW_RESULT: usize = 100_000;
 
 /// Port of `formatClaudeWorkflowResult` (workflow-output.ts): a run's result as its last message.
-pub(crate) fn workflow_result(result: &Value) -> Option<String> {
+pub fn workflow_result(result: &Value) -> Option<String> {
     // Port of `unwrapSingleValue`.
     let mut value = result;
     for _ in 0..8 {

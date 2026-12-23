@@ -8,8 +8,8 @@
 //! `Agent` tool call that launched it. Codex writes each child thread to its
 //! own rollout and logs `SubAgentActivity` items in the parent's.
 
+use paseo_provider::transcript::{SummaryCache, cached};
 use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -22,10 +22,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::claude_native::children::Child;
-use crate::claude_native::history::{self, Digest};
 use crate::external_sessions::{claude_record, codex_record, message, transcript_item};
-use crate::sessions::{self, ClaudeRecords};
+use crate::sessions;
+use paseo_claude::claude_native::children::Child;
+use paseo_claude::claude_native::history;
+use paseo_claude::sessions::ClaudeRecords;
+use paseo_claude::subagents::{ClaudeHistory, claude_history, sidechain_agent};
 
 /// Items an `agent.subagent.timeline` page holds without `limit`.
 pub const DEFAULT_LIMIT: usize = 200;
@@ -33,8 +35,6 @@ pub const DEFAULT_LIMIT: usize = 200;
 pub const MAX_LIMIT: usize = 1000;
 /// Codex child threads deeper than this are not listed.
 const MAX_CODEX_DEPTH: usize = 4;
-/// Transcript summaries kept; the cache is dropped when it grows past this.
-const CACHE_FILES: usize = 512;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -391,43 +391,6 @@ fn stamped(
 
 // ---- summaries -------------------------------------------------------------
 
-/// Per-file summaries, valid while the file's length and mtime hold.
-type SummaryCache<T> = Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, Arc<T>)>>;
-
-fn cached<T>(cache: &SummaryCache<T>, path: &Path, build: impl FnOnce(&Path) -> T) -> Arc<T> {
-    match try_cached(cache, path, |p| Ok::<_, std::convert::Infallible>(build(p))) {
-        Ok(s) => s,
-        Err(e) => match e {},
-    }
-}
-
-/// [`cached`] for a summary that can fail. A failure is not kept, so the next call retries.
-fn try_cached<T, E>(
-    cache: &SummaryCache<T>,
-    path: &Path,
-    build: impl FnOnce(&Path) -> Result<T, E>,
-) -> Result<Arc<T>, E> {
-    let meta = std::fs::metadata(path).ok();
-    let key = (
-        meta.as_ref().map_or(0, std::fs::Metadata::len),
-        meta.and_then(|m| m.modified().ok()),
-    );
-    if let Ok(c) = cache.lock()
-        && let Some((len, mtime, s)) = c.get(path)
-        && (*len, *mtime) == key
-    {
-        return Ok(s.clone());
-    }
-    let s = Arc::new(build(path)?);
-    if let Ok(mut c) = cache.lock() {
-        if c.len() >= CACHE_FILES {
-            c.clear();
-        }
-        c.insert(path.to_path_buf(), (key.0, key.1, s.clone()));
-    }
-    Ok(s)
-}
-
 fn subtitle(parts: &[Option<String>]) -> Option<String> {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
@@ -445,157 +408,6 @@ fn effort_label(e: &str) -> String {
 
 // ---- Claude Code -----------------------------------------------------------
 
-/// What each agent wrote in one transcript: `None` is the main conversation.
-type Digests = Vec<(Option<String>, Arc<Digest>)>;
-
-static CLAUDE_CACHE: LazyLock<SummaryCache<Digests>> = LazyLock::new(Mutex::default);
-
-/// The agent a sidechain record belongs to. Claude Code wrote children into the
-/// main transcript before it gave each its own file.
-fn sidechain_agent(v: &Value) -> Option<&str> {
-    (v["isSidechain"] == true).then(|| v["agentId"].as_str())?
-}
-
-fn claude_digests(path: &Path) -> std::io::Result<Digests> {
-    let mut order: HashMap<Option<String>, usize> = HashMap::new();
-    let mut out: Vec<(Option<String>, Digest)> = vec![];
-    for v in ClaudeRecords::open(path)? {
-        let v = v?;
-        let agent = sidechain_agent(&v).map(String::from);
-        if agent.is_none() && v["isSidechain"] == true {
-            continue;
-        }
-        let i = *order.entry(agent.clone()).or_insert_with(|| {
-            out.push((agent, Digest::default()));
-            out.len() - 1
-        });
-        out[i].1.read(&v);
-    }
-    Ok(out.into_iter().map(|(a, d)| (a, Arc::new(d))).collect())
-}
-
-/// A session's transcripts, as `indexHistory` (claude/transcript-history.ts) finds them.
-pub(crate) struct ClaudeHistory {
-    /// The main conversation's file, whether or not it exists.
-    pub(crate) transcript: PathBuf,
-    pub(crate) replay: history::Replay,
-    /// The files that hold each child's records, by agent id.
-    files: HashMap<String, Vec<PathBuf>>,
-    /// The transcripts of each workflow run's own agents, by run id.
-    runs: HashMap<String, Vec<PathBuf>>,
-    workflows: Vec<history::Workflow>,
-}
-
-/// A directory's entries by name, as Node lists them; none when it does not exist.
-fn dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
-    let mut entries = match std::fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>)
-    {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => vec![],
-        Err(e) => return Err(sessions::with_path(&e, dir)),
-    };
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    Ok(entries)
-}
-
-/// The children and workflows of a session, or `None` when it has no transcript. One that
-/// exists and cannot be read is an error, never a shorter history. `now` dates a child whose
-/// records have no time.
-pub(crate) fn claude_history(
-    state_dir: &Path,
-    cwd: &Path,
-    session_id: &str,
-    now: Timestamp,
-) -> std::io::Result<Option<ClaudeHistory>> {
-    let parent = sessions::find_claude_transcript(state_dir, cwd, session_id);
-    match std::fs::metadata(&parent) {
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(sessions::with_path(&e, &parent)),
-    }
-    let session = parent.with_extension("");
-    let root = session.join("subagents");
-    let mut transcripts = vec![parent.clone()];
-    let mut runs: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    let mut metas: HashMap<String, history::Meta> = HashMap::new();
-    let mut dirs = vec![root.clone()];
-    while let Some(dir) = dirs.pop() {
-        for e in dir_entries(&dir)? {
-            let (path, Ok(kind)) = (e.path(), e.file_type()) else {
-                continue;
-            };
-            if kind.is_dir() {
-                dirs.push(path);
-                continue;
-            }
-            let name = e.file_name();
-            let Some(name) = name.to_str().filter(|_| kind.is_file()) else {
-                continue;
-            };
-            if name.ends_with(".jsonl") {
-                // A workflow's agents, `workflows/<run>/…`, belong to its row.
-                let run = path.strip_prefix(&root).ok().and_then(|p| {
-                    let parts: Vec<_> = p.iter().collect();
-                    (parts.len() >= 3 && parts[0] == "workflows").then(|| parts[1].to_owned())
-                });
-                match run {
-                    Some(run) => runs
-                        .entry(run.to_string_lossy().into_owned())
-                        .or_default()
-                        .push(path),
-                    None => transcripts.push(path),
-                }
-            } else if let Some(agent) = name
-                .strip_prefix("agent-")
-                .and_then(|n| n.strip_suffix(".meta.json"))
-                && let Some(meta) = read_text(&path).and_then(|t| history::parse_meta(&t))
-            {
-                metas.insert(agent.into(), meta);
-            }
-        }
-    }
-    let mut main = Arc::<Digest>::default();
-    let mut agents: Vec<(String, Arc<Digest>)> = vec![];
-    let mut files: HashMap<String, Vec<PathBuf>> = HashMap::new();
-    for (i, path) in transcripts.into_iter().enumerate() {
-        for (agent, digest) in try_cached(&CLAUDE_CACHE, &path, claude_digests)?.iter() {
-            let Some(agent) = agent else {
-                if i == 0 {
-                    main = digest.clone();
-                }
-                continue;
-            };
-            files.entry(agent.clone()).or_default().push(path.clone());
-            match agents.iter_mut().find(|(id, _)| id == agent) {
-                Some((_, d)) => Arc::make_mut(d).append((**digest).clone()),
-                None => agents.push((agent.clone(), digest.clone())),
-            }
-        }
-    }
-    let sources: Vec<_> = agents
-        .iter()
-        .map(|(agent_id, digest)| history::Source {
-            agent_id,
-            meta: metas.get(agent_id),
-            digest,
-        })
-        .collect();
-    let workflows: Vec<_> = dir_entries(&session.join("workflows"))?
-        .into_iter()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|p| history::parse_workflow(&read_text(&p)?))
-        .collect();
-    Ok(Some(ClaudeHistory {
-        transcript: parent,
-        replay: history::replay(&main, &sources, &workflows, now),
-        files,
-        runs,
-        workflows,
-    }))
-}
-
 /// `history`, for a caller that lists what it can show. An unreadable one is logged.
 fn or_logged<T>(history: std::io::Result<Option<T>>) -> Option<T> {
     history.unwrap_or_else(|e| {
@@ -604,36 +416,16 @@ fn or_logged<T>(history: std::io::Result<Option<T>>) -> Option<T> {
     })
 }
 
-fn read_text(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
-}
-
-impl ClaudeHistory {
-    /// The files of the child listed as `id`, with the agents whose records it owns.
-    fn child_files(&self, id: &str) -> Vec<(&str, &Path)> {
-        self.replay
-            .tasks
-            .iter()
-            .filter(|t| t.id == id)
-            .flat_map(|t| {
-                let files = self.files.get(&t.task_id).into_iter().flatten();
-                files.map(|f| (t.task_id.as_str(), f.as_path()))
-            })
-            .collect()
-    }
-
-    fn status(&self, child: &Child) -> TranscriptStatus {
-        let status = match child.status {
-            "completed" => TranscriptStatus::Completed,
-            "failed" => TranscriptStatus::Failed,
-            "canceled" => TranscriptStatus::Canceled,
-            _ => TranscriptStatus::Running,
-        };
-        match self.child_files(&child.id).last() {
-            Some((_, path)) => replay_status(status, path),
-            None => status,
-        }
+fn claude_status(history: &ClaudeHistory, child: &Child) -> TranscriptStatus {
+    let status = match child.status {
+        "completed" => TranscriptStatus::Completed,
+        "failed" => TranscriptStatus::Failed,
+        "canceled" => TranscriptStatus::Canceled,
+        _ => TranscriptStatus::Running,
+    };
+    match history.child_files(&child.id).last() {
+        Some((_, path)) => replay_status(status, path),
+        None => status,
     }
 }
 
@@ -649,7 +441,7 @@ pub(crate) fn claude_list(
     let mut out: Vec<TranscriptSubagent> = children
         .into_iter()
         .map(|c| TranscriptSubagent {
-            status: history.status(&c),
+            status: claude_status(&history, &c),
             id: c.id,
             parent_subagent_id: c.parent_subagent_id,
             title: c.title,
@@ -671,69 +463,67 @@ pub(crate) fn claude_items(
     id: &str,
 ) -> Option<Vec<(TranscriptItem, Timestamp)>> {
     let history = or_logged(claude_history(state_dir, cwd, session_id, 0))?;
-    or_logged(history.items(id)).map(transcript_items)
+    or_logged(child_items(&history, id)).map(transcript_items)
 }
 
-impl ClaudeHistory {
-    /// The panel of the child or workflow listed as `id`.
-    fn items(&self, id: &str) -> std::io::Result<Option<Items>> {
-        if let Some(run) = self.replay.runs.get(id) {
-            return self.workflow_items(run).map(Some);
-        }
-        let files = self.child_files(id);
-        if files.is_empty() {
-            return Ok(None);
-        }
-        let mut items = Stamped::default();
-        for (agent, path) in files {
-            for v in ClaudeRecords::open(path)? {
-                let v = v?;
-                if sidechain_agent(&v) == Some(agent) {
-                    items.read(&v, claude_record);
-                }
+/// The panel of the child or workflow listed as `id`.
+fn child_items(history: &ClaudeHistory, id: &str) -> std::io::Result<Option<Items>> {
+    if let Some(run) = history.replay.runs.get(id) {
+        return workflow_items(history, run).map(Some);
+    }
+    let files = history.child_files(id);
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let mut items = Stamped::default();
+    for (agent, path) in files {
+        for v in ClaudeRecords::open(path)? {
+            let v = v?;
+            if sidechain_agent(&v) == Some(agent) {
+                items.read(&v, claude_record);
             }
         }
-        Ok(Some(items.finish()))
     }
+    Ok(Some(items.finish()))
+}
 
-    /// A workflow's panel, as `observeWorkflowTimeline` (claude/subagents/
-    /// workflow-replay-source.ts) builds it: what it was asked, what its agents did in
-    /// time order, and its result unless one of them said it.
-    fn workflow_items(&self, run: &str) -> std::io::Result<Items> {
-        let mut entries: Vec<(Option<Timestamp>, Value)> = vec![];
-        for path in self.runs.get(run).into_iter().flatten() {
-            for v in ClaudeRecords::open(path)? {
-                let v = v?;
-                let result = v["message"]["content"]
-                    .as_array()
-                    .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
-                // The prompts its script wrote are not the user's.
-                if v["type"] != "user" || result {
-                    entries.push((v["timestamp"].as_str().and_then(parse_iso), v));
-                }
+/// A workflow's panel, as `observeWorkflowTimeline` (claude/subagents/
+/// workflow-replay-source.ts) builds it: what it was asked, what its agents did in
+/// time order, and its result unless one of them said it.
+fn workflow_items(history: &ClaudeHistory, run: &str) -> std::io::Result<Items> {
+    let mut entries: Vec<(Option<Timestamp>, Value)> = vec![];
+    for path in history.runs.get(run).into_iter().flatten() {
+        for v in ClaudeRecords::open(path)? {
+            let v = v?;
+            let result = v["message"]["content"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
+            // The prompts its script wrote are not the user's.
+            if v["type"] != "user" || result {
+                entries.push((v["timestamp"].as_str().and_then(parse_iso), v));
             }
         }
-        entries.sort_by_key(|(at, _)| (at.is_none(), *at));
-        let mut items = stamped(entries.into_iter().map(|(_, v)| v), claude_record);
-        let Some(workflow) = self.workflows.iter().rfind(|w| w.run_id == run) else {
-            return Ok(items);
-        };
-        let started = workflow.started_at().unwrap_or(0);
-        let last = items.last().map_or(started, |(.., at)| *at);
-        if let Some(text) = history::workflow_result(&workflow.result)
-            && !items.iter().any(|(kind, data, _)| {
-                *kind == TimelineKind::AssistantMessage
-                    && data["text"].as_str().map(str::trim) == Some(text.trim())
-            })
-        {
-            let at = workflow.finished_at().unwrap_or(last);
-            items.push((TimelineKind::AssistantMessage, message(&text), at));
-        }
-        if let Some(prompt) = workflow.description() {
-            items.insert(0, (TimelineKind::UserMessage, message(&prompt), started));
-        }
-        Ok(items)
     }
+    entries.sort_by_key(|(at, _)| (at.is_none(), *at));
+    let mut items = stamped(entries.into_iter().map(|(_, v)| v), claude_record);
+    let Some(workflow) = history.workflows.iter().rfind(|w| w.run_id == run) else {
+        return Ok(items);
+    };
+    let started = workflow.started_at().unwrap_or(0);
+    let last = items.last().map_or(started, |(.., at)| *at);
+    if let Some(text) = history::workflow_result(&workflow.result)
+        && !items.iter().any(|(kind, data, _)| {
+            *kind == TimelineKind::AssistantMessage
+                && data["text"].as_str().map(str::trim) == Some(text.trim())
+        })
+    {
+        let at = workflow.finished_at().unwrap_or(last);
+        items.push((TimelineKind::AssistantMessage, message(&text), at));
+    }
+    if let Some(prompt) = workflow.description() {
+        items.insert(0, (TimelineKind::UserMessage, message(&prompt), started));
+    }
+    Ok(items)
 }
 
 // ---- Codex -----------------------------------------------------------------
@@ -1099,7 +889,7 @@ mod tests {
     #[test]
     fn a_claude_panel_shows_records_of_any_length() {
         let dir = tempfile::tempdir().unwrap();
-        let parent = sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
+        let parent = paseo_claude::sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
         write_jsonl(
             &parent,
             &[json!({"type": "assistant", "message": {"content": [
@@ -1134,7 +924,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let read = || claude_history(dir.path(), Path::new("/w"), "s1", 0);
         assert!(read().unwrap().is_none(), "a missing transcript is none");
-        let parent = sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
+        let parent = paseo_claude::sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
         write_jsonl(&parent, &[json!({"type": "user"})]);
         // Where the folder of children should be.
         let children = parent.with_extension("").join("subagents");
@@ -1165,8 +955,11 @@ mod tests {
                 cwd: dir.path().to_owned(),
                 session_id: "replay-session".into(),
             };
-            let parent =
-                sessions::claude_transcript(&session.state_dir, &session.cwd, &session.session_id);
+            let parent = paseo_claude::sessions::claude_transcript(
+                &session.state_dir,
+                &session.cwd,
+                &session.session_id,
+            );
             write_jsonl(&parent, case["parent"].as_array().expect("parent rows"));
             let id = case["agentId"].as_str().expect("agent id");
             let child = parent
@@ -1208,7 +1001,7 @@ mod tests {
     fn claude_provider_parity_auto_backgrounded_subagent_is_running_until_it_finishes() {
         let dir = tempfile::tempdir().expect("test fixture");
         let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
-        let parent = sessions::claude_transcript(&state, &cwd, "s1");
+        let parent = paseo_claude::sessions::claude_transcript(&state, &cwd, "s1");
         let launched = json!({"type":"user","timestamp":"2026-01-01T00:00:02Z",
             "toolUseResult":{"isAsync":true,"status":"async_launched","agentId":"a1"},
             "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1",
@@ -1275,7 +1068,7 @@ mod tests {
     fn lists_claude_subagents_with_nesting_and_status() {
         let dir = tempfile::tempdir().expect("test fixture");
         let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
-        let parent = sessions::claude_transcript(&state, &cwd, "s1");
+        let parent = paseo_claude::sessions::claude_transcript(&state, &cwd, "s1");
         write_jsonl(
             &parent,
             &[
@@ -1377,7 +1170,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("test fixture");
         let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
         // The session started in another directory.
-        let parent = sessions::claude_transcript(&state, Path::new("/elsewhere"), "s1");
+        let parent =
+            paseo_claude::sessions::claude_transcript(&state, Path::new("/elsewhere"), "s1");
         let mut launch = result("w1", false);
         launch["message"]["content"][0]["content"] = json!("Started.\nRun ID: wf_a-1");
         write_jsonl(

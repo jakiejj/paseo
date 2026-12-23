@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use std::sync::Arc;
 
 use super::{Inner, random_uuid};
-use crate::acp::Conn;
+use paseo_provider::acp::Conn;
 
 mod sse;
 

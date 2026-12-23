@@ -1010,7 +1010,7 @@ mod tests {
             {"id": "name", "header": "Name", "question": "Your name?"},
         ]});
         let form = user_input_form("t", &p);
-        let qs = crate::elicitation::parse(&form, None).unwrap_or_default();
+        let qs = paseo_provider::elicitation::parse(&form, None).unwrap_or_default();
         assert_eq!(qs.len(), 2);
         assert_eq!(qs[0].question, "Which color?");
         assert_eq!(qs[0].options.len(), 2);

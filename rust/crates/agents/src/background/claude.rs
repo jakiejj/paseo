@@ -395,7 +395,7 @@ impl Reducer {
         if !text.contains("<task-notification>") {
             return false;
         }
-        let Some(id) = crate::sessions::tag_body(text, "task-id") else {
+        let Some(id) = paseo_claude::sessions::tag_body(text, "task-id") else {
             return false;
         };
         self.remove(id.trim())
@@ -603,9 +603,9 @@ fn fallback_output(session: &TaskSession, id: &str, others: &[String]) -> PathBu
     let tmp = env("CLAUDE_CODE_TMPDIR").unwrap_or_else(|| "/tmp".into());
     PathBuf::from(tmp)
         .join(format!("claude-{}", current_uid()))
-        .join(crate::sessions::encode(&crate::sessions::canonical(
-            &session.cwd,
-        )))
+        .join(paseo_claude::sessions::encode(
+            &paseo_provider::transcript::canonical(&session.cwd),
+        ))
         .join(&session.session_id)
         .join("tasks")
         .join(format!("{id}.output"))
@@ -630,12 +630,13 @@ fn current_uid() -> String {
 /// taken as still running: dropping a live task hides it, keeping a finished one shows it until
 /// its notification arrives.
 pub(crate) fn is_held(path: &Path) -> bool {
-    path.exists() && holders(&crate::sessions::canonical(path)).is_none_or(|pids| !pids.is_empty())
+    path.exists()
+        && holders(&paseo_provider::transcript::canonical(path)).is_none_or(|pids| !pids.is_empty())
 }
 
 /// Sends SIGTERM to each process group holding `path` open, except the daemon's own group.
 fn signal_holders(path: &Path) {
-    let path = crate::sessions::canonical(path);
+    let path = paseo_provider::transcript::canonical(path);
     let own = pgid_of(std::process::id());
     let groups: std::collections::BTreeSet<u32> = holders(&path)
         .unwrap_or_default()
@@ -644,7 +645,7 @@ fn signal_holders(path: &Path) {
         .filter(|g| *g > 1 && Some(*g) != own)
         .collect();
     for g in groups {
-        crate::procs::signal_group(g, "TERM");
+        paseo_provider::procs::signal_group(g, "TERM");
     }
 }
 
@@ -1162,7 +1163,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("test fixture");
         let session = session(dir.path(), "SID");
         std::fs::create_dir_all(dir.path().join("work")).expect("test fixture");
-        let transcript = crate::sessions::claude_transcript(
+        let transcript = paseo_claude::sessions::claude_transcript(
             &dir.path().join("config"),
             &dir.path().join("work"),
             "SID",

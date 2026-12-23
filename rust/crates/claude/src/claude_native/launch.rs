@@ -249,7 +249,10 @@ fn normalize_no_proxy_entry(entry: &str) -> String {
 /// `probeClaudeLaunchVersion` (query.ts) with `parseReportedClaudeVersion` (agent.ts): the
 /// CLI's own version, trusted only when its output names itself Claude Code. Five seconds at
 /// most, as the probe's `execCommand` allows.
-pub(super) async fn probe_version(launch: &crate::acp::Launch, cwd: &Path) -> Option<String> {
+pub(super) async fn probe_version(
+    launch: &paseo_provider::acp::Launch,
+    cwd: &Path,
+) -> Option<String> {
     let env = child_env(inherited_env(), &launch.env, false);
     let mut cmd = tokio::process::Command::new(&launch.command);
     cmd.args(&launch.args)
@@ -656,7 +659,7 @@ mod tests {
     #[tokio::test]
     async fn the_version_probe_runs_the_launch_with_its_own_arguments() {
         let script = r#"[ "$1" = --version ] && echo "2.1.357 (Claude Code)""#;
-        let launch = crate::acp::Launch {
+        let launch = paseo_provider::acp::Launch {
             command: "/bin/sh".into(),
             args: vec!["-c".into(), script.into(), "wrapper".into()],
             env: BTreeMap::new(),

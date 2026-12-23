@@ -32,7 +32,7 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
 
 /// Record each process an in-process adapter starts for `agent_id` later on, and
 /// forget the one it replaces, until the adapter's connection is dropped.
-pub(crate) async fn follow(
+pub async fn follow(
     ctx: Ctx,
     mut pids: tokio::sync::watch::Receiver<Option<u32>>,
     agent_id: String,
@@ -124,7 +124,7 @@ pub async fn record(ctx: &Ctx, pid: u32, agent_id: &str) {
         })
         .await;
     if let Err(e) = res {
-        tracing::warn!("recording adapter process {pid}: {e}");
+        tracing::warn!(target: "paseo_agents::procs", "recording adapter process {pid}: {e}");
     }
 }
 
@@ -146,7 +146,7 @@ pub async fn refresh(ctx: &Ctx, pid: u32) {
         })
         .await;
     if let Err(e) = res {
-        tracing::warn!("refreshing adapter process {pid}: {e}");
+        tracing::warn!(target: "paseo_agents::procs", "refreshing adapter process {pid}: {e}");
     }
 }
 
@@ -160,7 +160,7 @@ pub async fn forget(ctx: &Ctx, pid: u32) {
         })
         .await;
     if let Err(e) = res {
-        tracing::debug!("forgetting adapter process {pid}: {e}");
+        tracing::debug!(target: "paseo_agents::procs", "forgetting adapter process {pid}: {e}");
     }
 }
 
@@ -239,7 +239,7 @@ async fn reap_with(ctx: &Ctx, grace: Duration) -> anyhow::Result<usize> {
         if r.ours(&live) {
             doomed.push(r.pgid);
         } else if live.is_some() {
-            tracing::info!(
+            tracing::info!(target: "paseo_agents::procs",
                 "adapter pid {} was reused by another process; left alone",
                 r.pid
             );
@@ -248,7 +248,7 @@ async fn reap_with(ctx: &Ctx, grace: Duration) -> anyhow::Result<usize> {
     if doomed.is_empty() {
         return Ok(0);
     }
-    tracing::info!(
+    tracing::info!(target: "paseo_agents::procs",
         "stopping {} adapter process group(s) left by a previous daemon",
         doomed.len()
     );
@@ -283,7 +283,7 @@ pub async fn stop_group(pgid: u32, grace: Duration) {
 }
 
 #[cfg(unix)]
-pub(crate) fn signal_group(pgid: u32, sig: &str) -> bool {
+pub fn signal_group(pgid: u32, sig: &str) -> bool {
     if pgid <= 1 {
         return false;
     }
@@ -296,12 +296,12 @@ pub(crate) fn signal_group(pgid: u32, sig: &str) -> bool {
 }
 
 #[cfg(not(unix))]
-pub(crate) fn signal_group(_pgid: u32, _sig: &str) -> bool {
+pub fn signal_group(_pgid: u32, _sig: &str) -> bool {
     false
 }
 
 /// Some process in the group still exists (zombies count; a reaped group does not).
-pub(crate) fn group_alive(pgid: u32) -> bool {
+pub fn group_alive(pgid: u32) -> bool {
     signal_group(pgid, "0")
 }
 

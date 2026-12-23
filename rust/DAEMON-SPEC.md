@@ -363,7 +363,7 @@ Fill this in. The IDs refer to the sections below. "later" in the DROP column me
 
 - **2.8a Generic ACP** (`agent/providers/acp-agent.ts`, 4.7k LOC):
   - Messages: `initialize`, `session/new`, `session/load`, `session/prompt`, `session/cancel`, `session/update`, `session/request_permission`.
-  - Rust: use the `agent-client-protocol` crate. **Built:** a small ACP client of our own (`crates/agents/src/acp.rs`), the only provider adapter in v1.
+  - Rust: use the `agent-client-protocol` crate. **Built:** a small ACP client of our own (`crates/provider/src/acp.rs`), the only provider adapter in v1.
 - **2.8b Presets:** Copilot, Cursor, Kimi, Kiro, Trae and user-defined ACP agents. These are mostly configuration plus quirks.
 
 ### 2.9 Provider: OpenCode
@@ -701,7 +701,7 @@ Shared plumbing:
   - Identity mismatch: remove the record without killing anything.
   - Identity matches: SIGTERM, wait 5s, SIGKILL.
 - **Rust:** `sysinfo` for start time and command line, `nix` for signals. Comparing `ps lstart` strings across the TypeScript and Rust daemons needs a shared format, so store both.
-- **Built:** `crates/agents/src/procs.rs` records each agent adapter in SQLite with identity = start time + command line, and re-reads the command line once the adapter answers its handshake (`#!/usr/bin/env node` and npm change it after spawn). The startup reap signals a group only when both match, or when the leader is gone but the group lives on (a pid that leads a live group is never reused).
+- **Built:** `crates/provider/src/procs.rs` records each agent adapter in SQLite with identity = start time + command line, and re-reads the command line once the adapter answers its handshake (`#!/usr/bin/env node` and npm change it after spawn). The startup reap signals a group only when both match, or when the leader is gone but the group lives on (a pid that leads a live group is never reused).
 
 ### 5.5 Push notifications and attention
 

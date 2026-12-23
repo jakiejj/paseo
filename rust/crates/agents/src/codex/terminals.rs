@@ -9,7 +9,7 @@ use paseo_core::lock;
 use serde_json::{Value, json};
 use tokio_util::task::TaskTracker;
 
-use crate::acp::Conn;
+use paseo_provider::acp::Conn;
 
 const RETAINED_TURNS: usize = 16;
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -129,8 +129,8 @@ impl Terminals {
 mod tests {
     use super::super::{AppSide, Inner, Turn};
     use super::*;
-    use crate::acp::{Handler, RpcError};
     use async_trait::async_trait;
+    use paseo_provider::acp::{Handler, RpcError};
 
     #[derive(Default)]
     struct Server(Mutex<Vec<Value>>, Mutex<Value>);

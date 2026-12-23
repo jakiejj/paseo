@@ -65,7 +65,11 @@ pub async fn stop_store(home: &Path, store: &Path, wait_secs: u64) -> anyhow::Re
 /// already signalled can take that long to be reaped.
 pub async fn wait_for_provider_exit(groups: &[u32]) -> anyhow::Result<()> {
     timeout(Patience::HOLDER.stall, async {
-        while groups.iter().copied().any(crate::procs::group_alive) {
+        while groups
+            .iter()
+            .copied()
+            .any(paseo_provider::procs::group_alive)
+        {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })

@@ -2,22 +2,18 @@
 //! Claude clients and external ACP adapters all publish session updates
 //! through that protocol for the runtime to record in the agent timeline.
 
-mod acp;
 mod api;
 mod background;
 mod btw;
 mod builtin;
-mod claude_native;
 mod codex;
 mod commands;
-mod elicitation;
 mod external_sessions;
 mod fleet;
 mod idle_cleanup;
 mod jj;
 mod lineage;
 mod origin;
-mod procs;
 pub mod profiles;
 mod prompt_images;
 mod provider_llm;
@@ -42,8 +38,6 @@ pub use crate::api::{
     PROVIDER_SETTINGS, REFRESH_PROVIDER_CATALOG, SET_PROVIDER_ENABLED, TOPIC_CAPABILITIES,
     UPDATE_PROVIDER_CLI, register_profiles,
 };
-/// Adapter process groups a store records that still run (for holder status).
-pub use crate::procs::live_recorded as live_adapter_groups;
 pub use crate::providers::{AgentsConfig, ProviderConfig};
 #[cfg(unix)]
 pub use crate::runtime::holder;

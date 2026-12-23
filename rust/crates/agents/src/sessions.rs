@@ -2,6 +2,8 @@
 //! import sheet). Read straight from the transcripts the CLIs write: the
 //! [`Transcripts`] impls of the built-in providers, [`Claude`] and [`Codex`].
 
+use paseo_claude::sessions::{claude_transcript, encode, is_js_space, js_trim, user_prompt_text};
+use paseo_provider::transcript::{canonical, home_state, parse_line, sanitize, skip_line};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read};
@@ -22,14 +24,10 @@ const SCAN_LIMIT: usize = 500;
 const PREVIEW_CHARS: usize = 160;
 /// A title taken from the first prompt is cut to this many characters.
 const TITLE_CHARS: usize = 200;
-/// Claude Code caps the encoded project directory name at this length.
-const PROJECT_DIR_CAP: usize = 200;
 /// Codex transcript lines this long are skipped unread (pasted images, huge
 /// tool output). Discovery stream-parses Claude lines this long instead, and a
-/// Claude conversation reads them whole ([`ClaudeRecords`]).
+/// Claude conversation reads them whole ([`paseo_claude::sessions::ClaudeRecords`]).
 const MAX_LINE: u64 = 1 << 20;
-/// The longest Claude record read: V8's longest string, where the TS reader stops too.
-const MAX_CLAUDE_RECORD: u64 = 0x1fff_ffe8;
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
 pub struct ProviderSession {
@@ -82,7 +80,7 @@ pub(crate) struct Claude;
 
 impl Transcripts for Claude {
     fn state_dir(&self, env: EnvLookup<'_>) -> Option<PathBuf> {
-        home_state(env, "CLAUDE_CONFIG_DIR", ".claude")
+        paseo_claude::sessions::state_dir(env)
     }
 
     fn list(&self, state_dir: &Path, cwd: &Path, limit: usize) -> Vec<TranscriptSession> {
@@ -198,45 +196,6 @@ impl Transcripts for Codex {
     }
 }
 
-/// `$<var>` when set, else `~/<default>`: where a CLI keeps its state.
-fn home_state(env: EnvLookup<'_>, var: &str, default: &str) -> Option<PathBuf> {
-    env(var)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| env("HOME").map(|h| Path::new(&h).join(default)))
-}
-
-/// Claude Code's `<id>.jsonl` in the cwd's project folder.
-pub(crate) fn claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
-    state_dir
-        .join("projects")
-        .join(encode(&canonical(cwd)))
-        .join(format!("{session_id}.jsonl"))
-}
-
-/// Where a session's transcript is, for reading it: Claude Code resumes a session from any
-/// directory and keeps appending to the transcript in the project folder where it started.
-/// The expected path when there is none (port of `claudeTranscriptPath`, claude/project-dir.ts).
-pub(crate) fn find_claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
-    let expected = claude_transcript(state_dir, cwd, session_id);
-    if expected.exists() {
-        return expected;
-    }
-    let name = format!("{session_id}.jsonl");
-    let mut projects: Vec<_> = std::fs::read_dir(state_dir.join("projects"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
-    projects.sort();
-    projects
-        .into_iter()
-        .map(|p| p.join(&name))
-        .find(|p| p.exists())
-        .unwrap_or(expected)
-}
-
 /// Codex's `rollout-*-<id>.jsonl` files.
 pub(crate) fn codex_rollouts(state_dir: &Path, session_id: &str) -> impl Iterator<Item = PathBuf> {
     let suffix = format!("-{session_id}.jsonl");
@@ -341,10 +300,6 @@ fn ran_in(files: &[PathBuf], parse: Parser, cwd: &Path, session_id: &str) -> boo
     })
 }
 
-pub(crate) fn canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-}
-
 fn mtime(m: &std::fs::Metadata) -> Option<Timestamp> {
     let t = m.modified().ok()?;
     Some(t.duration_since(UNIX_EPOCH).ok()?.as_millis() as Timestamp)
@@ -366,111 +321,6 @@ pub(crate) fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
         }
     }
     out
-}
-
-/// Claude Code's project directory name for a cwd (a port of the Agent
-/// SDK's encoding; see `packages/server/.../claude/project-dir.ts`).
-pub(crate) fn encode(cwd: &Path) -> String {
-    let s = cwd.to_string_lossy();
-    let replaced: String = s
-        .encode_utf16()
-        .map(|u| match char::from_u32(u32::from(u)) {
-            Some(c) if c.is_ascii_alphanumeric() => c,
-            _ => '-',
-        })
-        .collect();
-    if replaced.len() <= PROJECT_DIR_CAP {
-        return replaced;
-    }
-    format!("{}-{}", &replaced[..PROJECT_DIR_CAP], hash_suffix(&s))
-}
-
-/// JS `Math.abs(h).toString(36)` of the `h = (h << 5) - h + charCode | 0` hash.
-fn hash_suffix(s: &str) -> String {
-    let h = s.encode_utf16().fold(0i32, |h, u| {
-        (h << 5).wrapping_sub(h).wrapping_add(i32::from(u))
-    });
-    let mut n = i64::from(h).unsigned_abs();
-    if n == 0 {
-        return "0".into();
-    }
-    let mut digits = vec![];
-    while n > 0 {
-        digits.push(char::from_digit((n % 36) as u32, 36).unwrap_or('0'));
-        n /= 36;
-    }
-    digits.iter().rev().collect()
-}
-
-/// The records of one Claude transcript, one in memory at a time (`locatedRecords` in
-/// transcript-history.ts). A line that is no JSON object is skipped. A read error is an item,
-/// and the last one: what came before it is not the whole transcript.
-pub(crate) struct ClaudeRecords {
-    path: PathBuf,
-    /// Up to the length at opening, so a transcript that is still written to has an end.
-    reader: Option<std::io::Take<BufReader<std::fs::File>>>,
-}
-
-impl ClaudeRecords {
-    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
-        let at = |e| with_path(&e, path);
-        // Opening a folder succeeds on some platforms, and must not look like an empty transcript.
-        let folder = || {
-            let path = path.display();
-            std::io::Error::new(
-                std::io::ErrorKind::IsADirectory,
-                format!("EISDIR: illegal operation on a directory, read '{path}'"),
-            )
-        };
-        if std::fs::metadata(path).map_err(at)?.is_dir() {
-            return Err(folder());
-        }
-        let file = std::fs::File::open(path).map_err(at)?;
-        let len = file.metadata().map_err(at)?.len();
-        Ok(Self {
-            path: path.into(),
-            reader: Some(BufReader::with_capacity(64 * 1024, file).take(len)),
-        })
-    }
-
-    fn read(&mut self) -> std::io::Result<Option<Value>> {
-        let Some(r) = &mut self.reader else {
-            return Ok(None);
-        };
-        loop {
-            // A new buffer per record: a long one must not stay for the rest of the file.
-            let mut line = vec![];
-            if r.by_ref()
-                .take(MAX_CLAUDE_RECORD + 1)
-                .read_until(b'\n', &mut line)?
-                == 0
-            {
-                return Ok(None);
-            }
-            if line.len() as u64 > MAX_CLAUDE_RECORD && line.last() != Some(&b'\n') {
-                skip_line(r)?;
-            } else if let Some(v) = parse_line::<Value>(&line).filter(Value::is_object) {
-                return Ok(Some(v));
-            }
-        }
-    }
-}
-
-impl Iterator for ClaudeRecords {
-    type Item = std::io::Result<Value>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let next = self.read().map_err(|e| with_path(&e, &self.path));
-        if !matches!(next, Ok(Some(_))) {
-            self.reader = None;
-        }
-        next.transpose()
-    }
-}
-
-/// `e` with the path it is about, which the user needs to fix it.
-pub(crate) fn with_path(e: &std::io::Error, path: &Path) -> std::io::Error {
-    std::io::Error::new(e.kind(), format!("{e}: {}", path.display()))
 }
 
 /// Each JSON line of a Codex rollout; unparsable lines and lines over
@@ -496,95 +346,6 @@ pub(crate) fn records(path: &Path) -> impl Iterator<Item = Value> {
             }
         })
     })
-}
-
-/// One transcript line, parsed as JSON's own readers would (TS): invalid
-/// UTF-8 becomes U+FFFD, and so does a `\uXXXX` escape of an unpaired
-/// surrogate (Claude Code writes one when it cuts a string mid-pair).
-fn parse_line<T: serde::de::DeserializeOwned>(buf: &[u8]) -> Option<T> {
-    if let Ok(v) = serde_json::from_slice(buf) {
-        return Some(v);
-    }
-    let mut fixed = Vec::with_capacity(buf.len());
-    sanitize(buf, true, &mut fixed);
-    if fixed == buf {
-        return None;
-    }
-    serde_json::from_slice(&fixed).ok()
-}
-
-/// The UTF-16 unit of the `\uXXXX` escape `b` starts with.
-fn escape_unit(b: &[u8]) -> Option<u16> {
-    if !b.starts_with(b"\\u") {
-        return None;
-    }
-    let hex = std::str::from_utf8(b.get(2..6)?).ok()?;
-    u16::from_str_radix(hex, 16).ok()
-}
-
-/// Appends JSON bytes `input` to `out` as JS reads them: each invalid UTF-8
-/// sequence becomes U+FFFD (as `String::from_utf8_lossy`), and each
-/// `\uXXXX` escape of an unpaired surrogate becomes `\uFFFD`. Paired
-/// escapes and escaped backslashes are left alone. Returns the bytes
-/// consumed: unless `eof`, a tail the next bytes could still change is left
-/// for the next call.
-fn sanitize(input: &[u8], eof: bool, out: &mut Vec<u8>) -> usize {
-    let high = |u: u16| (0xD800..0xDC00).contains(&u);
-    let low = |u: u16| (0xDC00..0xE000).contains(&u);
-    let mut i = 0;
-    while i < input.len() {
-        let rest = &input[i..];
-        let b = rest[0];
-        if b == b'\\' {
-            let unit = escape_unit(rest);
-            let need = match (rest.get(1), unit) {
-                (Some(b'u'), Some(u)) if high(u) => 12,
-                (Some(b'u'), _) => 6,
-                _ => 2,
-            };
-            if rest.len() < need && !eof {
-                break;
-            }
-            let take = match unit {
-                Some(u) if high(u) && escape_unit(&rest[6..]).is_some_and(low) => 12,
-                Some(u) if high(u) || low(u) => {
-                    out.extend_from_slice(b"\\uFFFD");
-                    i += 6;
-                    continue;
-                }
-                Some(_) => 6,
-                // Another escape, `\\` included.
-                None => rest.len().min(2),
-            };
-            out.extend_from_slice(&rest[..take]);
-            i += take;
-        } else if b < 0x80 {
-            out.push(b);
-            i += 1;
-        } else {
-            let width = match b {
-                0xC2..=0xDF => 2,
-                0xE0..=0xEF => 3,
-                0xF0..=0xF4 => 4,
-                _ => 1,
-            };
-            let seq = &rest[..rest.len().min(width)];
-            match std::str::from_utf8(seq) {
-                Ok(_) => {
-                    out.extend_from_slice(seq);
-                    i += seq.len();
-                }
-                Err(e) => match e.error_len() {
-                    None if !eof => break,
-                    n => {
-                        out.extend_from_slice("\u{FFFD}".as_bytes());
-                        i += n.unwrap_or(seq.len());
-                    }
-                },
-            }
-        }
-    }
-    i
 }
 
 /// `inner` passed through [`sanitize`] as it streams.
@@ -630,26 +391,6 @@ impl<R: Read> Read for Sanitized<R> {
         buf[..n].copy_from_slice(&self.out[self.pos..self.pos + n]);
         self.pos += n;
         Ok(n)
-    }
-}
-
-/// Consume the rest of the current line without buffering it.
-fn skip_line(r: &mut impl BufRead) -> std::io::Result<()> {
-    loop {
-        let chunk = r.fill_buf()?;
-        if chunk.is_empty() {
-            return Ok(());
-        }
-        match chunk.iter().position(|&b| b == b'\n') {
-            Some(i) => {
-                r.consume(i + 1);
-                return Ok(());
-            }
-            None => {
-                let n = chunk.len();
-                r.consume(n);
-            }
-        }
     }
 }
 
@@ -710,25 +451,6 @@ pub(crate) fn is_codex_noise(text: &str) -> bool {
 // `<system-reminder>` blocks are not prompts (TS titled such sessions with
 // the reminder text).
 
-/// JS `\s` and `String.prototype.trim`: U+FEFF is whitespace, U+0085 is not.
-fn is_js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
-}
-
-fn js_trim(s: &str) -> &str {
-    s.trim_matches(is_js_space)
-}
-
 /// The first `n` UTF-16 units of `s` (JS `slice(0, n)`), backing off one
 /// unit rather than splitting a surrogate pair.
 fn utf16_prefix(s: &str, n: usize) -> &str {
@@ -766,15 +488,6 @@ fn import_preview(text: &str) -> Option<String> {
         out.push(c);
     }
     (!out.is_empty()).then_some(out)
-}
-
-/// The text between the first `<tag>` and the first `</tag>` after it.
-pub(crate) fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = text.find(&open)? + open.len();
-    let end = text[start..].find(&close)? + start;
-    Some(&text[start..end])
 }
 
 /// "[Request interrupted by user]", "... for tool use]", ...
@@ -822,36 +535,6 @@ pub(crate) fn strip_reminders(mut t: &str) -> &str {
             continue;
         }
         return t;
-    }
-}
-
-/// `/name` from a slash command's `<command-name>` (else `<command-message>`).
-fn command_prompt_name(text: &str) -> Option<String> {
-    let name = tag_body(text, "command-name")
-        .map(js_trim)
-        .filter(|n| !n.is_empty())
-        .or_else(|| {
-            tag_body(text, "command-message")
-                .map(js_trim)
-                .filter(|m| !m.is_empty())
-        })?;
-    Some(if name.starts_with('/') {
-        name.to_string()
-    } else {
-        format!("/{name}")
-    })
-}
-
-/// `normalizeClaudeUserPromptText`: a slash command's wrapper becomes
-/// `/name args`.
-pub(crate) fn user_prompt_text(t: &str) -> Option<String> {
-    if tag_body(t, "command-message").is_none() {
-        return (!t.is_empty()).then(|| t.to_string());
-    }
-    let command = command_prompt_name(t)?;
-    match tag_body(t, "command-args").map(js_trim) {
-        Some(args) if !args.is_empty() => Some(format!("{command} {args}")),
-        _ => Some(command),
     }
 }
 
@@ -1563,37 +1246,6 @@ pub(crate) fn recent(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn encodes_like_the_claude_sdk() {
-        assert_eq!(encode(Path::new("/home/x/my.repo")), "-home-x-my-repo");
-        // Values from the JS implementation.
-        let long = format!("/tmp/{}", "a".repeat(250));
-        assert_eq!(
-            encode(Path::new(&long)),
-            format!("{}-bxbzwn", &long.replace('/', "-")[..200])
-        );
-        assert_eq!(hash_suffix("/home/x/é😀"), "lp9lis");
-        // Each UTF-16 unit becomes one dash, as in JS.
-        assert_eq!(encode(Path::new("/é😀")), "----");
-    }
-
-    /// Claude Code composes accents before it names the folder on macOS, and a path from the
-    /// file system can hold them decomposed. The search by session finds the transcript.
-    #[test]
-    fn finds_a_transcript_whose_path_has_a_decomposed_accent() -> std::io::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let (composed, decomposed) = (Path::new("/w/caf\u{e9}"), Path::new("/w/cafe\u{301}"));
-        let written = claude_transcript(dir.path(), composed, "s1");
-        assert_ne!(written, claude_transcript(dir.path(), decomposed, "s1"));
-        std::fs::create_dir_all(written.parent().unwrap())?;
-        std::fs::write(&written, "{}\n")?;
-        assert_eq!(
-            find_claude_transcript(dir.path(), decomposed, "s1"),
-            written
-        );
-        Ok(())
-    }
 
     #[test]
     fn skips_long_lines_and_other_cwds() -> std::io::Result<()> {

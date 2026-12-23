@@ -19,10 +19,10 @@ use paseo_core::{ApiError, ApiResult, Caller, Ctx};
 use paseo_plugin::Transcripts;
 use serde_json::{Value, json};
 
-use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
-use crate::procs;
 use crate::providers::Providers;
 use crate::runtime::{Selection, apply_selection};
+use paseo_provider::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
+use paseo_provider::procs;
 
 /// Whole call, adapter start included.
 const TIMEOUT: Duration = Duration::from_secs(180);

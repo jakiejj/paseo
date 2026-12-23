@@ -13,8 +13,8 @@ use tokio_util::sync::CancellationToken;
 use super::manifest::{names_claude_code, parse_code_version};
 
 use super::super::launch;
-use crate::acp::{Launch, which_in};
-use crate::procs;
+use paseo_provider::acp::{Launch, which_in};
+use paseo_provider::procs;
 
 /// `CLAUDE_DISCOVERY_WAIT_MS`: long enough for Bedrock and Vertex initialize handshakes.
 const DISCOVERY_WAIT: Duration = Duration::from_secs(10);

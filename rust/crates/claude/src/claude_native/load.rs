@@ -3,7 +3,6 @@
 
 use std::path::PathBuf;
 
-use paseo_plugin::Transcripts;
 use serde_json::Value;
 
 use super::timeline::Timeline;
@@ -30,7 +29,7 @@ impl Inner {
             let mut timeline = Timeline::default();
             timeline.set_home_from_env(&env);
             let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
-            let Some(state) = crate::sessions::Claude.state_dir(&var) else {
+            let Some(state) = crate::sessions::state_dir(&var) else {
                 return Ok((history::Replay::default(), timeline));
             };
             let Some(found) = crate::subagents::claude_history(&state, &cwd, &id, now_ms())? else {

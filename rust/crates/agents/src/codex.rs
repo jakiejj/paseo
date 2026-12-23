@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::acp::{
+use paseo_provider::acp::{
     Conn, FORCE_CANCEL_METHOD, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD,
     TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
 };
@@ -996,7 +996,7 @@ impl Inner {
         }
         tracing::debug!(thread = ?self.st().thread, "force-stopping Codex app-server");
         if let Some(pid) = app.pid() {
-            crate::procs::stop_group(pid, FORCE_GRACE).await;
+            paseo_provider::procs::stop_group(pid, FORCE_GRACE).await;
         }
         app.kill().await;
         if tokio::time::timeout(FORCE_EXIT_WAIT, app.wait_for_process_exit())
@@ -1410,7 +1410,7 @@ impl Inner {
     /// (`serverRequest/resolved`).
     async fn ask_permission(&self, acp: &Arc<Conn>, req: Value) -> Value {
         let cancel = tokio_util::sync::CancellationToken::new();
-        let request_id = crate::acp::request_id().map(|id| id.to_string());
+        let request_id = paseo_provider::acp::request_id().map(|id| id.to_string());
         if let Some(id) = &request_id {
             paseo_core::lock(&self.pending_approvals).insert(id.clone(), cancel.clone());
         }
@@ -1617,8 +1617,8 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::{app_server_launch, failed_turn, may_change_tasks, paged};
-    use crate::acp::{Adapter, Conn, Handler, Launch, RpcError};
     use async_trait::async_trait;
+    use paseo_provider::acp::{Adapter, Conn, Handler, Launch, RpcError};
     use serde_json::{Value, json};
     use std::sync::Arc;
 

@@ -14,9 +14,9 @@
 //! runtime's requests and changes settings; `turns.rs` runs the turns and the process.
 
 mod catalog;
-pub(crate) mod children;
+pub mod children;
 mod events;
-pub(crate) mod history;
+pub mod history;
 pub(crate) mod js;
 mod launch;
 mod load;
@@ -51,8 +51,8 @@ use async_trait::async_trait;
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD};
-use crate::runtime::tasks::worker::safety::Decisions;
+use crate::safety::Decisions;
+use paseo_provider::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD};
 use permissions::Asked;
 use turns::{Arrived, Out, Reply, Turns};
 use worker_events::{Event, WorkerEvents};
@@ -392,7 +392,7 @@ impl Inner {
             // The runtime keeps its own copy of the conversation, except for one it imports.
             let conversation = params["_meta"]["paseo"]["replay"] != false;
             if let Err(e) = self.load_history(&cwd, &id, conversation).await {
-                tracing::warn!("reading Claude history: {e}");
+                tracing::warn!(target: "paseo_agents::claude_native", "reading Claude history: {e}");
                 // The next `session/load` tries again.
                 self.st().session = None;
                 return Err(turn_error(e.to_string(), None));
@@ -660,7 +660,7 @@ impl Inner {
                 match self.apply_flag_settings(query, settings).await {
                     Ok(()) => true,
                     Err(e) => {
-                        tracing::warn!("claude did not take a live effort change: {e}");
+                        tracing::warn!(target: "paseo_agents::claude_native", "claude did not take a live effort change: {e}");
                         false
                     }
                 }
@@ -874,7 +874,7 @@ impl Inner {
             // TypeScript forgets the ask here and leaves Claude waiting. The plan must not run in
             // a mode the user did not choose, so the user decides again, once. A tool policy
             // would answer the same without end.
-            tracing::warn!("claude refused the mode of an approved plan: {e}");
+            tracing::warn!(target: "paseo_agents::claude_native", "claude refused the mode of an approved plan: {e}");
             let automatic = reply
                 .as_ref()
                 .is_some_and(|r| r["_meta"]["paseo"]["automatic"] == true);
@@ -1071,7 +1071,8 @@ impl Handler for AcpSide {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        self.handle(crate::acp::request_id(), method, params).await
+        self.handle(paseo_provider::acp::request_id(), method, params)
+            .await
     }
 
     async fn closed(&self, _conn: &Arc<Conn>) {

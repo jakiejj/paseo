@@ -65,7 +65,7 @@ impl Supervised {
                 () = closing.cancelled() => {}
                 result = write => {
                     if let Err(e) = result {
-                        tracing::debug!("acp write failed: {e}");
+                        tracing::debug!(target: "paseo_agents::acp::supervised", "acp write failed: {e}");
                     }
                 }
             }
@@ -108,7 +108,7 @@ impl Supervised {
         let limit = self.grace + FORCE_WAIT;
         let exited = conn.process_exited.cancelled();
         if tokio::time::timeout(limit, exited).await.is_err() {
-            tracing::warn!(pid = conn.pid, "process did not exit after SIGKILL");
+            tracing::warn!(target: "paseo_agents::acp::supervised", pid = conn.pid, "process did not exit after SIGKILL");
         }
     }
 

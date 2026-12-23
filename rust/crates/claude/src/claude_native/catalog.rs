@@ -32,9 +32,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::Launch;
 use discovery::DiscoveryResult;
 use manifest::{Capabilities, Effort, ModelDefinition, ResolvedCatalog, ThinkingOption};
+use paseo_provider::acp::Launch;
 
 pub(crate) use options::OptionState;
 
@@ -302,7 +302,7 @@ impl Catalog {
                 if self.closing.is_cancelled() {
                     return Err(error);
                 }
-                tracing::warn!(
+                tracing::warn!(target: "paseo_agents::claude_native::catalog",
                     "Claude model discovery failed; falling back to manifest catalog: {error}"
                 );
                 None
@@ -383,7 +383,7 @@ impl Catalog {
         match process::read_version(&self.launch, &self.env, &self.closing).await {
             Ok(version) => Ok(version),
             Err(error) => {
-                tracing::warn!("Failed to resolve Claude Code version for model catalog: {error}");
+                tracing::warn!(target: "paseo_agents::claude_native::catalog", "Failed to resolve Claude Code version for model catalog: {error}");
                 Ok(None)
             }
         }

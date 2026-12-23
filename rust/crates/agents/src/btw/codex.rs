@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{Adapter, Conn, Handler, Launch, RpcError};
 use crate::codex::items;
+use paseo_provider::acp::{Adapter, Conn, Handler, Launch, RpcError};
 
 /// Codex's `SIDE_DEVELOPER_INSTRUCTIONS` with its temporary side-chat line.
 const DEVELOPER: &str = include_str!("side_dev.txt");

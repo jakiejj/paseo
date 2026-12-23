@@ -40,7 +40,7 @@ pub async fn stops_gracefully() -> anyhow::Result<()> {
     {
         let _ = signal(pid, "-KILL");
     }
-    for group in paseo_agents::live_adapter_groups(&home.join(STORE)).unwrap_or_default() {
+    for group in paseo_provider::procs::live_recorded(&home.join(STORE)).unwrap_or_default() {
         let _ = std::process::Command::new("kill")
             .args(["-KILL", "--", &format!("-{group}")])
             .status();

@@ -931,7 +931,7 @@ impl Controller {
                 store: store.map(Path::to_path_buf),
                 secret: record.secret,
                 pid,
-                identity: pid.and_then(crate::procs::identity),
+                identity: pid.and_then(paseo_provider::procs::identity),
                 lease: ack.lease,
                 fenced: None,
             },
@@ -1170,7 +1170,7 @@ impl Controller {
         }
         if let Some(pid) = link.pid
             && link.identity.is_some()
-            && crate::procs::identity(pid) != link.identity
+            && paseo_provider::procs::identity(pid) != link.identity
         {
             return Err(Lost::Fenced(format!(
                 "holder pid {pid} is no longer running"

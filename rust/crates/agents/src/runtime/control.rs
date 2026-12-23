@@ -285,7 +285,7 @@ impl Agents {
                 verified,
             };
         };
-        let executable = crate::acp::which(command);
+        let executable = paseo_provider::acp::which(command);
         let inspection = self.installations.read(provider, executable, refresh).await;
         ProviderInstallationInfo {
             inspection: Some(inspection),

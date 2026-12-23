@@ -1,11 +1,11 @@
 //! The background work of a session on the native Claude transport
-//! (`crate::claude_native`). The transport sends runtime safety frames (the CLI's
+//! (`paseo_claude::claude_native`). The transport sends runtime safety frames (the CLI's
 //! messages reduced to opaque labels, with the real value of each new label) and
 //! inventory snapshots (the subagents and whether the session is idle). The task
 //! list and whether the runtime may stop come from replaying the frames
 //! ([`safety`]).
 
-pub(crate) mod safety;
+use paseo_claude::safety;
 
 use super::*;
 use crate::subagents::{Subagent, SubagentStatus};

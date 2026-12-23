@@ -24,12 +24,12 @@ struct Frame {
 
 /// A task's real fields, resolved from the labels the frames carried.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Detail {
-    pub(crate) id: String,
-    pub(crate) description: Option<String>,
-    pub(crate) command: Option<String>,
+pub struct Detail {
+    pub id: String,
+    pub description: Option<String>,
+    pub command: Option<String>,
     /// The time of the frame that first listed the task.
-    pub(crate) started_at: Option<i64>,
+    pub started_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -80,12 +80,12 @@ struct ToolInput {
 /// One inventory entry. Its id, description and command are opaque labels.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Item {
-    pub(crate) id: String,
-    pub(crate) kind: String,
-    pub(crate) description: Option<String>,
-    pub(crate) command: Option<String>,
-    pub(crate) can_stop: bool,
+pub struct Item {
+    pub id: String,
+    pub kind: String,
+    pub description: Option<String>,
+    pub command: Option<String>,
+    pub can_stop: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -98,7 +98,7 @@ enum Support {
 
 /// Replays each frame into the decision state.
 #[derive(Default)]
-pub(crate) struct Decisions {
+pub struct Decisions {
     state: State,
     /// A frame failed to parse since the last reset, so the state missed an
     /// input. Holds the runtime until the next reset.
@@ -137,10 +137,10 @@ fn label(value: &Option<String>) -> Option<String> {
 
 impl Decisions {
     /// Applies one frame. True when the inventory changed.
-    pub(crate) fn apply(&mut self, update: &Value) -> bool {
+    pub fn apply(&mut self, update: &Value) -> bool {
         let Ok(frame) = Frame::deserialize(update) else {
             self.lost = true;
-            tracing::warn!("invalid Claude runtime safety frame");
+            tracing::warn!(target: "paseo_agents::runtime::tasks::worker::safety", "invalid Claude runtime safety frame");
             return false;
         };
         if matches!(frame.input, Input::Reset | Input::Retire) {
@@ -162,21 +162,21 @@ impl Decisions {
         true
     }
 
-    pub(crate) fn can_stop_runtime(&self) -> bool {
+    pub fn can_stop_runtime(&self) -> bool {
         !self.lost && self.state.can_stop()
     }
 
-    pub(crate) fn has_pending_wakeup(&self) -> bool {
+    pub fn has_pending_wakeup(&self) -> bool {
         self.lost || self.state.pending()
     }
 
     /// The last inventory Rust published.
-    pub(crate) fn inventory(&self) -> &[Item] {
+    pub fn inventory(&self) -> &[Item] {
         self.state.published.as_deref().unwrap_or_default()
     }
 
     /// The item's real fields, or None while a label is unresolved.
-    pub(crate) fn detail(&self, item: &Item) -> Option<Detail> {
+    pub fn detail(&self, item: &Item) -> Option<Detail> {
         let real = |label: &Option<String>| match label {
             Some(label) => self.labels.get(label).cloned().map(Some),
             None => Some(None),
@@ -364,7 +364,7 @@ fn claude_provider_parity_runtime_safety() {
         expected: Decision,
     }
     let mut state = State::default();
-    let cases = include_str!("../../../../tests/fixtures/claude-runtime-safety.jsonl");
+    let cases = include_str!("../../agents/tests/fixtures/claude-runtime-safety.jsonl");
     assert!(!cases.trim().is_empty());
     for (n, line) in cases.lines().enumerate() {
         let recorded: Recorded =
@@ -404,7 +404,7 @@ fn claude_provider_parity_task_details() {
         tasks: Option<Vec<RealItem>>,
     }
     let mut decisions = Decisions::default();
-    let cases = include_str!("../../../../tests/fixtures/claude-task-details.jsonl");
+    let cases = include_str!("../../agents/tests/fixtures/claude-task-details.jsonl");
     let mut checked = 0;
     for (n, line) in cases.lines().enumerate() {
         let r: Recorded =

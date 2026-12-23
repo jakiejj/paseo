@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::acp::NativeSpawn;
+use paseo_provider::acp::NativeSpawn;
 
 use paseo_plugin::{
     BackgroundTasks, McpToolIdentity, ModePermission, ProviderCatalog, ProviderChoice,
@@ -23,7 +23,7 @@ fn verified(adapter: &str, cli: &str) -> Option<VerifiedVersions> {
     })
 }
 
-/// The pair for `crate::claude_native`; [`Claude`]'s own describes claude-agent-acp.
+/// The pair for `paseo_claude::claude_native`; [`Claude`]'s own describes claude-agent-acp.
 pub(crate) fn claude_native_verified() -> Option<VerifiedVersions> {
     verified("claude stream-json", "2.1.357")
 }
@@ -48,9 +48,9 @@ pub(crate) fn providers(codex_native: bool) -> Vec<Builtin> {
     vec![
         Builtin {
             plugin: Arc::new(Claude),
-            // The `claude` CLI's stream-json protocol, driven by [`crate::claude_native`].
+            // The `claude` CLI's stream-json protocol, driven by [`paseo_claude::claude_native`].
             native: Some(Native {
-                spawn: crate::claude_native::spawn,
+                spawn: paseo_claude::claude_native::spawn,
                 launch: ProviderLaunch::new("claude", &[]),
             }),
         },
@@ -213,7 +213,7 @@ impl ProviderPlugin for Codex {
         // The ACP package otherwise uses its bundled Codex, so updating the
         // installed CLI would leave both the model list and new turns behind.
         if std::env::var_os("CODEX_PATH").is_none()
-            && let Some(codex) = crate::acp::which("codex")
+            && let Some(codex) = paseo_provider::acp::which("codex")
         {
             for launch in &mut launches {
                 launch
