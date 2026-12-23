@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Value, json};
 
 /// The tool fields the worker sends (`toolFields`), from the CLI's tool input.
-fn tool_fields(name: &str, input: &Value, cwd: &str) -> (&'static str, Value) {
+pub(super) fn tool_fields(name: &str, input: &Value, cwd: &str) -> (&'static str, Value) {
     match name {
         "Bash" => (
             "execute",
