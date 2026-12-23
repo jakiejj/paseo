@@ -13,7 +13,7 @@ mod peers;
 mod schedule;
 pub mod voice;
 
-pub use notify::notify_upgrade;
+pub use notify::{notify_old_holder, notify_upgrade};
 pub use schedule::MIGRATIONS;
 
 /// Create tables, register methods and topics, store services.

@@ -19,6 +19,77 @@ fn attached_holder_pid(ctx: &Ctx) -> ApiResult<u32> {
         .ok_or_else(|| ApiError::unavailable("agent holder process is unavailable"))
 }
 
+#[derive(Serialize, JsonSchema)]
+pub(super) struct RestartAccepted {
+    previous_pid: u32,
+}
+
+pub(super) enum Stop {
+    /// Wait up to this many seconds for active turns, then refuse.
+    Idle(u64),
+    /// Interrupt what runs.
+    Force,
+}
+
+/// Stop the holder, then end this run so the daemon starts a new one.
+pub(super) async fn restart(
+    ctx: &Ctx,
+    up: &Arc<Upgrader>,
+    how: Stop,
+    expected_pid: Option<u32>,
+) -> ApiResult<RestartAccepted> {
+    let (ctx, up) = (ctx.clone(), up.clone());
+    // The stop owns the restart even if the client disconnects.
+    tokio::spawn(async move {
+        let home = &ctx.config.home;
+        if history(home).last().is_some_and(|r| !r.outcome.finished())
+            || up.busy.swap(true, Ordering::SeqCst)
+        {
+            return Err(ApiError::conflict(
+                "a host upgrade or holder restart is already in progress",
+            ));
+        }
+        let stop = async {
+            let previous_pid = attached_holder_pid(&ctx)?;
+            if expected_pid.is_some_and(|pid| pid != previous_pid) {
+                return Err(ApiError::conflict(
+                    "the agent holder changed; check its status before restarting",
+                ));
+            }
+            let stopped = match how {
+                Stop::Force => {
+                    let home = home.clone();
+                    tracing::warn!(pid = previous_pid, "force-restarting the agent holder");
+                    tokio::task::spawn_blocking(move || {
+                        super::holder_bump::terminate(&home, Some(previous_pid))
+                    })
+                    .await
+                    .map_err(internal)?
+                }
+                Stop::Idle(wait_secs) => crate::holder_owner::stop(home, wait_secs).await,
+            };
+            stopped
+                .map_err(|e| ApiError::conflict(format!("agent holder restart refused: {e:#}")))?;
+            Ok(RestartAccepted { previous_pid })
+        }
+        .await;
+        if stop.is_err() {
+            up.busy.store(false, Ordering::SeqCst);
+            return stop;
+        }
+        up.restart_holder.store(true, Ordering::SeqCst);
+        let cancel = ctx.cancel.clone();
+        tokio::spawn(async move {
+            // Let the accepted reply reach the client before reconnecting.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            cancel.cancel();
+        });
+        stop
+    })
+    .await
+    .map_err(internal)?
+}
+
 pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
     if !up.process.can_restart_holder || !crate::holder_attached(ctx) {
         return;
@@ -51,11 +122,6 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
         expected_pid: Option<u32>,
         #[serde(default)]
         force: bool,
-    }
-
-    #[derive(Serialize, JsonSchema)]
-    struct RestartAccepted {
-        previous_pid: u32,
     }
 
     reg.capability("daemon_holder_restart");
@@ -100,49 +166,8 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
                 if p.force && p.wait_secs != 0 {
                     return Err(ApiError::bad_request("holder restart force cannot be combined with a wait"));
                 }
-                // The stop owns the restart even if the client disconnects.
-                tokio::spawn(async move {
-                    let home = &req.ctx.config.home;
-                    if history(home).last().is_some_and(|r| !r.outcome.finished())
-                        || up.busy.swap(true, Ordering::SeqCst)
-                    {
-                        return Err(ApiError::conflict("a host upgrade or holder restart is already in progress"));
-                    }
-                    let stop = async {
-                        let previous_pid = attached_holder_pid(&req.ctx)?;
-                        if p.expected_pid.is_some_and(|pid| pid != previous_pid) {
-                            return Err(ApiError::conflict("the agent holder changed; check its status before restarting"));
-                        }
-                        let stopped = if p.force {
-                            let home = home.clone();
-                            tracing::warn!(pid = previous_pid, "force-restarting the agent holder");
-                            tokio::task::spawn_blocking(move || {
-                                super::holder_bump::terminate(&home, Some(previous_pid))
-                            })
-                            .await
-                            .map_err(internal)?
-                        } else {
-                            crate::holder_owner::stop(home, p.wait_secs).await
-                        };
-                        stopped.map_err(|e| ApiError::conflict(format!("agent holder restart refused: {e:#}")))?;
-                        Ok(RestartAccepted { previous_pid })
-                    }
-                    .await;
-                    if stop.is_err() {
-                        up.busy.store(false, Ordering::SeqCst);
-                        return stop;
-                    }
-                    up.restart_holder.store(true, Ordering::SeqCst);
-                    let cancel = req.ctx.cancel.clone();
-                    tokio::spawn(async move {
-                        // Let the accepted reply reach the client before reconnecting.
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        cancel.cancel();
-                    });
-                    stop
-                })
-                .await
-                .map_err(internal)?
+                let how = if p.force { Stop::Force } else { Stop::Idle(p.wait_secs) };
+                restart(&req.ctx, &up, how, p.expected_pid).await
             }
         },
     );

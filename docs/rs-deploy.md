@@ -137,7 +137,11 @@ When the candidate attaches but its `paseo daemon holder-build` names another bu
 - an idle holder stops, and the standby snapshots the store and starts the candidate's holder as for a bump. The trial reason reads `agent holder build <from> to <to>: the old holder stopped idle; …`;
 - a holder that refuses, because a turn started between preflight and drain, keeps serving. The standby clears `holder_refresh`, the candidate attaches to it, and the trial reason reads `agent holder build <from> kept, not <to>: …`.
 
-A refresh never interrupts a turn and never sends SIGTERM. A host whose agents never go idle for the length of a wait keeps its holder until a later deploy, a bump, or a manual `holder-stop`. If the trial fails or stops, the standby switches back to its own holder only when the refreshed holder can stop gracefully. A turn or approval that started during the trial stays on the compatible holder. After an interrupted refresh the next daemon attaches to that same holder. Upgrade test `holder_fixture_refreshes_an_idle_holder` covers an idle holder, a wait that ends idle, the same holder code with a turn running, a wait that runs out, and a turn that starts after preflight. `holder_fixture_refresh_hands_back_busy` checks the approval and queued prompt after a failed trial.
+A refresh never interrupts a turn and never sends SIGTERM. If the trial fails or stops, the standby switches back to its own holder only when the refreshed holder can stop gracefully. A turn or approval that started during the trial stays on the compatible holder. After an interrupted refresh the next daemon attaches to that same holder. Upgrade test `holder_fixture_refreshes_an_idle_holder` covers an idle holder, a wait that ends idle, the same holder code with a turn running, a wait that runs out, and a turn that starts after preflight. `holder_fixture_refresh_hands_back_busy` checks the approval and queued prompt after a failed trial.
+
+When a deploy keeps a holder of another build, the new daemon replaces it later. Once the trial has its verdict and every agent has been idle for `refresh_idle_secs` (60), the daemon stops the holder with no wait and starts its own, as `daemon.holder.restart` does. Clients reconnect; terminals keep running. A holder that refuses, because a turn started, is tried again after the next idle minute. The daemon replaces the holder once per build: if the new holder still reports another build, such as after the binary on disk changed, it logs that and leaves it. It also leaves a holder whose store it cannot read. The `upgrade.stale_holder` row in the `kv` table keeps the holder's age across deploys.
+
+After `refresh_alert_secs` (4 hours) on the same old holder, the daemon alerts once, naming the provider and workspace of each busy agent. It never forces a restart. With the daemon's notifications off, it writes the alert to `upgrade/old-holder-alert`, and the next CI run posts it to the [CI topic](rs-ci.md#the-loop) and deletes the file. Upgrade test `holder_fixture_replaces_an_old_holder_once_idle` covers the switch, the single alert, the single try and the file.
 
 ### Recovering the holder
 
@@ -184,6 +188,8 @@ canary_providers = ["claude", "codex"]  # in order; the next runs when one canno
 canary_timeout_secs = 180
 health_every_secs = 15
 refresh_wait_secs = 120     # how long preflight waits for idle agents to replace a holder of another build
+refresh_idle_secs = 60      # after a deploy kept the holder: idle time before the daemon replaces it
+refresh_alert_secs = 14400  # alert once when the old holder still runs after this long
 ```
 
 ```toml
@@ -191,7 +197,7 @@ refresh_wait_secs = 120     # how long preflight waits for idle agents to replac
 enabled = false             # see "Turning on the agent session holder"
 ```
 
-A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature. The same holds for `canary_providers`: until every binary on the host, `.previous` included, reads it, keep the single `canary_provider = "claude"`, which builds with the list still read. Set `refresh_wait_secs` only once every binary on the host has holder refreshes; the 120 s default needs no key.
+A build from before this feature rejects an `[upgrade]` or `[holder]` section as an unknown key. Add it only after every binary that may start on the host has the feature. The same holds for `canary_providers`: until every binary on the host, `.previous` included, reads it, keep the single `canary_provider = "claude"`, which builds with the list still read. Set a `refresh_*` key only once every binary on the host reads it; the defaults need no key.
 
 ## Testing
 

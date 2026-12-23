@@ -1,5 +1,5 @@
 //! Notifications through ntfy (spec 5.5). Anyone who knows the topic can read
-//! it, so a notification carries only the provider name, the workspace title
+//! it, so a notification carries only provider names, workspace titles
 //! and a script name, or an upgrade verdict and short build hashes. Never agent titles (the prompt's first line until
 //! renamed), terminal titles (set by programs, often a path), prompt text,
 //! output, paths or error messages.
@@ -374,6 +374,39 @@ fn terminal_link(scheme: &str, host: &str, workspace_id: &str, terminal_id: &str
 /// Only the serving daemon sends the verdict. Labels, installation paths
 /// and failure reasons can all contain private, user-supplied text.
 pub fn notify_upgrade(ctx: &Ctx, title: &'static str, from: &str, to: &str) {
+    let body = format!("{from:.12} → {to:.12} · View host");
+    notify_host(ctx, title, body);
+}
+
+const OLD_HOLDER: &str = "Agents still run an old build";
+
+/// Agents still run on the old build hours after an update. `busy` holds
+/// them up: each one's provider and workspace id. With notifications off,
+/// returns the text instead of posting it.
+pub async fn notify_old_holder(ctx: &Ctx, busy: &[(String, String)]) -> Option<String> {
+    let n = ctx.services.get::<Notifier>()?;
+    let mut names = Vec::new();
+    for (provider, workspace) in busy {
+        let provider = n.provider_name(provider).await;
+        names.push(match n.workspace_title(workspace).await {
+            Some(w) => format!("{provider} in {w}"),
+            None => provider,
+        });
+    }
+    let body = if names.is_empty() {
+        "Restart the agent holder to finish the update".to_owned()
+    } else {
+        format!("Waiting for {}", names.join(", "))
+    };
+    if !n.enabled() {
+        return Some(format!("{OLD_HOLDER}. {body}"));
+    }
+    notify_host(ctx, OLD_HOLDER, format!("{body} · View host"));
+    None
+}
+
+/// Opens this host's Daemon settings when tapped.
+fn notify_host(ctx: &Ctx, title: &'static str, body: String) {
     let Some(n) = ctx.services.get::<Notifier>() else {
         return;
     };
@@ -383,7 +416,7 @@ pub fn notify_upgrade(ctx: &Ctx, title: &'static str, from: &str, to: &str) {
     let message = Message {
         title,
         tags: "package",
-        body: format!("{from:.12} → {to:.12} · View host"),
+        body,
         click: Some(format!(
             "{}://settings/hosts/{}/daemon",
             n.cfg.scheme,
@@ -397,7 +430,7 @@ pub fn notify_upgrade(ctx: &Ctx, title: &'static str, from: &str, to: &str) {
             Err(e) => Err(e),
         };
         if let Err(e) = result {
-            tracing::warn!("upgrade notification failed: {}", e.message);
+            tracing::warn!("host notification failed: {}", e.message);
         }
     });
 }

@@ -68,6 +68,11 @@ pub async fn refresh_hands_back_busy() -> anyhow::Result<()> {
     isolated(|home| Box::pin(async move { fail_refresh(&home).await })).await
 }
 
+#[cfg(feature = "extras")]
+pub async fn replaces_old_once_idle() -> anyhow::Result<()> {
+    isolated(|home| Box::pin(async move { old_holder(&home).await })).await
+}
+
 /// A home cut over to the holder by a deploy, served from `bin`, with an
 /// idle agent that has a provider session.
 struct Home {
@@ -554,6 +559,107 @@ async fn refresh(home: &Path) -> anyhow::Result<()> {
     let launches = mcp_urls_are_the_fronts(&calls, h.port)?;
     ensure!(launches >= 3, "{launches} provider session launches");
     Ok(())
+}
+
+/// A deploy kept the holder because an agent was busy. The daemon says so once,
+/// never touches the running turn, and replaces the holder when it ends. A
+/// holder that still reports another build after that is left alone.
+#[cfg(feature = "extras")]
+async fn old_holder(home: &Path) -> anyhow::Result<()> {
+    const ALERTED: &str = "agent holder still runs an old build";
+    const REPLACED: &str = "agents are idle: replacing the agent holder";
+    let h = cut_over(home).await?;
+    let (url, pushes) = super::holder_events::ntfy().await?;
+    let extra =
+        format!("{ENABLED}\n[notify]\nserver = \"{url}\"\ntopic = \"t1\"\nenabled = true\n");
+    let keys = "refresh_idle_secs = 2\nrefresh_alert_secs = 1\n";
+    config_upgrade(home, h.port, keys, &extra)?;
+    let client = local(home).await?;
+    // Preflight does not wait for a turn that waits on a person.
+    blocked(&client, &h.id, "blocked-across-deploy").await?;
+    client.shutdown().await;
+    let next = built(home, h.protocol, "stale-1")?;
+    let (attempt, passed) = deploy(&h.bin, home, &next, "stale", &[]).await?;
+    ensure!(passed, "{:?}", outcome(home, &attempt));
+    until_said(home, ALERTED, 0).await?;
+    // Longer than the idle wait and the alert wait.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    ensure!(said(home, ALERTED) == 1, "alerted more than once");
+    let alerts: Vec<String> = super::holder_events::pushed(&pushes)
+        .into_iter()
+        .filter(|p| p.contains("Waiting for"))
+        .collect();
+    ensure!(
+        alerts.len() == 1 && alerts[0].contains(" in work") && !alerts[0].contains(FIRST),
+        "{alerts:?}"
+    );
+    ensure!(holder_pid(home)? == h.holder && alive(h.holder));
+    let client = local(home).await?;
+    ensure!(get(&client, &h.id).await?.status == AgentStatus::Blocked);
+
+    client
+        .call("agent.cancel", json!({"id": h.id}), None)
+        .await?;
+    client.shutdown().await;
+    until_said(home, REPLACED, 0).await?;
+    let holder = replaced(home, h.holder).await?;
+    let client = local(home).await?;
+    prompt(&client, &h.id, AFTER, "after-replace").await?;
+    let agent = idle(&client, &h.id).await?;
+    ensure!(agent.session_id.as_deref() == Some(h.session.as_str()));
+    client.shutdown().await;
+    // Idle again for longer than the idle wait: the new holder has this build.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    ensure!(said(home, REPLACED) == 1 && holder_pid(home)? == holder);
+
+    // As if a restart for the next build had left a holder of another build.
+    // Also with notifications off: the alert waits for CI.
+    config_upgrade(home, h.port, keys, ENABLED)?;
+    rusqlite::Connection::open(home.join("paseo.db"))?.execute(
+        "INSERT INTO kv (k, v) VALUES ('upgrade.stale_holder', ?1)",
+        [json!({"pid": h.holder, "since": 0, "tried": "stale-2"}).to_string()],
+    )?;
+    let client = local(home).await?;
+    blocked(&client, &h.id, "blocked-across-second").await?;
+    client.shutdown().await;
+    let next = built(home, h.protocol, "stale-2")?;
+    let (attempt, passed) = deploy(&h.bin, home, &next, "tried", &[]).await?;
+    ensure!(passed, "{:?}", outcome(home, &attempt));
+    until_said(home, ALERTED, 1).await?;
+    let client = local(home).await?;
+    client
+        .call("agent.cancel", json!({"id": h.id}), None)
+        .await?;
+    idle(&client, &h.id).await?;
+    client.shutdown().await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    ensure!(
+        said(home, REPLACED) == 1 && holder_pid(home)? == holder,
+        "restarted the holder again for a build it was already restarted for"
+    );
+    let alert = std::fs::read_to_string(home.join("upgrade/old-holder-alert"))?;
+    ensure!(alert.contains(" in work"), "{alert}");
+    Ok(())
+}
+
+/// The holder that serves after `old`.
+#[cfg(feature = "extras")]
+async fn replaced(home: &Path, old: u32) -> anyhow::Result<u32> {
+    tokio::time::timeout(TIMEOUT, async {
+        loop {
+            if let Ok(pid) = holder_pid(home)
+                && pid != old
+                && alive(pid)
+                && !alive(old)
+                && local(home).await.is_ok()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .context("the old holder was not replaced")
 }
 
 /// What the daemon logs when a refresh waits for busy agents.
