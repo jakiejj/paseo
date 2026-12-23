@@ -17,6 +17,13 @@ const en = {
   confirmAction: "Turn off",
   otherRuntime:
     "This pairing link is for a host that isn't running Paseo RS. This app pairs with Paseo RS hosts only.",
+  offerTitle: "Use this phone away from home too?",
+  offerMessage:
+    "This turns on the relay for {{host}}, so your phone can reach it from any network. The traffic is end-to-end encrypted, and the relay can't read it.",
+  offerAccept: "Turn on",
+  offerDecline: "Not now",
+  offerFailedTitle: "Remote access isn't set up",
+  offerFailedMessage: "{{error}}\n\nYou can try again in this host's Daemon settings.",
 };
 
 type RustRelayStrings = typeof en;
@@ -37,6 +44,13 @@ const ar: RustRelayStrings = {
   confirmMessage: "هذا الجهاز متصل عبر المرحّل وسيفقد اتصاله بهذا المضيف.",
   confirmAction: "إيقاف",
   otherRuntime: "رابط الاقتران هذا لمضيف لا يشغّل Paseo RS. يقترن هذا التطبيق بمضيفات Paseo RS فقط.",
+  offerTitle: "هل تريد استخدام هذا الهاتف خارج المنزل أيضًا؟",
+  offerMessage:
+    "سيُشغّل هذا المرحّل على {{host}} ليصل إليه هاتفك من أي شبكة. البيانات مشفّرة من طرف إلى طرف، ولا يمكن للمرحّل قراءتها.",
+  offerAccept: "تشغيل",
+  offerDecline: "ليس الآن",
+  offerFailedTitle: "لم يتم إعداد الوصول عن بُعد",
+  offerFailedMessage: "{{error}}\n\nيمكنك المحاولة مرة أخرى من إعدادات Daemon لهذا المضيف.",
 };
 
 const es: RustRelayStrings = {
@@ -57,6 +71,14 @@ const es: RustRelayStrings = {
   confirmAction: "Desactivar",
   otherRuntime:
     "Este enlace de emparejamiento es de un host que no ejecuta Paseo RS. Esta app solo se empareja con hosts de Paseo RS.",
+  offerTitle: "¿Usar este teléfono también fuera de casa?",
+  offerMessage:
+    "Esto activa el relay en {{host}} para que tu teléfono pueda acceder desde cualquier red. El tráfico va cifrado de extremo a extremo y el relay no puede leerlo.",
+  offerAccept: "Activar",
+  offerDecline: "Ahora no",
+  offerFailedTitle: "No se configuró el acceso remoto",
+  offerFailedMessage:
+    "{{error}}\n\nPuedes volver a intentarlo en los ajustes de Daemon de este host.",
 };
 
 const fr: RustRelayStrings = {
@@ -76,6 +98,13 @@ const fr: RustRelayStrings = {
   confirmAction: "Désactiver",
   otherRuntime:
     "Ce lien d’association concerne un hôte qui n’exécute pas Paseo RS. Cette app s’associe uniquement aux hôtes Paseo RS.",
+  offerTitle: "Utiliser aussi ce téléphone hors de chez vous ?",
+  offerMessage:
+    "Cela active le relay sur {{host}} pour que votre téléphone y accède depuis n'importe quel réseau. Le trafic est chiffré de bout en bout et le relay ne peut pas le lire.",
+  offerAccept: "Activer",
+  offerDecline: "Pas maintenant",
+  offerFailedTitle: "L'accès à distance n'est pas configuré",
+  offerFailedMessage: "{{error}}\n\nVous pouvez réessayer dans les réglages Daemon de cet hôte.",
 };
 
 const ja: RustRelayStrings = {
@@ -95,6 +124,13 @@ const ja: RustRelayStrings = {
   confirmAction: "オフにする",
   otherRuntime:
     "このペアリングリンクは Paseo RS を実行していないホストのものです。このアプリは Paseo RS ホストとのみペアリングできます。",
+  offerTitle: "外出先でもこのスマートフォンを使いますか？",
+  offerMessage:
+    "{{host}} のリレーをオンにして、どのネットワークからでも接続できるようにします。通信はエンドツーエンドで暗号化され、リレーは内容を読み取れません。",
+  offerAccept: "オンにする",
+  offerDecline: "今はしない",
+  offerFailedTitle: "リモートアクセスを設定できませんでした",
+  offerFailedMessage: "{{error}}\n\nこのホストの Daemon 設定からもう一度試せます。",
 };
 
 const ko: RustRelayStrings = {
@@ -114,6 +150,13 @@ const ko: RustRelayStrings = {
   confirmAction: "끄기",
   otherRuntime:
     "이 페어링 링크는 Paseo RS를 실행하지 않는 호스트의 링크입니다. 이 앱은 Paseo RS 호스트와만 페어링합니다.",
+  offerTitle: "집 밖에서도 이 휴대폰을 사용할까요?",
+  offerMessage:
+    "{{host}}의 릴레이를 켜서 휴대폰이 어떤 네트워크에서든 연결할 수 있게 합니다. 트래픽은 종단 간 암호화되며 릴레이는 내용을 읽을 수 없습니다.",
+  offerAccept: "켜기",
+  offerDecline: "나중에",
+  offerFailedTitle: "원격 액세스를 설정하지 못했습니다",
+  offerFailedMessage: "{{error}}\n\n이 호스트의 Daemon 설정에서 다시 시도할 수 있습니다.",
 };
 
 const ptBR: RustRelayStrings = {
@@ -133,6 +176,14 @@ const ptBR: RustRelayStrings = {
   confirmAction: "Desativar",
   otherRuntime:
     "Este link de pareamento é de um host que não executa o Paseo RS. Este app só pareia com hosts do Paseo RS.",
+  offerTitle: "Usar este celular também fora de casa?",
+  offerMessage:
+    "Isso ativa o relay em {{host}} para que seu celular o acesse de qualquer rede. O tráfego é criptografado de ponta a ponta e o relay não consegue lê-lo.",
+  offerAccept: "Ativar",
+  offerDecline: "Agora não",
+  offerFailedTitle: "O acesso remoto não foi configurado",
+  offerFailedMessage:
+    "{{error}}\n\nVocê pode tentar de novo nas configurações de Daemon deste host.",
 };
 
 const ru: RustRelayStrings = {
@@ -152,6 +203,13 @@ const ru: RustRelayStrings = {
   confirmAction: "Отключить",
   otherRuntime:
     "Эта ссылка для сопряжения ведёт на хост без Paseo RS. Это приложение подключается только к хостам Paseo RS.",
+  offerTitle: "Использовать этот телефон и вне дома?",
+  offerMessage:
+    "Это включит relay на {{host}}, чтобы телефон мог подключаться из любой сети. Трафик защищён сквозным шифрованием, и relay не может его прочитать.",
+  offerAccept: "Включить",
+  offerDecline: "Не сейчас",
+  offerFailedTitle: "Удалённый доступ не настроен",
+  offerFailedMessage: "{{error}}\n\nПовторить попытку можно в настройках Daemon этого хоста.",
 };
 
 const zhCN: RustRelayStrings = {
@@ -170,6 +228,13 @@ const zhCN: RustRelayStrings = {
   confirmMessage: "此设备正通过中继连接，关闭后将与此主机断开连接。",
   confirmAction: "关闭",
   otherRuntime: "此配对链接来自未运行 Paseo RS 的主机。此应用只能与 Paseo RS 主机配对。",
+  offerTitle: "外出时也使用这部手机？",
+  offerMessage:
+    "这会为 {{host}} 开启中继，让手机可以从任何网络连接。流量经过端到端加密，中继无法读取。",
+  offerAccept: "开启",
+  offerDecline: "暂不",
+  offerFailedTitle: "未能设置远程访问",
+  offerFailedMessage: "{{error}}\n\n你可以在此主机的 Daemon 设置中重试。",
 };
 
 export const rustRelay: Record<

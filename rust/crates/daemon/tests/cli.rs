@@ -81,6 +81,53 @@ async fn a_blank_home_is_the_default_home() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn relay_pair_turns_the_relay_on_only_when_told() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    // Nothing answers on port 1, so the daemon never leaves this machine.
+    let relay = "[relay]\nendpoint = \"127.0.0.1:1\"\nuse_tls = false\n";
+    write_config(home, &format!("127.0.0.1:{port}"), relay)?;
+    let mut daemon = paseo(home);
+    daemon.args(["daemon", "run"]).stderr(Stdio::null());
+    let mut daemon = daemon.spawn()?;
+    let run = |args: &[&str]| {
+        let mut c = paseo(home);
+        c.args(args);
+        output(c)
+    };
+    let enabled = || async {
+        let (code, out, err) = run(&["--json", "relay", "status"]).await?;
+        anyhow::ensure!(code == 0, "{err}");
+        anyhow::Ok(serde_json::from_str::<Value>(&out)?["enabled"] == json!(true))
+    };
+    tokio::time::timeout(WAIT, async {
+        while enabled().await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+
+    let (code, out, err) = run(&["relay", "pair"]).await?;
+    assert_ne!(code, 0);
+    assert!(err.contains("relay pair --enable"), "{err}");
+    assert!(!out.contains("offer="), "a link for a relay that is off");
+    assert!(!enabled().await?);
+
+    let (code, out, err) = run(&["--json", "relay", "pair", "--enable"]).await?;
+    assert_eq!(code, 0, "{err}");
+    let offer: Value = serde_json::from_str(&out)?;
+    let url = offer["url"].as_str().context("url")?;
+    assert!(url.starts_with("paseo-rs://pair#offer="));
+    assert!(enabled().await?);
+    assert_eq!(run(&["relay", "pair"]).await?.0, 0);
+    daemon.kill().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn daemon_is_single_instance_logs_and_stops() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
