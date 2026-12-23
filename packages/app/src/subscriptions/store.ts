@@ -33,10 +33,11 @@ export interface TopicDefinition<State> {
 
 export interface TopicResume<State> {
   /**
-   * The value to start from when the entry has none: a page loaded by a call, so the first
-   * subscription asks only for what is newer. Throws to retry the open with backoff.
+   * The value to start from: a bounded page loaded by a call, so the subscription after it asks
+   * only for what is newer. Called when the entry has no value, and again to refetch it
+   * authoritatively: the result then replaces `held`. Throws to retry the open with backoff.
    */
-  load?(source: TopicSource, params: unknown): Promise<State>;
+  load?(source: TopicSource, params: unknown, held: State | undefined): Promise<State>;
   /** The params to (re)send the subscription with, given what the entry holds. */
   params(params: unknown, state: State | undefined): unknown;
   /** Merges a snapshot taken with `params(params, state)` into `state`. */
@@ -59,11 +60,17 @@ export class TopicReleasedError extends Error {
 export const REOPEN_BASE_MS = 250;
 export const REOPEN_MAX_MS = 30_000;
 /**
- * How long an open may stay not live before the store refetches it authoritatively (no
- * `since_rev`, a fresh page load). A second stall of that refetch is a terminal error: the
- * state says so, and reopens continue on the backoff without hiding it behind "catching up".
+ * How long each step of an open (the page load, then the subscription) may go unanswered before
+ * the store refetches it authoritatively (a fresh page load, or no resume params for a topic
+ * without one). A second stall of that refetch is an error: the state says so, and reopens
+ * continue on the backoff without hiding it behind "catching up".
  */
 export const TOPIC_STALL_MS = 5_000;
+
+/** Each failed open doubles the allowance, so a link slower than the first one still gets there. */
+function stallDelay(failures: number): number {
+  return Math.min(REOPEN_MAX_MS, TOPIC_STALL_MS * 2 ** Math.min(failures, 10));
+}
 
 export class TopicStalledError extends Error {
   constructor(topic: string) {
@@ -94,11 +101,11 @@ interface Entry {
   opening: object | null;
   failures: number;
   reopenTimer: ReturnType<typeof setTimeout> | null;
-  /** Fires when an open stays not live past `TOPIC_STALL_MS`. */
+  /** Fires when a step of an open stays unanswered past `stallDelay`. */
   stallTimer: ReturnType<typeof setTimeout> | null;
   /**
    * The next open asks for the authoritative state: a resume the client could not apply, or an
-   * open that stalled, retries without the resume params. Cleared when the entry is live again.
+   * open that stalled, loads its page afresh. Cleared when the entry is live again.
    */
   authoritative: boolean;
   waiters: Waiter[];
@@ -258,18 +265,18 @@ export class SubscriptionStore {
   private open(entry: Entry, source: TopicSource): void {
     this.armStall(entry, source);
     const load = entry.definition.resume?.load;
-    if (load && valueOf(entry.state) === undefined) {
+    if (load && (entry.authoritative || valueOf(entry.state) === undefined)) {
       this.loadThenOpen(entry, source, load);
       return;
     }
     this.subscribeEntry(entry, source);
   }
 
-  /** Loads the entry's first value by a call, then subscribes for what is newer. */
+  /** Loads the entry's value by a call, then subscribes for what is newer. */
   private loadThenOpen(
     entry: Entry,
     source: TopicSource,
-    load: (source: TopicSource, params: unknown) => Promise<unknown>,
+    load: (source: TopicSource, params: unknown, held: unknown) => Promise<unknown>,
   ): void {
     const opening = {};
     entry.opening = opening;
@@ -282,7 +289,7 @@ export class SubscriptionStore {
     void (async () => {
       let value: unknown;
       try {
-        value = await load(source, entry.params);
+        value = await load(source, entry.params, valueOf(entry.state));
       } catch (thrown) {
         if (entry.opening !== opening) return;
         // Anything thrown retries: rethrowing here would leave the placeholder handle in place,
@@ -298,6 +305,7 @@ export class SubscriptionStore {
       }
       if (entry.opening !== opening) return;
       entry.state = { status: "stale", value, error: null };
+      this.armStall(entry, source);
       this.subscribeEntry(entry, source);
     })();
   }
@@ -307,10 +315,14 @@ export class SubscriptionStore {
     entry.opening = opening;
     const current = () => entry.opening === opening;
     const resume = entry.definition.resume;
-    // Read on every (re)send, so a reconnect resumes from what the entry holds then.
+    // Read on every (re)send, so a reconnect resumes from what the entry holds then. A topic with a
+    // page load is already on fresh state here: sending it without the resume point would ask for
+    // its whole collection, which a slow link cannot deliver before the stall clock runs out.
     const params = resume
       ? () =>
-          entry.authoritative ? entry.params : resume.params(entry.params, valueOf(entry.state))
+          entry.authoritative && !resume.load
+            ? entry.params
+            : resume.params(entry.params, valueOf(entry.state))
       : entry.params;
     entry.handle = source.subscribe(
       entry.definition.topic,
@@ -428,7 +440,7 @@ export class SubscriptionStore {
     entry.stallTimer = null;
   }
 
-  /** Starts the stall clock for an open that has not gone live (restarts it on each open). */
+  /** Starts the stall clock for an open that has not gone live (restarts it on each step). */
   private armStall(entry: Entry, source: TopicSource): void {
     // Only a resumable topic has a catch-up to fall back from; a collection waits as it always did.
     if (!entry.definition.resume) return;
@@ -436,7 +448,7 @@ export class SubscriptionStore {
     entry.stallTimer = setTimeout(() => {
       entry.stallTimer = null;
       this.stalled(entry, source);
-    }, TOPIC_STALL_MS);
+    }, stallDelay(entry.failures));
   }
 
   /**
@@ -466,12 +478,9 @@ export class SubscriptionStore {
       this.notify();
       return;
     }
-    console.warn(
-      `[TopicStore] ${topic} did not answer within ${TOPIC_STALL_MS}ms; refetching it authoritatively`,
-      {
-        host: entry.host,
-      },
-    );
+    console.warn(`[TopicStore] ${topic} did not answer in time; refetching it authoritatively`, {
+      host: entry.host,
+    });
     entry.authoritative = true;
     this.closeHandle(entry);
     this.open(entry, source);
