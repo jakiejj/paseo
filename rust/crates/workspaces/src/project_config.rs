@@ -161,7 +161,8 @@ async fn handle(
     )
     .await
     {
-        Ok((workspace, rel)) => {
+        // As in TS, settings belong to known projects, not to any host directory.
+        Ok((workspace, rel)) if workspace.id.is_some() => {
             let updated = edit.is_some();
             let path = workspace.path.clone();
             let result =
@@ -176,7 +177,7 @@ async fn handle(
             }
             result
         }
-        Err(_) => Err(ProjectConfigError::ProjectNotFound),
+        _ => Err(ProjectConfigError::ProjectNotFound),
     };
     Ok(ProjectConfigResult {
         request_id,

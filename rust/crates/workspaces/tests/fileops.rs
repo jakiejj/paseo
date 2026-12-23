@@ -73,6 +73,105 @@ async fn cwd_resolves_home_and_respects_path_boundaries() -> anyhow::Result<()> 
     assert_eq!(
         e.code("file.list", json!({"cwd":relative.join("repo-extra")}))
             .await,
+        "not_found"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn cwd_without_workspace_uses_directory_as_file_root() -> anyhow::Result<()> {
+    let e = env().await?;
+    let cwd = &e.outside;
+    let file = json!({"cwd":cwd,"path":"note.txt"});
+    e.call(
+        "file.write",
+        json!({"cwd":cwd,"path":"note.txt","text":"hello"}),
+    )
+    .await?;
+    assert_eq!(
+        e.call("file.list", json!({"cwd":cwd})).await?[0]["path"],
+        "note.txt"
+    );
+    assert_eq!(
+        e.call("file.search", json!({"cwd":cwd,"query":"note"}))
+            .await?,
+        json!(["note.txt"])
+    );
+    assert_eq!(
+        e.call_as(preset_client("operator"), "file.download", file)
+            .await?["size"],
+        5
+    );
+    e.call(
+        "fs.entry.rename",
+        json!({"cwd":cwd,"path":"note.txt","to":"moved.txt"}),
+    )
+    .await?;
+    assert_eq!(std::fs::read_to_string(cwd.join("moved.txt"))?, "hello");
+    for caller in [preset_client("viewer"), agent(&e, "agt_a", &e.wid)] {
+        assert_eq!(
+            e.call_as(caller, "file.list", json!({"cwd":cwd}))
+                .await
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+    }
+    assert_eq!(
+        e.code(
+            "file.write",
+            json!({"cwd":cwd,"path":"../escape","text":"x"})
+        )
+        .await,
+        "forbidden"
+    );
+    std::fs::create_dir_all(&e.ctx.config.home)?;
+    std::fs::write(e.ctx.config.home.join("private-marker"), "hidden")?;
+    let parent = e.ctx.config.home.parent().unwrap();
+    assert_eq!(
+        e.call(
+            "file.search",
+            json!({"cwd":parent,"query":"private-marker"})
+        )
+        .await?,
+        json!([])
+    );
+    let home_name = e.ctx.config.home.file_name().unwrap().to_str().unwrap();
+    let listed = e.call("file.list", json!({"cwd":parent})).await?;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["name"] != home_name),
+        "{listed}"
+    );
+    let above = parent.parent().unwrap();
+    for method in ["fs.entry.delete", "fs.entry.duplicate"] {
+        assert_eq!(
+            e.code(
+                method,
+                json!({"cwd":above,"path":parent.file_name().unwrap().to_str()})
+            )
+            .await,
+            "forbidden"
+        );
+    }
+    std::os::unix::fs::symlink("missing", cwd.join("broken"))?;
+    e.call("fs.entry.delete", json!({"cwd":cwd,"path":"broken"}))
+        .await?;
+    assert!(std::fs::symlink_metadata(cwd.join("broken")).is_err());
+    std::os::unix::fs::symlink(&e.ctx.config.home, cwd.join("state"))?;
+    assert_eq!(
+        e.code("file.list", json!({"cwd":cwd,"path":"state"})).await,
+        "forbidden"
+    );
+    assert_eq!(
+        e.code(
+            "file.write",
+            json!({"cwd":&e.ctx.config.home,"path":"secret","text":"x"})
+        )
+        .await,
         "forbidden"
     );
     Ok(())

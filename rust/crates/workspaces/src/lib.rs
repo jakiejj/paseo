@@ -447,24 +447,24 @@ const HOME_USER_CONTENT: &[&str] = &[
     "worktrees",
 ];
 
-/// Whether `path` (canonical) is Paseo daemon state: inside this daemon's
-/// home or the TypeScript home `~/.paseo`, and not in a user-content folder.
-/// The Claude worker writes image outputs under `~/.paseo/paseo-attachments`.
-fn is_daemon_state(ctx: &Ctx, path: &Path) -> bool {
-    let homes = [
+fn daemon_homes(ctx: &Ctx) -> [PathBuf; 2] {
+    [
         ctx.config.home.clone(),
         paseo_core::config::Config::home_dir().join(".paseo"),
-    ];
-    homes.iter().any(|home| {
-        let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.clone());
-        match path.strip_prefix(&home) {
-            Ok(rel) => !rel
-                .components()
-                .next()
-                .and_then(|c| c.as_os_str().to_str())
-                .is_some_and(|first| HOME_USER_CONTENT.contains(&first)),
-            Err(_) => false,
-        }
+    ]
+    .map(|home| std::fs::canonicalize(&home).unwrap_or(home))
+}
+
+/// Allow user content such as Claude image outputs under ~/.paseo/paseo-attachments.
+fn is_daemon_state(ctx: &Ctx, path: &Path) -> bool {
+    let homes = daemon_homes(ctx);
+    homes.iter().any(|home| match path.strip_prefix(home) {
+        Ok(rel) => !rel
+            .components()
+            .next()
+            .and_then(|c| c.as_os_str().to_str())
+            .is_some_and(|first| HOME_USER_CONTENT.contains(&first)),
+        Err(_) => false,
     })
 }
 
@@ -519,18 +519,74 @@ async fn resolve_read_target(
     Ok((dir.to_path_buf(), name.to_string_lossy().into_owned()))
 }
 
+#[derive(PartialEq)]
+struct FileRoot {
+    id: Option<String>,
+    path: String,
+}
+
+impl From<Workspace> for FileRoot {
+    fn from(w: Workspace) -> Self {
+        Self {
+            id: Some(w.id),
+            path: w.path,
+        }
+    }
+}
+
+// Writes may create missing parents. Check the nearest existing ancestor
+// so a symlink cannot disguise a write into daemon state.
+fn host_file_root(ctx: &Ctx, base: &Path, absolute: &Path) -> ApiResult<(FileRoot, String)> {
+    if !base.is_absolute() {
+        return Err(ApiError::bad_request("expected an absolute cwd"));
+    }
+    let base = files::normalize(base);
+    let rel = absolute
+        .strip_prefix(&base)
+        .map_err(|_| ApiError::forbidden("path is outside cwd"))?;
+    let root = std::fs::canonicalize(&base).map_err(|e| ApiError::from_io(&e))?;
+    if !root.is_dir() {
+        return Err(ApiError::bad_request("cwd must be a directory"));
+    }
+    let target = root.join(rel);
+    for ancestor in target.ancestors() {
+        match std::fs::canonicalize(ancestor) {
+            Ok(real) => {
+                if !real.starts_with(&root)
+                    || is_daemon_state(ctx, &real)
+                    || is_daemon_state(ctx, &target)
+                {
+                    return Err(ApiError::forbidden(
+                        "path is outside cwd or reaches daemon state",
+                    ));
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(ApiError::from_io(&e)),
+        }
+    }
+    Ok((
+        FileRoot {
+            id: None,
+            path: root.to_string_lossy().into_owned(),
+        },
+        rel.to_string_lossy().into_owned(),
+    ))
+}
+
 /// Resolve before checking scope so an inaccessible nested workspace never falls
 /// back to its parent. Keep the final entry lexical: deleting a link acts on the
 /// link, while reads and writes enforce containment when following it.
-pub async fn resolve_file_target(
+async fn resolve_file_target(
     ctx: &Ctx,
     caller: &Caller,
     workspace_id: Option<&str>,
     cwd: Option<&str>,
     path: &str,
-) -> ApiResult<(Workspace, String)> {
+) -> ApiResult<(FileRoot, String)> {
     let cwd = match (workspace_id, cwd) {
-        (Some(id), None) => return Ok((ws_for(ctx, caller, id).await?, path.to_owned())),
+        (Some(id), None) => return Ok((ws_for(ctx, caller, id).await?.into(), path.to_owned())),
         (None, Some(cwd)) => cwd,
         _ => {
             return Err(ApiError::bad_request(
@@ -546,12 +602,17 @@ pub async fn resolve_file_target(
         return Err(ApiError::bad_request("expected an absolute path or cwd"));
     }
     let absolute = files::normalize(&joined);
-    let workspace = store::active_workspace_containing(ctx, &absolute)
-        .await?
-        .ok_or_else(|| ApiError::forbidden("path is outside active workspaces"))?;
-    ctx.check_workspace(caller, &workspace.id).await?;
-    let rel = files::rel_of(Path::new(&workspace.path), &absolute);
-    Ok((workspace, rel))
+    if let Some(workspace) = store::active_workspace_containing(ctx, &absolute).await? {
+        ctx.check_workspace(caller, &workspace.id).await?;
+        let rel = files::rel_of(Path::new(&workspace.path), &absolute);
+        return Ok((workspace.into(), rel));
+    }
+    if caller.is_agent() || ctx.has_session_scope() {
+        return Err(ApiError::forbidden("path is outside active workspaces"));
+    }
+    ctx.check_permission(caller, Some(Permission::WorkspaceWrite), "host file access")
+        .await?;
+    host_file_root(ctx, &base, &absolute)
 }
 
 /// Answers agent scope for workspaces an agent created (`created_by`).
@@ -2729,9 +2790,20 @@ fn register_files(reg: &mut Registry) {
                 p.path.as_deref().unwrap_or_default(),
             )
             .await?;
-            tokio::task::spawn_blocking(move || files::list(Path::new(&w.path), Some(&path)))
-                .await
-                .map_err(internal)?
+            let ctx = req.ctx.clone();
+            tokio::task::spawn_blocking(move || {
+                let root = Path::new(&w.path);
+                let mut entries = files::list(root, Some(&path))?;
+                if w.id.is_none() {
+                    entries.retain(|e| {
+                        std::fs::canonicalize(root.join(&e.path))
+                            .is_ok_and(|real| !is_daemon_state(&ctx, &real))
+                    });
+                }
+                Ok(entries)
+            })
+            .await
+            .map_err(internal)?
         },
     );
     reg.method(
@@ -2761,9 +2833,10 @@ fn register_files(reg: &mut Registry) {
             )
             .await?;
             let limit = p.limit.unwrap_or(50).clamp(1, 1000);
+            let excluded = daemon_homes(&req.ctx);
             tokio::task::spawn_blocking(move || {
                 let root = files::resolve(Path::new(&w.path), Some(&path))?;
-                files::search(&root, &p.query, limit, p.suffix.unwrap_or(false))
+                files::search(&root, &p.query, limit, p.suffix.unwrap_or(false), excluded)
             })
             .await
             .map_err(internal)?

@@ -9,8 +9,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-#[derive(Deserialize, Serialize, Debug)]
-#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct Limits {
     pub slots: usize,
     pub heavy: usize,
@@ -20,13 +20,83 @@ pub struct Limits {
 }
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            slots: 2,
-            heavy: 1,
-            free_disk_gib: 20,
-            free_memory_mib: 4096,
-            generations: 2,
+        LimitsFile::default().resolve(host_capacity())
+    }
+}
+
+/// `limits.json` as written. Omitted fields fall back to the host's capacity.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct LimitsFile {
+    slots: Option<usize>,
+    heavy: Option<usize>,
+    free_disk_gib: Option<u64>,
+    free_memory_mib: Option<u64>,
+    generations: Option<usize>,
+}
+impl LimitsFile {
+    // Fill an omitted count from the one that is set so a partial file stays valid.
+    fn resolve(self, (heavy, slots): (usize, usize)) -> Limits {
+        let (heavy, slots) = match (self.heavy, self.slots) {
+            (Some(h), Some(s)) => (h, s),
+            (Some(h), None) => (h, slots.max(h)),
+            (None, Some(s)) => (heavy.min(s), s),
+            (None, None) => (heavy, slots),
+        };
+        Limits {
+            slots,
+            heavy,
+            free_disk_gib: self.free_disk_gib.unwrap_or(20),
+            free_memory_mib: self.free_memory_mib.unwrap_or(4096),
+            generations: self.generations.unwrap_or(2),
         }
+    }
+}
+
+/// Heavy permits and slots for a host. A heavy job runs about two compiler
+/// threads (`CARGO_BUILD_JOBS=2`) and can need several GiB, so allow one per
+/// three CPUs and per 12 GiB of memory. Each heavy job gets a spare slot for
+/// light work.
+fn sized(cpus: usize, total_mib: Option<u64>) -> (usize, usize) {
+    let by_memory = total_mib.map_or(usize::MAX, |m| (m / (12 * 1024)) as usize);
+    let heavy = (cpus / 3).min(by_memory).clamp(1, 16);
+    (heavy, (heavy * 2).clamp(2, 32))
+}
+
+fn host_capacity() -> (usize, usize) {
+    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+    sized(cpus, total_memory_mib())
+}
+
+fn total_memory_mib() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_to_string("/proc/meminfo")
+            .ok()?
+            .lines()
+            .find(|l| l.starts_with("MemTotal:"))?
+            .split_whitespace()
+            .nth(1)?
+            .parse::<u64>()
+            .ok()
+            .map(|kib| kib / 1024)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()?;
+        std::str::from_utf8(&out.stdout)
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(|bytes| bytes / 1048576)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
     }
 }
 
@@ -130,11 +200,12 @@ impl Pool {
         for dir in ["queue", "jobs", "cache", "results"] {
             fs::create_dir_all(root.join(dir))?;
         }
-        let limits: Limits = match fs::read(root.join("limits.json")) {
+        let file: LimitsFile = match fs::read(root.join("limits.json")) {
             Ok(s) => serde_json::from_slice(&s)?,
-            Err(e) if e.kind() == ErrorKind::NotFound => Limits::default(),
+            Err(e) if e.kind() == ErrorKind::NotFound => LimitsFile::default(),
             Err(e) => return Err(e.into()),
         };
+        let limits = file.resolve(host_capacity());
         ensure!(
             (1..=32).contains(&limits.slots)
                 && (1..=limits.slots).contains(&limits.heavy)
@@ -289,5 +360,34 @@ pub async fn lock_wait(path: &Path) -> Result<File> {
             waiting = true;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_capacity_scales_with_the_host() {
+        assert_eq!(sized(12, Some(64 * 1024)), (4, 8));
+        assert_eq!(sized(8, Some(16 * 1024)), (1, 2));
+        assert_eq!(sized(2, None), (1, 2));
+        assert_eq!(sized(128, Some(1 << 30)), (16, 32));
+    }
+
+    #[test]
+    fn partial_limits_file_stays_consistent_with_host_defaults() -> Result<()> {
+        let host = (4, 8);
+        let only_slots: LimitsFile = serde_json::from_str(r#"{"slots":2}"#)?;
+        let l = only_slots.resolve(host);
+        assert_eq!((l.slots, l.heavy), (2, 2));
+        let only_heavy: LimitsFile = serde_json::from_str(r#"{"heavy":12}"#)?;
+        let l = only_heavy.resolve(host);
+        assert_eq!((l.slots, l.heavy), (12, 12));
+        let explicit: LimitsFile = serde_json::from_str(r#"{"slots":2,"heavy":1}"#)?;
+        let l = explicit.resolve(host);
+        assert_eq!((l.slots, l.heavy, l.generations), (2, 1, 2));
+        assert!(serde_json::from_str::<LimitsFile>(r#"{"heavvy":1}"#).is_err());
+        Ok(())
     }
 }
