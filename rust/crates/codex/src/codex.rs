@@ -17,7 +17,7 @@ mod terminals;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -25,8 +25,8 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use paseo_provider::acp::{
-    Conn, FORCE_CANCEL_METHOD, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD,
-    TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
+    Conn, FORCE_CANCEL_METHOD, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_CONSUMED,
+    STEER_METHOD, TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
 };
 
 /// Private to the in-process pair. The normal task list is a presentation
@@ -162,6 +162,7 @@ pub fn spawn(launch: &Launch, cwd: &Path, client: Arc<dyn Handler>) -> anyhow::R
         Conn::in_process(client, Arc::new(AcpSide(inner.clone())), Some(app.clone()));
     let _ = inner.app.set(app);
     let _ = inner.acp.set(agent);
+    let _ = inner.runtime.set(Arc::downgrade(&ours));
     Ok(ours)
 }
 
@@ -187,6 +188,8 @@ struct Inner {
     app: OnceLock<Arc<Conn>>,
     /// The agent end of the ACP pair: to the runtime.
     acp: OnceLock<Arc<Conn>>,
+    /// The runtime's end of that pair.
+    runtime: OnceLock<Weak<Conn>>,
     /// Approval requests awaiting a decision in the Paseo client, keyed by
     /// Codex's JSON-RPC request id.
     pending_approvals: Mutex<HashMap<String, tokio_util::sync::CancellationToken>>,
@@ -977,6 +980,14 @@ impl Inner {
         }
     }
 
+    /// The app-server ended. Call before the turn is answered, so that no prompt sent on that
+    /// answer reaches this adapter while it closes.
+    fn close_runtime_end(&self) {
+        if let Some(conn) = self.runtime.get().and_then(Weak::upgrade) {
+            conn.mark_closed();
+        }
+    }
+
     /// End turn `seq` (any turn when `None`) as cancelled.
     fn finish_interrupted(&self, seq: impl Into<Option<u64>>) {
         let seq = seq.into();
@@ -1025,6 +1036,7 @@ impl Inner {
             // The turn keeps its slot: no prompt may start beside a live turn.
             return Err(RpcError::internal("Codex app-server did not report exit"));
         }
+        self.close_runtime_end();
         self.finish_interrupted(None);
         Ok(json!({}))
     }
@@ -1140,7 +1152,9 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
-        let client_id = paseo_core::ids::new_id("steer");
+        let client_id = params["_meta"]["steering"]["steerId"]
+            .as_str()
+            .map_or_else(|| paseo_core::ids::new_id("steer"), str::to_owned);
         let req = json!({"threadId": thread, "input": input, "expectedTurnId": turn, "clientUserMessageId": client_id});
         match self.app()?.request("turn/steer", req).await {
             Ok(_) => Ok(json!({"outcome": "injected", "steerId": client_id})),
@@ -1388,6 +1402,7 @@ impl Handler for AppSide {
     /// Codex exited: end the turn and the runtime's connection.
     async fn closed(&self, conn: &Arc<Conn>) {
         let i = &self.0;
+        i.close_runtime_end();
         let t = i.st().turn.take();
         i.turn_changed.notify_waiters();
         if let Some(t) = t {
@@ -1572,11 +1587,16 @@ impl Inner {
         let id = item["id"].as_str().unwrap_or_default();
         match item["type"].as_str() {
             Some("userMessage") => {
-                if !started
-                    && let Some(client) = item["clientId"].as_str()
-                    && let Some(turn) = self.st().turn.as_mut()
-                {
-                    turn.consumed.push(client.to_owned());
+                if !started && let Some(client) = item["clientId"].as_str() {
+                    let steered = self.st().turn.as_mut().is_some_and(|turn| {
+                        turn.consumed.push(client.to_owned());
+                        true
+                    });
+                    if steered {
+                        // TS records the message at Codex's echo of it (`handleUserMessageItem`).
+                        self.update(json!({"sessionUpdate": STEER_CONSUMED, "steerId": client}))
+                            .await;
+                    }
                 }
             }
             Some("agentMessage") if started => {

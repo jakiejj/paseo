@@ -899,6 +899,8 @@ struct State {
     provider_turn: Option<ProviderTurn>,
     /// The running turn's first Stop.
     stop: Option<StopMark>,
+    /// Steers sent whose message is not in the timeline yet, by steer id.
+    steers: HashMap<String, steer::Steered>,
     last_active: Instant,
     awaited_agents: HashMap<String, usize>,
     // Derived from durable subscriptions and forge watches. Never persist
@@ -1086,6 +1088,7 @@ impl AgentRt {
                 stray: 0,
                 provider_turn: None,
                 stop: None,
+                steers: HashMap::new(),
                 last_active: Instant::now(),
                 awaited_agents: HashMap::new(),
                 subscription_waits: Default::default(),
@@ -5496,6 +5499,12 @@ impl Handler for AgentRt {
         }
         st.last_active = Instant::now();
         let _wake = WakeOnDrop(&self.wake);
+        if kind == paseo_provider::acp::STEER_CONSUMED {
+            if let Some(id) = update["steerId"].as_str() {
+                self.record_steer(&mut st, id).await;
+            }
+            return;
+        }
         if let Some(live) = &st.live
             && params["sessionId"] == live.session_id
             && let Some(tasks) = &live.tasks

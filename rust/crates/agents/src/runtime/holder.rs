@@ -1231,8 +1231,10 @@ fn read_record(home: &Path, store: Option<&Path>) -> anyhow::Result<Hello> {
         "agent holder endpoint is not a private file owned by the Paseo home owner"
     );
     let hello: Hello = serde_json::from_slice(&fs::read(record)?)?;
+    // The holder records the resolved path; the home may be reached through a symlink.
+    let store = store.map(|s| s.canonicalize().unwrap_or_else(|_| s.to_path_buf()));
     ensure!(
-        hello.store.as_deref() == store,
+        hello.store == store,
         "agent holder endpoint does not own the marked store"
     );
     ensure!(

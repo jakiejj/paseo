@@ -58,6 +58,28 @@ pub async fn follow(
     }
 }
 
+/// What a short command prints, or `None` when it fails.
+///
+/// It prints to a file. macOS cannot create a pipe that is close-on-exec from the start, so a
+/// process started on another thread at that moment keeps a copy of the pipe. `Command::output`
+/// would then wait for that process, often an agent that runs for hours, and block this thread.
+pub fn stdout_of(command: &mut std::process::Command) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut out = tempfile::tempfile().ok()?;
+    let status = command
+        .stdin(std::process::Stdio::null())
+        .stdout(out.try_clone().ok()?)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    let mut bytes = Vec::new();
+    out.rewind().ok()?;
+    out.read_to_end(&mut bytes).ok()?;
+    status
+        .success()
+        .then(|| String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
 /// `(start time, command line)` of a live process, `None` when it is gone
 /// (or a zombie).
 pub fn identity(pid: u32) -> Option<(String, String)> {
@@ -86,12 +108,8 @@ pub fn identity(pid: u32) -> Option<(String, String)> {
     #[cfg(all(unix, not(target_os = "linux")))]
     {
         let ps = |field: &str| -> Option<String> {
-            let out = std::process::Command::new("ps")
-                .args(["-p", &pid.to_string(), "-o", field])
-                .output()
-                .ok()?;
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            (out.status.success() && !s.is_empty()).then_some(s)
+            let mut ps = std::process::Command::new("ps");
+            stdout_of(ps.args(["-p", &pid.to_string(), "-o", field])).filter(|s| !s.is_empty())
         };
         let state = ps("state=")?;
         if state.starts_with('Z') {
@@ -514,6 +532,51 @@ mod tests {
         assert!(running(&mut p));
         let _ = p.kill();
         let _ = p.wait();
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod lookup_tests {
+    use super::*;
+
+    /// Agents start on other threads while a process is looked up. Reading `ps` through a pipe
+    /// hung here on macOS until one of them exited.
+    #[test]
+    fn a_lookup_does_not_wait_for_a_process_started_beside_it() -> anyhow::Result<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let starters: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut started = vec![];
+                    while !stop.load(Ordering::Relaxed) && started.len() < 100 {
+                        started.extend(std::process::Command::new("sleep").arg("30").spawn());
+                    }
+                    started
+                })
+            })
+            .collect();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..4 {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let me = std::process::id();
+                let _ = tx.send((0..25).all(|_| identity(me).is_some()));
+            });
+        }
+        let found: Vec<_> = (0..4)
+            .map(|_| rx.recv_timeout(Duration::from_secs(20)))
+            .collect();
+        stop.store(true, Ordering::Relaxed);
+        for starter in starters {
+            for mut child in starter.join().expect("the starter thread ends") {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        assert_eq!(found, vec![Ok(true); 4]);
         Ok(())
     }
 }

@@ -581,6 +581,16 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p paseo-daemon                   # includes the end-to-end test (tests/e2e.rs)
 ```
 
+While you edit, build only what you need. Name the test target, and check the crates in one command so that they share one build of `paseo-core`:
+
+```bash
+cargo check -p paseo-agents -p paseo-daemon             # one build of the shared crates, not two
+cargo test -p paseo-daemon --lib <filter>               # skips linking the integration tests
+cargo test -p paseo-agents --test lifecycle <filter>    # builds one integration test, not all three
+```
+
+Before you land, run every target your change affects.
+
 Run tests one package at a time. Tests use temp homes and port 0, so they never touch a running daemon.
 
 Cargo starts every test through `scripts/test-env.sh`, which takes out the jj and git guards and the shell startup files that Paseo adds to an agent's shell. A test binary you start by hand from an agent skips this and fails on `git` and `zsh`; run it as `scripts/test-env.sh <binary>`.

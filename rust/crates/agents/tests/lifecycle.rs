@@ -1076,11 +1076,19 @@ impl Env {
         Ok(serde_json::from_value(self.call("agent.create", p).await?)?)
     }
 
+    /// The agent once it stops running. A turn still running at the end is an error: a test
+    /// that read on would see half a reply.
     async fn wait(&self, id: &str) -> anyhow::Result<Agent> {
-        Ok(serde_json::from_value(
-            self.call("agent.wait", json!({"id": id, "timeout_ms": 10_000}))
+        let agent: Agent = serde_json::from_value(
+            self.call("agent.wait", json!({"id": id, "timeout_ms": 60_000}))
                 .await?,
-        )?)
+        )?;
+        anyhow::ensure!(
+            !matches!(agent.status, AgentStatus::Running | AgentStatus::Starting),
+            "agent {id} still {:?} after 60 s",
+            agent.status
+        );
+        Ok(agent)
     }
 
     async fn items(&self, id: &str) -> anyhow::Result<Vec<TimelineItem>> {
@@ -1124,6 +1132,20 @@ async fn attention(ctx: &Ctx) -> anyhow::Result<Vec<(AttentionKind, String)>> {
         .into_iter()
         .map(|a| (a.kind, a.target))
         .collect())
+}
+
+/// Wait for a notice: it is written just after the agent's status changes.
+async fn raised(ctx: &Ctx, kind: AttentionKind, agent: &str) -> anyhow::Result<()> {
+    let want = (kind, agent.to_owned());
+    let found = tokio::time::timeout(Duration::from_secs(5), async {
+        while !attention(ctx).await?.contains(&want) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    });
+    found
+        .await
+        .map_err(|_| anyhow::anyhow!("no {want:?} notice"))?
 }
 
 #[tokio::test]
@@ -1181,11 +1203,7 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
     assert_eq!(page.iter().map(|i| i.index).collect::<Vec<_>>(), vec![2, 3]);
 
     // Nobody watched: finished attention + event.
-    assert!(
-        attention(&e.ctx)
-            .await?
-            .contains(&(AttentionKind::AgentFinished, a.id.clone()))
-    );
+    raised(&e.ctx, AttentionKind::AgentFinished, &a.id).await?;
     let ev = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(ev) = events.recv().await
@@ -1313,6 +1331,7 @@ async fn watched_agent_streams_deltas_and_still_asks_for_attention() -> anyhow::
         seen.iter()
             .any(|d| d["item"]["kind"] == "assistant_message" && d["item"]["done"] == true)
     );
+    raised(&e.ctx, AttentionKind::AgentFinished, &a.id).await?;
     assert_eq!(
         attention(&e.ctx).await?,
         [(AttentionKind::AgentFinished, a.id.clone())]
@@ -1326,11 +1345,7 @@ async fn permission_round_trip() -> anyhow::Result<()> {
     let a = e.create(Some("needs permission")).await?;
     let blocked = e.wait(&a.id).await?;
     assert_eq!(blocked.status, AgentStatus::Blocked);
-    assert!(
-        attention(&e.ctx)
-            .await?
-            .contains(&(AttentionKind::PermissionPending, a.id.clone()))
-    );
+    raised(&e.ctx, AttentionKind::PermissionPending, &a.id).await?;
 
     let items = e.items(&a.id).await?;
     let perm = of_kind(&items, TimelineKind::Permission)[0].clone();
@@ -2599,11 +2614,7 @@ async fn crash_becomes_an_error() -> anyhow::Result<()> {
             .is_some_and(|m| m.contains("boom")),
         "{err:?}"
     );
-    assert!(
-        attention(&e.ctx)
-            .await?
-            .contains(&(AttentionKind::AgentError, a.id.clone()))
-    );
+    raised(&e.ctx, AttentionKind::AgentError, &a.id).await?;
     let ev = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Ok(ev) = events.recv().await
@@ -8649,14 +8660,12 @@ async fn startup_refreshes_saved_catalogs_of_every_provider() -> anyhow::Result<
 #[cfg(unix)]
 #[tokio::test]
 async fn a_saved_catalog_is_served_while_its_probe_runs() -> anyhow::Result<()> {
-    let e = boot_saved(&["fake"], "FAKE_ACP_INIT_DELAY_MS=3000 exec \"$FAKE\"").await?;
-    let started = std::time::Instant::now();
-    assert_eq!(e.models("fake", json!({})).await?, ["gone", "m1"]);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the read waited {:?}",
-        started.elapsed()
-    );
+    let gated = "FAKE_ACP_INIT_GATE=\"$FAKE_ACP_MODEL_FILE.go\" exec \"$FAKE\"";
+    let e = boot_saved(&["fake"], gated).await?;
+    // The probe cannot answer before the gate opens, so this read did not wait for it.
+    let read = tokio::time::timeout(Duration::from_secs(30), e.models("fake", json!({})));
+    assert_eq!(read.await??, ["gone", "m1"]);
+    std::fs::write(e.dir.path().join("models.go"), "")?;
     e.until_models("fake", ["m1", "m2"]).await
 }
 
@@ -8747,7 +8756,7 @@ async fn a_failed_refresh_keeps_the_saved_catalog() -> anyhow::Result<()> {
 #[tokio::test]
 async fn an_older_probe_never_replaces_a_newer_catalog() -> anyhow::Result<()> {
     let old = "export FAKE_ACP_MODEL_FILE=\"$FAKE_ACP_MODEL_FILE.old\"\n\
-               FAKE_ACP_INIT_DELAY_MS=2000 exec \"$FAKE\"";
+               FAKE_ACP_INIT_GATE=\"$FAKE_ACP_MODEL_FILE.go\" exec \"$FAKE\"";
     let e = boot_saved(&["fake"], old).await?;
     let log = e.dir.path().join("fake.log");
     let has = |what: &str| std::fs::read_to_string(&log).is_ok_and(|log| log.contains(what));
@@ -8758,6 +8767,7 @@ async fn an_older_probe_never_replaces_a_newer_catalog() -> anyhow::Result<()> {
     e.models("fake", json!({})).await?;
     e.until_models("fake", ["m1", "new"]).await?;
     assert_eq!(e.sessions("fake"), 1, "the old probe answered first");
+    std::fs::write(e.dir.path().join("models.old.go"), "")?;
     until("the old probe answered", || e.sessions("fake") == 2).await?;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(e.models("fake", json!({})).await?, ["m1", "new"]);
@@ -9120,11 +9130,7 @@ async fn question_form_round_trip() -> anyhow::Result<()> {
         json!({"label": "Wide", "description": "about Wide"})
     );
     assert_eq!(qs[1]["multi_select"], true);
-    assert!(
-        attention(&e.ctx)
-            .await?
-            .contains(&(AttentionKind::PermissionPending, a.id.clone()))
-    );
+    raised(&e.ctx, AttentionKind::PermissionPending, &a.id).await?;
     let request_id = perm.data["request_id"].as_str().unwrap_or_default();
     let listed = e.call("agent.permissions", json!({"id": a.id})).await?;
     assert_eq!(listed[0]["questions"], *qs);
@@ -9915,11 +9921,7 @@ async fn question_form_after_the_turn_does_not_block() -> anyhow::Result<()> {
     assert_eq!(perm.data["detail"]["questions"][0]["field"], "question_0");
     let agent: Agent = serde_json::from_value(e.call("agent.get", json!({"id": a.id})).await?)?;
     assert_eq!(agent.status, AgentStatus::Idle);
-    assert!(
-        attention(&e.ctx)
-            .await?
-            .contains(&(AttentionKind::PermissionPending, a.id.clone()))
-    );
+    raised(&e.ctx, AttentionKind::PermissionPending, &a.id).await?;
     e.call(
         "agent.permission.respond",
         json!({"id": a.id, "request_id": perm.data["request_id"], "option_id": "submit",
@@ -9980,11 +9982,7 @@ async fn a_new_message_dismisses_an_unanswered_async_question() -> anyhow::Resul
 async fn permission_withdrawn_by_the_agent() -> anyhow::Result<()> {
     let e = env().await?;
     let (a, _) = ask(&e, "needs permission, then withdraw").await?;
-    assert!(
-        attention(&e.ctx)
-            .await?
-            .contains(&(AttentionKind::PermissionPending, a.id.clone()))
-    );
+    raised(&e.ctx, AttentionKind::PermissionPending, &a.id).await?;
     assert_eq!(
         echoed_answer(&e, &a.id).await?,
         json!({"code": -32800, "message": "request cancelled"})
@@ -11131,8 +11129,11 @@ async fn cold_plugin_session_listing() -> anyhow::Result<()> {
         )
     };
     let (first, second) = tokio::join!(list(), list());
-    let rows = first?;
+    let mut rows = first?;
     assert_eq!(rows, second?);
+    // The temp folder can sit behind a symlink (macOS `/var`).
+    let cwd = Path::new(rows[0]["cwd"].as_str().unwrap_or_default()).canonicalize()?;
+    rows[0]["cwd"] = json!(cwd);
     assert_eq!(
         rows,
         json!([{"provider":"antigravity","session_id":"agy-saved","cwd":dir.path().join("repo").canonicalize()?,"title":"Latest","last_activity_at":2000}])
