@@ -191,7 +191,7 @@ impl PaseoServer {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(generation)
-            .or_insert_with(CancellationToken::new)
+            .or_default()
             .child_token();
         let number = self.registrations.fetch_add(1, Ordering::Relaxed) + 1;
         let key = (generation, request_id.to_string());

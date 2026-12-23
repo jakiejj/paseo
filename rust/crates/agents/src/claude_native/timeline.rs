@@ -341,7 +341,7 @@ impl Timeline {
     /// Port of `mapSubagentHandbackBlock`: a subagent's handback call is its final message, so
     /// its report is shown as the reply, and the call and its acknowledgement are hidden.
     /// Returns whether the block was one.
-    pub(super) fn handback(&mut self, block: &Value, items: &mut Vec<Item>) -> bool {
+    fn handback(&mut self, block: &Value, items: &mut Vec<Item>) -> bool {
         if let Some(id) = block["tool_use_id"].as_str()
             && let Some(at) = self.handbacks.iter().position(|h| h == id)
         {
