@@ -42,8 +42,8 @@ function setup(t) {
   commit("fork", "fork-only", "fork\n");
 
   const at = (name) => join(dir, name);
-  const agents = (status) =>
-    writeFileSync(at("agents.json"), JSON.stringify([{ id: "agt_1", status }]));
+  const agents = (status, extra) =>
+    writeFileSync(at("agents.json"), JSON.stringify([{ id: "agt_1", status, ...extra }]));
   agents("idle");
   stub(
     "paseo",
@@ -128,6 +128,9 @@ test("a conflict starts one agent, and none while it works", (t) => {
   assert.equal(w.watch(), 0);
   assert.equal(w.watch("daily"), 0);
   assert.equal(w.runs(), 1);
+  w.agents("idle", { background_tasks: 1 });
+  assert.equal(w.watch(), 0);
+  assert.equal(w.runs(), 1, "its checks still run in the background");
   w.agents("idle");
   assert.equal(w.watch(), 0);
   assert.equal(w.runs(), 2);

@@ -4878,7 +4878,11 @@ describe("plugins and usage", () => {
       plugin = { ...plugin, enabled: false, status: "stopped" };
       return {};
     });
-    daemon.methods.set("plugin.reload", () => ({ plugins: [] }));
+    // Slower than a call timeout of 0 would allow.
+    daemon.methods.set("plugin.reload", async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { plugins: [] };
+    });
     daemon.methods.set("plugin.logs", () => ({ lines: ["plugin started"] }));
     const c = client();
     await c.connect();
