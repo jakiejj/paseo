@@ -179,9 +179,6 @@ pub enum Adapter {
     /// An ACP adapter on stdio.
     #[default]
     Acp,
-    /// The opt-in TypeScript Claude SDK worker on stdio. Requires the
-    /// versioned runtime inventory extension during initialize.
-    ClaudeSdkWorker,
     /// The provider's own protocol, driven by a built-in native adapter that
     /// presents it to the runtime as an ACP agent.
     Native(NativeSpawn),
@@ -190,7 +187,7 @@ pub enum Adapter {
 impl PartialEq for Adapter {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Acp, Self::Acp) | (Self::ClaudeSdkWorker, Self::ClaudeSdkWorker) => true,
+            (Self::Acp, Self::Acp) => true,
             (Self::Native(a), Self::Native(b)) => std::ptr::fn_addr_eq(*a, *b),
             _ => false,
         }
@@ -231,7 +228,9 @@ type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 /// `session/request_permission` back through the `Conn` it is handed, so the
 /// runtime drives it exactly like an adapter process.
 pub struct Conn {
-    pub(crate) sdk_worker: bool,
+    /// The native Claude transport's client end: it reports its background work
+    /// and safety inputs to the runtime (`runtime::tasks::worker`).
+    pub(crate) claude_native: bool,
     stdin: tokio::sync::Mutex<Option<Writer>>,
     pending: Mutex<Pending>,
     /// The agent's requests being handled, by JSON id, for `$/cancel_request`.
@@ -257,7 +256,7 @@ impl Conn {
         handler: Arc<dyn Handler>,
     ) -> anyhow::Result<Arc<Conn>> {
         match launch.adapter {
-            Adapter::Acp | Adapter::ClaudeSdkWorker => Self::spawn_process(launch, cwd, handler),
+            Adapter::Acp => Self::spawn_process(launch, cwd, handler),
             Adapter::Native(spawn) => spawn(launch, cwd, handler),
         }
     }
@@ -344,7 +343,7 @@ impl Conn {
             process_exited: CancellationToken::new(),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             closed: Mutex::new(false),
-            sdk_worker: launch.adapter == Adapter::ClaudeSdkWorker,
+            claude_native: false,
             linked: Mutex::new(None),
             linked_pid: Default::default(),
             supervised,
@@ -384,17 +383,17 @@ impl Conn {
         Self::in_process_as(client, agent, linked, false)
     }
 
-    /// [`Conn::in_process`] whose client end the runtime drives as the Claude SDK
-    /// worker: the native Claude transport sends the worker's events.
+    /// [`Conn::in_process`] for the native Claude transport, which sets
+    /// [`Conn::claude_native`] on the client end.
     pub(crate) fn in_process_as(
         client: Arc<dyn Handler>,
         agent: Arc<dyn Handler>,
         linked: Option<Arc<Conn>>,
-        sdk_worker: bool,
+        claude_native: bool,
     ) -> (Arc<Conn>, Arc<Conn>) {
         let (a, b) = tokio::io::duplex(IN_PROCESS_BUF);
         (
-            Self::in_process_end(a, client, linked, sdk_worker),
+            Self::in_process_end(a, client, linked, claude_native),
             Self::in_process_end(b, agent, None, false),
         )
     }
@@ -411,7 +410,7 @@ impl Conn {
         io: tokio::io::DuplexStream,
         handler: Arc<dyn Handler>,
         linked: Option<Arc<Conn>>,
-        sdk_worker: bool,
+        claude_native: bool,
     ) -> Arc<Conn> {
         let (r, w) = tokio::io::split(io);
         let conn = Arc::new(Conn {
@@ -433,7 +432,7 @@ impl Conn {
                 .as_ref()
                 .map_or_else(Default::default, |l| l.stderr.clone()),
             closed: Mutex::new(false),
-            sdk_worker,
+            claude_native,
             linked: Mutex::new(linked),
             linked_pid: Default::default(),
             supervised: None,

@@ -9336,12 +9336,11 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
     Ok(())
 }
 
-// Compare the same protocol boundaries as the direct SDK session in rs-worker.test.ts.
+// Compare the protocol boundaries of a direct Agent SDK session, recorded in
+// claude-resume.jsonl (frozen: its TypeScript recorder is gone).
 // A resolved permission updates its original row, so compare cumulative events.
-// The native transport sends no TypeScript
-// decisions, so it is held to the same events with nothing compared.
 #[cfg(unix)]
-async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
+async fn claude_native_resume(e: &Env) -> anyhow::Result<()> {
     let a: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -9398,55 +9397,6 @@ async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
         assert_eq!(actual, expected, "step {step}: {items:?}");
         assert_eq!(row["pending"], permissions.as_array().unwrap().len());
         assert_eq!(row["tasks"], json!(ids), "step {step}");
-        // A disconnected observer would also report zero mismatches. Require
-        // positive evidence through the real SDK, worker and daemon dispatch.
-        let safety = &tasks["runtime_safety"];
-        assert_eq!(safety["authority"], "rust", "step {step}: {tasks}");
-        assert!(
-            if native {
-                safety["compared"] == 0
-            } else {
-                safety["compared"].as_u64() > Some(0)
-            },
-            "step {step}: {tasks}"
-        );
-        assert_eq!(
-            safety["matched"], safety["compared"],
-            "step {step}: {tasks}"
-        );
-        // The recovery shadow, including the frames sent with the open response.
-        // The native transport has no TypeScript decisions to compare.
-        let recovery = &tasks["recovery"];
-        assert!(
-            if native {
-                recovery["compared"] == 0
-            } else {
-                recovery["by_kind"]["open"]["compared"].as_u64() > Some(0)
-            },
-            "step {step}: {tasks}"
-        );
-        assert_eq!(
-            (&recovery["matched"], &recovery["invalid"]),
-            (&recovery["compared"], &json!(0)),
-            "step {step}: {tasks}"
-        );
-        assert_eq!(safety["invalid"], 0, "step {step}: {tasks}");
-        // Every session in this recording asks for approval, so the worker's permission
-        // shadow ran. The native transport has no TypeScript side to compare.
-        let shadow = &tasks["permissions"];
-        assert!(
-            if native {
-                shadow["compared"] == 0
-            } else {
-                shadow["compared"].as_u64() > Some(0)
-            },
-            "step {step}: {tasks}"
-        );
-        assert_eq!(
-            (&shadow["matched"], &shadow["invalid"]),
-            (&shadow["compared"], &json!(0)),
-            "step {step}: {tasks}"
-        );
         assert_eq!(
             state.status,
             if row["pending"] == 1 {
@@ -9497,8 +9447,7 @@ async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-// The native transport against the same scripted CLI and recording as the
-// worker: a prompt blocked on a permission, an interrupt that denies it, a
+// The native transport against a scripted CLI: a prompt blocked on a permission, an interrupt that denies it, a
 // resume in a new process, an approval and a follow-up prompt.
 #[cfg(unix)]
 #[tokio::test]
@@ -9533,7 +9482,12 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         let logs = String::from_utf8_lossy(&output.stderr);
         let out = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{out}\n{logs}");
+        assert!(!logs.contains("WARN"), "{logs}");
         for phase in ["new", "resume"] {
+            assert!(
+                bin.join(format!("claude.{phase}.sdk")).is_file(),
+                "no built-in Paseo tools on {phase}"
+            );
             let launches = std::fs::read_to_string(bin.join(format!("claude.{phase}.snapshot")))?;
             assert!(
                 !launches.is_empty() && launches.lines().all(|l| l == "kept"),
@@ -9548,7 +9502,7 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
     };
-    claude_worker_resume(&e, true).await?;
+    claude_native_resume(&e).await?;
     // The tool policy approves the plan at once each time, so asking again would never end.
     let policy = json!({"preapproved":[{"kind":"tool","name":"ExitPlanMode"}]});
     let planned: Agent = serde_json::from_value(
@@ -9620,213 +9574,92 @@ async fn claude_native_transport() -> anyhow::Result<()> {
     Ok(())
 }
 
-// Exercise the real process launcher without changing PATH in the parent test suite.
+// The background work of a native session, through the daemon: what it lists, what may be
+// stopped, and what keeps an idle holder.
 #[cfg(unix)]
 #[tokio::test]
-async fn claude_sdk_worker() -> anyhow::Result<()> {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+async fn claude_native_inventory() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if !std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .any(|path| path.join("node").is_file())
+    {
+        eprintln!("skipping: the scripted claude CLI needs node");
+        return Ok(());
+    }
     let dir = tempfile::tempdir()?;
     let home = dir.path();
-    let Ok(mode) = std::env::var("PASEO_TEST_WORKER_CASE") else {
-        let bin = home.join("bin");
-        std::fs::create_dir(&bin)?;
-        let worker = home.join("worker.js");
-        std::fs::write(&worker, "")?;
-        let mut cases = vec!["inventory", "missing", "mismatch"];
-        let compiled = std::env::var_os("PASEO_TEST_CLAUDE_WORKER");
-        if cfg!(bundled_claude_worker) || compiled.is_some() {
-            cases.push("smoke");
-        }
-        symlink(env!("CARGO_BIN_EXE_paseo-fake-acp"), bin.join("node"))?;
-        for case in cases {
-            let entry = match case {
-                "smoke" => {
-                    std::fs::remove_file(bin.join("node"))?;
-                    let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                        .map(|path| path.join("node"))
-                        .find(|path| path.is_file())
-                        .expect("node");
-                    symlink(node.canonicalize()?, bin.join("node"))?;
-                    std::fs::write(
-                        bin.join("claude"),
-                        include_bytes!("fixtures/claude-sdk-cli.cjs"),
-                    )?;
-                    std::fs::set_permissions(
-                        bin.join("claude"),
-                        std::fs::Permissions::from_mode(0o755),
-                    )?;
-                    compiled.as_ref().map(PathBuf::from).unwrap_or_default()
-                }
-                "missing" => PathBuf::from("relative.js"),
-                _ => worker.clone(),
-            };
-            let mut child = std::process::Command::new(std::env::current_exe()?);
-            child
-                .args(["--exact", "claude_sdk_worker", "--nocapture"])
-                .env_clear()
-                .env("PATH", &bin)
-                .env("HOME", home)
-                .env("PASEO_TEST_WORKER_CASE", case);
-            // The packaged worker must run with no checkout or runtime override.
-            if !entry.as_os_str().is_empty() {
-                child.env("PASEO_CLAUDE_SDK_WORKER", entry);
-            }
-            let output = child.output()?;
-            let logs = String::from_utf8_lossy(&output.stderr);
-            assert!(output.status.success(), "{case} failed: {logs}");
-            if case == "smoke" {
-                for phase in ["new", "resume"] {
-                    let marker = bin.join(format!("claude.{phase}.sdk"));
-                    assert!(
-                        marker.is_file(),
-                        "missing native Paseo SDK tools on {phase}"
-                    );
-                }
-                // The worker reports Claude's prompt snapshot receipt and RS returns it
-                // on session/load, so a resume after the worker restarts keeps Claude
-                // Code's recorded system prompt (claude/agent.prompt-snapshot.test.ts).
-                for phase in ["new", "resume"] {
-                    let launches =
-                        std::fs::read_to_string(bin.join(format!("claude.{phase}.snapshot")))?;
-                    assert!(
-                        !launches.is_empty() && launches.lines().all(|l| l == "kept"),
-                        "{phase} launches: {launches:?}"
-                    );
-                }
-                assert!(!logs.contains("WARN"), "{logs}");
-                // The reload ends the first worker, which logs its counts.
-                let summaries: Vec<_> = logs
-                    .lines()
-                    .filter(|l| l.contains("Claude runtime safety summary"))
-                    .collect();
-                assert!(
-                    !summaries.is_empty()
-                        && summaries
-                            .iter()
-                            .all(|l| !l.contains(" compared=0 ") && l.contains(" mismatched=0 ")),
-                    "{logs}"
-                );
-                // A shadow-only worker can agree on every frame without ever
-                // asking Rust to route a child declaration and completion.
-                assert!(
-                    summaries
-                        .iter()
-                        .any(|line| line.contains(" subagents_routed_rust=")
-                            && !line.contains(" subagents_routed_rust=0 ")
-                            && line.contains(" subagents_fallbacks=0 ")),
-                    "{logs}"
-                );
-                // Rust resolved the scripted shell's real fields and derived idle on
-                // the probes, matching the worker (any disagreement is a WARN above).
-                assert!(
-                    summaries.iter().any(|l| {
-                        !l.contains(" task_details_compared=0 ") && !l.contains(" idle_compared=0 ")
-                    }),
-                    "{logs}"
-                );
-            }
-        }
-        return Ok(());
-    };
-    if mode == "smoke" {
-        tracing_subscriber::fmt()
-            .with_env_filter("paseo_agents::runtime::tasks::worker=info")
-            .with_writer(std::io::stderr)
-            .with_ansi(false)
-            .init();
-    }
     std::fs::create_dir(home.join("repo"))?;
-    let settings = if mode == "inventory" {
-        "[agents.providers.claude]\nenv = { FAKE_ACP_WORKER = '1' }"
-    } else {
-        ""
-    };
+    let claude = home.join("claude");
+    std::fs::write(&claude, include_bytes!("fixtures/claude-sdk-cli.cjs"))?;
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755))?;
     std::fs::write(
         home.join("config.toml"),
-        format!("[agents]\nprobe = false\nclaude_transport = \"sdk-worker\"\n{settings}\n"),
+        format!(
+            "[agents]\nprobe = false\n[agents.providers.claude]\nadapter = \"native\"\ncommand = {claude:?}\n\
+             env = {{ CLAUDE_CONFIG_DIR = {:?}, XDG_CACHE_HOME = {:?} }}\n",
+            home.join("config"),
+            home.join("cache"),
+        ),
     )?;
     let e = Env {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
     };
-    if mode == "smoke" {
-        return claude_worker_resume(&e, false).await;
-    }
-    let prompt = "active inventory";
-    let created = e
-        .call(
+    let a: Agent = serde_json::from_value(
+        e.call(
             "agent.create",
-            json!({"workspace_id":WS, "provider":"claude","prompt":prompt}),
+            json!({"workspace_id":WS, "provider":"claude"}),
         )
-        .await;
-    let a: Agent = serde_json::from_value(created?)?;
-    let idle = e.wait(&a.id).await?;
-    let items = e.items(&a.id).await?;
-    if mode == "missing" {
-        assert!(
-            format!("{items:?}").contains("PASEO_CLAUDE_SDK_WORKER"),
-            "{items:?}"
-        );
-        return Ok(());
-    }
-    if mode == "mismatch" {
-        assert!(
-            format!("{items:?}").contains("did not advertise"),
-            "{items:?}"
-        );
-        return Ok(());
-    }
-    assert_eq!(idle.status, AgentStatus::Idle, "{items:?}");
-    assert_eq!(idle.background_tasks, 1);
+        .await?,
+    )?;
+    let prompt = async |text: &str| -> anyhow::Result<Agent> {
+        e.call("agent.prompt", json!({"id":a.id,"text":text}))
+            .await?;
+        e.wait(&a.id).await
+    };
+    // The scripted CLI answers model discovery only once a session runs, so this also checks
+    // that a session does not open as a catalog probe, which waits for discovery.
+    let idle = prompt("active inventory").await?;
+    assert_eq!(idle.status, AgentStatus::Idle);
+    assert_eq!(idle.background_tasks, 2);
     let tasks = e.call("agent.tasks", json!({"id":a.id})).await?;
-    assert_eq!(tasks["tasks"][0]["id"], "wake", "{tasks}");
-    assert_eq!(tasks["tasks"][0]["can_stop"], false);
-    let safety = &tasks["runtime_safety"];
+    let listed: Vec<_> = tasks["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (&t["id"], &t["description"], &t["can_stop"]))
+        .collect();
     assert_eq!(
-        (
-            &safety["authority"],
-            &safety["compared"],
-            &safety["mismatched"]
-        ),
-        (&json!("rust"), &json!(1), &json!(0)),
-        "{tasks}"
+        listed,
+        [
+            (&json!("mcp-1"), &json!("index"), &json!(false)),
+            (
+                &json!("wakeup:cron-1"),
+                &json!("Scheduled wakeup"),
+                &json!(false)
+            ),
+        ]
     );
+    for id in ["mcp-1", "wakeup:cron-1"] {
+        let stop = json!({"id":a.id,"task_id":id});
+        assert!(e.call("agent.task.stop", stop).await.is_err(), "{id}");
+    }
     let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
-    assert_eq!(subs["subagents"][0]["id"], "child");
-    assert!(
-        e.call("agent.task.stop", json!({"id":a.id,"task_id":"wake"}))
-            .await
-            .is_err()
-    );
-    e.call("agent.prompt", json!({"id":a.id,"text":"empty inventory"}))
-        .await?;
-    let waiting = e.wait(&a.id).await?;
+    assert_eq!(subs["active"], true, "{subs}");
+    assert_eq!(subs["subagents"][0]["id"], "child-call", "{subs}");
+    assert_eq!(subs["subagents"][0]["status"], "running", "{subs}");
+
+    // The roster is empty and the child done, but Claude has not read the completion yet.
+    let waiting = prompt("empty inventory").await?;
     assert_eq!(waiting.background_tasks, 0);
-    assert_idle_holder_busy(&e, &waiting).await?;
-    e.call(
-        "agent.prompt",
-        json!({"id":a.id,"text":"settled inventory"}),
-    )
-    .await?;
-    e.wait(&a.id).await?;
     let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
-    assert_eq!(subs, json!({"active":false,"subagents":[]}));
-    // The subagent and idle shadows reached the worker through the daemon's dispatch.
-    let tasks = e.call("agent.tasks", json!({"id":a.id})).await?;
-    let shadow = &tasks["runtime_safety"];
-    assert_eq!(
-        (
-            &shadow["subagents"]["compared"],
-            &shadow["subagents"]["matched"]
-        ),
-        (&json!(3), &json!(3)),
-        "{tasks}"
-    );
-    assert_eq!(
-        (&shadow["idle"]["compared"], &shadow["idle"]["mismatched"]),
-        (&json!(3), &json!(0)),
-        "{tasks}"
-    );
+    assert_eq!(subs["subagents"][0]["status"], "completed", "{subs}");
+    assert_eq!(subs["active"], true, "{subs}");
+    assert_idle_holder_busy(&e, &waiting).await?;
+
+    prompt("settled inventory").await?;
+    let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
+    assert_eq!(subs["active"], false, "{subs}");
     Ok(())
 }
 

@@ -9,8 +9,6 @@
 mod bypass;
 mod request;
 
-use std::collections::HashSet;
-
 use serde_json::{Map, Value, json};
 
 pub(crate) use bypass::bypass_approves;
@@ -427,15 +425,10 @@ pub(crate) enum Asked {
     /// Bypass approves it: the SDK's result now (`decidePermission`), without `toolUseID`.
     Approved(Value),
     /// Shown to the user: the ACP request to send, `sessionId` included.
-    Prompt {
-        method: &'static str,
-        params: Value,
-        request: Value,
-    },
+    Prompt { method: &'static str, params: Value },
     /// The worker cannot show it: denied now, with the timeline row it settles.
     Denied {
         result: Value,
-        request: Value,
         timeline: Option<Value>,
     },
 }
@@ -461,8 +454,6 @@ pub(crate) struct Scope<'a> {
 
 /// `respondToPermission`'s answer to a reply.
 pub(crate) struct Answer {
-    /// The Paseo response (`AgentPermissionResponse`) the reply became.
-    pub response: Value,
     /// `{result, mode?}`, or `{error}` when the ask stays pending.
     pub outcome: Value,
     /// The timeline row the answer settles.
@@ -476,14 +467,21 @@ struct Pending {
     prompt: Option<Request>,
 }
 
-/// One session's permission state: the asks awaiting an answer, the commands it granted for
-/// itself, and the mode a plan returns to.
+impl Pending {
+    /// The Paseo response (`AgentPermissionResponse`) the reply becomes.
+    fn response(&self, reply: Option<&Value>) -> Value {
+        match (&self.prompt, reply) {
+            (Some(prompt), Some(reply)) => prompt.answer(reply),
+            _ => json!({"behavior": "deny"}),
+        }
+    }
+}
+
+/// One session's permission state: the asks awaiting an answer and the mode a plan returns to.
 #[derive(Default)]
 pub(crate) struct Ledger {
     /// Pending by Paseo request id, in the order the asks came (`withdraw_all` keeps it).
     pending: Vec<(String, Pending)>,
-    /// Commands granted "for this session": Claude Code keeps the rule for the session.
-    granted: HashSet<String>,
     /// `planResumeMode`: the mode a plan approval can return to.
     plan_resume: Option<String>,
 }
@@ -512,19 +510,6 @@ impl Ledger {
         self.plan_resume.as_deref()
     }
 
-    /// Sets the plan's return mode as the session has it at a moment.
-    pub(crate) fn set_plan_resume(&mut self, mode: Option<&str>) {
-        self.plan_resume = mode.map(String::from);
-    }
-
-    /// `retained`: a command this session granted for itself covers the ask.
-    pub(crate) fn retained(&self, tool: &str, input: &Value) -> bool {
-        tool == "Bash"
-            && input["command"]
-                .as_str()
-                .is_some_and(|c| self.granted.contains(c))
-    }
-
     /// `canUseTool` (`decidePermission`). An ask the worker cannot show stays pending until it
     /// is answered or withdrawn: the caller withdraws it at once.
     pub(crate) fn ask(&mut self, ask: Asking, scope: Scope) -> Result<Asked, String> {
@@ -549,22 +534,12 @@ impl Ledger {
             Some(_) => None,
             None => self.denied_row(&request, &json!({"behavior": "deny"}), scope.cwd),
         };
-        self.pending.push((
-            ask.id.into(),
-            Pending {
-                request: request.clone(),
-                prompt,
-            },
-        ));
+        self.pending
+            .push((ask.id.into(), Pending { request, prompt }));
         Ok(match shown {
-            Some((method, params)) => Asked::Prompt {
-                method,
-                params,
-                request,
-            },
+            Some((method, params)) => Asked::Prompt { method, params },
             None => Asked::Denied {
                 result: json!({"behavior": "deny", "message": DENIED}),
-                request,
                 timeline,
             },
         })
@@ -591,26 +566,23 @@ impl Ledger {
 
     /// `respondToPermission`: the user's reply (`reply` is the ACP result, `None` when there is
     /// none) as the SDK's result. `None` when the ask is not pending.
+    #[cfg(test)]
     pub(crate) fn answer(&mut self, id: &str, reply: Option<&Value>, cwd: &str) -> Option<Answer> {
         let answer = self.decide(id, reply, cwd)?;
         if answer.outcome.get("error").is_none() {
-            self.settle(id, &answer);
+            self.withdraw(id);
         }
         Some(answer)
     }
 
     /// [`Ledger::answer`] that leaves the ask pending, for an answer that must wait for a
-    /// mode change. [`Ledger::settle`] ends it.
+    /// mode change. [`Ledger::withdraw`] ends it.
     pub(crate) fn decide(&self, id: &str, reply: Option<&Value>, cwd: &str) -> Option<Answer> {
         let pending = self.get(id)?;
-        let response = match (&pending.prompt, reply) {
-            (Some(prompt), Some(reply)) => prompt.answer(reply),
-            _ => json!({"behavior": "deny"}),
-        };
+        let response = pending.response(reply);
         let outcome = respond(&pending.request, &response, self.plan_resume.as_deref());
         if outcome.get("error").is_some() {
             return Some(Answer {
-                response,
                 outcome,
                 timeline: None,
             });
@@ -623,23 +595,10 @@ impl Ledger {
         } else {
             self.denied_row(&pending.request, &response, cwd)
         };
-        Some(Answer {
-            response,
-            outcome,
-            timeline,
-        })
+        Some(Answer { outcome, timeline })
     }
 
-    /// Ends an answered ask. False when it was withdrawn meanwhile.
-    pub(crate) fn settle(&mut self, id: &str, answer: &Answer) -> bool {
-        let pending = self.take(id).is_some();
-        if pending {
-            self.retain(&answer.outcome["result"]);
-        }
-        pending
-    }
-
-    /// Forgets an ask that is no longer wanted. False when it was already answered.
+    /// Ends an ask that is answered or no longer wanted. False when it already ended.
     pub(crate) fn withdraw(&mut self, id: &str) -> bool {
         self.take(id).is_some()
     }
@@ -651,32 +610,6 @@ impl Ledger {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.pending.is_empty()
-    }
-
-    /// Claude Code keeps an allowed session rule for the rest of the session.
-    fn retain(&mut self, result: &Value) {
-        if result["behavior"] != "allow" {
-            return;
-        }
-        for update in result["updatedPermissions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if update["type"] != "addRules"
-                || update["behavior"] != "allow"
-                || update["destination"] != "session"
-            {
-                continue;
-            }
-            for rule in update["rules"].as_array().into_iter().flatten() {
-                if rule["toolName"] == "Bash"
-                    && let Some(content) = rule["ruleContent"].as_str().filter(|c| !c.is_empty())
-                {
-                    self.granted.insert(content.into());
-                }
-            }
-        }
     }
 
     /// `recordDeniedPermissionTimeline`: a denied call's failed row, or a plan's row when its
@@ -807,7 +740,7 @@ fn respond(request: &Value, response: &Value, plan_resume_mode: Option<&str>) ->
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     use super::*;
 
@@ -829,7 +762,7 @@ mod tests {
             let id = input["id"]
                 .as_str()
                 .map_or_else(|| format!("permission-{n}"), String::from);
-            ledger.set_plan_resume(input["planResumeMode"].as_str());
+            ledger.plan_resume = input["planResumeMode"].as_str().map(String::from);
             match input["type"].as_str() {
                 Some("ask") => {
                     let options = recorded_options(&input["options"]);
@@ -846,13 +779,6 @@ mod tests {
                         .map(String::from)
                         .collect();
                     let mut actual = Map::new();
-                    actual.insert(
-                        "retained".into(),
-                        json!(ledger.retained(
-                            input["toolName"].as_str().unwrap_or_default(),
-                            &input["input"]
-                        )),
-                    );
                     let asked = ledger
                         .ask(
                             Asking {
@@ -871,28 +797,28 @@ mod tests {
                         .expect("a recorded ask decides");
                     match asked {
                         Asked::Approved(_) => actual.insert("bypass".into(), json!(true)),
-                        Asked::Prompt {
-                            method,
-                            mut params,
-                            request,
-                        } => {
+                        Asked::Prompt { method, mut params } => {
                             if let Some(p) = params.as_object_mut() {
                                 p.remove("sessionId");
                             }
                             actual.insert("bypass".into(), json!(false));
-                            actual.insert("request".into(), request);
+                            actual.insert("request".into(), pending_request(ledger, &id));
                             actual.insert(
                                 "prompt".into(),
                                 json!({"method": method, "params": params}),
                             )
                         }
-                        Asked::Denied { request, .. } => {
+                        Asked::Denied { .. } => {
                             actual.insert("bypass".into(), json!(false));
-                            actual.insert("request".into(), request);
+                            actual.insert("request".into(), pending_request(ledger, &id));
                             actual.insert("prompt".into(), Value::Null)
                         }
                     };
                     for (key, want) in expected.as_object().expect("expected") {
+                        // Claude Code keeps a session grant itself, so native tracks none.
+                        if key == "retained" {
+                            continue;
+                        }
                         assert_eq!(actual.get(key), Some(want), "frame {}: {key}", n + 1);
                     }
                     if let Some(kind) = expected["request"]["kind"].as_str() {
@@ -900,17 +826,17 @@ mod tests {
                     }
                 }
                 Some("answer") => {
+                    let reply = Some(&input["result"]).filter(|r| r.is_object());
+                    let response = ledger.get(&id).map(|p| p.response(reply));
                     let answer = ledger
-                        .answer(
-                            &id,
-                            input["result"]
-                                .as_object()
-                                .map(|_| &input["result"])
-                                .or(None),
-                            "",
-                        )
+                        .answer(&id, reply, "")
                         .expect("a recorded answer is pending");
-                    assert_eq!(answer.response, expected["response"], "frame {}", n + 1);
+                    assert_eq!(
+                        response.as_ref(),
+                        Some(&expected["response"]),
+                        "frame {}",
+                        n + 1
+                    );
                     assert_eq!(answer.outcome, expected["outcome"], "frame {}", n + 1);
                 }
                 _ => panic!("frame {}: unknown input", n + 1),
@@ -920,6 +846,10 @@ mod tests {
             kinds,
             HashSet::from(["tool", "question", "plan"].map(String::from))
         );
+    }
+
+    fn pending_request(ledger: &Ledger, id: &str) -> Value {
+        ledger.get(id).expect("the ask is pending").request.clone()
     }
 
     /// The SDK options the fixture records, as the SDK's `canUseTool` passes them.

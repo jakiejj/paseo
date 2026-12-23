@@ -40,117 +40,6 @@ pub struct BackgroundTask {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct BackgroundTasks {
     pub tasks: Vec<BackgroundTask>,
-    /// Claude sessions run by the SDK worker only: which side decided this session's runtime
-    /// safety, and how the Rust and TypeScript decisions compared. Absent for other sessions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_safety: Option<RuntimeSafetyComparison>,
-    /// Claude sessions run by the SDK worker only: how the Rust shadow of this session's
-    /// permission decisions compared with the worker's. Absent for other sessions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permissions: Option<PermissionComparison>,
-    /// Claude sessions run by the SDK worker only: how the Rust shadow of the worker's turn and
-    /// session recovery decisions compared with TypeScript's, which stay in charge.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery: Option<RecoveryComparison>,
-}
-
-/// Counts of the Rust shadow's permission decisions checked against the TypeScript worker's,
-/// which stays authoritative, since the session started. An ask frame compares `bypass`
-/// (approved without a prompt), `retained` (a command the session granted covers it), the
-/// Paseo `request` and the ACP `prompt`; an answer frame compares the worker's `response`
-/// and the SDK `outcome`. A frame can disagree on more than one kind.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct PermissionComparison {
-    /// Frames replayed and compared.
-    pub compared: u64,
-    pub matched: u64,
-    pub mismatched: u64,
-    pub bypass_mismatches: u64,
-    pub retention_mismatches: u64,
-    pub request_mismatches: u64,
-    pub prompt_mismatches: u64,
-    pub response_mismatches: u64,
-    pub outcome_mismatches: u64,
-    /// Frames that could not be parsed, or answered a request the shadow never saw.
-    pub invalid: u64,
-}
-
-/// Counts of the Rust shadow's recovery decisions checked against the TypeScript worker's,
-/// since the session opened, in total and by kind: `open`, `launch`, `child`, `turn`,
-/// `prompt` and `exit`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RecoveryComparison {
-    pub compared: u64,
-    pub matched: u64,
-    pub mismatched: u64,
-    /// Frames that could not be parsed, so were not compared.
-    pub invalid: u64,
-    #[serde(default)]
-    pub by_kind: std::collections::BTreeMap<String, RecoveryKindCounts>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RecoveryKindCounts {
-    pub compared: u64,
-    pub mismatched: u64,
-}
-
-/// Counts of the Rust runtime safety decisions (background inventory, pending wakeup, can stop
-/// the runtime) checked against the TypeScript worker's, since the session started. A frame
-/// can disagree on more than one kind.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct RuntimeSafetyComparison {
-    /// The side whose decisions the runtime follows (`[agents] claude_runtime_safety`).
-    #[serde(default)]
-    pub authority: crate::providers::RuntimeSafetyAuthority,
-    /// Frames replayed and compared.
-    pub compared: u64,
-    pub matched: u64,
-    pub mismatched: u64,
-    pub can_stop_mismatches: u64,
-    pub pending_wakeup_mismatches: u64,
-    pub inventory_mismatches: u64,
-    /// Frames that could not be parsed, so were not compared.
-    pub invalid: u64,
-    /// Each listed task's real id, description, command and start time, resolved by Rust from
-    /// the frames' labels, against the worker's inventory. Compared on each inventory.
-    #[serde(default)]
-    pub task_details: DecisionComparison,
-    /// Whether the session is idle (no prompt, turn, queued message, open permission or running
-    /// subagent), derived by Rust, against the worker's `idle`. Compared on each safety probe.
-    #[serde(default)]
-    pub idle: DecisionComparison,
-    /// Subagent decisions replayed by Rust against the worker's.
-    #[serde(default)]
-    pub subagents: SubagentComparison,
-}
-
-/// Counts of one Rust decision checked against the TypeScript worker's.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct DecisionComparison {
-    /// The side whose decision the runtime follows.
-    #[serde(default)]
-    pub authority: crate::providers::RuntimeSafetyAuthority,
-    pub compared: u64,
-    pub matched: u64,
-    pub mismatched: u64,
-    /// Not compared: Rust lacked an input (an unresolved label, an unparseable frame).
-    pub invalid: u64,
-}
-
-/// Counts of the Rust subagent decisions checked against the TypeScript worker's, one per frame:
-/// child status (declaration and status changes), child history entries, and where a finished
-/// task's completion is delivered (the parent or the subagent that started it). A frame can disagree on more than one kind.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SubagentComparison {
-    pub compared: u64,
-    pub matched: u64,
-    pub mismatched: u64,
-    pub status_mismatches: u64,
-    pub history_mismatches: u64,
-    pub delivery_mismatches: u64,
-    /// Frames that could not be parsed, so were not compared.
-    pub invalid: u64,
 }
 
 /// A live session's watch. Dropping it stops reporting and clears the agent's task list.
@@ -231,26 +120,8 @@ impl AgentRt {
                 newest: self.tasks_generation.clone(),
             })
         };
-        if conn.sdk_worker {
-            let cfg: crate::providers::AgentsConfig =
-                self.ctx.config.section("agents").unwrap_or_default();
-            // The native transport decides both in Rust and has no TypeScript side to follow.
-            let native = init["_meta"]["paseo"]["claudeNative"] == 1;
-            let owner = |configured| {
-                if native {
-                    crate::providers::RuntimeSafetyAuthority::Rust
-                } else {
-                    configured
-                }
-            };
-            let worker = Arc::new(worker::Worker::new(
-                conn.clone(),
-                &agent.id,
-                session_id.into(),
-                sink,
-                owner(cfg.claude_runtime_safety),
-                owner(cfg.claude_task_details),
-            ));
+        if conn.claude_native {
+            let worker = Arc::new(worker::Worker::new(conn.clone(), session_id.into(), sink));
             return Some(guard(worker.clone(), Some(worker)));
         }
         let provider = self.providers.tasks(&agent.provider)?;
@@ -355,13 +226,9 @@ impl AgentRt {
 
     /// The agent's background tasks (`agent.tasks`); empty without a live session.
     pub async fn tasks(&self) -> ApiResult<BackgroundTasks> {
-        let guard = self.task_watch().await?;
-        let worker = guard.as_ref().and_then(|g| g.worker.as_ref());
+        self.task_watch().await?;
         Ok(BackgroundTasks {
             tasks: self.tasks_tx.borrow().clone(),
-            runtime_safety: worker.map(|w| w.runtime_safety()),
-            permissions: worker.map(|w| w.permissions()),
-            recovery: worker.map(|w| w.recovery()),
         })
     }
 

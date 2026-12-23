@@ -647,21 +647,6 @@ export interface BackgroundTask {
 
 /** `agent.tasks`'s result. */
 export interface BackgroundTasks {
-  /**
-   * Claude sessions run by the SDK worker only: how the Rust shadow of this session's
-   * permission decisions compared with the worker's. Absent for other sessions.
-   */
-  permissions?: PermissionComparison;
-  /**
-   * Claude sessions run by the SDK worker only: how the Rust shadow of the worker's turn and
-   * session recovery decisions compared with TypeScript's, which stay in charge.
-   */
-  recovery?: RecoveryComparison;
-  /**
-   * Claude sessions run by the SDK worker only: which side decided this session's runtime
-   * safety, and how the Rust and TypeScript decisions compared. Absent for other sessions.
-   */
-  runtime_safety?: RuntimeSafetyComparison;
   tasks: BackgroundTask[];
 }
 
@@ -1304,17 +1289,6 @@ export interface DaemonStatus {
    * old; null before the first count answered.
    */
   workspaces: number | null;
-}
-
-/** Counts of one Rust decision checked against the TypeScript worker's. */
-export interface DecisionComparison {
-  /** The side whose decision the runtime follows. */
-  authority: RuntimeSafetyAuthority;
-  compared: number;
-  /** Not compared: Rust lacked an input (an unresolved label, an unparseable frame). */
-  invalid: number;
-  matched: number;
-  mismatched: number;
 }
 
 export interface Definition {
@@ -2616,28 +2590,6 @@ export type Permission =
   | "automation.manage"
   | "hub.execute";
 
-/**
- * Counts of the Rust shadow's permission decisions checked against the TypeScript worker's,
- * which stays authoritative, since the session started. An ask frame compares `bypass`
- * (approved without a prompt), `retained` (a command the session granted covers it), the
- * Paseo `request` and the ACP `prompt`; an answer frame compares the worker's `response`
- * and the SDK `outcome`. A frame can disagree on more than one kind.
- */
-export interface PermissionComparison {
-  bypass_mismatches: number;
-  /** Frames replayed and compared. */
-  compared: number;
-  /** Frames that could not be parsed, or answered a request the shadow never saw. */
-  invalid: number;
-  matched: number;
-  mismatched: number;
-  outcome_mismatches: number;
-  prompt_mismatches: number;
-  request_mismatches: number;
-  response_mismatches: number;
-  retention_mismatches: number;
-}
-
 export type PermissionDecision = "allow" | "deny";
 
 export interface PermissionDecisionParams {
@@ -3341,25 +3293,6 @@ export interface RecordResult {
   accepted: number;
 }
 
-/**
- * Counts of the Rust shadow's recovery decisions checked against the TypeScript worker's,
- * since the session opened, in total and by kind: `open`, `launch`, `child`, `turn`,
- * `prompt` and `exit`.
- */
-export interface RecoveryComparison {
-  by_kind: Record<string, RecoveryKindCounts>;
-  compared: number;
-  /** Frames that could not be parsed, so were not compared. */
-  invalid: number;
-  matched: number;
-  mismatched: number;
-}
-
-export interface RecoveryKindCounts {
-  compared: number;
-  mismatched: number;
-}
-
 export interface RefreshDeferred {
   /** The vendor's error, e.g. "Rate limited by Claude.". */
   reason: string;
@@ -3584,44 +3517,6 @@ export interface Run {
 /** `schedule.logs`, wrapped like TS's `schedule_logs`. */
 export interface Runs {
   runs: Run[];
-}
-
-/** Owner of the Claude runtime safety decisions (`[agents] claude_runtime_safety`). */
-export type RuntimeSafetyAuthority =
-  /** The daemon's port of `runtime-safety.ts`, replaying the worker's frames. */
-  | "rust"
-  /** The SDK worker's own inventory and `canStopRuntime`. */
-  | "typescript";
-
-/**
- * Counts of the Rust runtime safety decisions (background inventory, pending wakeup, can stop
- * the runtime) checked against the TypeScript worker's, since the session started. A frame
- * can disagree on more than one kind.
- */
-export interface RuntimeSafetyComparison {
-  /** The side whose decisions the runtime follows (`[agents] claude_runtime_safety`). */
-  authority: RuntimeSafetyAuthority;
-  can_stop_mismatches: number;
-  /** Frames replayed and compared. */
-  compared: number;
-  /**
-   * Whether the session is idle (no prompt, turn, queued message, open permission or running
-   * subagent), derived by Rust, against the worker's `idle`. Compared on each safety probe.
-   */
-  idle: DecisionComparison;
-  /** Frames that could not be parsed, so were not compared. */
-  invalid: number;
-  inventory_mismatches: number;
-  matched: number;
-  mismatched: number;
-  pending_wakeup_mismatches: number;
-  /** Subagent decisions replayed by Rust against the worker's. */
-  subagents: SubagentComparison;
-  /**
-   * Each listed task's real id, description, command and start time, resolved by Rust from
-   * the frames' labels, against the worker's inventory. Compared on each inventory.
-   */
-  task_details: DecisionComparison;
 }
 
 export interface Schedule {
@@ -3991,22 +3886,6 @@ export interface SubagentArchiveParams {
 export interface SubagentArchiveResult {
   archived: ArchivedSubagent[];
   skipped_ids: string[];
-}
-
-/**
- * Counts of the Rust subagent decisions checked against the TypeScript worker's, one per frame:
- * child status (declaration and status changes), child history entries, and where a finished
- * task's completion is delivered (the parent or the subagent that started it). A frame can disagree on more than one kind.
- */
-export interface SubagentComparison {
-  compared: number;
-  delivery_mismatches: number;
-  history_mismatches: number;
-  /** Frames that could not be parsed, so were not compared. */
-  invalid: number;
-  matched: number;
-  mismatched: number;
-  status_mismatches: number;
 }
 
 /** `agent.subagents` result. */

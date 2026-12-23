@@ -81,7 +81,7 @@ pub(crate) async fn discover(
             Ok(answer) => answer,
             Err(_) => Err("Claude model discovery timed out".to_string()),
         },
-        _ = closing.cancelled() => Err("Claude worker closed".to_string()),
+        _ = closing.cancelled() => Err("Claude session closed".to_string()),
     };
     tokio::spawn(let_exit(session, cwd));
     answer
@@ -280,7 +280,7 @@ pub(crate) async fn read_version(
         output = tokio::time::timeout(VERSION_TIMEOUT, command.output()) => output
             .map_err(|_| "claude --version timed out".to_string())?
             .map_err(|error| error.to_string())?,
-        _ = closing.cancelled() => return Err("Claude worker closed".into()),
+        _ = closing.cancelled() => return Err("Claude session closed".into()),
     };
     if !output.status.success() {
         return Err(format!("claude --version exited with {}", output.status));

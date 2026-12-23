@@ -8,7 +8,7 @@
 //! dependencies, read from the `Cargo.toml` files, without dev-dependencies
 //! and each crate's top-level `tests`, `benches` and `examples`), the daemon
 //! files in [`DAEMON_FILES`], the workspace manifest and `Cargo.lock`, plus
-//! what the caller adds (the bundled Claude worker, the enabled features).
+//! what the caller adds (the enabled features).
 //! Paths are hashed relative to the workspace, so every host building the
 //! same commit gets the same id.
 
@@ -258,7 +258,7 @@ paseo-terminals = { path = "crates/terminals" }
     }
 
     fn id(root: &Path) -> String {
-        holder_code(root, &[("worker", b"worker")]).expect("holder code")
+        holder_code(root, &[("features", b"A")]).expect("holder code")
     }
 
     #[test]
@@ -307,9 +307,9 @@ paseo-terminals = { path = "crates/terminals" }
         assert_ne!(id(root), base, "a new holder file");
         std::fs::remove_file(root.join("crates/agents/src/new.rs")).expect("rm");
 
-        // The bundled worker.
+        // What the caller adds.
         assert_ne!(
-            holder_code(root, &[("worker", b"another worker")]).expect("holder code"),
+            holder_code(root, &[("features", b"A,B")]).expect("holder code"),
             base
         );
     }

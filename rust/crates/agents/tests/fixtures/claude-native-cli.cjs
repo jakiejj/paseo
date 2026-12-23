@@ -3,8 +3,8 @@
 // TypeScript worker. `<dir>/claude` is a wrapper that calls `play(dir)`; the case is
 // `<dir>/case.jsonl`. `node claude-native-cli.cjs --normalize <dir>` prints what a run recorded.
 //
-// A case is JSON lines in conversation order. `rs` lines are the runtime's side, played by both
-// recorders (rs-native-parity.test.ts and claude_native/parity_tests.rs):
+// A case is JSON lines in conversation order. `rs` lines are the runtime's side, played by
+// claude_native/parity_tests.rs:
 //   {"rs":"file","path","lines"}           write a JSONL file before going on
 //   {"rs":"send","id","method","params"}   an ACP request; `id` names its response
 //   {"rs":"notify","method","params"}      an ACP notification

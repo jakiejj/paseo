@@ -1,5 +1,5 @@
-//! Coding agents share an internal session protocol. The Rust Codex client,
-//! the Claude SDK worker and external ACP adapters all publish session updates
+//! Coding agents share an internal session protocol. The Rust Codex and
+//! Claude clients and external ACP adapters all publish session updates
 //! through that protocol for the runtime to record in the agent timeline.
 
 mod acp;

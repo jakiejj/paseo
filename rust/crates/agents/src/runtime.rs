@@ -1263,7 +1263,7 @@ impl AgentRt {
         };
         st.busy
             || st.provider_turn.is_some()
-            || st.live.as_ref().is_some_and(|live| live.conn.sdk_worker)
+            || st.live.as_ref().is_some_and(|live| live.conn.claude_native)
             || (self.adapter_running() && st.live.is_none())
             || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
     }
@@ -1277,7 +1277,7 @@ impl AgentRt {
         if st.deleted
             || st.busy
             || st.provider_turn.is_some()
-            || st.live.as_ref().is_some_and(|live| live.conn.sdk_worker)
+            || st.live.as_ref().is_some_and(|live| live.conn.claude_native)
             || (self.adapter_running() && st.live.is_none())
             || (st.live.is_some() && st.last_active.elapsed() < OWN_WRITE_GRACE)
         {
@@ -3301,19 +3301,11 @@ impl AgentRt {
             .request("initialize", initialize_params())
             .await
             .map_err(internal)?;
-        if conn.sdk_worker
-            && (init["_meta"]["paseo"]["claudeSdkWorker"] != 1
-                || init["agentCapabilities"]["loadSession"] != true)
-        {
-            return Err(ApiError::unavailable(
-                "PASEO_CLAUDE_SDK_WORKER did not advertise Claude SDK worker v1 and session/load",
-            ));
-        }
         let native_codex =
             agent.provider == "codex" && init["_meta"]["paseo"]["codexAppServer"] == true;
         // A failed resume must leave the saved provider session intact. A
         // deliberate switch or transcript seed already clears the session id.
-        let direct = native_codex || conn.sdk_worker;
+        let direct = native_codex || conn.claude_native;
         let init_ms = t0.elapsed().as_millis();
         let caps = &init["agentCapabilities"];
         let load_session = caps["loadSession"].as_bool() == Some(true);
@@ -3335,7 +3327,7 @@ impl AgentRt {
         let mut new_params = json!({"cwd": cwd, "mcpServers": mcp});
         // Only the daemon's own endpoint belongs in the SDK. A project may
         // supply its own server named "paseo", which remains an external MCP.
-        if conn.sdk_worker
+        if conn.claude_native
             && http
             && inject_paseo
             && !pc.mcp.contains_key("paseo")
@@ -3350,10 +3342,10 @@ impl AgentRt {
         {
             new_params["_meta"] = meta;
         }
-        if conn.sdk_worker {
-            let cfg: AgentsConfig = self.ctx.config.section("agents").unwrap_or_default();
-            new_params["_meta"]["paseo"]["rustSubagents"] =
-                json!(cfg.claude_subagents == crate::providers::RuntimeSafetyAuthority::Rust);
+        if conn.claude_native {
+            // Its presence tells a session from a catalog probe (`Inner::open`), which waits
+            // for model discovery.
+            new_params["_meta"]["paseo"] = json!({});
         }
         let (session_id, resp) = match (&agent.session_id, load_session) {
             (Some(sid), true) => {
@@ -3364,7 +3356,7 @@ impl AgentRt {
                 }
                 let mut params = new_params.clone();
                 params["sessionId"] = json!(sid);
-                if conn.sdk_worker {
+                if conn.claude_native {
                     // Only an import reads the replayed conversation: `drop_updates`.
                     params["_meta"]["paseo"]["replay"] = json!(start == SessionStart::Import);
                 }
@@ -3636,11 +3628,8 @@ impl AgentRt {
             worker
                 .replace(&resp["_meta"]["paseo"]["inventory"])
                 .map_err(|e| {
-                    ApiError::unavailable(format!(
-                        "invalid Claude SDK worker session inventory: {e}"
-                    ))
+                    ApiError::unavailable(format!("invalid Claude session inventory: {e}"))
                 })?;
-            worker.opened(&resp["_meta"]["paseo"]["recovery"]);
         }
         if tasks.is_some() {
             capabilities.push("background_tasks".to_string());
@@ -5442,16 +5431,9 @@ impl Handler for AgentRt {
         {
             return;
         }
-        // Shadow comparisons must never count as activity or enter the timeline.
-        if matches!(
-            kind,
-            "paseo_claude_runtime_safety"
-                | "paseo_claude_permission"
-                | "paseo_claude_activity"
-                | "paseo_claude_subagents"
-                | "paseo_claude_recovery"
-        ) {
-            if conn.sdk_worker
+        // Safety inputs must never count as activity or enter the timeline.
+        if kind == "paseo_claude_runtime_safety" {
+            if conn.claude_native
                 && let Some(live) = &st.live
                 && params["sessionId"] == live.session_id
                 && let Some(tasks) = &live.tasks
@@ -5461,7 +5443,7 @@ impl Handler for AgentRt {
             return;
         }
         // Provider-opaque state the adapter needs back on `session/load` (the
-        // Claude SDK worker's prompt snapshot receipt). State, not history: kept
+        // Claude client's prompt snapshot receipt). State, not history: kept
         // even while a load replays.
         if kind == "paseo_resume_metadata" {
             if let Some(session_id) = st.agent.session_id.clone()
@@ -5599,32 +5581,7 @@ impl Handler for AgentRt {
         params: Value,
     ) -> Result<Value, RpcError> {
         match method {
-            "_paseo/claude/subagents" if conn.sdk_worker => {
-                let asked = Instant::now();
-                let st = self.st.lock().await;
-                let lock_ms = asked.elapsed().as_millis() as u64;
-                let worker = st
-                    .live
-                    .as_ref()
-                    .filter(|live| {
-                        Arc::ptr_eq(&live.conn, conn) && params["sessionId"] == live.session_id
-                    })
-                    .and_then(Live::worker);
-                let session_live = worker.is_some();
-                let decision = worker.and_then(|worker| worker.child_decision(&params["input"]));
-                // TEMP(subagent-fallback-reason): remove once the cause of bakery's fallbacks is known.
-                if decision.is_none() || lock_ms >= 500 {
-                    tracing::warn!(
-                        agent = %self.agent().id,
-                        lock_ms,
-                        session_live,
-                        answered = decision.is_some(),
-                        "Claude subagents: slow or empty decision"
-                    );
-                }
-                Ok(decision.unwrap_or(Value::Null))
-            }
-            "session/request_permission" => self.ask_permission(params, conn.sdk_worker).await,
+            "session/request_permission" => self.ask_permission(params, conn.claude_native).await,
             "elicitation/create" => self.ask_question(params).await,
             other => Err(RpcError::method_not_found(other)),
         }
@@ -6821,8 +6778,8 @@ async fn probe_session(
     }
     let handshake = tokio::time::timeout(PROBE_TIMEOUT, async {
         conn.request("initialize", initialize_params()).await?;
-        // The Claude worker takes a `session/new` without `_meta.paseo` for a catalog probe, which
-        // waits for model discovery (`isCatalogProbe` in rs-worker.ts). Send none here.
+        // The native Claude client takes a `session/new` without `_meta.paseo` for a catalog
+        // probe, which waits for model discovery. Send none here.
         let mut resp = conn
             .request(
                 "session/new",
@@ -7889,8 +7846,8 @@ mod tests {
         assert_eq!(mcp_url("myhost:7767"), "http://127.0.0.1:7767/mcp");
     }
 
-    /// A question item as `ask_question` records it from the Claude worker's AskUserQuestion
-    /// form (rs-worker-permissions.ts: `question_<n>` titled by the header and described by
+    /// A question item as `ask_question` records it from Claude's AskUserQuestion
+    /// form (claude_native/permissions/request.rs: `question_<n>` titled by the header and described by
     /// the question, plus `question_<n>_custom`).
     fn worker_question_item(questions: Value) -> Value {
         let mut properties = serde_json::Map::new();

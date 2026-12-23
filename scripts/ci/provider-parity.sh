@@ -12,7 +12,7 @@ case "$mode" in
       packages/server/src/server/agent/providers/codex* \
       packages/server/src/server/agent/{agent-sdk-types.ts,background-work,provider-subagents} \
       rust/crates/agents/src/{runtime.rs,runtime/holder/stop.rs,runtime/tasks.rs,runtime/tasks/worker.rs,runtime/tasks/worker} \
-      rust/crates/agents/src/{background/claude,background/claude.rs,subagents.rs} \
+      rust/crates/agents/src/{claude_native,claude_native.rs,background/claude,background/claude.rs,subagents.rs} \
       rust/crates/agents/tests/{codex_native.rs,fixtures/fake_codex.rs,fixtures/claude-sdk-cli.cjs} \
       rust/crates/agents/src/{codex,codex.rs,acp.rs,rewind.rs,jj/shell.rs} rust/crates/agents/tests/fixtures/{claude,codex}-*.jsonl | git hash-object --stdin)
     if [[ -n "$key" && -f "$stamp" && "$(cat "$stamp")" = "$key" ]]; then
