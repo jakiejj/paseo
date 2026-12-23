@@ -2,8 +2,6 @@ import { setImmediate } from "node:timers/promises";
 import { readFileStamp } from "../../../../utils/file-stamp.js";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
-import type { ClaudePermissionObserver } from "./rs-permission-shadow.js";
-import type { ClaudeRecoveryObserver } from "./rs-recovery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
@@ -79,7 +77,6 @@ import { CLAUDE_USAGE_SOURCE_ID, readClaudeRateLimitUsage } from "./rate-limit-u
 import {
   ClaudeTaskProtocolSource,
   type ClaudeHookObservationInput,
-  type ClaudeTaskProtocolSourceInput,
 } from "./subagents/live-source.js";
 import { observeReplaySubagents, type ClaudeReplayParentFacts } from "./subagents/replay-source.js";
 import { mapTaskStatus } from "./subagents/task-status.js";
@@ -643,25 +640,7 @@ interface ClaudeCatalogAccess {
   resolveRuntimeModelId: (runtimeModelId: string | null | undefined) => string | null;
 }
 
-interface ClaudeWorkerLaunchOptions {
-  runtimeSafety?: ClaudeRuntimeSafety;
-  permissionShadow?: ClaudePermissionObserver;
-  // FORK(rs-claude-subagents): ask the holder before routing a projected SDK message.
-  subagentDecisions?: {
-    prepare(): Promise<void> | undefined;
-    beforePermission(): Promise<void> | undefined;
-    source(input: ClaudeTaskProtocolSourceInput): ClaudeTaskProtocolSource;
-    tracker(input: ConstructorParameters<typeof ClaudeSidechainTracker>[0]): ClaudeSidechainTracker;
-  };
-  // The RS worker records launch and runtime exit decisions for Rust to compare.
-  recovery?: ClaudeRecoveryObserver;
-  // The worker has no AgentManager catalog. Build a fresh SDK server on
-  // every query, including restarts and retries without external MCP.
-  createWorkerPaseoServer?: () => McpServer;
-}
-
-interface ClaudeAgentSessionOptions extends ClaudeWorkerLaunchOptions {
-  freshSessionId?: string;
+interface ClaudeAgentSessionOptions {
   defaults?: { agents?: Record<string, AgentDefinition> };
   runtimeSettings?: ProviderRuntimeSettings;
   handle?: AgentPersistenceHandle;
@@ -2006,24 +1985,18 @@ export class ClaudeAgentClient implements AgentClient {
 
   async createSession(
     config: AgentSessionConfig,
-    launchContext?: AgentLaunchContext & ClaudeWorkerLaunchOptions,
-    options?: AgentCreateSessionOptions & { freshSessionId?: string },
+    launchContext?: AgentLaunchContext,
+    options?: AgentCreateSessionOptions,
   ): Promise<AgentSession> {
     const claudeConfig = this.assertConfig(config);
     return new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
-      runtimeSafety: launchContext?.runtimeSafety,
-      permissionShadow: launchContext?.permissionShadow,
-      subagentDecisions: launchContext?.subagentDecisions,
-      recovery: launchContext?.recovery,
-      createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       wrap: launchContext?.wrap,
       paseoTools: launchContext?.paseoTools,
       persistSession: options?.persistSession,
-      freshSessionId: options?.freshSessionId,
       logger: this.logger,
       queryFactory: this.queryFactory,
       resolveBinary: this.resolveBinary,
@@ -2037,7 +2010,7 @@ export class ClaudeAgentClient implements AgentClient {
   async resumeSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
-    launchContext?: AgentLaunchContext & ClaudeWorkerLaunchOptions,
+    launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const metadata = coerceSessionMetadata(handle.metadata);
@@ -2052,11 +2025,6 @@ export class ClaudeAgentClient implements AgentClient {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
       handle,
-      runtimeSafety: launchContext?.runtimeSafety,
-      permissionShadow: launchContext?.permissionShadow,
-      subagentDecisions: launchContext?.subagentDecisions,
-      recovery: launchContext?.recovery,
-      createWorkerPaseoServer: launchContext?.createWorkerPaseoServer,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       wrap: launchContext?.wrap,
@@ -2845,7 +2813,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly config: ClaudeAgentConfig;
   private readonly launchEnv?: Record<string, string>;
   private readonly wrap?: AgentLaunchContext["wrap"];
-  private readonly createPaseoServer?: () => McpServer;
+  private readonly paseoTools?: PaseoToolCatalog;
   private readonly agentId?: string;
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -2859,10 +2827,7 @@ class ClaudeAgentSession implements AgentSession {
   private query: Query | null = null;
   private activePaseoMcpServer: McpServer | null = null;
   private warnedSkippedExternalMcpKey: string | null = null;
-  private readonly runtimeSafety: ClaudeRuntimeSafety;
-  private readonly subagentDecisions: ClaudeWorkerLaunchOptions["subagentDecisions"];
-  private readonly permissionShadow: ClaudePermissionObserver | undefined;
-  private readonly recovery: ClaudeRecoveryObserver | undefined;
+  private readonly runtimeSafety = new ClaudeRuntimeSafety();
   private readonly backgroundStops = new Map<string, (outcome: string) => void>();
   private processingSdkMessages = 0;
   private readonly harnessEnvironment: Record<string, string>;
@@ -2904,7 +2869,10 @@ class ClaudeAgentSession implements AgentSession {
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
   private readonly timelineAssembler = new TimelineAssembler();
   private readonly taskState = new ClaudeTaskState();
-  private readonly taskProtocolSource: ClaudeTaskProtocolSource;
+  private readonly taskProtocolSource = new ClaudeTaskProtocolSource({
+    getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
+    readWorkflowResult: readClaudeWorkflowResultFile,
+  });
   /**
    * Subagent tool calls Claude has already answered while the child still runs, with the input
    * they were launched with and the turn that answered them. A background child is answered at
@@ -2918,7 +2886,24 @@ class ClaudeAgentSession implements AgentSession {
       turnId: string | null;
     }
   >();
-  private readonly sidechainTracker: ClaudeSidechainTracker;
+  private readonly sidechainTracker = new ClaudeSidechainTracker({
+    getMcpServerNames: () => this.mcpServerNames(),
+    getToolInput: (toolUseId) =>
+      this.toolUseCache.get(toolUseId)?.input ??
+      this.settledSubagentToolCalls.get(toolUseId)?.input ??
+      null,
+    // Releases that predate the task protocol announce nothing, so the tracker keeps deriving
+    // identity and status from frames for them. Detecting the capability beats comparing version
+    // strings: it reacts to what this session actually does.
+    isDescriptorOwnedElsewhere: () => this.taskProtocolSource.isActive,
+    // A background child streams its frames after Claude has already answered the call, so its
+    // card is rebuilt from the settled call: a running one would replace the settled, labeled card.
+    // Late card updates retain the turn that answered the call.
+    needsSyntheticParentToolCard: (toolUseId) =>
+      (this.toolUseCache.has(toolUseId) || this.settledSubagentToolCalls.has(toolUseId)) &&
+      this.taskProtocolSource.needsSyntheticParentToolCard(toolUseId),
+    getSettledParentToolCall: (toolUseId) => this.settledSubagentToolCalls.get(toolUseId)?.item,
+  });
   private persistedHistory: PersistedTimelineEntry[] = [];
   private persistedProviderSubagentEvents: Extract<
     AgentStreamEvent,
@@ -2975,19 +2960,9 @@ class ClaudeAgentSession implements AgentSession {
 
   constructor(config: ClaudeAgentConfig, options: ClaudeAgentSessionOptions) {
     this.config = config;
-    this.subagentDecisions = options.subagentDecisions;
-    this.runtimeSafety = options.runtimeSafety ?? new ClaudeRuntimeSafety();
-    this.permissionShadow = options.permissionShadow;
-    const subagents = this.trackSubagents(options.subagentDecisions);
-    this.taskProtocolSource = subagents.source;
-    this.sidechainTracker = subagents.tracker;
-    this.recovery = options.recovery;
     this.launchEnv = options.launchEnv;
     this.wrap = options.wrap;
-    const { paseoTools } = options;
-    this.createPaseoServer = paseoTools
-      ? () => createPaseoMcpServer(paseoTools, { name: PASEO_MCP_SERVER_NAME, version: "2.0.0" })
-      : options.createWorkerPaseoServer;
+    this.paseoTools = options.paseoTools;
     this.agentId = options.agentId;
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
@@ -3017,8 +2992,6 @@ class ClaudeAgentSession implements AgentSession {
         handle.sessionId,
       );
     } else {
-      // ACP needs the native ID before the first prompt. Only the SDK can confirm persistence.
-      this.pendingFreshSessionId = options.freshSessionId ?? null;
       this.claudeSessionId = null;
       this.persistence = null;
     }
@@ -3688,27 +3661,19 @@ class ClaudeAgentSession implements AgentSession {
     // Before the delete below, so a rejected answer leaves the request pending
     // and answerable rather than consuming it for nothing. AgentManager only
     // drops its own copy once this resolves, so both maps survive the throw.
-    const resumeMode = this.planResumeMode;
-    try {
-      assertClaudeQuestionAnswerDeliverable(pending.request, response);
-    } catch (error) {
-      if (error instanceof ClaudeQuestionAnswerRequiredError) {
-        this.permissionShadow?.responded(requestId, resumeMode, { error: error.code });
-      }
-      throw error;
-    }
+    assertClaudeQuestionAnswerDeliverable(pending.request, response);
 
     this.pendingPermissions.delete(requestId);
     pending.cleanup?.();
 
-    let targetMode: PermissionMode | undefined;
     if (response.behavior === "allow") {
       if (pending.request.kind === "plan") {
         const selectedActionId = response.selectedActionId;
+        const resumeMode = this.planResumeMode;
         const shouldResumePriorMode =
           selectedActionId === "implement_resume" &&
           (resumeMode === "bypassPermissions" || resumeMode === "auto");
-        targetMode = shouldResumePriorMode ? resumeMode : "acceptEdits";
+        const targetMode: PermissionMode = shouldResumePriorMode ? resumeMode : "acceptEdits";
         await this.setMode(targetMode);
         this.pushToolCall(
           mapClaudeCompletedToolCall({
@@ -3734,15 +3699,9 @@ class ClaudeAgentSession implements AgentSession {
         updatedInput,
         updatedPermissions: this.normalizePermissionUpdates(response.updatedPermissions),
       };
-      this.permissionShadow?.responded(requestId, resumeMode, {
-        result,
-        ...(targetMode ? { mode: targetMode } : {}),
-      });
       pending.resolve(result);
     } else {
-      const result = this.resolveDeniedPermission(pending.request, response);
-      this.permissionShadow?.responded(requestId, resumeMode, { result });
-      pending.resolve(result);
+      pending.resolve(this.resolveDeniedPermission(pending.request, response));
       return;
     }
 
@@ -3783,36 +3742,6 @@ class ClaudeAgentSession implements AgentSession {
     return this.persistence;
   }
 
-  /** The task protocol source and sidechain tracker, recorded when the worker shadows them. */
-  private trackSubagents(decisions: ClaudeWorkerLaunchOptions["subagentDecisions"]) {
-    const sourceInput: ClaudeTaskProtocolSourceInput = {
-      getToolInput: (toolUseId) => this.toolUseCache.get(toolUseId)?.input ?? null,
-      readWorkflowResult: readClaudeWorkflowResultFile,
-    };
-    const trackerInput: ConstructorParameters<typeof ClaudeSidechainTracker>[0] = {
-      getMcpServerNames: () => this.mcpServerNames(),
-      getToolInput: (toolUseId) =>
-        this.toolUseCache.get(toolUseId)?.input ??
-        this.settledSubagentToolCalls.get(toolUseId)?.input ??
-        null,
-      // Releases that predate the task protocol announce nothing, so the tracker keeps deriving
-      // identity and status from frames for them. Detecting the capability beats comparing version
-      // strings: it reacts to what this session actually does.
-      isDescriptorOwnedElsewhere: () => this.taskProtocolSource.isActive,
-      // A background child streams its frames after Claude has already answered the call, so its
-      // card is rebuilt from the settled call: a running one would replace the settled, labeled card.
-      // Late card updates retain the turn that answered the call.
-      needsSyntheticParentToolCard: (toolUseId) =>
-        (this.toolUseCache.has(toolUseId) || this.settledSubagentToolCalls.has(toolUseId)) &&
-        this.taskProtocolSource.needsSyntheticParentToolCard(toolUseId),
-      getSettledParentToolCall: (toolUseId) => this.settledSubagentToolCalls.get(toolUseId)?.item,
-    };
-    return {
-      source: decisions?.source(sourceInput) ?? new ClaudeTaskProtocolSource(sourceInput),
-      tracker: decisions?.tracker(trackerInput) ?? new ClaudeSidechainTracker(trackerInput),
-    };
-  }
-
   hasPendingWakeup(): boolean {
     // A steer queued in Claude can open a new turn after this one settles.
     // A delivered task notification also waits for the next init.
@@ -3827,19 +3756,16 @@ class ClaudeAgentSession implements AgentSession {
     return this.isRuntimeSafeToStop();
   }
 
-  isRuntimeIdle(): boolean {
+  private isRuntimeSafeToStop(): boolean {
     return (
       !this.activeForegroundTurnId &&
       !this.autonomousTurn &&
       !this.mainTurnInFlight &&
       this.unstartedMessages.size === 0 &&
       this.pendingPermissions.size === 0 &&
-      this.processingSdkMessages === 0
+      this.processingSdkMessages === 0 &&
+      this.runtimeSafety.canStopRuntime()
     );
-  }
-
-  private isRuntimeSafeToStop(): boolean {
-    return this.isRuntimeIdle() && this.runtimeSafety.canStopRuntime();
   }
 
   async close(): Promise<void> {
@@ -4775,17 +4701,6 @@ class ClaudeAgentSession implements AgentSession {
     };
   }
 
-  /** Reports the launch plan to the RS worker's recovery comparison. */
-  private recordLaunch(
-    binding: Pick<ClaudeOptions, "resume" | "sessionId">,
-    appendedSystemPrompt: string,
-    plan: ClaudePromptSnapshotPlan,
-  ): void {
-    if (!this.recovery) return;
-    const appendHash = createHash("sha256").update(appendedSystemPrompt).digest("hex");
-    this.recovery.launch(binding, this.promptSnapshot, appendHash, plan);
-  }
-
   private commitPromptSnapshot(plan: ClaudePromptSnapshotPlan): void {
     if (this.promptSnapshot === plan.receipt && this.unboundAppendHash === plan.unboundAppendHash) {
       return;
@@ -4879,7 +4794,6 @@ class ClaudeAgentSession implements AgentSession {
       sessionBinding.resume = this.claudeSessionId;
     }
     const promptSnapshot = this.planPromptSnapshot(appendedSystemPrompt, sessionBinding);
-    this.recordLaunch(sessionBinding, appendedSystemPrompt, promptSnapshot);
 
     const base: ClaudeOptions = {
       cwd: this.config.cwd,
@@ -5011,8 +4925,11 @@ class ClaudeAgentSession implements AgentSession {
     }
 
     let paseoMcpServer: McpServer | null = null;
-    if (this.createPaseoServer && !(PASEO_MCP_SERVER_NAME in configuredExternal)) {
-      paseoMcpServer = this.createPaseoServer();
+    if (this.paseoTools && !(PASEO_MCP_SERVER_NAME in configuredExternal)) {
+      paseoMcpServer = createPaseoMcpServer(this.paseoTools, {
+        name: PASEO_MCP_SERVER_NAME,
+        version: "2.0.0",
+      });
       resolvedMcpServers[PASEO_MCP_SERVER_NAME] = {
         type: "sdk",
         name: PASEO_MCP_SERVER_NAME,
@@ -5455,28 +5372,7 @@ class ClaudeAgentSession implements AgentSession {
     code: number | null,
     signal: NodeJS.Signals | null,
   ): void {
-    const current = !this.closed && this.childProcess === child;
-    // Facts read before any branch changes them, for the RS recovery comparison.
-    const facts =
-      this.recovery && current
-        ? {
-            current,
-            clean: code === 0 && signal === null,
-            safe: this.isRuntimeSafeToStop(),
-            notificationTurn: Boolean(this.notificationTurnId),
-            runningTasks: this.taskProtocolSource.hasRunningTasks(),
-            turnActive: Boolean(this.activeForegroundTurnId || this.autonomousTurn),
-          }
-        : {
-            current,
-            clean: false,
-            safe: false,
-            notificationTurn: false,
-            runningTasks: false,
-            turnActive: false,
-          };
-    if (!current) {
-      this.recovery?.exit(facts, "ignored");
+    if (this.closed || this.childProcess !== child) {
       return;
     }
     this.childProcess = null;
@@ -5487,7 +5383,6 @@ class ClaudeAgentSession implements AgentSession {
       !this.notificationTurnId &&
       !this.taskProtocolSource.hasRunningTasks()
     ) {
-      this.recovery?.exit(facts, "clean");
       this.detachQuery();
       this.failRunningRuntimeTasks();
       this.logger.info(
@@ -5501,14 +5396,12 @@ class ClaudeAgentSession implements AgentSession {
       "Claude runtime exited unexpectedly",
     );
     if (this.activeForegroundTurnId || this.autonomousTurn) {
-      this.recovery?.exit(facts, "pump");
       this.failRunningRuntimeTasks();
       // The pump is about to throw. It waits for stderr to flush and reports the
       // real cause; reporting here first would replace that with a bare exit code
       // and detach this.query, which is how the pump recognizes its own stream.
       return;
     }
-    this.recovery?.exit(facts, "failed");
     // Drop the dead handles so the next write spawns a fresh process instead of
     // failing against a dead transport forever.
     this.detachQuery();
@@ -5560,11 +5453,6 @@ class ClaudeAgentSession implements AgentSession {
       this.processingSdkMessages++;
       try {
         const backgroundWork = this.runtimeSafety.observe(message);
-        const decision = this.subagentDecisions?.prepare();
-        if (decision) {
-          await decision;
-          if (!this.ownsQuery(activeQuery)) return true;
-        }
         if (message.type === "system" && message.subtype === "task_notification")
           this.backgroundStops.get(message.task_id)?.(message.status);
         logRawMessage(message);
@@ -6784,7 +6672,7 @@ class ClaudeAgentSession implements AgentSession {
 
   private mcpServerNames(): string[] {
     const names = new Set(Object.keys(this.config.mcpServers ?? {}));
-    if (this.createPaseoServer) {
+    if (this.paseoTools) {
       names.add(PASEO_MCP_SERVER_NAME);
     }
     return Array.from(names);
@@ -6794,31 +6682,13 @@ class ClaudeAgentSession implements AgentSession {
     return this.contextUsage.buildResultUsage(message, this.lastRuntimeModel ?? this.config.model);
   }
 
-  private handlePermissionRequest: CanUseTool = async (toolName, input, options) => {
-    const barrier = this.subagentDecisions?.beforePermission();
-    if (barrier) {
-      await barrier;
-      options.signal?.throwIfAborted();
-    }
-    return this.decidePermission(toolName, input, options);
-  };
-
-  private decidePermission: CanUseTool = async (
+  private handlePermissionRequest: CanUseTool = async (
     toolName,
     input,
     options,
   ): Promise<PermissionResult> => {
-    const ask = {
-      mode: this.currentMode,
-      planResumeMode: this.planResumeMode,
-      toolName,
-      input,
-      options,
-      mcpServerNames: this.mcpServerNames(),
-    };
     // Decide before publishing anything: bypassed asks never enter the permission UI.
     if (this.currentMode === "bypassPermissions" && bypassApprovesAsk(toolName, options)) {
-      this.permissionShadow?.asked(ask, null);
       return { behavior: "allow", updatedInput: input, toolUseID: options.toolUseID };
     }
 
@@ -6867,7 +6737,6 @@ class ClaudeAgentSession implements AgentSession {
       metadata: Object.keys(metadata).length ? metadata : undefined,
     };
 
-    this.permissionShadow?.asked(ask, request);
     this.pushEvent({
       type: "permission_requested",
       provider: "claude",
