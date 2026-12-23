@@ -1,0 +1,10 @@
+{"about": "A background task's notification arriving as a user message's text, not as a system record: a tool call, not a prompt."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "start"}]}}
+{"cli": "turn"}
+{"cli": "say", "content": [{"type": "text", "text": "Started the job."}]}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "<task-notification>\n<task-id>bg1</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n<status>completed</status>\n<summary>Background command \"Wait\" completed (exit code 0)</summary>\n</task-notification>"}]}, "parent_tool_use_id": null, "uuid": "11111111-2222-4333-8444-555555555555"}}
+{"cli": "say", "content": [{"type": "text", "text": "It finished."}]}
+{"cli": "result", "result": "It finished.", "idle": true}
+{"rs": "wait", "for": {"id": "prompt"}}

@@ -1,6 +1,7 @@
 //! Images a tool result carries (`provider-image-output.ts`): each one is written under the
 //! Paseo home by its content hash, and shown as a markdown image after its tool call.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -17,19 +18,17 @@ const MAX_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const OMITTED: &str =
     "Image output was omitted because it was not available as a file path or URL.";
 
-/// The Paseo home (`resolvePaseoHome`): `PASEO_HOME` when set and non-blank, else `~/.paseo`.
-/// Tests write to a scratch home instead, so they never touch a running daemon's home.
-pub(super) fn paseo_home() -> Option<PathBuf> {
-    #[cfg(test)]
-    {
-        Some(std::env::temp_dir().join(format!("paseo-home-test-{}", std::process::id())))
-    }
-    #[cfg(not(test))]
-    {
-        match std::env::var("PASEO_HOME") {
-            Ok(value) if !value.trim().is_empty() => Some(PathBuf::from(value)),
-            _ => dirs::home_dir().map(|home| home.join(".paseo")),
-        }
+/// The Paseo home (`resolvePaseoHome`) for an environment: `PASEO_HOME` when set and
+/// non-blank, else `HOME/.paseo`. The native transport passes the environment it launches the
+/// CLI with, as the worker's process environment decides the daemon's home.
+pub(super) fn paseo_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let blank = |v: &String| v.trim().is_empty();
+    match env.get("PASEO_HOME").filter(|v| !blank(v)) {
+        Some(home) => Some(PathBuf::from(home)),
+        None => match env.get("HOME").filter(|v| !blank(v)) {
+            Some(home) => Some(PathBuf::from(home).join(".paseo")),
+            None => dirs::home_dir().map(|home| home.join(".paseo")),
+        },
     }
 }
 
@@ -48,8 +47,7 @@ fn extension(mime: &str) -> &'static str {
 
 /// `materializeProviderImage`: the file the image is written to, named by its content hash.
 /// `None` when it cannot be written, which the caller shows as omitted.
-pub(super) fn materialize(data: &str, mime: Option<&str>) -> Option<PathBuf> {
-    let home = paseo_home()?;
+pub(super) fn materialize(home: &Path, data: &str, mime: Option<&str>) -> Option<PathBuf> {
     let (mime, payload) = split_data_url(data, mime);
     let bytes = decode(&payload)?;
     let hash = Sha256::digest(&bytes);
@@ -185,7 +183,8 @@ mod tests {
 
     #[test]
     fn writes_the_image_under_its_content_hash() {
-        let path = materialize(ONE_BY_ONE_PNG, Some("image/png")).expect("written");
+        let home = std::env::temp_dir().join(format!("paseo-images-test-{}", std::process::id()));
+        let path = materialize(&home, ONE_BY_ONE_PNG, Some("image/png")).expect("written");
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -196,7 +195,7 @@ mod tests {
         assert!(path.exists());
         // The same bytes name the same file.
         assert_eq!(
-            materialize(ONE_BY_ONE_PNG, Some("image/png")).as_deref(),
+            materialize(&home, ONE_BY_ONE_PNG, Some("image/png")).as_deref(),
             Some(path.as_path())
         );
     }

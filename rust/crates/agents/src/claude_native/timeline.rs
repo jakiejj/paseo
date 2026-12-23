@@ -10,7 +10,7 @@ mod replay;
 mod task_state;
 mod tools;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -44,6 +44,10 @@ pub(super) struct Timeline {
     assembler: Assembler,
     /// Claude's todo list, from its task tools and `TodoWrite` snapshots (`ClaudeTaskState`).
     tasks: TaskState,
+    /// Subagent handbacks whose acknowledgement has not come yet (`subagentHandbackIds`).
+    handbacks: Vec<String>,
+    /// The Paseo home images are written under (see `images::paseo_home`).
+    paseo_home: Option<std::path::PathBuf>,
     /// Calls the turn cancelled: a late denial for one of them is dropped (`canceledCalls`).
     canceled_calls: HashSet<String>,
     /// Calls shown as running (`openCalls`): the next update for them is `tool_call_update`.
@@ -53,6 +57,11 @@ pub(super) struct Timeline {
 }
 
 impl Timeline {
+    /// Sets the Paseo home from the environment the CLI is launched with.
+    pub(super) fn set_home_from_env(&mut self, env: &BTreeMap<String, String>) {
+        self.paseo_home = images::paseo_home(env);
+    }
+
     /// The tool calls and user text of one CLI message of the main conversation
     /// (`translateMessageToEvents`). Its assistant text is in [`Timeline::text`]. `owned` tells
     /// whether a finished task, by its id and call, is or belongs to a child.
@@ -315,8 +324,12 @@ impl Timeline {
     fn tool_result(&mut self, block: &Value, result: &Value) -> Vec<Item> {
         let (call, images) = handle_tool_result(&mut self.cache, block, result, &[]);
         let mut items: Vec<Item> = call.into_iter().map(|c| Item::Tool(Box::new(c))).collect();
+        let home = self.paseo_home.clone();
         for image in &images {
-            let text = match images::materialize(&image.data, image.mime_type.as_deref()) {
+            let written = home.as_deref().and_then(|home| {
+                images::materialize(home, &image.data, image.mime_type.as_deref())
+            });
+            let text = match written {
                 Some(path) => images::markdown(&path),
                 None => images::omitted().to_string(),
             };
@@ -325,9 +338,35 @@ impl Timeline {
         items
     }
 
+    /// Port of `mapSubagentHandbackBlock`: a subagent's handback call is its final message, so
+    /// its report is shown as the reply, and the call and its acknowledgement are hidden.
+    /// Returns whether the block was one.
+    pub(super) fn handback(&mut self, block: &Value, items: &mut Vec<Item>) -> bool {
+        if let Some(id) = block["tool_use_id"].as_str()
+            && let Some(at) = self.handbacks.iter().position(|h| h == id)
+        {
+            self.handbacks.remove(at);
+            return true;
+        }
+        let Some(call_id) = handback_call(block) else {
+            return false;
+        };
+        self.handbacks.push(call_id);
+        if let Some(report) = block["input"]["message"]
+            .as_str()
+            .filter(|m| !js_trim(m).is_empty())
+        {
+            items.push(Item::Assistant(report.to_string()));
+        }
+        true
+    }
+
     fn block_items(&mut self, blocks: &[Value]) -> Vec<Item> {
         let mut items = vec![];
         for block in blocks {
+            if self.handback(block, &mut items) {
+                continue;
+            }
             match block["type"].as_str().unwrap_or_default() {
                 "tool_use" | "server_tool_use" | "mcp_tool_use" => {
                     if let Some(call) = handle_tool_use_start(&mut self.cache, block, &[]) {
@@ -404,6 +443,9 @@ impl Timeline {
         let mut items = vec![];
         let structured = structured_result_index(blocks, &msg["tool_use_result"]);
         for (index, block) in blocks.iter().enumerate() {
+            if self.handback(block, &mut items) {
+                continue;
+            }
             match block["type"].as_str().unwrap_or_default() {
                 "text" => {
                     let text = block["text"].as_str().unwrap_or_default();
@@ -450,6 +492,17 @@ fn message_id(msg: &Value) -> Option<String> {
     ]
     .into_iter()
     .find_map(|v| Some(js_trim(v.as_str()?).to_string()).filter(|s| !s.is_empty()))
+}
+
+/// Port of `readClaudeSubagentHandback`: the call id of a `SubagentHandback` tool use.
+fn handback_call(block: &Value) -> Option<String> {
+    if block["type"] != "tool_use" || block["name"] != "SubagentHandback" {
+        return None;
+    }
+    block["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(String::from)
 }
 
 /// `isSyntheticUserEntry`: a row Claude Code wrote for itself, not a prompt.

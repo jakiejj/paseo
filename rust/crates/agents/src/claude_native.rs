@@ -277,9 +277,13 @@ impl Inner {
             acp: OnceLock::new(),
             client: OnceLock::new(),
             arriving: watch::Sender::new(VecDeque::new()),
-            st: Mutex::new(St {
-                config_dir: turns::config_dir(&launch.env),
-                ..St::default()
+            st: Mutex::new({
+                let mut st = St {
+                    config_dir: turns::config_dir(&launch.env),
+                    ..St::default()
+                };
+                st.timeline.set_home_from_env(&launch.env);
+                st
             }),
         })
     }
