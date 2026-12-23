@@ -14,11 +14,12 @@
 mod catalog;
 pub(crate) mod children;
 mod events;
-mod history;
-mod js;
+pub(crate) mod history;
+pub(crate) mod js;
 mod launch;
 mod mcp;
 mod metrics;
+pub(crate) mod notification;
 pub(crate) mod permissions;
 mod presentation;
 // Used by the turn port that follows.
@@ -38,6 +39,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use paseo_plugin::Transcripts;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -343,6 +345,11 @@ impl Inner {
             relaunch: false,
             keep_snapshot,
         };
+        let children = if resuming {
+            self.replay(cwd, &id).await
+        } else {
+            history::Replay::default()
+        };
         let response = {
             let mut st = self.st();
             if st.session.is_some() {
@@ -360,6 +367,7 @@ impl Inner {
             let current_mode = session.mode.clone();
             st.permissions.observe_mode(&session.mode);
             st.session = Some(session);
+            st.children.restore(children);
             let inventory = Self::inventory(&st);
             st.published = Some(inventory.clone());
             json!({
@@ -372,6 +380,24 @@ impl Inner {
         };
         // Sent once Claude runs: before the reply the runtime has no session id to file it under.
         Ok(response)
+    }
+
+    /// The subagents the session's transcripts hold (`loadPersistedHistory` in agent.ts).
+    async fn replay(&self, cwd: &str, id: &str) -> history::Replay {
+        let env = self.launch.env.clone();
+        let (cwd, id) = (PathBuf::from(cwd), id.to_string());
+        let read = tokio::task::spawn_blocking(move || {
+            let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
+            let state = crate::sessions::Claude.state_dir(&var)?;
+            Some(crate::subagents::claude_history(&state, &cwd, &id, now_ms()).replay)
+        });
+        match read.await {
+            Ok(replay) => replay.unwrap_or_default(),
+            Err(e) => {
+                tracing::warn!("reading Claude history: {e}");
+                history::Replay::default()
+            }
+        }
     }
 
     /// The running CLI, launching it (again) when needed.

@@ -211,6 +211,29 @@ pub(crate) fn claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) 
         .join(format!("{session_id}.jsonl"))
 }
 
+/// Where a session's transcript is, for reading it: Claude Code resumes a session from any
+/// directory and keeps appending to the transcript in the project folder where it started.
+/// The expected path when there is none (port of `claudeTranscriptPath`, claude/project-dir.ts).
+pub(crate) fn find_claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
+    let expected = claude_transcript(state_dir, cwd, session_id);
+    if expected.exists() {
+        return expected;
+    }
+    let name = format!("{session_id}.jsonl");
+    let mut projects: Vec<_> = std::fs::read_dir(state_dir.join("projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    projects.sort();
+    projects
+        .into_iter()
+        .map(|p| p.join(&name))
+        .find(|p| p.exists())
+        .unwrap_or(expected)
+}
+
 /// Codex's `rollout-*-<id>.jsonl` files.
 pub(crate) fn codex_rollouts(state_dir: &Path, session_id: &str) -> impl Iterator<Item = PathBuf> {
     let suffix = format!("-{session_id}.jsonl");

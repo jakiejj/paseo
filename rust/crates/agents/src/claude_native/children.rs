@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::history::Replay;
 use super::js::{trim, trimmed, truthy};
 use super::presentation::{Facts, resolve_observed_model, subtitle};
 
@@ -176,13 +177,13 @@ pub(crate) enum Entry {
     Other,
 }
 
-const RUNNING: &str = "running";
+pub(crate) const RUNNING: &str = "running";
 const SUBAGENT_TASK: &str = "local_agent";
 const WORKFLOW_TASK: &str = "local_workflow";
 const HANDBACK_TOOL: &str = "SubagentHandback";
 
 /// task-status.ts: paused and pending read as running; killed is a cancellation.
-fn task_status(raw: Option<&str>) -> Option<&'static str> {
+pub(crate) fn task_status(raw: Option<&str>) -> Option<&'static str> {
     Some(match raw? {
         "pending" | "running" | "paused" => RUNNING,
         "completed" => "completed",
@@ -850,14 +851,6 @@ struct Row {
     historical: bool,
 }
 
-/// `ClaudeRestoredSubagent`, with the row the transcript gives it.
-pub(crate) struct Restored {
-    /// The transcript's agent id: the task id Claude resumes the child under.
-    pub(crate) task_id: Option<String>,
-    pub(crate) facts: Facts,
-    pub(crate) child: Child,
-}
-
 /// A main-thread tool call (`ToolUseCacheEntry`).
 #[derive(Clone)]
 struct Call {
@@ -969,26 +962,25 @@ pub(crate) struct Children {
 impl Children {
     /// Port of `ClaudeTaskProtocolSource.restore`, and of the replayed events'
     /// rows: list what the transcript of a reopened session holds.
-    pub(crate) fn restore(&mut self, children: Vec<Restored>) {
-        for r in children {
-            let id = r.child.id.clone();
-            if let Some(task) = r.task_id {
-                self.state.apply(Input::Restore {
-                    subagents: vec![RestoredTask {
-                        task_id: task.clone(),
-                        id: id.clone(),
-                    }],
-                });
-                if self.state.restored.contains_key(&task) {
-                    self.restored.insert(task, (id.clone(), r.facts));
-                }
+    pub(crate) fn restore(&mut self, replay: Replay) {
+        for t in replay.tasks {
+            self.state.apply(Input::Restore {
+                subagents: vec![RestoredTask {
+                    task_id: t.task_id.clone(),
+                    id: t.id.clone(),
+                }],
+            });
+            if self.state.restored.contains_key(&t.task_id) {
+                self.restored.insert(t.task_id, (t.id, t.facts));
             }
-            match self.rows.iter_mut().find(|row| row.child.id == id) {
-                Some(row) if row.historical => row.child = r.child,
+        }
+        for child in replay.children {
+            match self.rows.iter_mut().find(|row| row.child.id == child.id) {
+                Some(row) if row.historical => row.child = child,
                 // A live child is not replaced by its history.
                 Some(_) => {}
                 None => self.rows.push(Row {
-                    child: r.child,
+                    child,
                     historical: true,
                 }),
             }
@@ -1437,6 +1429,7 @@ fn task_status_name(status: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::history::Task;
     use super::*;
 
     fn started(task: &str, tool: &str, extra: Value) -> Value {
@@ -1680,15 +1673,14 @@ mod tests {
         );
     }
 
-    fn restored(status: &'static str) -> Restored {
+    fn restored(status: &'static str) -> Replay {
         let facts = Facts {
             title: Some("Explore".into()),
             model: Some("claude-opus-5".into()),
             ..Facts::default()
         };
-        Restored {
-            task_id: Some("t1".into()),
-            child: Child {
+        Replay {
+            children: vec![Child {
                 id: "c1".into(),
                 title: Some("Explore".into()),
                 description: None,
@@ -1698,15 +1690,20 @@ mod tests {
                 status,
                 created_at: 1,
                 updated_at: 2,
-            },
-            facts,
+            }],
+            tasks: vec![Task {
+                task_id: "t1".into(),
+                id: "c1".into(),
+                facts,
+            }],
+            ..Replay::default()
         }
     }
 
     #[test]
     fn claude_resumes_a_restored_child_on_its_own_row() {
         let mut children = Children::default();
-        children.restore(vec![restored("completed")]);
+        children.restore(restored("completed"));
         assert!(!children.running());
         children.observe(&started("t1", "c9", json!({})), 5);
         assert_eq!(statuses(&children), [("c1", "running")]);
@@ -1722,7 +1719,7 @@ mod tests {
     #[test]
     fn a_child_left_running_by_a_dead_process_is_listed_once_claude_settles_it() {
         let mut children = Children::default();
-        children.restore(vec![restored("running")]);
+        children.restore(restored("running"));
         assert!(children.listed().is_empty() && !children.running());
         children.observe(&notified("t1", "c1", "stopped"), 5);
         assert_eq!(statuses(&children), [("c1", "canceled")]);

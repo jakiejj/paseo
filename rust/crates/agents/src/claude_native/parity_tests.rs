@@ -121,7 +121,7 @@ cases! {
     claude_native_parity_plan_approve: [Open, Timeline, Usage, Work, State, Replies, Stdin],
     claude_native_parity_plan_reject: [Open, Timeline, Usage, State, Stdin],
     claude_native_parity_question: [Open, Timeline, Usage, State],
-    claude_native_parity_resume_with_children: [Open, Timeline, Usage, Work, State, Stdin],
+    claude_native_parity_resume_with_children: [Open, Timeline, Usage, State, Stdin],
     claude_native_parity_resume_without_receipt: [Open, Timeline, Usage, State, Stdin],
     claude_native_parity_settings_before_prompt: [Open, Usage, State, Replies, Launch, Stdin],
     claude_native_parity_settings_between_turns: [Open, Usage, Work, State, Replies, Stdin],

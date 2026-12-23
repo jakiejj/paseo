@@ -53,3 +53,65 @@ pub(crate) fn number(x: f64) -> String {
         }
     }
 }
+
+/// `Date.parse` of an ISO 8601 date time, in milliseconds. JavaScript reads one without an
+/// offset as local time; this reads it as UTC, since a pure module knows no time zone.
+/// The other formats JavaScript accepts are not read: Claude Code writes `toISOString`.
+pub(crate) fn date_parse(s: &str) -> Option<i64> {
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let t = s.get(r)?;
+        t.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| t.parse().ok())?
+    };
+    let is = |at: usize, c: &[u8]| s.as_bytes().get(at).is_some_and(|b| c.contains(b));
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    if !is(4, b"-") || !is(7, b"-") || !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Days since 1970, counting years from March.
+    let (y, m) = if mo <= 2 {
+        (y - 1, mo + 9)
+    } else {
+        (y, mo - 3)
+    };
+    let days = 365 * y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400);
+    let days = days + (153 * m + 2) / 5 + d - 1 - 719_468;
+    if s.len() == 10 {
+        return Some(days * 86_400_000);
+    }
+    let (h, mi) = (num(11..13)?, num(14..16)?);
+    if !is(10, b"Tt") || !is(13, b":") {
+        return None;
+    }
+    let (mut rest, mut sec, mut ms) = (&s[16..], 0, 0);
+    if rest.starts_with(':') {
+        sec = num(17..19)?;
+        rest = &s[19..];
+        if let Some(frac) = rest.strip_prefix('.') {
+            let digits = frac.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0 {
+                return None;
+            }
+            let head: String = frac[..digits].chars().chain("00".chars()).take(3).collect();
+            ms = head.parse::<i64>().ok()?;
+            rest = &frac[digits..];
+        }
+    }
+    let midnight = h == 24 && mi == 0 && sec == 0 && ms == 0;
+    if (h > 23 && !midnight) || mi > 59 || sec > 59 {
+        return None;
+    }
+    let offset = match rest.as_bytes() {
+        [] | [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), a, b, b':', c, d]
+            if [a, b, c, d].iter().all(|x| x.is_ascii_digit()) =>
+        {
+            let two = |x: &u8, y: &u8| i64::from(x - b'0') * 10 + i64::from(y - b'0');
+            let minutes = two(a, b) * 60 + two(c, d);
+            if *sign == b'-' { -minutes } else { minutes }
+        }
+        _ => return None,
+    };
+    Some(((days * 24 + h) * 60 + mi - offset) * 60_000 + sec * 1000 + ms)
+}
