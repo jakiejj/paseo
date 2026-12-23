@@ -25,6 +25,12 @@ pub enum PromoteBehavior {
     Interrupt,
 }
 
+/// A steer on its way to the provider: the timeline items that show it.
+pub(super) struct Steered {
+    items: Vec<Value>,
+    images_dropped: bool,
+}
+
 impl AgentRt {
     fn can_steer(st: &State) -> bool {
         st.agent.capabilities.iter().any(|c| c == "steer")
@@ -197,18 +203,49 @@ impl AgentRt {
             live
         };
         let (blocks, images_dropped) = q.p.blocks(&q.batch, live.images);
-        let reply = live
-            .conn
-            .send_request(STEER_METHOD, steer_params(&live.session_id, blocks))
+        let steer_id = new_id("steer");
+        let items = std::iter::once(q)
+            .chain(&q.batch)
+            .map(|row| {
+                let mut data = row.p.user_data(live.images);
+                data["steered"] = json!(true);
+                data["prompt"] = json!(row.id);
+                if let Some(batch) = q.batch_id() {
+                    data["batch"] = json!(batch);
+                }
+                data
+            })
+            .collect();
+        let steered = Steered {
+            items,
+            images_dropped,
+        };
+        self.st
+            .lock()
             .await
-            .map_err(internal)?;
-        drop(gate);
-        // Never under `st`: the reader needs it for the updates ahead of the reply.
-        let res = reply.await.map_err(internal)?;
-        if steer_outcome(&res).map_err(internal)? == SteerOutcome::NoRunningTurn {
-            return Ok(false);
+            .steers
+            .insert(steer_id.clone(), steered);
+        let sent = async {
+            let params = steer_params(&live.session_id, &steer_id, blocks);
+            let reply = live.conn.send_request(STEER_METHOD, params).await?;
+            drop(gate);
+            // Never under `st`: the reader needs it for the updates ahead of the reply.
+            let res = reply.await?;
+            Ok::<_, RpcError>((steer_outcome(&res)?, res))
         }
+        .await;
         let mut st = self.st.lock().await;
+        let res = match sent {
+            Ok((SteerOutcome::NoRunningTurn, _)) => {
+                st.steers.remove(&steer_id);
+                return Ok(false);
+            }
+            Ok((_, res)) => res,
+            Err(e) => {
+                st.steers.remove(&steer_id);
+                return Err(internal(e));
+            }
+        };
         for row in std::iter::once(q).chain(&q.batch) {
             match (row.p.notice_from(), st.turn_notices.as_mut()) {
                 (Some(from), Some(notices)) => {
@@ -216,26 +253,40 @@ impl AgentRt {
                 }
                 _ => st.turn_notices = None,
             }
-            let mut data = row.p.user_data(live.images);
-            data["steered"] = json!(true);
-            if let Some(id) = res["steerId"].as_str() {
+        }
+        // An adapter that reports when the provider takes a steer up has recorded it already.
+        if res["steerId"].is_null() {
+            self.show_steer(&mut st, &steer_id, false).await;
+        } else {
+            self.record_steer(&mut st, &steer_id).await;
+        }
+        st.last_active = Instant::now();
+        Ok(true)
+    }
+
+    /// Put the message of steer `id` in the timeline, unless it is there. The provider's echo of
+    /// it comes before the reply to it; the answer to our request can come after both.
+    pub(super) async fn record_steer(&self, st: &mut State, id: &str) {
+        self.show_steer(st, id, true).await;
+    }
+
+    async fn show_steer(&self, st: &mut State, id: &str, named: bool) {
+        let Some(steered) = st.steers.remove(id) else {
+            return;
+        };
+        for mut data in steered.items {
+            if named {
                 data["steer_id"] = json!(id);
             }
-            data["prompt"] = json!(row.id);
-            if let Some(batch) = q.batch_id() {
-                data["batch"] = json!(batch);
-            }
-            self.push(&mut st, TimelineKind::UserMessage, data).await;
+            self.push(st, TimelineKind::UserMessage, data).await;
         }
-        if images_dropped {
+        if steered.images_dropped {
             self.push(
-                &mut st,
+                st,
                 TimelineKind::System,
                 text("This agent does not accept images; they were not sent."),
             )
             .await;
         }
-        st.last_active = Instant::now();
-        Ok(true)
     }
 }

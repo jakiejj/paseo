@@ -693,7 +693,10 @@ impl Conn {
         self.process_exited.is_cancelled()
     }
 
-    fn mark_closed(&self) {
+    /// Take no new requests. An in-process adapter calls this on the runtime's end when its
+    /// process ended, before it answers the turn: the next prompt then starts a new adapter
+    /// instead of reaching this one.
+    pub fn mark_closed(&self) {
         *paseo_core::lock(&self.closed) = true;
     }
 
@@ -829,13 +832,19 @@ pub fn steering_supported(init: &Value) -> bool {
 /// [`STEER_METHOD`] params. `idleBehavior: promptRequired` makes an adapter
 /// with no running turn answer [`SteerOutcome::NoRunningTurn`] instead of
 /// starting a turn of its own, which the runtime would not track.
-pub fn steer_params(session_id: &str, prompt: Vec<Value>) -> Value {
+///
+/// `steer_id` names the steer. An adapter that hears when the provider takes the message up sends
+/// a [`STEER_CONSUMED`] update with it, ahead of the reply to it.
+pub fn steer_params(session_id: &str, steer_id: &str, prompt: Vec<Value>) -> Value {
     json!({
         "sessionId": session_id,
         "prompt": prompt,
-        "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+        "_meta": {"steering": {"idleBehavior": "promptRequired", "steerId": steer_id}},
     })
 }
+
+/// The `sessionUpdate` kind that says the provider took up the steer `steerId`.
+pub const STEER_CONSUMED: &str = "_paseo_steer_consumed";
 
 /// What a [`STEER_METHOD`] request did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1155,11 +1164,11 @@ mod tests {
 
     #[test]
     fn steer_request_asks_for_prompt_required_when_idle() {
-        let p = steer_params("s1", vec![json!({"type": "text", "text": "hi"})]);
+        let p = steer_params("s1", "steer_1", vec![json!({"type": "text", "text": "hi"})]);
         assert_eq!(
             p,
             json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "hi"}],
-                   "_meta": {"steering": {"idleBehavior": "promptRequired"}}})
+                   "_meta": {"steering": {"idleBehavior": "promptRequired", "steerId": "steer_1"}}})
         );
     }
 
