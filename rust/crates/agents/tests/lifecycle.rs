@@ -78,6 +78,9 @@ fn phone() -> Caller {
     Caller::client("phone")
 }
 
+/// Nothing listens on port 1.
+const UNUSED_ADDRESS: &str = "127.0.0.1:1";
+
 fn write_config(home: &Path) -> anyhow::Result<()> {
     write_config_with(home, "")
 }
@@ -1017,7 +1020,10 @@ async fn boot_inner(
     Ctx,
     tokio::sync::broadcast::Receiver<paseo_core::events::Event>,
 )> {
-    let config = Config::load(home)?;
+    let mut config = Config::load(home)?;
+    // Not the default address: a daemon running on this machine listens there, and the agents
+    // these tests start would call it with their test tokens.
+    config.server.listen = UNUSED_ADDRESS.into();
     let ctx = Ctx::with_db(config, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
@@ -1231,7 +1237,7 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no session/new"))?;
     let paseo = &new["params"]["mcpServers"][0];
     assert_eq!(paseo["type"], "http");
-    assert_eq!(paseo["url"], "http://127.0.0.1:6866/mcp");
+    assert_eq!(paseo["url"], format!("http://{UNUSED_ADDRESS}/mcp"));
     let bearer = paseo["headers"][0]["value"]
         .as_str()
         .unwrap_or_default()
