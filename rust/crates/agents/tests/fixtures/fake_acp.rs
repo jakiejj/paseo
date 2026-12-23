@@ -49,6 +49,7 @@
 //! first line is `{method: "_env", params: {paseo: [names]}}`, the `PASEO*`
 //! variables it was started with.
 //! `$FAKE_ACP_INIT_DELAY_MS` delays the `initialize` reply.
+//! `$FAKE_ACP_INIT_GATE` holds the `initialize` reply until that file exists.
 //! `$FAKE_ACP_ERROR_KIND` fails every `session/prompt` with an internal
 //! error whose `data.errorKind` is its value, as claude-agent-acp reports a
 //! rate limit or a signed-out account.
@@ -710,6 +711,11 @@ impl Fake {
                         .and_then(|v| v.parse().ok())
                     {
                         std::thread::sleep(Duration::from_millis(ms));
+                    }
+                    if let Some(gate) = std::env::var_os("FAKE_ACP_INIT_GATE") {
+                        while !std::path::Path::new(&gate).exists() {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
                     }
                     let mut r = json!({"protocolVersion": 1, "agentCapabilities": {
                         "loadSession": true,

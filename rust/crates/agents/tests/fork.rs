@@ -10,7 +10,7 @@ use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::services::WorkspaceService;
 use paseo_core::{ApiError, ApiResult, Caller, Ctx};
-use paseo_protocol::types::{Agent, TimelineItem, TimelineKind, Workspace};
+use paseo_protocol::types::{Agent, AgentStatus, TimelineItem, TimelineKind, Workspace};
 use serde_json::{Value, json};
 
 const WS: &str = "wks_1";
@@ -132,8 +132,15 @@ impl Env {
     }
 
     async fn wait(&self, id: &str) -> anyhow::Result<Agent> {
-        self.agent("agent.wait", json!({"id": id, "timeout_ms": 10_000}))
-            .await
+        let agent = self
+            .agent("agent.wait", json!({"id": id, "timeout_ms": 60_000}))
+            .await?;
+        anyhow::ensure!(
+            !matches!(agent.status, AgentStatus::Running | AgentStatus::Starting),
+            "agent {id} still {:?} after 60 s",
+            agent.status
+        );
+        Ok(agent)
     }
 
     /// Waits until the timeline of `id` holds `n` finished turns: the condition, not a fixed delay.

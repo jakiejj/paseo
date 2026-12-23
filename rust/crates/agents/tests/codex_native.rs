@@ -103,11 +103,19 @@ impl Env {
         Ok(serde_json::from_value(self.call("agent.create", p).await?)?)
     }
 
+    /// The agent once it stops running. A turn still running at the end is an error: a test
+    /// that read on would see half a reply.
     async fn wait(&self, id: &str) -> anyhow::Result<Agent> {
-        Ok(serde_json::from_value(
-            self.call("agent.wait", json!({"id": id, "timeout_ms": 10_000}))
+        let agent: Agent = serde_json::from_value(
+            self.call("agent.wait", json!({"id": id, "timeout_ms": 60_000}))
                 .await?,
-        )?)
+        )?;
+        anyhow::ensure!(
+            !matches!(agent.status, AgentStatus::Running | AgentStatus::Starting),
+            "agent {id} still {:?} after 60 s",
+            agent.status
+        );
+        Ok(agent)
     }
 
     async fn items(&self, id: &str) -> anyhow::Result<Vec<TimelineItem>> {

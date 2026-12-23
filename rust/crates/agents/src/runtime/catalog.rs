@@ -734,14 +734,14 @@ mod tests {
             awaited: false,
             replaced: Default::default(),
         };
-        let done = |result: Result<(), String>| async move {
+        let done = |result: Result<(), String>| {
             let shared = async move { result }.boxed().shared();
-            let _ = shared.clone().await;
+            let _ = shared.clone().now_or_never();
             shared
         };
         let running = probe(futures::future::pending().boxed().shared());
-        let ready = probe(done(Ok(())).await);
-        let failed = probe(done(Err("no".into())).await);
+        let ready = probe(done(Ok(())));
+        let failed = probe(done(Err("no".into())));
         let (soon, later) = (started + PROBE_RETRY / 2, started + PROBE_RETRY);
         for p in [&running, &ready, &failed] {
             assert_eq!(p.due(&fingerprint("one"), soon), Due::No);
