@@ -9,7 +9,7 @@
 mod bypass;
 mod request;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
@@ -23,7 +23,9 @@ use super::timeline::tool_fields;
 const DENIED: &str = "Permission request denied";
 /// The deny message a denied request's timeline row shows (`recordDeniedPermissionTimeline`).
 const DENIED_ROW: &str = "Permission denied";
-/// The error an aborted ask answers with (the SDK's answer to a rejected `canUseTool`).
+/// The error an ask the turn was cancelled under answers with (`rejectAllPendingPermissions`).
+pub(crate) const CANCELED: &str = "Permission request canceled";
+/// The error an ask the CLI withdrew answers with: the SDK's abort of `canUseTool`.
 pub(crate) const ABORTED: &str = "Permission request aborted";
 
 /// The SDK's `canUseTool` options for a CLI `can_use_tool` request (`processControlRequest`
@@ -482,8 +484,8 @@ struct Pending {
 /// itself, and the mode a plan returns to.
 #[derive(Default)]
 pub(crate) struct Ledger {
-    /// Pending by CLI request id.
-    pending: HashMap<String, Pending>,
+    /// Pending by CLI request id, in the order the asks came (`withdraw_all` keeps it).
+    pending: Vec<(String, Pending)>,
     /// Commands granted "for this session": Claude Code keeps the rule for the session.
     granted: HashSet<String>,
     /// `planResumeMode`: the mode a plan approval can return to.
@@ -551,14 +553,15 @@ impl Ledger {
             Some(_) => None,
             None => self.denied_row(&request, &json!({"behavior": "deny"}), scope.cwd),
         };
-        self.pending.insert(
+        self.pending.retain(|(id, _)| id != ask.cli_id);
+        self.pending.push((
             ask.cli_id.into(),
             Pending {
                 request: request.clone(),
                 prompt,
                 acp_id: 0,
             },
-        );
+        ));
         Ok(match shown {
             Some((method, params)) => Asked::Prompt {
                 method,
@@ -575,15 +578,33 @@ impl Ledger {
 
     /// The ACP request id a prompt went out under, for a withdrawal.
     pub(crate) fn sent(&mut self, cli_id: &str, acp_id: u64) {
-        if let Some(p) = self.pending.get_mut(cli_id) {
+        if let Some(p) = self.get_mut(cli_id) {
             p.acp_id = acp_id;
         }
     }
 
+    fn get(&self, cli_id: &str) -> Option<&Pending> {
+        self.pending
+            .iter()
+            .find(|(id, _)| id == cli_id)
+            .map(|(_, p)| p)
+    }
+
+    fn get_mut(&mut self, cli_id: &str) -> Option<&mut Pending> {
+        self.pending
+            .iter_mut()
+            .find(|(id, _)| id == cli_id)
+            .map(|(_, p)| p)
+    }
+
+    fn take(&mut self, cli_id: &str) -> Option<Pending> {
+        let at = self.pending.iter().position(|(id, _)| id == cli_id)?;
+        Some(self.pending.remove(at).1)
+    }
+
     /// The prompt again, for a reply that could not be delivered.
     pub(crate) fn reprompt(&self, cli_id: &str) -> Option<(&'static str, Value)> {
-        self.pending
-            .get(cli_id)
+        self.get(cli_id)
             .and_then(|p| p.prompt.as_ref())
             .map(|p| (p.method, p.params.clone()))
     }
@@ -596,7 +617,7 @@ impl Ledger {
         reply: Option<&Value>,
         cwd: &str,
     ) -> Option<Answer> {
-        let pending = self.pending.get(cli_id)?;
+        let pending = self.get(cli_id)?;
         let response = match (&pending.prompt, reply) {
             (Some(prompt), Some(reply)) => prompt.answer(reply),
             _ => json!({"behavior": "deny"}),
@@ -617,7 +638,7 @@ impl Ledger {
         } else {
             self.denied_row(&pending.request, &response, cwd)
         };
-        self.pending.remove(cli_id)?;
+        self.take(cli_id)?;
         self.retain(&outcome["result"]);
         Some(Answer {
             response,
@@ -629,13 +650,13 @@ impl Ledger {
     /// Withdraws an ask: the CLI withdrew it, or the turn was cancelled. Returns the ACP id
     /// the prompt went out under.
     pub(crate) fn withdraw(&mut self, cli_id: &str) -> Option<u64> {
-        self.pending.remove(cli_id).map(|p| p.acp_id)
+        self.take(cli_id).map(|p| p.acp_id)
     }
 
     /// Every ask still pending, withdrawn: their CLI and ACP ids.
     pub(crate) fn withdraw_all(&mut self) -> Vec<(String, u64)> {
         self.pending
-            .drain()
+            .drain(..)
             .map(|(cli, p)| (cli, p.acp_id))
             .collect()
     }
@@ -798,6 +819,8 @@ fn respond(request: &Value, response: &Value, plan_resume_mode: Option<&str>) ->
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     /// The worker's recorded decisions, driven through the native path: each ask's CLI request

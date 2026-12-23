@@ -622,13 +622,6 @@ impl Inner {
             self.update(update).await;
         }
         let cli = self.cli.lock().await.clone().filter(|c| !c.is_closed());
-        if let Some(cli) = &cli {
-            for (request_id, _) in &permissions {
-                let _ = cli
-                    .send_raw(&control_error(request_id, permissions::ABORTED))
-                    .await;
-            }
-        }
         if let Ok(acp) = self.acp() {
             for (_, acp_id) in &permissions {
                 let _ = acp
@@ -643,6 +636,14 @@ impl Inner {
                 .await
         {
             tracing::debug!("claude interrupt: {e}");
+        }
+        // After the interrupt, as the worker answers: each ask the CLI still holds is refused.
+        if let Some(cli) = &cli {
+            for (request_id, _) in &permissions {
+                let _ = cli
+                    .send_raw(&control_error(request_id, permissions::CANCELED))
+                    .await;
+            }
         }
         if let Some(id) = autonomous {
             self.update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": id, "state": "stopped"}))
@@ -911,8 +912,14 @@ impl Inner {
                 let _ = cli.send_raw(&control_success(&cli_id, result)).await;
             }
             Ok(Asked::Prompt { method, params, .. }) => {
-                self.prompt_permission(cli, cli_id, method, params, tool_use_id)
-                    .await;
+                // The reply, and any mode switch it makes, wait on the CLI's own reader, which is
+                // the task that handed us this ask.
+                let (inner, cli) = (self.clone(), cli.clone());
+                tokio::spawn(async move {
+                    inner
+                        .prompt_permission(&cli, cli_id, method, params, tool_use_id)
+                        .await;
+                });
             }
         }
     }
