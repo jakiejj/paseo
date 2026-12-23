@@ -17,11 +17,12 @@ mod events;
 pub(crate) mod history;
 pub(crate) mod js;
 mod launch;
+mod load;
 mod mcp;
 mod metrics;
 pub(crate) mod notification;
-pub(crate) mod permissions;
 mod partial_json;
+pub(crate) mod permissions;
 mod presentation;
 // Used by the turn port that follows.
 #[allow(dead_code)]
@@ -42,7 +43,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use paseo_plugin::Transcripts;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
@@ -348,16 +348,21 @@ impl Inner {
             relaunch: false,
             keep_snapshot,
         };
-        let children = if resuming {
-            self.replay(cwd, &id).await
-        } else {
-            history::Replay::default()
-        };
-        let response = {
+        {
             let mut st = self.st();
             if st.session.is_some() {
                 return Err(RpcError::internal("Claude session already open"));
             }
+            st.permissions.observe_mode(&session.mode);
+            st.session = Some(session);
+        }
+        if resuming {
+            // The runtime keeps its own copy of the conversation, except for one it imports.
+            let conversation = params["_meta"]["paseo"]["replay"] != false;
+            self.load_history(cwd, &id, conversation).await;
+        }
+        let response = {
+            let mut st = self.st();
             let modes: Vec<_> = MODES
                 .iter()
                 .map(|(id, name, description)| json!({"id": id, "name": name, "description": description}))
@@ -366,11 +371,11 @@ impl Inner {
                 .iter()
                 .map(|m| json!({"modelId": m, "name": m}))
                 .collect();
-            let current_model = session.model.clone().unwrap_or_else(|| "default".into());
-            let current_mode = session.mode.clone();
-            st.permissions.observe_mode(&session.mode);
-            st.session = Some(session);
-            st.children.restore(children);
+            let session = st.session.as_ref();
+            let current_model = session
+                .and_then(|s| s.model.clone())
+                .unwrap_or_else(|| "default".into());
+            let current_mode = session.map(|s| s.mode.clone());
             let inventory = Self::inventory(&st);
             st.published = Some(inventory.clone());
             json!({
@@ -383,24 +388,6 @@ impl Inner {
         };
         // Sent once Claude runs: before the reply the runtime has no session id to file it under.
         Ok(response)
-    }
-
-    /// The subagents the session's transcripts hold (`loadPersistedHistory` in agent.ts).
-    async fn replay(&self, cwd: &str, id: &str) -> history::Replay {
-        let env = self.launch.env.clone();
-        let (cwd, id) = (PathBuf::from(cwd), id.to_string());
-        let read = tokio::task::spawn_blocking(move || {
-            let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
-            let state = crate::sessions::Claude.state_dir(&var)?;
-            Some(crate::subagents::claude_history(&state, &cwd, &id, now_ms()).replay)
-        });
-        match read.await {
-            Ok(replay) => replay.unwrap_or_default(),
-            Err(e) => {
-                tracing::warn!("reading Claude history: {e}");
-                history::Replay::default()
-            }
-        }
     }
 
     /// The running CLI, launching it (again) when needed.
@@ -611,7 +598,11 @@ impl Inner {
             }
             st.in_turn = false;
             // The calls still running are cancelled before the turn's terminal update.
-            let flushed = if st.drain { st.timeline.flush_turn() } else { vec![] };
+            let flushed = if st.drain {
+                st.timeline.flush_turn()
+            } else {
+                vec![]
+            };
             let permissions = st.permissions.withdraw_all();
             if st.prompt.is_some() || st.autonomous.is_some() {
                 st.children.cancel_foreground(now_ms());

@@ -4,6 +4,7 @@
 
 mod assembler;
 mod noise;
+mod replay;
 mod tools;
 
 use std::collections::HashSet;

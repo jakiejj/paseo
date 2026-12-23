@@ -82,9 +82,9 @@ pub(crate) fn parse_workflow(contents: &str) -> Option<Workflow> {
 
 /// What a tool call named the child.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Identity {
-    title: Option<String>,
-    description: Option<String>,
+pub(crate) struct Identity {
+    pub(crate) title: Option<String>,
+    pub(crate) description: Option<String>,
 }
 
 /// One thing a transcript says about the tasks it launched, in transcript order.
@@ -142,6 +142,8 @@ pub(crate) struct Digest {
     effort: Option<String>,
     tokens: Option<f64>,
     tail: Tail,
+    /// Every tool call it made (`recordReplayToolOwners`).
+    tools: Vec<String>,
 }
 
 /// `normalizeProviderReplayTimestamp`, as the milliseconds the worker reads from it.
@@ -194,6 +196,7 @@ impl Digest {
             return;
         }
         self.facts.extend(next.facts);
+        self.tools.extend(next.tools);
         self.last = next.last;
         self.model = next.model.or(self.model.take());
         self.effort = next.effort.or(self.effort.take());
@@ -287,6 +290,7 @@ impl Digest {
                 && block["type"] == "tool_use"
                 && let Some(id) = id
             {
+                self.tools.push(id.into());
                 let input = &block["input"];
                 match block["name"].as_str() {
                     // Port of `readClaudeReplayTaskDeclaration`.
@@ -551,9 +555,18 @@ pub(crate) struct Replay {
     pub(crate) tasks: Vec<Task>,
     /// Workflow rows' run ids, by row id.
     pub(crate) runs: HashMap<String, String>,
+    /// The main conversation's calls that launched a subagent.
+    pub(crate) launches: HashMap<String, Identity>,
+    /// The calls the listed subagents made.
+    pub(crate) owned: HashSet<String>,
 }
 
 impl Replay {
+    /// The task launched by `call` reports to a subagent or is one, not to the conversation.
+    pub(crate) fn owns(&self, call: &str) -> bool {
+        self.owned.contains(call) || self.children.iter().any(|c| c.id == call)
+    }
+
     /// An observation, folded and applied as `foldSubagentObservations` and
     /// `ClaudeWorkerEvents.applyChild` do: an absent field keeps its value.
     fn upsert(&mut self, id: &str, at: Option<i64>, now: i64, set: impl FnOnce(&mut Child)) {
@@ -659,6 +672,7 @@ pub(crate) fn replay(
         }
     }
     observe_workflows(&mut out, parent, workflows, now);
+    out.launches = root.calls;
     out
 }
 
@@ -672,6 +686,7 @@ fn observe_subagent(
     now: i64,
 ) {
     let (digest, call) = (source.digest, parent.calls.get(id));
+    out.owned.extend(digest.tools.iter().cloned());
     let meta = |field: fn(&Meta) -> &Option<String>| source.meta.and_then(|m| field(m).clone());
     let title = truthy(
         call.and_then(|c| c.title.clone())

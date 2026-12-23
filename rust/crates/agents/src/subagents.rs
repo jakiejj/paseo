@@ -447,6 +447,8 @@ fn claude_digests(path: &Path) -> Digests {
 
 /// A session's transcripts, as `indexHistory` (claude/transcript-history.ts) finds them.
 pub(crate) struct ClaudeHistory {
+    /// The main conversation's file, whether or not it exists.
+    pub(crate) transcript: PathBuf,
     pub(crate) replay: history::Replay,
     /// The files that hold each child's records, by agent id.
     files: HashMap<String, Vec<PathBuf>>,
@@ -476,7 +478,7 @@ pub(crate) fn claude_history(
     let parent = sessions::find_claude_transcript(state_dir, cwd, session_id);
     let session = parent.with_extension("");
     let root = session.join("subagents");
-    let mut transcripts = vec![parent];
+    let mut transcripts = vec![parent.clone()];
     let mut runs: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut metas: HashMap<String, history::Meta> = HashMap::new();
     let mut dirs = vec![root.clone()];
@@ -549,6 +551,7 @@ pub(crate) fn claude_history(
         .filter_map(|p| history::parse_workflow(&read_text(&p)?))
         .collect();
     ClaudeHistory {
+        transcript: parent,
         replay: history::replay(&main, &sources, &workflows, now),
         files,
         runs,

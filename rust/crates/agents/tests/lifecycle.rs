@@ -4383,13 +4383,16 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
                    "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_bg", "name": "Agent",
                      "input": {"subagent_type": "Explore", "description": "dig", "prompt": "dig", "run_in_background": true}}]}}),
             json!({"type": "user", "sessionId": "old-1", "cwd": cwd,
+                   "toolUseResult": {"isAsync": true, "status": "async_launched", "agentId": "a1"},
                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bg", "content": "Async agent launched"}]}}),
         ]),
     )?;
     std::fs::write(
         subs.join("agent-a1.jsonl"),
-        lines(&[json!({"type": "user", "isSidechain": true,
-                       "message": {"role": "user", "content": "dig"}})]),
+        lines(
+            &[json!({"type": "user", "isSidechain": true, "agentId": "a1",
+                       "message": {"role": "user", "content": "dig"}})],
+        ),
     )?;
     std::fs::write(
         subs.join("agent-a1.meta.json"),
@@ -4453,10 +4456,10 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
     std::io::Write::write_all(
         &mut f,
         lines(&[
-            json!({"type": "assistant", "isSidechain": true,
+            json!({"type": "assistant", "isSidechain": true, "agentId": "a1",
                    "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
                        {"type": "tool_use", "id": "hb", "name": "SubagentHandback", "input": {"message": "done"}}]}}),
-            json!({"type": "user", "isSidechain": true,
+            json!({"type": "user", "isSidechain": true, "agentId": "a1",
                    "message": {"content": [{"type": "tool_result", "tool_use_id": "hb", "content": "OK"}]}}),
         ])
         .as_bytes(),
@@ -7947,9 +7950,9 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
     std::fs::write(
         project.join("c-1/subagents/agent-a1.jsonl"),
         lines(&[
-            json!({"type": "user", "isSidechain": true, "timestamp": "2026-12-01T10:00:02Z",
+            json!({"type": "user", "isSidechain": true, "agentId": "a1", "timestamp": "2026-12-01T10:00:02Z",
                    "message": {"role": "user", "content": "map"}}),
-            json!({"type": "assistant", "isSidechain": true, "timestamp": "2026-12-01T10:00:05Z",
+            json!({"type": "assistant", "isSidechain": true, "agentId": "a1", "timestamp": "2026-12-01T10:00:05Z",
                    "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "three crates"}]}}),
         ]),
     )?;
@@ -9543,7 +9546,57 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
     };
-    claude_worker_resume(&e, true).await
+    claude_worker_resume(&e, true).await?;
+    // An imported session's timeline is the conversation `session/load` replays.
+    let repo = e.dir.path().join("repo").canonicalize()?;
+    let folder: String = repo
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let id = "5e551011-0000-4000-8000-000000000002";
+    let row = |kind: &str, content: Value| {
+        json!({"type":kind,"sessionId":id,"cwd":repo,"uuid":format!("{kind}-{content}"),
+            "timestamp":"2026-12-01T10:00:00.000Z","message":{"role":kind,"content":content}})
+        .to_string()
+    };
+    let records = [
+        row("user", json!("List the files")),
+        row(
+            "assistant",
+            json!([{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]),
+        ),
+        row(
+            "user",
+            json!([{"type":"tool_result","tool_use_id":"t1","content":"notes.txt"}]),
+        ),
+        row("assistant", json!([{"type":"text","text":"One file."}])),
+    ];
+    let config = PathBuf::from(std::env::var("HOME")?).join(".claude/projects");
+    let project = config.join(folder);
+    std::fs::create_dir_all(&project)?;
+    std::fs::write(project.join(format!("{id}.jsonl")), records.join("\n"))?;
+    let agent: Agent = serde_json::from_value(
+        e.call(
+            "agent.import",
+            json!({"provider":"claude","session_id":id,"workspace_id":WS}),
+        )
+        .await?,
+    )?;
+    assert_eq!(agent.title, "List the files");
+    let items = e.items(&agent.id).await?;
+    let kinds: Vec<_> = items.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            TimelineKind::UserMessage,
+            TimelineKind::ToolCall,
+            TimelineKind::AssistantMessage,
+        ],
+        "{items:?}"
+    );
+    assert_eq!(items[2].data["text"], "One file.");
+    Ok(())
 }
 
 // Exercise the real process launcher without changing PATH in the parent test suite.

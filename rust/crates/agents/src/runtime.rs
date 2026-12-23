@@ -3364,6 +3364,10 @@ impl AgentRt {
                 }
                 let mut params = new_params.clone();
                 params["sessionId"] = json!(sid);
+                if conn.sdk_worker {
+                    // Only an import reads the replayed conversation: `drop_updates`.
+                    params["_meta"]["paseo"]["replay"] = json!(start == SessionStart::Import);
+                }
                 if let Some(meta) =
                     store::resume_metadata_for(&self.ctx, &agent.id, &agent.provider, sid).await?
                 {

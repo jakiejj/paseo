@@ -1,0 +1,58 @@
+//! Reads a session's transcripts when it is opened again (`loadPersistedHistory` in agent.ts
+//! and `ClaudeWorker.start`).
+
+use std::path::PathBuf;
+
+use paseo_plugin::Transcripts;
+use serde_json::Value;
+
+use super::timeline::Timeline;
+use super::{Inner, history, notification, now_ms};
+
+/// Updates read ahead of the runtime. A transcript can hold far more than fits in memory twice.
+const READ_AHEAD: usize = 64;
+
+impl Inner {
+    /// List the session's subagents and, when `conversation`, send what was said.
+    pub(super) async fn load_history(&self, cwd: &str, id: &str, conversation: bool) {
+        let env = self.launch.env.clone();
+        let (cwd, id) = (PathBuf::from(cwd), id.to_string());
+        let (tx, mut updates) = tokio::sync::mpsc::channel(READ_AHEAD);
+        let read = tokio::task::spawn_blocking(move || {
+            let mut timeline = Timeline::default();
+            let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
+            let Some(state) = crate::sessions::Claude.state_dir(&var) else {
+                return (history::Replay::default(), timeline);
+            };
+            let found = crate::subagents::claude_history(&state, &cwd, &id, now_ms());
+            if conversation {
+                let mut ids = notification::ReplayIds::default();
+                for mut entry in crate::sessions::records(&found.transcript) {
+                    if entry["isSidechain"] == true {
+                        continue;
+                    }
+                    ids.assign(&mut entry);
+                    for update in timeline.replay(&entry, &found.replay) {
+                        // The session closed.
+                        if tx.blocking_send(update).is_err() {
+                            return (found.replay, timeline);
+                        }
+                    }
+                }
+            }
+            (found.replay, timeline)
+        });
+        while let Some(update) = updates.recv().await {
+            let update: Value = update;
+            self.update(update).await;
+        }
+        match read.await {
+            Ok((replay, timeline)) => {
+                let mut st = self.st();
+                st.children.restore(replay);
+                st.timeline = timeline;
+            }
+            Err(e) => tracing::warn!("reading Claude history: {e}"),
+        }
+    }
+}
