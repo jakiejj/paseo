@@ -25,8 +25,11 @@ const TITLE_CHARS: usize = 200;
 /// Claude Code caps the encoded project directory name at this length.
 const PROJECT_DIR_CAP: usize = 200;
 /// Codex transcript lines this long are skipped unread (pasted images, huge
-/// tool output). Claude lines this long are stream-parsed instead.
+/// tool output). Discovery stream-parses Claude lines this long instead, and a
+/// Claude conversation reads them whole ([`ClaudeRecords`]).
 const MAX_LINE: u64 = 1 << 20;
+/// The longest Claude record read: V8's longest string, where the TS reader stops too.
+const MAX_CLAUDE_RECORD: u64 = 0x1fff_ffe8;
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
 pub struct ProviderSession {
@@ -399,7 +402,78 @@ fn hash_suffix(s: &str) -> String {
     digits.iter().rev().collect()
 }
 
-/// Each JSON line of a transcript; unparsable lines and lines over
+/// The records of one Claude transcript, one in memory at a time (`locatedRecords` in
+/// transcript-history.ts). A line that is no JSON object is skipped. A read error is an item,
+/// and the last one: what came before it is not the whole transcript.
+pub(crate) struct ClaudeRecords {
+    path: PathBuf,
+    /// Up to the length at opening, so a transcript that is still written to has an end.
+    reader: Option<std::io::Take<BufReader<std::fs::File>>>,
+}
+
+impl ClaudeRecords {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
+        let at = |e| with_path(&e, path);
+        // Opening a folder succeeds on some platforms, and must not look like an empty transcript.
+        let folder = || {
+            let path = path.display();
+            std::io::Error::new(
+                std::io::ErrorKind::IsADirectory,
+                format!("EISDIR: illegal operation on a directory, read '{path}'"),
+            )
+        };
+        if std::fs::metadata(path).map_err(at)?.is_dir() {
+            return Err(folder());
+        }
+        let file = std::fs::File::open(path).map_err(at)?;
+        let len = file.metadata().map_err(at)?.len();
+        Ok(Self {
+            path: path.into(),
+            reader: Some(BufReader::with_capacity(64 * 1024, file).take(len)),
+        })
+    }
+
+    fn read(&mut self) -> std::io::Result<Option<Value>> {
+        let Some(r) = &mut self.reader else {
+            return Ok(None);
+        };
+        loop {
+            // A new buffer per record: a long one must not stay for the rest of the file.
+            let mut line = vec![];
+            if r.by_ref()
+                .take(MAX_CLAUDE_RECORD + 1)
+                .read_until(b'\n', &mut line)?
+                == 0
+            {
+                return Ok(None);
+            }
+            if line.len() as u64 > MAX_CLAUDE_RECORD && line.last() != Some(&b'\n') {
+                skip_line(r)?;
+            } else if let Some(v) = parse_line::<Value>(&line).filter(Value::is_object) {
+                return Ok(Some(v));
+            }
+        }
+    }
+}
+
+impl Iterator for ClaudeRecords {
+    type Item = std::io::Result<Value>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let next = self.read().map_err(|e| with_path(&e, &self.path));
+        if !matches!(next, Ok(Some(_))) {
+            self.reader = None;
+        }
+        next.transpose()
+    }
+}
+
+/// `e` with the path it is about, which the user needs to fix it.
+pub(crate) fn with_path(e: &std::io::Error, path: &Path) -> std::io::Error {
+    std::io::Error::new(e.kind(), format!("{e}: {}", path.display()))
+}
+
+/// Each JSON line of a Codex rollout; unparsable lines and lines over
 /// [`MAX_LINE`] are skipped.
 pub(crate) fn records(path: &Path) -> impl Iterator<Item = Value> {
     let reader = std::fs::File::open(path).ok().map(BufReader::new);

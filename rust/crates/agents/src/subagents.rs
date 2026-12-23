@@ -9,6 +9,7 @@
 //! own rollout and logs `SubAgentActivity` items in the parent's.
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -24,7 +25,7 @@ use serde_json::Value;
 use crate::claude_native::children::Child;
 use crate::claude_native::history::{self, Digest};
 use crate::external_sessions::{claude_record, codex_record, message, transcript_item};
-use crate::sessions;
+use crate::sessions::{self, ClaudeRecords};
 
 /// Items an `agent.subagent.timeline` page holds without `limit`.
 pub const DEFAULT_LIMIT: usize = 200;
@@ -353,24 +354,39 @@ fn paginate(items: Items, agent_id: &str, id: &str, page: Page) -> SubagentTimel
     }
 }
 
-/// Items from `records`, each stamped with its record's time (or the last
-/// one seen).
+/// Items read record by record, each stamped with its record's time (or the
+/// last one seen).
+#[derive(Default)]
+struct Stamped {
+    out: Vec<(TimelineKind, Value)>,
+    times: Vec<Timestamp>,
+    at: Timestamp,
+}
+
+impl Stamped {
+    fn read(&mut self, v: &Value, each: impl FnOnce(&Value, &mut Vec<(TimelineKind, Value)>)) {
+        if let Some(t) = v["timestamp"].as_str().and_then(parse_iso) {
+            self.at = t;
+        }
+        each(v, &mut self.out);
+        self.times.resize(self.out.len(), self.at);
+    }
+
+    fn finish(self) -> Items {
+        let times = self.out.into_iter().zip(self.times);
+        times.map(|((k, d), t)| (k, d, t)).collect()
+    }
+}
+
 fn stamped(
     records: impl Iterator<Item = Value>,
     mut each: impl FnMut(&Value, &mut Vec<(TimelineKind, Value)>),
 ) -> Items {
-    let (mut out, mut at, mut times) = (vec![], 0, vec![]);
+    let mut items = Stamped::default();
     for v in records {
-        if let Some(t) = v["timestamp"].as_str().and_then(parse_iso) {
-            at = t;
-        }
-        each(&v, &mut out);
-        times.resize(out.len(), at);
+        items.read(&v, &mut each);
     }
-    out.into_iter()
-        .zip(times)
-        .map(|((k, d), t)| (k, d, t))
-        .collect()
+    items.finish()
 }
 
 // ---- summaries -------------------------------------------------------------
@@ -379,6 +395,18 @@ fn stamped(
 type SummaryCache<T> = Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, Arc<T>)>>;
 
 fn cached<T>(cache: &SummaryCache<T>, path: &Path, build: impl FnOnce(&Path) -> T) -> Arc<T> {
+    match try_cached(cache, path, |p| Ok::<_, std::convert::Infallible>(build(p))) {
+        Ok(s) => s,
+        Err(e) => match e {},
+    }
+}
+
+/// [`cached`] for a summary that can fail. A failure is not kept, so the next call retries.
+fn try_cached<T, E>(
+    cache: &SummaryCache<T>,
+    path: &Path,
+    build: impl FnOnce(&Path) -> Result<T, E>,
+) -> Result<Arc<T>, E> {
     let meta = std::fs::metadata(path).ok();
     let key = (
         meta.as_ref().map_or(0, std::fs::Metadata::len),
@@ -388,16 +416,16 @@ fn cached<T>(cache: &SummaryCache<T>, path: &Path, build: impl FnOnce(&Path) -> 
         && let Some((len, mtime, s)) = c.get(path)
         && (*len, *mtime) == key
     {
-        return s.clone();
+        return Ok(s.clone());
     }
-    let s = Arc::new(build(path));
+    let s = Arc::new(build(path)?);
     if let Ok(mut c) = cache.lock() {
         if c.len() >= CACHE_FILES {
             c.clear();
         }
         c.insert(path.to_path_buf(), (key.0, key.1, s.clone()));
     }
-    s
+    Ok(s)
 }
 
 fn subtitle(parts: &[Option<String>]) -> Option<String> {
@@ -428,10 +456,11 @@ fn sidechain_agent(v: &Value) -> Option<&str> {
     (v["isSidechain"] == true).then(|| v["agentId"].as_str())?
 }
 
-fn claude_digests(path: &Path) -> Digests {
+fn claude_digests(path: &Path) -> std::io::Result<Digests> {
     let mut order: HashMap<Option<String>, usize> = HashMap::new();
     let mut out: Vec<(Option<String>, Digest)> = vec![];
-    for v in sessions::records(path) {
+    for v in ClaudeRecords::open(path)? {
+        let v = v?;
         let agent = sidechain_agent(&v).map(String::from);
         if agent.is_none() && v["isSidechain"] == true {
             continue;
@@ -442,7 +471,7 @@ fn claude_digests(path: &Path) -> Digests {
         });
         out[i].1.read(&v);
     }
-    out.into_iter().map(|(a, d)| (a, Arc::new(d))).collect()
+    Ok(out.into_iter().map(|(a, d)| (a, Arc::new(d))).collect())
 }
 
 /// A session's transcripts, as `indexHistory` (claude/transcript-history.ts) finds them.
@@ -457,25 +486,33 @@ pub(crate) struct ClaudeHistory {
     workflows: Vec<history::Workflow>,
 }
 
-/// A directory's entries by name, as Node lists them.
-fn dir_entries(dir: &Path) -> Vec<std::fs::DirEntry> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .collect();
+/// A directory's entries by name, as Node lists them; none when it does not exist.
+fn dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    let mut entries = match std::fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>)
+    {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => vec![],
+        Err(e) => return Err(sessions::with_path(&e, dir)),
+    };
     entries.sort_by_key(std::fs::DirEntry::file_name);
-    entries
+    Ok(entries)
 }
 
-/// The children and workflows of a session. `now` dates one whose records have no time.
+/// The children and workflows of a session, or `None` when it has no transcript. One that
+/// exists and cannot be read is an error, never a shorter history. `now` dates a child whose
+/// records have no time.
 pub(crate) fn claude_history(
     state_dir: &Path,
     cwd: &Path,
     session_id: &str,
     now: Timestamp,
-) -> ClaudeHistory {
+) -> std::io::Result<Option<ClaudeHistory>> {
     let parent = sessions::find_claude_transcript(state_dir, cwd, session_id);
+    match std::fs::metadata(&parent) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(sessions::with_path(&e, &parent)),
+    }
     let session = parent.with_extension("");
     let root = session.join("subagents");
     let mut transcripts = vec![parent.clone()];
@@ -483,7 +520,7 @@ pub(crate) fn claude_history(
     let mut metas: HashMap<String, history::Meta> = HashMap::new();
     let mut dirs = vec![root.clone()];
     while let Some(dir) = dirs.pop() {
-        for e in dir_entries(&dir) {
+        for e in dir_entries(&dir)? {
             let (path, Ok(kind)) = (e.path(), e.file_type()) else {
                 continue;
             };
@@ -521,7 +558,7 @@ pub(crate) fn claude_history(
     let mut agents: Vec<(String, Arc<Digest>)> = vec![];
     let mut files: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for (i, path) in transcripts.into_iter().enumerate() {
-        for (agent, digest) in cached(&CLAUDE_CACHE, &path, claude_digests).iter() {
+        for (agent, digest) in try_cached(&CLAUDE_CACHE, &path, claude_digests)?.iter() {
             let Some(agent) = agent else {
                 if i == 0 {
                     main = digest.clone();
@@ -543,20 +580,28 @@ pub(crate) fn claude_history(
             digest,
         })
         .collect();
-    let workflows: Vec<_> = dir_entries(&session.join("workflows"))
+    let workflows: Vec<_> = dir_entries(&session.join("workflows"))?
         .into_iter()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .filter_map(|p| history::parse_workflow(&read_text(&p)?))
         .collect();
-    ClaudeHistory {
+    Ok(Some(ClaudeHistory {
         transcript: parent,
         replay: history::replay(&main, &sources, &workflows, now),
         files,
         runs,
         workflows,
-    }
+    }))
+}
+
+/// `history`, for a caller that lists what it can show. An unreadable one is logged.
+fn or_logged<T>(history: std::io::Result<Option<T>>) -> Option<T> {
+    history.unwrap_or_else(|e| {
+        tracing::warn!("reading Claude history: {e}");
+        None
+    })
 }
 
 fn read_text(path: &Path) -> Option<String> {
@@ -597,7 +642,9 @@ pub(crate) fn claude_list(
     cwd: &Path,
     session_id: &str,
 ) -> Vec<TranscriptSubagent> {
-    let mut history = claude_history(state_dir, cwd, session_id, 0);
+    let Some(mut history) = or_logged(claude_history(state_dir, cwd, session_id, 0)) else {
+        return vec![];
+    };
     let children = std::mem::take(&mut history.replay.children);
     let mut out: Vec<TranscriptSubagent> = children
         .into_iter()
@@ -623,40 +670,53 @@ pub(crate) fn claude_items(
     session_id: &str,
     id: &str,
 ) -> Option<Vec<(TranscriptItem, Timestamp)>> {
-    let history = claude_history(state_dir, cwd, session_id, 0);
-    if let Some(run) = history.replay.runs.get(id) {
-        return Some(transcript_items(history.workflow_items(run)));
-    }
-    let files = history.child_files(id);
-    if files.is_empty() {
-        return None;
-    }
-    let records = files.into_iter().flat_map(|(agent, path)| {
-        sessions::records(path).filter(move |v| sidechain_agent(v) == Some(agent))
-    });
-    Some(transcript_items(stamped(records, claude_record)))
+    let history = or_logged(claude_history(state_dir, cwd, session_id, 0))?;
+    or_logged(history.items(id)).map(transcript_items)
 }
 
 impl ClaudeHistory {
+    /// The panel of the child or workflow listed as `id`.
+    fn items(&self, id: &str) -> std::io::Result<Option<Items>> {
+        if let Some(run) = self.replay.runs.get(id) {
+            return self.workflow_items(run).map(Some);
+        }
+        let files = self.child_files(id);
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let mut items = Stamped::default();
+        for (agent, path) in files {
+            for v in ClaudeRecords::open(path)? {
+                let v = v?;
+                if sidechain_agent(&v) == Some(agent) {
+                    items.read(&v, claude_record);
+                }
+            }
+        }
+        Ok(Some(items.finish()))
+    }
+
     /// A workflow's panel, as `observeWorkflowTimeline` (claude/subagents/
     /// workflow-replay-source.ts) builds it: what it was asked, what its agents did in
     /// time order, and its result unless one of them said it.
-    fn workflow_items(&self, run: &str) -> Items {
+    fn workflow_items(&self, run: &str) -> std::io::Result<Items> {
         let mut entries: Vec<(Option<Timestamp>, Value)> = vec![];
         for path in self.runs.get(run).into_iter().flatten() {
-            entries.extend(sessions::records(path).filter_map(|v| {
+            for v in ClaudeRecords::open(path)? {
+                let v = v?;
                 let result = v["message"]["content"]
                     .as_array()
                     .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
                 // The prompts its script wrote are not the user's.
-                (v["type"] != "user" || result)
-                    .then(|| (v["timestamp"].as_str().and_then(parse_iso), v))
-            }));
+                if v["type"] != "user" || result {
+                    entries.push((v["timestamp"].as_str().and_then(parse_iso), v));
+                }
+            }
         }
         entries.sort_by_key(|(at, _)| (at.is_none(), *at));
         let mut items = stamped(entries.into_iter().map(|(_, v)| v), claude_record);
         let Some(workflow) = self.workflows.iter().rfind(|w| w.run_id == run) else {
-            return items;
+            return Ok(items);
         };
         let started = workflow.started_at().unwrap_or(0);
         let last = items.last().map_or(started, |(.., at)| *at);
@@ -672,7 +732,7 @@ impl ClaudeHistory {
         if let Some(prompt) = workflow.description() {
             items.insert(0, (TimelineKind::UserMessage, message(&prompt), started));
         }
-        items
+        Ok(items)
     }
 }
 
@@ -1033,6 +1093,56 @@ mod tests {
             Some(1_795_732_518_200)
         );
         assert_eq!(parse_iso("not a time"), None);
+    }
+
+    /// A child whose prompt and tool result are over 1 MiB.
+    #[test]
+    fn a_claude_panel_shows_records_of_any_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
+        write_jsonl(
+            &parent,
+            &[json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"prompt": "x"}}]}})],
+        );
+        let long = "word ".repeat(400_000);
+        let side = |kind: &str, content: Value| {
+            json!({"type": kind, "isSidechain": true, "agentId": "a1", "uuid": "u",
+                   "message": {"role": kind, "content": content}})
+        };
+        let child = parent.with_extension("").join("subagents/agent-a1.jsonl");
+        write_jsonl(
+            &child,
+            &[
+                side("user", json!(long)),
+                side("assistant", json!([{"type": "text", "text": long}])),
+                side("assistant", json!([{"type": "text", "text": "Fine."}])),
+            ],
+        );
+        std::fs::write(
+            child.with_extension("meta.json"),
+            r#"{"toolUseId":"toolu_a"}"#,
+        )
+        .unwrap();
+        let items = claude_items(dir.path(), Path::new("/w"), "s1", "toolu_a").unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(items[1].0.data["text"].as_str().unwrap().len() > 1 << 20);
+    }
+
+    #[test]
+    fn an_unreadable_child_transcript_is_an_error_and_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = || claude_history(dir.path(), Path::new("/w"), "s1", 0);
+        assert!(read().unwrap().is_none(), "a missing transcript is none");
+        let parent = sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
+        write_jsonl(&parent, &[json!({"type": "user"})]);
+        // Where the folder of children should be.
+        let children = parent.with_extension("").join("subagents");
+        std::fs::create_dir_all(children.parent().unwrap()).unwrap();
+        std::fs::write(&children, "").unwrap();
+        assert!(read().is_err());
+        std::fs::remove_file(&children).unwrap();
+        assert!(read().unwrap().is_some());
     }
 
     #[test]

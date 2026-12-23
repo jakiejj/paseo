@@ -128,6 +128,8 @@ cases! {
     claude_native_parity_question: [Usage],
     claude_native_parity_resume_oversized: [],
     claude_native_parity_resume_todos: [],
+    claude_native_parity_resume_long_records: [],
+    claude_native_parity_resume_unreadable: [],
     claude_native_parity_resume_transcript: [],
     claude_native_parity_resume_with_children: [Usage],
     claude_native_parity_resume_without_receipt: [Usage],

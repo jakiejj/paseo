@@ -369,7 +369,12 @@ impl Inner {
         if resuming {
             // The runtime keeps its own copy of the conversation, except for one it imports.
             let conversation = params["_meta"]["paseo"]["replay"] != false;
-            self.load_history(&cwd, &id, conversation).await;
+            if let Err(e) = self.load_history(&cwd, &id, conversation).await {
+                tracing::warn!("reading Claude history: {e}");
+                // The next `session/load` tries again.
+                self.st().session = None;
+                return Err(turn_error(e.to_string(), None));
+            }
         }
         let catalog_models = self.catalog.available_models();
         let config_options = self.config_options().await;

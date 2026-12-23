@@ -9,26 +9,36 @@ use serde_json::Value;
 use super::timeline::Timeline;
 use super::turns::Out;
 use super::{Inner, history, notification, now_ms};
+use crate::sessions::ClaudeRecords;
 
 /// Updates read ahead of the runtime. A transcript can hold far more than fits in memory twice.
 const READ_AHEAD: usize = 64;
 
 impl Inner {
-    /// List the session's subagents and, when `conversation`, send what was said.
-    pub(super) async fn load_history(&self, cwd: &str, id: &str, conversation: bool) {
+    /// List the session's subagents and, when `conversation`, send what was said. A session
+    /// without a transcript has no history; a transcript that cannot be read is an error.
+    pub(super) async fn load_history(
+        &self,
+        cwd: &str,
+        id: &str,
+        conversation: bool,
+    ) -> std::io::Result<()> {
         let env = self.launch.env.clone();
         let (cwd, id) = (PathBuf::from(cwd), id.to_string());
         let (tx, mut updates) = tokio::sync::mpsc::channel::<Value>(READ_AHEAD);
-        let read = tokio::task::spawn_blocking(move || {
+        let read = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let mut timeline = Timeline::default();
             let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
             let Some(state) = crate::sessions::Claude.state_dir(&var) else {
-                return (history::Replay::default(), timeline);
+                return Ok((history::Replay::default(), timeline));
             };
-            let found = crate::subagents::claude_history(&state, &cwd, &id, now_ms());
+            let Some(found) = crate::subagents::claude_history(&state, &cwd, &id, now_ms())? else {
+                return Ok((history::Replay::default(), timeline));
+            };
             if conversation {
                 let mut ids = notification::ReplayIds::default();
-                for mut entry in crate::sessions::records(&found.transcript) {
+                for entry in ClaudeRecords::open(&found.transcript)? {
+                    let mut entry = entry?;
                     if entry["isSidechain"] == true {
                         continue;
                     }
@@ -36,25 +46,22 @@ impl Inner {
                     for update in timeline.replay(&entry, &found.replay) {
                         // The session closed.
                         if tx.blocking_send(update).is_err() {
-                            return (found.replay, timeline);
+                            return Ok((found.replay, timeline));
                         }
                     }
                 }
             }
-            (found.replay, timeline)
+            Ok((found.replay, timeline))
         });
         while let Some(update) = updates.recv().await {
             self.st().send(Out::Update(update));
             // Wait for it to go out, so the reader stays only `READ_AHEAD` ahead.
             self.flush().await;
         }
-        match read.await {
-            Ok((replay, timeline)) => {
-                let mut st = self.st();
-                st.children.restore(replay);
-                st.timeline = timeline;
-            }
-            Err(e) => tracing::warn!("reading Claude history: {e}"),
-        }
+        let (replay, timeline) = read.await??;
+        let mut st = self.st();
+        st.children.restore(replay);
+        st.timeline = timeline;
+        Ok(())
     }
 }
