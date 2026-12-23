@@ -29,7 +29,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD};
@@ -40,8 +39,6 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// The Stop hook's callback id in `initialize`.
 const STOP_HOOK: &str = "hook_0";
-/// The append the worker launches with: RS sends the system prompt itself.
-const APPEND_SYSTEM_PROMPT: &str = "";
 
 /// `DEFAULT_MODES` in claude/agent.ts.
 const MODES: [(&str, &str, &str); 5] = [
@@ -149,10 +146,6 @@ struct Session {
     keep_snapshot: bool,
 }
 
-fn append_hash() -> String {
-    format!("{:x}", Sha256::digest(APPEND_SYSTEM_PROMPT.as_bytes()))
-}
-
 fn random_uuid() -> String {
     let b: [u8; 16] = rand::random();
     let hex: String = b.iter().map(|b| format!("{b:02x}")).collect();
@@ -179,35 +172,6 @@ fn turn_error(message: impl Into<String>, kind: Option<String>) -> RpcError {
         message: message.into(),
         data: kind.map(|k| json!({"errorKind": k})),
     }
-}
-
-/// The worker's `pairs`: `[{name, value}]` to an object.
-fn pairs(v: &Value) -> Value {
-    let mut out = serde_json::Map::new();
-    for p in v.as_array().into_iter().flatten() {
-        if let (Some(n), Some(val)) = (p["name"].as_str(), p["value"].as_str()) {
-            out.insert(n.into(), json!(val));
-        }
-    }
-    Value::Object(out)
-}
-
-/// The session's MCP servers as `--mcp-config` names them. The Paseo server
-/// goes as plain HTTP: an in-process SDK server needs the TypeScript SDK.
-fn mcp_config(servers: &Value) -> Value {
-    let mut out = serde_json::Map::new();
-    for s in servers.as_array().into_iter().flatten() {
-        let Some(name) = s["name"].as_str() else {
-            continue;
-        };
-        let server = if s["type"] == "http" {
-            json!({"type": "http", "url": s["url"], "headers": pairs(&s["headers"])})
-        } else {
-            json!({"type": "stdio", "command": s["command"], "args": s.get("args").cloned().unwrap_or(json!([])), "env": pairs(&s["env"])})
-        };
-        out.insert(name.into(), server);
-    }
-    Value::Object(out)
 }
 
 impl Inner {
@@ -280,7 +244,7 @@ impl Inner {
             let mut st = self.st();
             let Some(s) = &st.session else { return };
             let receipt = if s.keep_snapshot {
-                json!({"sessionId": s.id, "appendHash": append_hash()})
+                json!({"sessionId": s.id, "appendHash": launch::append_hash()})
             } else {
                 json!({"sessionId": s.id, "detached": true})
             };
@@ -331,11 +295,11 @@ impl Inner {
         // A resume keeps the recorded prompt only while its receipt shows the same append.
         let keep_snapshot = !resuming
             || (receipt["sessionId"] == id.as_str()
-                && receipt["appendHash"] == append_hash().as_str());
+                && receipt["appendHash"] == launch::append_hash().as_str());
         let session = Session {
             id: id.clone(),
             cwd: cwd.into(),
-            mcp: mcp_config(&params["mcpServers"]),
+            mcp: launch::mcp_config(&params["mcpServers"]),
             resume: resuming,
             mode: meta["modeId"]
                 .as_str()
@@ -380,47 +344,6 @@ impl Inner {
         Ok(response)
     }
 
-    /// The CLI's arguments for this session, after the launch's own.
-    fn args(s: &Session) -> Vec<String> {
-        let mut args: Vec<String> = [
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--input-format",
-            "stream-json",
-        ]
-        .map(String::from)
-        .into();
-        match s.effort.as_str() {
-            "default" => {}
-            "off" => args.push("--thinking=disabled".into()),
-            effort => args.extend([
-                "--thinking=adaptive".into(),
-                "--thinking-display=summarized".into(),
-                format!("--effort={effort}"),
-            ]),
-        }
-        if let Some(m) = &s.model {
-            args.push(format!("--model={m}"));
-        }
-        args.push("--permission-prompt-tool=stdio".into());
-        if s.resume {
-            args.push(format!("--resume={}", s.id));
-        }
-        if s.mcp.as_object().is_some_and(|m| !m.is_empty()) {
-            args.push("--mcp-config".into());
-            args.push(json!({"mcpServers": s.mcp}).to_string());
-        }
-        args.push("--setting-sources=user,project,local".into());
-        args.push(format!("--permission-mode={}", s.mode));
-        args.push("--allow-dangerously-skip-permissions".into());
-        args.push("--include-partial-messages".into());
-        if !s.resume {
-            args.push(format!("--session-id={}", s.id));
-        }
-        args
-    }
-
     /// The running CLI, launching it (again) when needed.
     async fn cli(self: &Arc<Self>) -> Result<Arc<Conn>, RpcError> {
         let mut slot = self.cli.lock().await;
@@ -445,16 +368,8 @@ impl Inner {
                 .ok_or_else(|| RpcError::internal("No open Claude session"))?;
             s.relaunch = false;
             let mut launch = self.launch.clone();
-            launch.args.extend(Self::args(s));
-            launch.env.extend(
-                [
-                    ("CLAUDE_CODE_ENTRYPOINT", "sdk-ts"),
-                    // Its "idle" closes an autonomous turn, as in TypeScript.
-                    ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"),
-                    ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"),
-                ]
-                .map(|(k, v)| (k.to_string(), v.to_string())),
-            );
+            launch.args.extend(launch::args(s));
+            launch.env.extend(launch::env());
             let cwd = PathBuf::from(&s.cwd);
             let keep = s.keep_snapshot;
             st.generation += 1;
@@ -479,16 +394,7 @@ impl Inner {
         }
         self.frame(json!({"type": "reset"})).await;
         self.publish().await;
-        let mut init = json!({
-            "subtype": "initialize",
-            "hooks": {"Stop": [{"hookCallbackIds": [STOP_HOOK]}]},
-            "appendSystemPrompt": APPEND_SYSTEM_PROMPT,
-            "forwardSubagentText": true,
-            "perTaskStopAffordance": true,
-        });
-        if !keep_snapshot {
-            init["systemPromptSnapshot"] = json!(false);
-        }
+        let init = launch::initialize(keep_snapshot);
         let response = match self.control(&cli, init, CONTROL_TIMEOUT).await {
             Ok(r) => r,
             Err(e) => {
