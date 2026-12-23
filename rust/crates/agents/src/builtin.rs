@@ -58,10 +58,10 @@ pub(crate) fn providers(codex_native: bool) -> Vec<Builtin> {
             plugin: Arc::new(Codex {
                 native: codex_native,
             }),
-            // `codex app-server`, driven by [`crate::codex`]; adds
+            // `codex app-server`, driven by [`paseo_codex::codex`]; adds
             // background-task listing and `agent.task.stop`.
             native: Some(Native {
-                spawn: crate::codex::spawn,
+                spawn: paseo_codex::codex::spawn,
                 launch: ProviderLaunch::new("codex", &["app-server"]),
             }),
         },
@@ -227,7 +227,7 @@ impl ProviderPlugin for Codex {
     /// The app-server's modes are fixed, but Auto-review needs a Codex new enough, which is not
     /// known here. codex-acp reports its own.
     fn fallback_catalog(&self) -> ProviderCatalog {
-        let modes = crate::codex::items::modes(false).filter(|_| self.native);
+        let modes = paseo_codex::codex::items::modes(false).filter(|_| self.native);
         ProviderCatalog {
             models: vec![],
             modes: modes
@@ -267,7 +267,7 @@ impl ProviderPlugin for Codex {
     /// The native adapter lists Auto-review when the installed Codex has it (TS
     /// `resolveDefaultModeId`). codex-acp has modes of its own.
     fn default_mode(&self, _launch: &ProviderLaunch, modes: &[&str]) -> Option<String> {
-        use crate::codex::items::{AUTO_REVIEW_MODE, DEFAULT_MODE};
+        use paseo_codex::codex::items::{AUTO_REVIEW_MODE, DEFAULT_MODE};
         let mode = if modes.contains(&AUTO_REVIEW_MODE) {
             AUTO_REVIEW_MODE
         } else {
@@ -302,7 +302,7 @@ impl ProviderPlugin for Codex {
     }
 
     fn session_archive(&self) -> Option<Arc<dyn SessionArchive>> {
-        Some(Arc::new(crate::codex::Archive))
+        Some(Arc::new(paseo_codex::codex::Archive))
     }
 
     fn session_rewind(&self) -> Option<Arc<dyn SessionRewind>> {

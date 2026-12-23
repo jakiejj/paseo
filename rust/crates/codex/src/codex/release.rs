@@ -2,7 +2,7 @@
 use anyhow::{Result, anyhow};
 use reqwest::Client;
 
-pub(crate) async fn latest(client: &Client) -> Result<String> {
+pub async fn latest(client: &Client) -> Result<String> {
     let tag = latest_tag(
         client,
         "https://api.github.com/repos/openai/codex/releases/latest",

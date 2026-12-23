@@ -184,7 +184,7 @@ pub(crate) struct CodexRewind;
 #[async_trait]
 impl SessionRewind for CodexRewind {
     async fn fork_before_prompt(&self, f: &RewindFork) -> anyhow::Result<String> {
-        crate::codex::one_shot(&f.launch, &f.cwd, |conn| async move {
+        paseo_codex::codex::one_shot(&f.launch, &f.cwd, |conn| async move {
             codex_fork(&conn, f).await
         })
         .await
@@ -197,7 +197,7 @@ async fn codex_fork(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
     let model = f
         .model
         .as_deref()
-        .map(|m| crate::codex::items::split_model_choice(m).0);
+        .map(|m| paseo_codex::codex::items::split_model_choice(m).0);
     // Match revertCodexConversation: no writes to the parent, no rollback
     // on the copy. A full fork followed by revert is not a supported RPC.
     let forked = conn

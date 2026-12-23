@@ -2593,6 +2593,7 @@ dependencies = [
  "futures",
  "notify",
  "paseo-claude",
+ "paseo-codex",
  "paseo-core",
  "paseo-jj",
  "paseo-plugin",
@@ -2600,7 +2601,6 @@ dependencies = [
  "paseo-protocol",
  "paseo-provider",
  "paseo-skills",
- "percent-encoding",
  "rand 0.9.5",
  "reqwest",
  "rusqlite",
@@ -2728,6 +2728,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "paseo-codex"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "paseo-core",
+ "paseo-plugin",
+ "paseo-protocol",
+ "paseo-provider",
+ "percent-encoding",
+ "reqwest",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

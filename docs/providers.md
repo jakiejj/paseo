@@ -76,7 +76,7 @@ request, the next unrelated request and a fresh session.
 
 Refresh Codex recordings with the `for RS parity` tests in
 `codex-interrupted-turn-terminals.test.ts` and `codex-app-server-agent.test.ts`.
-From `rust/`, replay provider decisions with `cargo test -p paseo-agents -p paseo-claude --lib provider_parity`
+From `rust/`, replay provider decisions with `cargo test -p paseo-agents -p paseo-claude -p paseo-codex --lib provider_parity`
 and the Codex integration cases with `cargo test -p paseo-agents --test codex_native -- codex_provider_parity_`.
 
 ## Plugin providers

@@ -122,14 +122,14 @@ fn step(text: &str) -> String {
     }
 }
 
-pub(crate) fn request(text: &str) -> Value {
+pub fn request(text: &str) -> Value {
     json!({
         "toolCall":{"tool_name":"CodexPlanApproval","sessionUpdate":"tool_call","title":"Plan","kind":"switch_mode","status":"in_progress","outlivesTurn":true,"toolCallId":paseo_core::ids::new_id("plan"),"rawInput":{"plan":text}},
         "options":[{"optionId":"dismiss","name":"Dismiss","kind":"reject_once"},{"optionId":"implement","name":"Implement","kind":"allow_once"}]
     })
 }
 
-pub(crate) fn follow_up(text: &str) -> String {
+pub fn follow_up(text: &str) -> String {
     format!(
         "The user approved the plan. Implement it now. Do not restate or revise the plan unless blocked.\n\nApproved plan:\n\n{text}\n\nCarry out the work, make the necessary code changes, and verify the result."
     )

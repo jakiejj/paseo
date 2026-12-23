@@ -16,6 +16,7 @@ paseo-workspaces = { path = "crates/workspaces" }
 paseo-terminals = { path = "crates/terminals" }
 paseo-provider = { path = "crates/provider" }
 paseo-claude = { path = "crates/claude" }
+paseo-codex = { path = "crates/codex" }
 paseo-agents = { path = "crates/agents" }
 # `default-features = false`: members opt into `et` (ET transport, C deps).
 paseo-cluster = { path = "crates/cluster", default-features = false }

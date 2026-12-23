@@ -9,9 +9,9 @@
 //! is the Codex thread id, so `session/load` resumes the thread.
 
 mod compaction;
-pub(crate) mod items;
-pub(crate) mod plans;
-pub(crate) mod release;
+pub mod items;
+pub mod plans;
+pub mod release;
 mod skills;
 mod terminals;
 
@@ -31,7 +31,7 @@ use paseo_provider::acp::{
 
 /// Private to the in-process pair. The normal task list is a presentation
 /// of commands in the root thread, not proof all loaded threads are idle.
-pub(crate) const CAN_STOP: &str = "_paseo/codex/canStopRuntime";
+pub const CAN_STOP: &str = "_paseo/codex/canStopRuntime";
 
 /// How often a running command's output is re-sent, at most.
 const OUTPUT_EVERY: Duration = Duration::from_millis(250);
@@ -47,6 +47,25 @@ const FORCE_GRACE: Duration = Duration::from_secs(2);
 const FORCE_EXIT_WAIT: Duration = Duration::from_secs(2);
 const DEFAULT_HOOK_REJECTION: &str = "Prompt rejected by a UserPromptSubmit hook.";
 
+/// `codex app-server`: the agent's own command when it runs one, else `codex` on PATH.
+pub fn launch_app_server(l: &paseo_plugin::ProviderLaunch) -> Launch {
+    let app_server = l.args.iter().any(|a| a == "app-server");
+    Launch {
+        command: if app_server {
+            l.command.clone()
+        } else {
+            "codex".into()
+        },
+        args: if app_server {
+            l.args.clone()
+        } else {
+            vec!["app-server".into()]
+        },
+        env: l.env.clone(),
+        adapter: paseo_provider::acp::Adapter::Native(spawn),
+    }
+}
+
 async fn initialize_app(app: &Conn) -> Result<Value, RpcError> {
     let init = app
             .request(
@@ -61,12 +80,12 @@ async fn initialize_app(app: &Conn) -> Result<Value, RpcError> {
     Ok(init)
 }
 
-pub(crate) async fn one_shot<T, F: Future<Output = anyhow::Result<T>>>(
+pub async fn one_shot<T, F: Future<Output = anyhow::Result<T>>>(
     launch: &paseo_plugin::ProviderLaunch,
     cwd: &Path,
     run: impl FnOnce(Arc<Conn>) -> F,
 ) -> anyhow::Result<T> {
-    let conn = Conn::spawn_process(&crate::btw::codex::launch(launch), cwd, Arc::new(Quiet))?;
+    let conn = Conn::spawn_process(&launch_app_server(launch), cwd, Arc::new(Quiet))?;
     let result = async {
         initialize_app(&conn).await?;
         run(conn.clone()).await
@@ -76,7 +95,7 @@ pub(crate) async fn one_shot<T, F: Future<Output = anyhow::Result<T>>>(
     result
 }
 
-pub(crate) struct Archive;
+pub struct Archive;
 
 #[async_trait]
 impl paseo_plugin::SessionArchive for Archive {
@@ -633,7 +652,7 @@ impl Inner {
                 let models = list.into_iter().filter(|m| m["hidden"] != true).collect();
                 self.st().models = models;
             }
-            Err(e) => tracing::debug!("codex model/list: {e}"),
+            Err(e) => tracing::debug!(target: "paseo_agents::codex", "codex model/list: {e}"),
         }
     }
 
@@ -799,7 +818,7 @@ impl Inner {
         match app.request("skills/list", json!({"cwds": [cwd]})).await {
             Ok(resp) => skills::from_list(&resp),
             Err(e) => {
-                tracing::debug!("codex skills/list: {e}");
+                tracing::debug!(target: "paseo_agents::codex", "codex skills/list: {e}");
                 vec![]
             }
         }
@@ -919,7 +938,7 @@ impl Inner {
             }
             if !already_idle(&error) {
                 // A transient failure leaves the app-server running.
-                tracing::warn!("codex turn/interrupt: {}", error.message);
+                tracing::warn!(target: "paseo_agents::codex", "codex turn/interrupt: {}", error.message);
                 return;
             }
             if saw_started {
@@ -953,7 +972,7 @@ impl Inner {
                 }
                 Some((None, _)) => {}
             }
-            tracing::warn!("codex turn/interrupt: {}", error.message);
+            tracing::warn!(target: "paseo_agents::codex", "codex turn/interrupt: {}", error.message);
             return;
         }
     }
@@ -994,7 +1013,7 @@ impl Inner {
             };
             t.cancel = true;
         }
-        tracing::debug!(thread = ?self.st().thread, "force-stopping Codex app-server");
+        tracing::debug!(target: "paseo_agents::codex", thread = ?self.st().thread, "force-stopping Codex app-server");
         if let Some(pid) = app.pid() {
             paseo_provider::procs::stop_group(pid, FORCE_GRACE).await;
         }
@@ -1127,7 +1146,7 @@ impl Inner {
             Ok(_) => Ok(json!({"outcome": "injected", "steerId": client_id})),
             // The turn ended (or is ending) under us: it goes as a prompt.
             Err(e) => {
-                tracing::debug!("codex turn/steer: {e}");
+                tracing::debug!(target: "paseo_agents::codex", "codex turn/steer: {e}");
                 not_running
             }
         }

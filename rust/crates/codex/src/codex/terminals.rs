@@ -50,7 +50,7 @@ impl Terminals {
             .await
             .is_err()
         {
-            tracing::warn!("Codex interrupted turn cleanup timed out");
+            tracing::warn!(target: "paseo_agents::codex::terminals", "Codex interrupted turn cleanup timed out");
         }
     }
 
@@ -117,8 +117,8 @@ impl Terminals {
                 let request = app.request("thread/backgroundTerminals/terminate", params);
                 match tokio::time::timeout(TERMINATE_TIMEOUT, request).await {
                     Ok(Ok(_)) => {}
-                    Ok(Err(error)) => tracing::warn!(%error, "Codex terminal cleanup failed"),
-                    Err(_) => tracing::warn!("Codex terminal cleanup timed out"),
+                    Ok(Err(error)) => tracing::warn!(target: "paseo_agents::codex::terminals", %error, "Codex terminal cleanup failed"),
+                    Err(_) => tracing::warn!(target: "paseo_agents::codex::terminals", "Codex terminal cleanup timed out"),
                 }
             });
         }
@@ -175,7 +175,9 @@ mod tests {
         let (client, _peer) =
             Conn::in_process(Arc::new(AppSide(inner.clone())), server.clone(), None);
         assert!(inner.app.set(client.clone()).is_ok());
-        for line in include_str!("../../tests/fixtures/codex-runtime-safety.jsonl").lines() {
+        for line in
+            include_str!("../../../agents/tests/fixtures/codex-runtime-safety.jsonl").lines()
+        {
             let record: Value = serde_json::from_str(line)?;
             *lock(&server.1) = record.clone();
             let actual = inner.can_stop().await.unwrap_or(false);
@@ -193,7 +195,7 @@ mod tests {
         let side = Arc::new(AppSide(inner.clone()));
         let (client, _peer) = Conn::in_process(side.clone(), server.clone(), None);
         assert!(inner.app.set(client.clone()).is_ok());
-        for line in include_str!("../../tests/fixtures/codex-interrupt.jsonl").lines() {
+        for line in include_str!("../../../agents/tests/fixtures/codex-interrupt.jsonl").lines() {
             let record: Value = serde_json::from_str(line)?;
             let method = record["input"]["method"].as_str().unwrap_or_default();
             let params = &record["input"]["params"];

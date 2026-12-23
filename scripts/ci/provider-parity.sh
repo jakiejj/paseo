@@ -12,9 +12,9 @@ case "$mode" in
       packages/server/src/server/agent/providers/codex* \
       packages/server/src/server/agent/{agent-sdk-types.ts,background-work,provider-subagents} \
       rust/crates/agents/src/{runtime.rs,runtime/holder/stop.rs,runtime/tasks.rs,runtime/tasks/worker.rs} \
-      rust/crates/{provider,claude} rust/crates/agents/src/{background/claude,background/claude.rs,subagents.rs} \
+      rust/crates/{provider,claude,codex} rust/crates/agents/src/{background/claude,background/claude.rs,subagents.rs} \
       rust/crates/agents/tests/{codex_native.rs,fixtures/fake_codex.rs,fixtures/claude-sdk-cli.cjs} \
-      rust/crates/agents/src/{codex,codex.rs,rewind.rs,jj/shell.rs} rust/crates/agents/tests/fixtures/{claude,codex}-*.jsonl | git hash-object --stdin)
+      rust/crates/agents/src/{rewind.rs,jj/shell.rs} rust/crates/agents/tests/fixtures/{claude,codex}-*.jsonl | git hash-object --stdin)
     if [[ -n "$key" && -f "$stamp" && "$(cat "$stamp")" = "$key" ]]; then
       echo "Provider parity already passed for these inputs"
       exit 0
@@ -85,7 +85,7 @@ fi
   cd rust
   unset PASEO_BUILD_REVISION PASEO_BUILD_STAMP
   export CARGO_TERM_COLOR=never
-  cargo test -p paseo-agents -p paseo-claude --lib provider_parity -- --color never --format pretty
+  cargo test -p paseo-agents -p paseo-claude -p paseo-codex --lib provider_parity -- --color never --format pretty
   cargo test -p paseo-agents --test codex_native -- codex_provider_parity_ --color never --format pretty
 ) | tee "$replay_log"
 # A filter matching no tests also exits successfully.

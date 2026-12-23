@@ -60,6 +60,8 @@
               "-p",
               "paseo-claude",
               "-p",
+              "paseo-codex",
+              "-p",
               "paseo-agents",
               "--no-run"
             ]

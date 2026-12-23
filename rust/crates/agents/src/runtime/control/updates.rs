@@ -91,7 +91,7 @@ async fn latest_release(provider: &str, executable: &Path) -> anyhow::Result<Str
             .ok_or_else(|| anyhow::anyhow!("{url} has no version"));
     }
     if provider == "codex" {
-        return crate::codex::release::latest(&client).await;
+        return paseo_codex::codex::release::latest(&client).await;
     }
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)

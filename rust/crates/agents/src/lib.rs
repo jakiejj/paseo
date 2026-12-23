@@ -6,6 +6,8 @@ mod api;
 mod background;
 mod btw;
 mod builtin;
+#[cfg(test)]
+#[path = "codex_timeline_tests.rs"]
 mod codex;
 mod commands;
 mod external_sessions;

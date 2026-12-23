@@ -3088,7 +3088,7 @@ impl AgentRt {
         if live.native_codex
             && let Some(text) = res["codexProposal"].as_str()
         {
-            let request = crate::codex::plans::request(text);
+            let request = paseo_codex::codex::plans::request(text);
             if !self.policy_answers_plan(&request, text).await {
                 self.open_permission(
                     &request,
@@ -3980,7 +3980,7 @@ impl AgentRt {
 
     fn plan_prompt(text: &str, by: &str) -> Prompt {
         Prompt {
-            text: crate::codex::plans::follow_up(text),
+            text: paseo_codex::codex::plans::follow_up(text),
             uploaded_images: Vec::new(),
             images: Vec::new(),
             sender: by.to_owned(),
@@ -5300,7 +5300,9 @@ impl AgentRt {
         };
         match conn {
             Some(conn) => {
-                conn.request(crate::codex::CAN_STOP, json!({})).await.ok()
+                conn.request(paseo_codex::codex::CAN_STOP, json!({}))
+                    .await
+                    .ok()
                     != Some(Value::Bool(true))
             }
             None => false,

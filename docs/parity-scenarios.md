@@ -111,7 +111,7 @@ behavior with a Rust test.
 
 Run the replays from `rust/`:
 
-- `cargo test -p paseo-agents -p paseo-claude --lib provider_parity` for provider decisions.
+- `cargo test -p paseo-agents -p paseo-claude -p paseo-codex --lib provider_parity` for provider decisions.
 - `cargo test -p paseo-agents --test codex_native -- codex_provider_parity` for the Codex
   app-server.
 
