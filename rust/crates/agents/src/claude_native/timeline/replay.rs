@@ -22,13 +22,18 @@ impl Timeline {
         if task.is_some_and(|id| history.owns(&id)) {
             return vec![];
         }
-        let mut out = vec![];
+        let plan = self.tasks.observe(entry).map(Item::Todo);
+        let mut out = self.frames(plan.into_iter().collect());
         for item in self.history_items(entry) {
             let launch = match &item {
                 Item::Tool(call) => history.launches.get(&call.call_id),
                 _ => None,
             };
-            let item = limited(item, message_id(entry));
+            let id = message_id(entry).filter(|_| {
+                // An image in a tool result has no id.
+                entry["type"] != "user" || matches!(item, Item::UserMessage(_))
+            });
+            let item = limited(item, id);
             let Some(mut update) = self.frame(item) else {
                 continue;
             };
