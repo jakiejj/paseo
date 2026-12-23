@@ -56,7 +56,7 @@ mod idle;
 mod modes;
 mod recovery;
 mod steer;
-mod tasks;
+pub(crate) mod tasks;
 pub(crate) use control::Configuration;
 pub(crate) use control::updates::CliUpdateSnapshot;
 pub use steer::{PromoteBehavior, SteerResult};
@@ -3234,6 +3234,12 @@ impl AgentRt {
         }
         if let Some(pid) = conn.pid() {
             procs::record(&self.ctx, pid, &agent.id).await;
+        } else {
+            tokio::spawn(procs::follow(
+                self.ctx.clone(),
+                conn.linked_pids(),
+                agent.id.clone(),
+            ));
         }
         let handshake = self.handshake(&conn, &agent, &ws, &token, &pc, start);
         let result = if start == SessionStart::Reload {

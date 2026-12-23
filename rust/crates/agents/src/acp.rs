@@ -23,7 +23,8 @@ const AUTH_REQUIRED: i64 = -32000;
 /// [`RpcError::closed`]: the agent process is gone. Ours, not the agent's,
 /// and apart from [`AUTH_REQUIRED`].
 const PROCESS_EXITED: i64 = -32099;
-const STDERR_TAIL: usize = 30;
+/// Stderr lines kept: enough for the 4000 characters TypeScript searches for a cause.
+const STDERR_TAIL: usize = 200;
 const IN_PROCESS_BUF: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -150,6 +151,9 @@ pub trait Handler: Send + Sync + 'static {
     /// provider's own line protocol on the same stdio (Claude Code's stream-json).
     /// Called inline by the reader, in order. Ignored unless the handler wants it.
     async fn message(&self, _conn: &Arc<Conn>, _msg: Value) {}
+    /// Called inline by the reader before a request's own task runs, so that the
+    /// handler can order it against the notifications around it.
+    fn arriving(&self, _method: &str) {}
 }
 
 /// What to run.
@@ -236,7 +240,10 @@ pub struct Conn {
     stderr: Arc<Mutex<VecDeque<String>>>,
     closed: Mutex<bool>,
     /// The process behind an in-process adapter: killed with this one.
-    linked: Option<Arc<Conn>>,
+    linked: Mutex<Option<Arc<Conn>>>,
+    linked_pid: tokio::sync::watch::Sender<Option<u32>>,
+    /// How long a killed process gets after SIGTERM to exit by itself.
+    grace: std::time::Duration,
 }
 
 impl Conn {
@@ -268,6 +275,18 @@ impl Conn {
         cwd: &Path,
         handler: Arc<dyn Handler>,
         unset: &[&str],
+    ) -> anyhow::Result<Arc<Conn>> {
+        Self::spawn_with_grace(launch, cwd, handler, unset, std::time::Duration::ZERO)
+    }
+
+    /// [`Conn::spawn_process_unsetting`] for a process that cleans up on SIGTERM: a kill
+    /// waits `grace` before SIGKILL.
+    pub(crate) fn spawn_with_grace(
+        launch: &Launch,
+        cwd: &Path,
+        handler: Arc<dyn Handler>,
+        unset: &[&str],
+        grace: std::time::Duration,
     ) -> anyhow::Result<Arc<Conn>> {
         // A missing folder otherwise fails the spawn with ENOENT against the adapter's binary, which
         // reads as a missing node. Say which folder is gone; the TypeScript daemon says the same.
@@ -314,7 +333,9 @@ impl Conn {
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             closed: Mutex::new(false),
             sdk_worker: launch.adapter == Adapter::ClaudeSdkWorker,
-            linked: None,
+            linked: Mutex::new(None),
+            linked_pid: Default::default(),
+            grace,
         });
         if let Some(err) = stderr {
             let tail = conn.stderr.clone();
@@ -396,7 +417,9 @@ impl Conn {
                 .map_or_else(Default::default, |l| l.stderr.clone()),
             closed: Mutex::new(false),
             sdk_worker,
-            linked,
+            linked: Mutex::new(linked),
+            linked_pid: Default::default(),
+            grace: std::time::Duration::ZERO,
         });
         conn.clone().read(r, handler);
         conn
@@ -481,6 +504,7 @@ impl Conn {
                 {
                     params[crate::elicitation::ORDER_KEY] = json!(order);
                 }
+                handler.arriving(&method);
                 let (conn, handler) = (self.clone(), handler.clone());
                 let key = id.to_string();
                 let withdrawn = CancellationToken::new();
@@ -616,6 +640,21 @@ impl Conn {
     /// The adapter's pid, which is also its process group id.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+            .or_else(|| paseo_core::lock(&self.linked).as_ref()?.pid)
+    }
+
+    #[allow(dead_code)]
+    /// Put `process` behind this in-process end, in place of the one before it:
+    /// killing this end kills it.
+    pub(crate) fn link(&self, process: Option<Arc<Conn>>) {
+        let pid = process.as_ref().and_then(|p| p.pid);
+        *paseo_core::lock(&self.linked) = process;
+        self.linked_pid.send_replace(pid);
+    }
+
+    /// The pid of each process [`Conn::link`] puts behind this end.
+    pub(crate) fn linked_pids(&self) -> tokio::sync::watch::Receiver<Option<u32>> {
+        self.linked_pid.subscribe()
     }
 
     pub(crate) fn has_pending_requests(&self) -> bool {
@@ -636,6 +675,31 @@ impl Conn {
         tail(&self.stderr)
     }
 
+    // Used by the native Claude turn port that follows.
+    #[allow(dead_code)]
+    /// All of the stderr kept, for an adapter that looks for a cause in it.
+    pub(crate) fn stderr_text(&self) -> String {
+        let lines = paseo_core::lock(&self.stderr);
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    #[allow(dead_code)]
+    /// The exit status, once stdout closed. None when the process was killed from
+    /// here, or did not exit within two seconds and was killed then.
+    pub(crate) async fn exit_status(&self) -> Option<std::process::ExitStatus> {
+        let mut child = paseo_core::lock(&self.child).take()?;
+        let status =
+            match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
+                Ok(status) => status.ok(),
+                Err(_) => {
+                    let _ = child.kill().await;
+                    None
+                }
+            };
+        self.process_exited.cancel();
+        status
+    }
+
     /// Wait for the child to exit, including when the stdout reader took it for reaping.
     pub async fn wait_for_process_exit(&self) {
         self.process_exited.cancelled().await;
@@ -644,7 +708,8 @@ impl Conn {
     /// Stop the adapter and everything it started. Signals first: a write
     /// blocked on a full stdin pipe holds the stdin lock until the process dies.
     pub async fn kill(&self) {
-        if let Some(l) = &self.linked {
+        let linked = paseo_core::lock(&self.linked).clone();
+        if let Some(l) = linked {
             Box::pin(l.kill()).await;
         }
         #[cfg(unix)]
@@ -659,9 +724,15 @@ impl Conn {
         }
         let child = paseo_core::lock(&self.child).take();
         if let Some(mut child) = child {
-            let _ = child.start_kill();
             let exited = self.process_exited.clone();
+            let grace = self.grace;
+            if grace.is_zero() {
+                let _ = child.start_kill();
+            }
             tokio::spawn(async move {
+                if !grace.is_zero() && tokio::time::timeout(grace, child.wait()).await.is_err() {
+                    let _ = child.start_kill();
+                }
                 if child.wait().await.is_ok() {
                     exited.cancel();
                 }
