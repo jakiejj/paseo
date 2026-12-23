@@ -49,6 +49,15 @@ struct IdParams {
     id: String,
 }
 
+/// `agent.cancel` and `agent.archive` params.
+#[derive(Deserialize, JsonSchema)]
+struct StopParams {
+    id: String,
+    /// For an agent you did not start: pass true only when the user asked you to stop this agent.
+    #[serde(default)]
+    user_requested: bool,
+}
+
 /// `agent.tab.set` params.
 #[derive(Deserialize, JsonSchema)]
 struct TabParams {
@@ -1013,6 +1022,26 @@ pub(crate) async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -
     )))
 }
 
+/// Whether `caller` may cancel or archive `target`: its own descendants, or any agent when it says
+/// the user asked. The daemon cannot see that request, so like TS `archive_workspace`'s `force`
+/// this guards against mistakes only.
+async fn check_stop(ctx: &Ctx, agents: &Agents, caller: &Caller, p: &StopParams) -> ApiResult<()> {
+    if !caller.is_agent() {
+        return scoped(ctx, agents, caller, &p.id).await.map(drop);
+    }
+    open(agents, &p.id).await?;
+    if p.user_requested {
+        tracing::info!(agent = %p.id, by = %caller.name(), "stop requested by the user through an agent");
+        return Ok(());
+    }
+    check_descendant(ctx, caller, &p.id).await.map_err(|e| {
+        ApiError::forbidden(format!(
+            "{}. If the user asked you to stop it, pass user_requested: true",
+            e.message
+        ))
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct SearchParams {
     /// Words that must all appear; the last also matches as a prefix.
@@ -1619,14 +1648,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.cancel",
-        MethodOpts::agent("Cancel the running turn and pause queued prompts")
+        MethodOpts::agent("Cancel the running turn and pause queued prompts. For an agent you did not start, only when the user asked: pass user_requested")
             .permission(Permission::WorkspaceWrite)
             .mcp(),
-        move |req, p: IdParams| {
+        move |req, p: StopParams| {
             let a = a.clone();
             async move {
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                check_stop(&req.ctx, &a, &req.caller, &p).await?;
                 a.cancel(&p.id, req.caller.name()).await
             }
         },
@@ -1896,14 +1924,17 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.archive",
         MethodOpts::agent(
-            "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens",
+            "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens. Archiving yourself happens after your turn ends. For another agent you did not start, only when the user asked: pass user_requested",
         ).permission(Permission::WorkspaceWrite)
         .mcp(),
-        move |req, p: IdParams| {
+        move |req, p: StopParams| {
             let a = a.clone();
             async move {
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                let target = paseo_core::agent_ref(&req.ctx.host_id, &p.id);
+                if req.caller.agent_ref() == Some(target) {
+                    return a.archive_self(&p.id).await;
+                }
+                check_stop(&req.ctx, &a, &req.caller, &p).await?;
                 crate::subscriptions::ARCHIVED_BY
                     .scope(req.caller.agent_ref(), a.archive(&p.id))
                     .await

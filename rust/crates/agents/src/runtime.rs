@@ -835,6 +835,9 @@ enum SessionStart {
     Recover,
 }
 
+/// Between the end of a turn and the archive its agent asked for ([`Agents::archive_self`]).
+const SELF_ARCHIVE_DELAY: Duration = Duration::from_secs(1);
+
 #[derive(Default)]
 struct ImportMetadata {
     title: Option<String>,
@@ -6463,6 +6466,58 @@ impl Agents {
             "agent.archived",
             json!({"agent_id": agent.id, "workspace_id": agent.workspace_id}),
         );
+        Ok(agent)
+    }
+
+    /// An agent archiving itself: once its turn ends, so its last message is kept. It stays live
+    /// when that turn is stopped or fails, or when another prompt starts first. The request is in
+    /// memory only: a runtime restart drops it.
+    pub(crate) async fn archive_self(&self, id: &str) -> ApiResult<Agent> {
+        let rt = self.runtime(id).await?;
+        let mut changes = rt.watch.subscribe();
+        let active = |st: &State| st.busy || st.provider_turn.is_some();
+        let (agent, turn, in_turn) = {
+            let st = rt.st.lock().await;
+            (st.agent.clone(), st.turn, active(&st))
+        };
+        let ctx = self.ctx.clone();
+        tokio::spawn(async move {
+            let wait = async {
+                while active(&*rt.st.lock().await) {
+                    if changes.changed().await.is_err() {
+                        break;
+                    }
+                }
+                // The turn's own events and attention go out after it leaves `busy`.
+                tokio::time::sleep(SELF_ARCHIVE_DELAY).await;
+            };
+            tokio::select! {
+                _ = wait => {}
+                _ = ctx.cancel.cancelled() => return,
+            }
+            let id = {
+                let st = rt.st.lock().await;
+                let ended = !in_turn || (st.agent.status == AgentStatus::Idle && !st.cancelled);
+                if st.agent.archived || st.deleted {
+                    return;
+                }
+                if st.turn != turn || active(&st) || !ended {
+                    tracing::info!(agent = %st.agent.id, "self-archive dropped: the turn did not end cleanly, or another began");
+                    return;
+                }
+                st.agent.id.clone()
+            };
+            let Some(agents) = ctx.services.get::<Agents>() else {
+                return;
+            };
+            let me = agent_ref(&ctx.host_id, &id);
+            if let Err(e) = crate::subscriptions::ARCHIVED_BY
+                .scope(Some(me), agents.archive(&id))
+                .await
+            {
+                tracing::warn!(agent = %id, "self-archive failed: {e}");
+            }
+        });
         Ok(agent)
     }
 

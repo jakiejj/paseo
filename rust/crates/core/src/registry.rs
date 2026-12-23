@@ -37,7 +37,8 @@ use crate::{ApiError, ApiResult, Ctx};
 /// Handlers on H check the full rule with [`Ctx::allows_workspace`] /
 /// [`Ctx::check_workspace`]. `paseo-agents` adds a narrower rule: an agent may
 /// cancel, rename, archive, unarchive or delete only its own descendants, not
-/// siblings or parents sharing a workspace. Discovery, creation, reading and
+/// siblings or parents sharing a workspace. It may also archive itself, and
+/// cancel or archive any agent the user asked it to. Discovery, creation, reading and
 /// prompting skip both rules, as in TS: any agent may list workspaces and
 /// agents, create either in any project or workspace (a child records
 /// `parent = caller.agent_ref()`, so rule 2 then covers that workspace), and

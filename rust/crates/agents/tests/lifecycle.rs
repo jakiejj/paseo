@@ -7188,8 +7188,11 @@ async fn agents_mutate_only_their_descendants() -> anyhow::Result<()> {
         };
         let r = call_as(&e.ctx, &me, method, p(&sibling.id)).await;
         assert_eq!(r.err().map(|e| e.code), forbidden, "{method} sibling");
-        let r = call_as(&e.ctx, &me, method, p(&parent.id)).await;
-        assert_eq!(r.err().map(|e| e.code), forbidden, "{method} self");
+        // Archiving itself is allowed: `an_agent_archives_itself_after_its_turn`.
+        if method != "agent.archive" {
+            let r = call_as(&e.ctx, &me, method, p(&parent.id)).await;
+            assert_eq!(r.err().map(|e| e.code), forbidden, "{method} self");
+        }
         let r = call_as(&e.ctx, &kid_caller, method, p(&parent.id)).await;
         assert_eq!(r.err().map(|e| e.code), forbidden, "{method} parent");
     }
@@ -11311,5 +11314,79 @@ async fn cold_plugin_session_listing_import_restores_agy_and_follows_children() 
         ],
     )?;
     assert_eq!(list().await?["subagents"][1]["status"], "completed");
+    Ok(())
+}
+
+/// An agent may archive itself (TS `archive_agent`), once its turn has ended.
+#[tokio::test]
+async fn an_agent_archives_itself_after_its_turn() -> anyhow::Result<()> {
+    let e = env().await?;
+    let archive = |id: String| {
+        let me = agent_caller(&e, &id);
+        e.ctx
+            .call_local(me, "agent.archive", json!({"id": id}), None, None)
+    };
+    let a = e.create(Some("slow please")).await?;
+    let kept = e.create(Some("slow first")).await?;
+    let stopped = e.create(Some("slow please")).await?;
+    for id in [&a.id, &kept.id, &stopped.id] {
+        assert_eq!(archive(id.clone()).await?["archived"], false);
+    }
+    // Another prompt or Stop keeps the agent.
+    e.call("agent.prompt", json!({"id": kept.id, "text": "more"}))
+        .await?;
+    e.call("agent.cancel", json!({"id": stopped.id})).await?;
+
+    let get = |id: String| {
+        let e = &e;
+        async move {
+            anyhow::Ok(serde_json::from_value::<Agent>(
+                e.call("agent.get", json!({"id": id})).await?,
+            )?)
+        }
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !get(a.id.clone()).await?.archived {
+        assert!(tokio::time::Instant::now() < deadline, "never archived");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let items = e.items(&a.id).await?;
+    let ends = of_kind(&items, TimelineKind::TurnEnd);
+    assert_eq!(ends[0].data["reason"], "end_turn", "{items:?}");
+    e.wait(&kept.id).await?;
+    e.wait(&stopped.id).await?;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!get(kept.id).await?.archived);
+    assert!(!get(stopped.id).await?.archived);
+    Ok(())
+}
+
+/// Agents stop only their own children, unless the user asked for another one.
+#[tokio::test]
+async fn agents_stop_others_only_when_the_user_asked() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hi")).await?;
+    let other = e.create(Some("slow please")).await?;
+    e.wait(&a.id).await?;
+    let me = agent_caller(&e, &a.id);
+    let call = |method: &'static str, params: Value| {
+        e.ctx.call_local(me.clone(), method, params, None, None)
+    };
+    for method in ["agent.cancel", "agent.archive"] {
+        let err = call(method, json!({"id": other.id})).await.err();
+        assert!(
+            err.is_some_and(|e| e.code == "forbidden" && e.message.contains("user_requested")),
+            "{method}"
+        );
+    }
+    let asked = json!({"id": other.id, "user_requested": true});
+    call("agent.cancel", asked.clone()).await?;
+    assert_eq!(
+        call("agent.archive", asked.clone()).await?["archived"],
+        true
+    );
+    // Not a way to delete another agent.
+    let err = call("agent.delete", asked).await.err();
+    assert_eq!(err.map(|e| e.code), Some("forbidden".into()));
     Ok(())
 }
