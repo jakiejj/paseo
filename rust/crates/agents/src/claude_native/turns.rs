@@ -959,7 +959,7 @@ impl St {
         let rows = self
             .timeline
             .updates(msg, &|task, tool| children.owns_task(task, tool));
-        let configured = self.session.as_ref().and_then(|s| s.model.clone());
+        let configured = self.session.as_ref().and_then(|s| s.opts.model.clone());
         let usage = self
             .metrics
             .updates(msg, configured.as_deref())
@@ -1357,6 +1357,7 @@ impl Inner {
         params: &Value,
         arrived: Option<Arrived<'_>>,
     ) -> Reply {
+        self.request_catalog_refresh();
         let (tx, rx) = oneshot::channel();
         let (uuid, message) = self.with(|st| {
             let begun = st.begin_prompt(&params["prompt"])?;
@@ -1579,12 +1580,14 @@ impl Inner {
             None => None,
         };
         let external = self.external_for_launch(skip).await;
-        let (answer, generation, receipt) = self.with(|st| {
+        let (answer, generation, receipt, startup) = self.with(|st| {
             if st.closed {
                 return Err(SESSION_CLOSED.to_string());
             }
             let s = st.session.as_ref().ok_or("No open Claude session")?;
             let (receipt, keep_snapshot) = launch::plan_prompt_snapshot(s);
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            let startup = s.opts.startup_settings(&caps);
             let mut launch = self.launch.clone();
             // External servers go in `initialize` (`mcpServersDelivery: "initialize"`), so they
             // are not on argv.
@@ -1631,13 +1634,24 @@ impl Inner {
                 commands: None,
             });
             let init = launch::initialize(keep_snapshot, paseo.is_some(), manifest, &external);
-            Ok((st.request(generation, init), generation, receipt))
+            Ok((st.request(generation, init), generation, receipt, startup))
         })?;
         // Port of `initializeLaunchedQuery`: only external servers make a launch wait for Claude.
         let setup = if external.is_empty() {
             let inner = self.clone();
             tokio::spawn(async move {
                 let answer = answer.await;
+                if let Some(settings) = startup {
+                    let applied = inner
+                        .control(
+                            generation,
+                            json!({"subtype": "apply_flag_settings", "settings": settings}),
+                        )
+                        .await;
+                    if let Err(e) = applied {
+                        tracing::warn!("claude did not take the launch settings: {e}");
+                    }
+                }
                 inner.with(|st| st.initialized(generation, answer.ok().and_then(Result::ok)));
             });
             Ok(())
@@ -1819,6 +1833,7 @@ impl Inner {
         if let Some(q) = query {
             q.conn.kill().await;
         }
+        self.catalog.close().await;
     }
 }
 

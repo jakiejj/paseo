@@ -221,7 +221,7 @@ pub(super) fn options(s: &Session, mode: &str, external: &[Server], via_initiali
         "mcpServers": servers_option(external),
         "mcpServersViaInitialize": via_initialize,
     });
-    match s.effort.as_str() {
+    match s.opts.thinking.as_deref().unwrap_or("default") {
         "default" => {}
         DISABLED_THINKING => options["thinking"] = json!({"type": "disabled"}),
         ULTRACODE_THINKING => {
@@ -233,7 +233,7 @@ pub(super) fn options(s: &Session, mode: &str, external: &[Server], via_initiali
             options["effort"] = json!(effort);
         }
     }
-    if let Some(model) = &s.model {
+    if let Some(model) = &s.opts.model {
         options["model"] = json!(model);
     }
     if let Some(id) = &s.fresh_id {

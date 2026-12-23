@@ -89,13 +89,6 @@ const MODES: [(&str, &str, &str); 5] = [
         "Skip all permission prompts (use with caution)",
     ),
 ];
-/// `getClaudeCustomModelThinkingOptions`: the standard effort levels.
-const EFFORTS: [(&str, &str); 4] = [
-    ("low", "Low"),
-    ("medium", "Medium"),
-    ("high", "High"),
-    ("max", "Max"),
-];
 
 /// Start the transport and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, _cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
@@ -108,6 +101,10 @@ pub fn spawn(launch: &Launch, _cwd: &Path, client: Arc<dyn Handler>) -> anyhow::
 
 struct Inner {
     launch: Launch,
+    /// Claude's model catalog for this transport (`catalog.rs`).
+    catalog: catalog::Catalog,
+    /// The first turn asks once for an outdated catalog (`refreshCatalog` in rs-worker.ts).
+    catalog_refresh_requested: std::sync::atomic::AtomicBool,
     /// The agent end of the ACP pair: to the runtime.
     acp: OnceLock<Arc<Conn>>,
     /// The runtime's end, which reports the CLI's pid.
@@ -169,8 +166,8 @@ struct Session {
     mode: String,
     /// A stored mode Claude does not have fails the launch, not the resume.
     invalid_mode: Option<String>,
-    model: Option<String>,
-    effort: String,
+    /// The model, thinking level and fast mode (`catalog::OptionState`).
+    opts: catalog::OptionState,
     /// `queryRestartNeeded`: the next launch replaces the running process.
     restart_needed: bool,
     /// The receipt of Claude Code's recorded system prompt (`promptSnapshot`).
@@ -261,6 +258,8 @@ impl Inner {
     fn new(launch: &Launch) -> Arc<Self> {
         Arc::new(Self {
             launch: launch.clone(),
+            catalog: catalog::Catalog::new(launch),
+            catalog_refresh_requested: std::sync::atomic::AtomicBool::new(false),
             acp: OnceLock::new(),
             client: OnceLock::new(),
             arriving: watch::Sender::new(0),
@@ -281,18 +280,6 @@ impl Inner {
             .as_ref()
             .map(|s| s.id.clone())
             .unwrap_or_default()
-    }
-
-    fn options(st: &St) -> Value {
-        let effort = st.session.as_ref().map_or("default", |s| s.effort.as_str());
-        let mut levels = vec![json!({"value": "default", "name": "Default"})];
-        levels.extend(EFFORTS.iter().map(|(v, n)| json!({"value": v, "name": n})));
-        json!([
-            {"id": "effort", "category": "thought_level", "name": "Thinking", "type": "select",
-             "currentValue": effort, "options": levels},
-            {"id": "fast-mode", "name": "Fast mode", "type": "select", "currentValue": "off",
-             "options": [{"value": "off", "name": "Off"}]},
-        ])
     }
 
     async fn open(self: &Arc<Self>, params: &Value, resuming: bool) -> Result<Value, RpcError> {
@@ -335,6 +322,14 @@ impl Inner {
             })
             .cloned();
         let mode = meta["modeId"].as_str().filter(|m| !m.is_empty());
+        // Only a catalog probe (`session/new` without `_meta.paseo`) discovers models. A session
+        // opens with the saved catalog (`isCatalogProbe` in rs-worker.ts).
+        let probe = !resuming && params["_meta"]["paseo"].is_null();
+        self.catalog
+            .open(probe)
+            .await
+            .map_err(|e| turn_error(e, None))?;
+        let independent = self.catalog.supports_independent_ultracode().await;
         let mut session = Session {
             id: id.clone(),
             claude_id: resuming.then(|| id.clone()),
@@ -348,8 +343,11 @@ impl Inner {
                 .map(Arc::new),
             mode: mode.filter(|m| is_mode(m)).unwrap_or("default").into(),
             invalid_mode: mode.filter(|m| !is_mode(m)).map(String::from),
-            model: text(&meta["model"]),
-            effort: text(&meta["thinkingOptionId"]).unwrap_or_else(|| "default".into()),
+            opts: catalog::OptionState::open(
+                text(&meta["model"]),
+                text(&meta["thinkingOptionId"]),
+                independent,
+            ),
             restart_needed: false,
             prompt_snapshot: receipt,
             config,
@@ -373,18 +371,16 @@ impl Inner {
             let conversation = params["_meta"]["paseo"]["replay"] != false;
             self.load_history(&cwd, &id, conversation).await;
         }
+        let catalog_models = self.catalog.available_models();
+        let config_options = self.config_options().await;
         let mut st = self.st();
         let modes: Vec<_> = MODES
             .iter()
             .map(|(id, name, description)| json!({"id": id, "name": name, "description": description}))
             .collect();
-        let models: Vec<_> = ["default", "opus", "sonnet", "haiku"]
-            .iter()
-            .map(|m| json!({"modelId": m, "name": m}))
-            .collect();
         let session = st.session.as_ref();
         let current_model = session
-            .and_then(|s| s.model.clone())
+            .and_then(|s| s.opts.model.clone())
             .unwrap_or_else(|| "default".into());
         let current_mode = session.map(|s| s.mode.clone());
         st.opened();
@@ -392,8 +388,8 @@ impl Inner {
             "sessionId": id,
             "_meta": {"paseo": {"inventory": st.events.inventory()}},
             "modes": {"currentModeId": current_mode, "availableModes": modes},
-            "models": {"currentModelId": current_model, "availableModels": models},
-            "configOptions": Self::options(&st),
+            "models": {"currentModelId": current_model, "availableModels": catalog_models},
+            "configOptions": config_options,
         }))
     }
 
@@ -476,24 +472,34 @@ impl Inner {
     async fn set_model(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
         let model = match params["modelId"].as_str() {
             Some("default") => None,
-            _ => {
-                Some(js::trim(required(&params["modelId"])?).to_string()).filter(|m| !m.is_empty())
-            }
+            _ => Some(js::trim(required(&params["modelId"])?).to_string()).filter(|m| !m.is_empty()),
         };
-        let set = |model: Option<String>| {
-            let mut st = self.st();
-            let s = st.session.as_mut()?;
-            s.set_config("model", model.as_ref().map(|m| json!(m)));
-            Some(std::mem::replace(&mut s.model, model))
-        };
-        let (previous_query, previous_restart) = {
+        let (previous_query, previous) = {
             let st = self.st();
             (
                 st.turns.query.as_ref().map(|q| q.generation),
-                st.session.as_ref().is_some_and(|s| s.restart_needed),
+                st.session.as_ref().map(|s| (s.opts.clone(), s.restart_needed)),
             )
         };
-        let previous = set(model.clone()).flatten();
+        let Some((previous_opts, previous_restart)) = previous else {
+            return Err(turn_error("No open Claude session", None));
+        };
+        // Port of `setModel` (agent.ts): the options reconcile to the new model, then the
+        // running CLI takes what it can live.
+        let change = {
+            let mut st = self.st();
+            let s = st
+                .session
+                .as_mut()
+                .ok_or_else(|| turn_error("No open Claude session", None))?;
+            let change = s
+                .opts
+                .set_model(model.clone(), |m| self.catalog.capabilities(m));
+            s.set_config("model", model.as_ref().map(|m| json!(m)));
+            s.set_config("thinkingOptionId", s.opts.thinking.as_ref().map(|t| json!(t)));
+            s.restart_needed |= change.relaunch;
+            change
+        };
         let mut applied = self.ensure_query(None).await;
         if let Ok(live) = applied
             && previous_query == Some(live)
@@ -503,10 +509,28 @@ impl Inner {
                 request["model"] = json!(m);
             }
             applied = self.control(live, request).await.map(|_| live);
+            if let (Ok(live), Some(settings)) = (&applied, change.live.clone()) {
+                applied = self
+                    .control(
+                        *live,
+                        json!({"subtype": "apply_flag_settings", "settings": settings}),
+                    )
+                    .await
+                    .map(|_| *live);
+            }
         }
         if let Err(e) = applied {
-            set(previous);
-            if let Some(s) = self.st().session.as_mut() {
+            let mut st = self.st();
+            if let Some(s) = st.session.as_mut() {
+                s.set_config(
+                    "model",
+                    previous_opts.model.as_ref().map(|m| json!(m)),
+                );
+                s.set_config(
+                    "thinkingOptionId",
+                    previous_opts.thinking.as_ref().map(|t| json!(t)),
+                );
+                s.opts = previous_opts;
                 s.restart_needed = previous_restart;
             }
             return Err(turn_error(
@@ -514,13 +538,16 @@ impl Inner {
                 None,
             ));
         }
-        let mut st = self.st();
-        if let Some(s) = st.session.as_mut() {
-            s.persisted = None;
+        {
+            let mut st = self.st();
+            if let Some(s) = st.session.as_mut() {
+                s.persisted = None;
+            }
         }
-        Ok(json!({"configOptions": Self::options(&st)}))
+        Ok(json!({"configOptions": self.config_options().await}))
     }
 
+    /// Port of `setOption` (rs-worker.ts): thinking levels and fast mode.
     async fn set_option(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
         match params["configId"].as_str() {
             Some("effort" | "thought_level") => {
@@ -529,62 +556,117 @@ impl Inner {
                     .await
                     .map_err(|e| turn_error(e, None))?;
             }
-            Some("fast-mode") => match params["value"].as_str() {
-                Some("off") => {}
-                Some("on") => {
-                    let st = self.st();
-                    let model = st.session.as_ref().and_then(|s| s.model.clone());
-                    return Err(turn_error(
-                        format!(
-                            "Claude fast mode is not available for model '{}'",
-                            model.as_deref().unwrap_or("default")
-                        ),
-                        None,
-                    ));
+            Some("fast-mode") => {
+                let enabled = match params["value"].as_str() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err(turn_error("Invalid Claude worker parameters", None)),
+                };
+                let (query, live) = {
+                    let mut st = self.st();
+                    let query = st.turns.query.as_ref().map(|q| q.generation);
+                    let restart = st.session.as_ref().is_some_and(|s| s.restart_needed);
+                    let s = st
+                        .session
+                        .as_mut()
+                        .ok_or_else(|| turn_error("No open Claude session", None))?;
+                    let caps = self.catalog.capabilities(s.opts.model.as_deref());
+                    let live = s
+                        .opts
+                        .plan_fast_mode(enabled, &caps)
+                        .map_err(|e| turn_error(e, None))?;
+                    (query.filter(|_| !restart), live)
+                };
+                if let (Some(query), Some(settings)) = (query, live) {
+                    self.control(query, json!({"subtype": "apply_flag_settings", "settings": settings}))
+                        .await
+                        .map_err(|e| turn_error(e, None))?;
                 }
-                _ => return Err(turn_error("Invalid Claude worker parameters", None)),
-            },
+                if let Some(s) = self.st().session.as_mut() {
+                    s.opts.fast_mode = enabled;
+                    s.persisted = None;
+                }
+            }
             _ => return Err(turn_error("Unknown Claude option", None)),
         }
-        Ok(json!({"configOptions": Self::options(&self.st())}))
+        Ok(json!({"configOptions": self.config_options().await}))
     }
 
-    /// Port of `setThinkingOption` (agent.ts).
+    /// Port of `setThinkingOption` (agent.ts) and the worker's `effort` option. A change the
+    /// running CLI takes as flag settings keeps its process; any other restarts it at the next
+    /// prompt.
     async fn set_thinking(self: &Arc<Self>, value: &str) -> Result<(), String> {
-        let is_level = |v: &str| ["low", "medium", "high", "xhigh", "max"].contains(&v);
-        if !is_level(value) && !["default", "off", "ultracode"].contains(&value) {
-            return Err(format!("Unknown thinking option: {value}"));
-        }
-        // Port of `applyEffortToRunningQuery`: a move between two effort levels changes a flag
-        // setting, so the process and its background work stay. Any other change is a launch flag.
-        let live = {
+        let (live, query) = {
             let mut st = self.st();
             let query = st.turns.query.as_ref().map(|q| q.generation);
+            let restart = st.session.as_ref().is_some_and(|s| s.restart_needed);
             let s = st.session.as_mut().ok_or("No open Claude session")?;
-            let previous = std::mem::replace(&mut s.effort, value.into());
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            let live = s.opts.set_thinking(&caps, value)?;
+            s.opts.effort_seen = value.to_string();
             s.set_config(
                 "thinkingOptionId",
-                (value != "default").then(|| json!(value)),
+                s.opts.thinking.as_ref().map(|t| json!(t)),
             );
             s.persisted = None;
-            query.filter(|_| !s.restart_needed && is_level(&previous) && is_level(value))
+            (live, query.filter(|_| !restart))
         };
-        let settings =
-            json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": value}});
-        let applied = match live {
-            Some(live) => match self.control(live, settings).await {
+        let applied = match (live, query) {
+            (Some(settings), Some(query)) => match self
+                .control(
+                    query,
+                    json!({"subtype": "apply_flag_settings", "settings": settings}),
+                )
+                .await
+            {
                 Ok(_) => true,
                 Err(e) => {
                     tracing::warn!("claude did not take a live effort change: {e}");
                     false
                 }
             },
-            None => false,
+            _ => false,
         };
         if !applied && let Some(s) = self.st().session.as_mut() {
             s.restart_needed = true;
         }
         Ok(())
+    }
+
+    /// The first turn refreshes an outdated catalog beside it. The runtime hears of it only when
+    /// the options changed (`refreshCatalog` in rs-worker.ts).
+    fn request_catalog_refresh(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if !self.catalog.outdated() || self.catalog_refresh_requested.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = self.clone();
+        tokio::spawn(async move {
+            let before = inner.config_options().await;
+            if !matches!(inner.catalog.refresh().await, Ok(true)) {
+                return;
+            }
+            let after = inner.config_options().await;
+            if before != after {
+                inner.with(|st| {
+                    st.emit(Event::Update(json!({
+                        "sessionUpdate": "config_option_update",
+                        "configOptions": after,
+                    })))
+                });
+            }
+        });
+    }
+
+    /// The session's options, reported as the worker reports them.
+    async fn config_options(&self) -> Value {
+        let opts = match self.st().session.as_ref() {
+            Some(session) => session.opts.clone(),
+            None => catalog::OptionState::open(None, None, false),
+        };
+        let caps = self.catalog.capabilities(opts.model.as_deref());
+        let levels = self.catalog.thinking_options(opts.model.as_deref());
+        opts.config_options(&levels, &caps)
     }
 
     /// One control request from the CLI. The SDK answers what Paseo sets no callback for
