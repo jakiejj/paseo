@@ -9547,6 +9547,25 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         dir,
     };
     claude_worker_resume(&e, true).await?;
+    // The tool policy approves the plan at once each time, so asking again would never end.
+    let policy = json!({"preapproved":[{"kind":"tool","name":"ExitPlanMode"}]});
+    let planned: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id":WS,"provider":"claude","prompt":"refused-plan","tool_policy":policy}),
+        )
+        .await?,
+    )?;
+    let asked = std::time::Instant::now();
+    assert_eq!(e.wait(&planned.id).await?.status, AgentStatus::Idle);
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    let items = e.items(&planned.id).await?;
+    let replies = of_kind(&items, TimelineKind::AssistantMessage);
+    let reply = replies[0].data["text"].as_str().unwrap_or_default();
+    assert!(
+        reply.contains("acceptEdits") && reply.contains("no such mode"),
+        "{reply}"
+    );
     // An imported session's timeline is the conversation `session/load` replays.
     let repo = e.dir.path().join("repo").canonicalize()?;
     let folder: String = repo

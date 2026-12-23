@@ -196,6 +196,36 @@ async fn a_plan_whose_mode_change_fails_is_asked_again() {
     s.inner.close().await;
 }
 
+/// Asking without end would repeat every second under anything that answers by itself.
+#[tokio::test]
+async fn a_plan_whose_mode_fails_twice_or_unattended_is_denied() {
+    for unattended in [false, true] {
+        let mut s = Session::open(&[ask("c1", "ExitPlanMode", json!({"plan": "1. Go"}))]).await;
+        s.mode("plan").await;
+        s.prompt().await;
+        std::fs::write(s.file("refuse"), "").unwrap();
+        if unattended {
+            let ask = s.ask().await;
+            s.send(json!({"id": ask["id"], "result": {
+                "outcome": {"outcome": "selected", "optionId": "implement"},
+                "_meta": {"paseo": {"automatic": true}}}}))
+                .await;
+        } else {
+            for _ in 0..2 {
+                let ask = s.ask().await;
+                s.choose(&ask, "implement").await;
+            }
+        }
+        let answer = s.answer("c1").await["response"]["response"].clone();
+        assert_eq!(answer["behavior"], "deny", "{answer}");
+        let message = answer["message"].as_str().unwrap();
+        assert!(message.contains("acceptEdits") && message.contains("no such mode"));
+        assert!(s.inner.st().permissions.is_empty());
+        assert_eq!(s.inner.st().session.as_ref().unwrap().mode, "plan");
+        s.inner.close().await;
+    }
+}
+
 /// The SDK's `handleControlRequest` skips a request it is still answering.
 #[tokio::test]
 async fn a_repeated_ask_is_shown_once() {

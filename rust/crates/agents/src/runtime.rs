@@ -4051,12 +4051,21 @@ impl AgentRt {
         st.tl.apply(&json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed","rawOutput":{"approved":approved}}),Instant::now())
     }
 
-    async fn ask_permission(&self, params: Value) -> Result<Value, RpcError> {
-        if let Some(reply) = self.policy_reply(&params).await {
-            return Ok(reply);
+    /// `claude`: tell the adapter when nobody was asked (`_meta.paseo.automatic`). The native
+    /// Claude client asks a person again when Claude refuses the answer, but not a rule.
+    async fn ask_permission(&self, params: Value, claude: bool) -> Result<Value, RpcError> {
+        let mut automatic = self.policy_reply(&params).await;
+        if automatic.is_none() {
+            automatic = self
+                .auto_approval(&params)
+                .await
+                .map(|option| json!({"outcome": {"outcome": "selected", "optionId": option}}));
         }
-        if let Some(option) = self.auto_approval(&params).await {
-            return Ok(json!({"outcome": {"outcome": "selected", "optionId": option}}));
+        if let Some(mut reply) = automatic {
+            if claude {
+                reply["_meta"]["paseo"]["automatic"] = json!(true);
+            }
+            return Ok(reply);
         }
         let withdrawn = crate::acp::request_withdrawn();
         let Some((request_id, rx)) = self.open_permission(&params, None, withdrawn.clone()).await
@@ -5615,7 +5624,7 @@ impl Handler for AgentRt {
                 }
                 Ok(decision.unwrap_or(Value::Null))
             }
-            "session/request_permission" => self.ask_permission(params).await,
+            "session/request_permission" => self.ask_permission(params, conn.sdk_worker).await,
             "elicitation/create" => self.ask_question(params).await,
             other => Err(RpcError::method_not_found(other)),
         }

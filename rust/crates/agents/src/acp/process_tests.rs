@@ -140,3 +140,20 @@ async fn an_exit_shows_while_a_child_holds_stdout_open() {
         .await
         .expect("the exit");
 }
+
+/// `terminateWithTreeKill` returns "already-exited": the group's number may be a stranger's by
+/// now. What the process left in its group stands for that stranger.
+#[tokio::test]
+async fn a_kill_after_the_exit_signals_nothing() {
+    let (conn, mut lines) = shell(r#"sleep 30 >&2 & echo "{\"child\":$!}"; exit 0"#);
+    let child = next(&mut lines, "child").await.as_i64().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), conn.wait_for_process_exit())
+        .await
+        .expect("the exit");
+    conn.kill().await;
+    // Past the grace period, when a kill would send SIGKILL.
+    let ended = gone(child, Duration::from_millis(900)).await;
+    let pid = rustix::process::Pid::from_raw(child as i32).unwrap();
+    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    assert!(!ended, "a group that is no longer ours was signalled");
+}

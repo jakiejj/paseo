@@ -152,6 +152,8 @@ struct AskSource {
     generation: u64,
     cli_id: String,
     tool_use_id: Option<Value>,
+    /// Claude refused the mode of an approval before, and the user was asked again.
+    mode_refused: bool,
 }
 
 struct Session {
@@ -829,6 +831,7 @@ impl Inner {
                             generation,
                             cli_id: cli_id.into(),
                             tool_use_id,
+                            mode_refused: false,
                         },
                     );
                     st.send(Out::Ask {
@@ -854,18 +857,42 @@ impl Inner {
             }
             Some((st.asks.get(&id)?.generation, answer))
         });
-        let Some((generation, answer)) = answer else {
+        let Some((generation, mut answer)) = answer else {
             return;
         };
         if let Some(mode) = answer.outcome["mode"].as_str()
             && let Err(e) = self.apply_mode(mode, Some(generation)).await
         {
             // TypeScript forgets the ask here and leaves Claude waiting. The plan must not run in
-            // a mode the user did not choose, so the user decides again.
+            // a mode the user did not choose, so the user decides again, once. A tool policy
+            // would answer the same without end.
             tracing::warn!("claude refused the mode of an approved plan: {e}");
-            tokio::time::sleep(ASK_AGAIN).await;
-            self.with(|st| st.show_again(&id));
-            return;
+            let automatic = reply
+                .as_ref()
+                .is_some_and(|r| r["_meta"]["paseo"]["automatic"] == true);
+            let again = self.with(|st| {
+                let ask = st.asks.get_mut(&id)?;
+                Some(!std::mem::replace(&mut ask.mode_refused, true) && !automatic)
+            });
+            match again {
+                None => return,
+                Some(true) => {
+                    tokio::time::sleep(ASK_AGAIN).await;
+                    self.with(|st| st.show_again(&id));
+                    return;
+                }
+                Some(false) => {}
+            }
+            let message = format!(
+                "The plan was not approved, because the permission mode could not change to {mode}: {e}"
+            );
+            let denial = json!({
+                "outcome": {"outcome": "cancelled"},
+                "_meta": {"paseo": {"denyMessage": message}},
+            });
+            let denied = self.with(|st| st.permissions.decide(&id, Some(&denial), &st.cwd()));
+            let Some(denied) = denied else { return };
+            answer = denied;
         }
         self.with(|st| {
             // The turn was canceled or Claude exited while the mode changed.

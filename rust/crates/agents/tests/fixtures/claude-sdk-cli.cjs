@@ -12,8 +12,18 @@ const value = (k) =>
 const session_id = value("--resume") || value("--session-id") || randomUUID();
 const send = (x) => console.log(JSON.stringify({ uuid: randomUUID(), session_id, ...x }));
 const permissionId = randomUUID();
+let refusedPlan = false;
 rl.on("line", (s) => {
   const x = JSON.parse(s);
+  // A plan whose mode this CLI refuses ("refused-plan").
+  if (x.type === "control_request" && x.request.subtype === "set_permission_mode" && refusedPlan) {
+    const error = "no such mode";
+    send({
+      type: "control_response",
+      response: { subtype: "error", request_id: x.request_id, error },
+    });
+    return;
+  }
   if (x.type === "control_request") {
     if (x.request.subtype === "initialize") {
       // Each launch's systemPrompt.snapshot: false re-renders Claude Code's recorded prompt.
@@ -63,6 +73,20 @@ rl.on("line", (s) => {
       skills: [],
       plugins: [],
     });
+    if (JSON.stringify(x.message.content).includes("refused-plan")) {
+      refusedPlan = true;
+      send({
+        type: "control_request",
+        request_id: permissionId,
+        request: {
+          subtype: "can_use_tool",
+          tool_name: "ExitPlanMode",
+          input: { plan: "1. Go" },
+          tool_use_id: "plan-tool",
+        },
+      });
+      return;
+    }
     if (JSON.stringify(x.message.content).includes("worker-approval")) {
       // The first worker is reloaded at the approval. Exercise child routing
       // before that boundary so its summary proves the holder answered.
@@ -129,9 +153,12 @@ rl.on("line", (s) => {
   ) {
     finish();
   }
+  if (refusedPlan && x.type === "control_response" && x.response.request_id === permissionId) {
+    finish(x.response.response?.message);
+  }
 });
 
-function finish() {
+function finish(text = "worker-smoke-reply") {
   const usage = {
     input_tokens: 2,
     output_tokens: 3,
@@ -146,7 +173,7 @@ function finish() {
       id: randomUUID(),
       model: "claude-sonnet-4-6",
       role: "assistant",
-      content: [{ type: "text", text: "worker-smoke-reply" }],
+      content: [{ type: "text", text }],
       stop_reason: "end_turn",
       stop_sequence: null,
       usage,
@@ -159,7 +186,7 @@ function finish() {
     duration_ms: 1,
     duration_api_ms: 1,
     num_turns: 1,
-    result: "worker-smoke-reply",
+    result: text,
     stop_reason: "end_turn",
     total_cost_usd: 0,
     usage,

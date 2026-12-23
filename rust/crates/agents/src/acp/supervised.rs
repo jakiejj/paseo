@@ -115,7 +115,7 @@ impl Supervised {
     async fn signal(&self, conn: &Conn, signal: Signal) {
         #[cfg(unix)]
         if let Some(pid) = conn.pid {
-            tree::signal(pid, conn.process_exited.is_cancelled(), signal).await;
+            tree::signal(pid, &conn.process_exited, signal).await;
         }
         if cfg!(not(unix)) || signal == Signal::Kill {
             self.force.cancel();
@@ -159,10 +159,18 @@ mod tree {
     use super::Signal;
     use rustix::process::{Pid, kill_process, kill_process_group};
     use std::collections::{HashMap, HashSet};
+    use tokio_util::sync::CancellationToken;
 
     /// Signal the process `leader`, all it started, and its process group, each once. Claude
     /// Code runs its shells in groups of their own, so the group alone misses them.
-    pub(super) async fn signal(leader: u32, exited: bool, signal: Signal) {
+    ///
+    /// Nothing once the leader `exited`, as in TypeScript ("already-exited"): only until it is
+    /// reaped do its pid and its group's number surely mean our processes. What it left running
+    /// is left alone.
+    pub(super) async fn signal(leader: u32, exited: &CancellationToken, signal: Signal) {
+        if exited.is_cancelled() {
+            return;
+        }
         let signal = match signal {
             Signal::Term => rustix::process::Signal::TERM,
             Signal::Kill => rustix::process::Signal::KILL,
@@ -170,9 +178,12 @@ mod tree {
         let Some(group) = i32::try_from(leader).ok().and_then(Pid::from_raw) else {
             return;
         };
-        let targets = if exited { None } else { members(leader).await };
+        let targets = members(leader).await;
+        // It can have exited while the processes were listed.
+        if exited.is_cancelled() {
+            return;
+        }
         let Some(targets) = targets else {
-            // The leader's id may be another process's by now, but not its group's.
             let _ = kill_process_group(group, signal);
             return;
         };
