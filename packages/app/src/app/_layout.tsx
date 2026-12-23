@@ -31,6 +31,7 @@ import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native/context";
 import * as Linking from "expo-linking";
+import { getHelloRejectionMessage } from "@/utils/test-daemon-connection";
 import { useNavigationContainerRef, useRouter } from "expo-router";
 import {
   createContext,
@@ -759,28 +760,40 @@ function OfferLinkListener() {
 
   useEffect(() => {
     let cancelled = false;
+    const reportFailure = (message: string, cause: unknown) => {
+      console.warn("[OfferLinkListener] Pairing link failed", cause);
+      if (!cancelled) toastRef.current.error(message);
+    };
     const handleUrl = async (url: string | null) => {
       if (!url) return;
       if (!url.includes("#offer=") && !url.includes("#connect=") && !url.startsWith("relay://"))
         return;
       if (isWeb && typeof window !== "undefined") stripConnectFragment(window);
-      try {
-        const result = await getHostRuntimeStore().importConnectionLink(url, "openProject");
-        if (cancelled) return;
-        if (result.status === "connected") {
-          router.replace(buildNewWorkspaceRoute({ serverId: result.serverId }));
+      const outcome = await getHostRuntimeStore().importConnectionLink(url, "openProject");
+      switch (outcome.status) {
+        case "connected":
+          if (!cancelled) router.replace(buildNewWorkspaceRoute({ serverId: outcome.serverId }));
+          return;
+        case "cancelled":
+          return;
+        // FORK(connect-link-password): prompt for the daemon password. Upstream: a toast.
+        case "password_required":
+          if (!cancelled) {
+            setPasswordRequired({ link: outcome.link, pairing: outcome.pairing });
+          }
+          return;
+        case "refused":
+          reportFailure(getHelloRejectionMessage(outcome.rejection), outcome.rejection);
+          return;
+        case "failed": {
+          const { error } = outcome;
+          const message =
+            error instanceof Error ? error.message : "Could not open the pairing link";
+          reportFailure(message, error);
+          return;
         }
-        // FORK(connect-link-password): prompt for the daemon password. Upstream: none.
-        else if (result.status === "password_required") {
-          setPasswordRequired({ link: result.link, pairing: result.pairing });
-        }
-      } catch (error) {
-        console.warn("[OfferLinkListener] Pairing link failed", error);
-        if (!cancelled) {
-          toastRef.current.error(
-            error instanceof Error ? error.message : "Could not open the pairing link",
-          );
-        }
+        default:
+          outcome satisfies never;
       }
     };
 

@@ -179,6 +179,7 @@ import {
   useSettingsSidebarScroll,
 } from "@/navigation/settings-presentation";
 import {
+  leaveRemovedHostSettings,
   openProviderSettings,
   returnFromSettings,
   type SettingsView,
@@ -1683,13 +1684,8 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
   );
 
   const handleHostRemoved = useCallback(() => {
-    const target = buildSettingsSectionRoute("hosts");
-    if (isCompactLayout) {
-      router.dismissTo(target);
-    } else {
-      router.replace(target);
-    }
-  }, [isCompactLayout, router]);
+    leaveRemovedHostSettings({ isCompact: isCompactLayout });
+  }, [isCompactLayout]);
 
   const handleBackFromDetail = useCallback(() => {
     guardNavigation(() => {

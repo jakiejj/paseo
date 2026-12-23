@@ -83,7 +83,12 @@ import { resolveAppVersion } from "@/utils/app-version";
 import { resolveAppClientIdentity } from "@/devices/client-info";
 import { getAppDeviceKeyStore, type AppDeviceKeyStore } from "@/devices/device-key-store";
 import { ConnectionOfferSchema, type ConnectionOffer } from "@getpaseo/protocol/connection-offer";
-import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
+import {
+  HostConfirmations,
+  type HostConfirmationRequest,
+  type LinkSource,
+  type LinkSubmission,
+} from "./host-confirmation";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { getIsElectron, isDev, isWeb } from "@/constants/platform";
 import { getRedeemedInviteToken, isRustDaemonAdapterBuild } from "@/rust-host/client";
@@ -195,18 +200,25 @@ export type HostRegistryStatus = "loading" | "ready";
 
 /** One pairing flow started with `HostRuntimeStore.beginLinkPairing`. */
 export interface LinkPairing {
-  /** Probes the linked host and saves it. Connection and password errors throw. */
-  submit(link: string, password?: string): Promise<LinkPairingResult>;
-  /** Redeems an invite the caller already read from a `tcp://` link. */
-  submitDirectInvite(
-    target: { endpoint: string; useTls: boolean; invite: string },
+  /** Probes the linked host and saves it. */
+  submit(link: string, password?: string): Promise<PairingOutcome>;
+  /** Probes a direct address and saves it, redeeming the invite if there is one. */
+  submitDirect(
+    target: { endpoint: string; useTls: boolean; invite?: string },
     password?: string,
-  ): Promise<LinkPairingResult>;
+  ): Promise<PairingOutcome>;
 }
 
-export type LinkPairingResult =
+/** How a pairing attempt ended. */
+export type PairingOutcome =
   | { status: "connected"; profile: HostProfile; serverId: string; hostname: string | null }
-  | { status: "cancelled" };
+  | { status: "cancelled" }
+  /** The host refused the sign-in, and a password is a way past it. */
+  | { status: "password_required"; rejection: DaemonHelloRejection }
+  /** The host refused the sign-in, and a password would not help. */
+  | { status: "refused"; rejection: DaemonHelloRejection }
+  /** Anything else: an unreadable link, an unreachable host, a failed save. */
+  | { status: "failed"; error: unknown };
 
 /** A pairing link the user confirmed whose host then asked for a password. */
 export interface PasswordRequiredPairing {
@@ -216,8 +228,20 @@ export interface PasswordRequiredPairing {
 
 export type ConnectionLinkImport =
   | { status: "connected"; serverId: string }
-  | ({ status: "password_required" } & PasswordRequiredPairing)
-  | { status: "cancelled" };
+  | (Extract<PairingOutcome, { status: "password_required" }> & PasswordRequiredPairing)
+  | Extract<PairingOutcome, { status: "cancelled" | "refused" | "failed" }>;
+
+/** The one place a pairing attempt's errors are read; callers only see the outcome. */
+async function settlePairing(attempt: () => Promise<PairingOutcome>): Promise<PairingOutcome> {
+  try {
+    return await attempt();
+  } catch (error) {
+    const rejection = getConnectionHelloRejection(error);
+    if (!rejection) return { status: "failed", error };
+    const status = canRecoverWithPassword(rejection) ? "password_required" : "refused";
+    return { status, rejection };
+  }
+}
 
 export type ActiveConnection =
   | { type: "routed"; endpoint: string; display: string }
@@ -2590,7 +2614,19 @@ function directUriFromFragment(fragment: string): string | null {
   }
 }
 
-function parseOfferConnectionUrl(input: string): { offer: ConnectionOffer; password?: string } {
+interface OfferLink {
+  offer: ConnectionOffer;
+  password?: string;
+  /** The link has an invite or password of its own. */
+  carriesLogin: boolean;
+}
+
+function parseOfferConnectionUrl(input: string): OfferLink {
+  const { offer, password } = readOfferConnectionUrl(input);
+  return { offer, password, carriesLogin: Boolean(offer.invite || password) };
+}
+
+function readOfferConnectionUrl(input: string): { offer: ConnectionOffer; password?: string } {
   if (input.trim().startsWith("relay://") || input.includes("#connect=")) {
     return parseRelayConnectionUri(input);
   }
@@ -3312,10 +3348,11 @@ export class HostRuntimeStore {
 
   // A pairing link (a URL, a QR code, or a pasted link) asks the user to
   // confirm when it adds a new host or changes a saved host's key, relay, or
-  // TLS setting. The answer needs the saved hosts, so it waits for them to load.
-  private async confirmLink(offer: ConnectionOffer): Promise<boolean> {
+  // TLS setting. An opened or scanned link also asks before its login replaces a
+  // saved one. The answer needs the saved hosts, so it waits for them to load.
+  private async confirmLink(offer: ConnectionOffer, submission: LinkSubmission): Promise<boolean> {
     await this.loadRegistry();
-    return this.hostConfirmations.confirmLink(offer, this.hosts);
+    return this.hostConfirmations.confirmLink(offer, this.hosts, submission);
   }
 
   private async confirmDirectLink(link: DirectConnectionLink, password?: string): Promise<boolean> {
@@ -3363,25 +3400,61 @@ export class HostRuntimeStore {
    * password retry) does not ask again. A new flow asks again.
    */
   beginLinkPairing(expectedServerId?: string): LinkPairing {
+    return this.createLinkPairing(expectedServerId).pairing;
+  }
+
+  /**
+   * One pairing flow. `submitExternalLink` and `openExternalLink` take the opened or scanned link
+   * that started it; everything submitted through `pairing` was typed into the form.
+   */
+  private createLinkPairing(expectedServerId?: string): {
+    pairing: LinkPairing;
+    /** Signs in to the linked host, then saves it. */
+    submitExternalLink: (link: string) => Promise<PairingOutcome>;
+    /** As `submitExternalLink`, but a link without a login of its own is saved unprobed. */
+    openExternalLink: (link: string) => Promise<PairingOutcome>;
+  } {
     let approvedOffer: ConnectionOffer | null = null;
     // FORK(rs-lan-pairing)
     let approvedDirect: DirectConnectionLink | null = null;
-    const submitDirectInvite: LinkPairing["submitDirectInvite"] = async (target, password) => {
-      const { endpoint, useTls, invite } = target;
-      const result = await this.probeAndUpsertDirectConnection({
-        endpoint,
-        useTls,
-        invite,
-        password,
-      });
-      return { status: "connected", ...result };
+    const approveDirect = async (direct: DirectConnectionLink, password?: string) => {
+      if (approvedDirect?.endpoint === direct.endpoint && approvedDirect.useTls === direct.useTls) {
+        return true;
+      }
+      if (!(await this.confirmDirectLink(direct, password))) return false;
+      approvedDirect = direct;
+      return true;
     };
-    return {
-      submitDirectInvite,
-      submit: async (link, password) => {
+    const approve = async (offer: ConnectionOffer, submission: LinkSubmission) => {
+      if (expectedServerId && offer.serverId !== expectedServerId) {
+        throw new Error("This connection reaches a different host.");
+      }
+      if (approvedOffer && isSameLinkedConnection(approvedOffer, offer)) return true;
+      if (!(await this.confirmLink(offer, submission))) return false;
+      approvedOffer = offer;
+      return true;
+    };
+    const submitDirect: LinkPairing["submitDirect"] = (target, password) =>
+      settlePairing(async () => {
+        const { endpoint, useTls, invite } = target;
+        const result = await this.probeAndUpsertDirectConnection({
+          endpoint,
+          useTls,
+          invite,
+          password,
+          expectedServerId,
+        });
+        return { status: "connected", ...result };
+      });
+    const submit = (
+      link: string,
+      password: string | undefined,
+      source: LinkSource,
+    ): Promise<PairingOutcome> =>
+      settlePairing(async () => {
         const directInvite = readDirectInviteLink(link);
         if (directInvite.status === "valid") {
-          return submitDirectInvite(directInvite, password ?? directInvite.password);
+          return submitDirect(directInvite, password ?? directInvite.password);
         }
         // FORK(rs-lan-pairing): a `tcp://` link, or an app `#connect=` link holding one, pairs
         // directly after the user confirms the host.
@@ -3390,36 +3463,41 @@ export class HostRuntimeStore {
           // A link without a password to a saved host connects with the saved one.
           const directPassword =
             password ?? direct.password ?? (await this.savedDirectPassword(direct));
-          if (
-            !approvedDirect ||
-            approvedDirect.endpoint !== direct.endpoint ||
-            approvedDirect.useTls !== direct.useTls
-          ) {
-            if (!(await this.confirmDirectLink(direct, directPassword))) {
-              return { status: "cancelled" };
-            }
-            approvedDirect = direct;
-          }
-          const result = await this.probeAndUpsertDirectConnection({
-            endpoint: direct.endpoint,
-            useTls: direct.useTls,
-            password: directPassword,
-            expectedServerId,
-          });
-          return { status: "connected", ...result };
+          if (!(await approveDirect(direct, directPassword))) return { status: "cancelled" };
+          return submitDirect(direct, directPassword);
         }
-        const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
-        if (expectedServerId && offer.serverId !== expectedServerId) {
-          throw new Error("This connection reaches a different host.");
-        }
-        if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
-          if (!(await this.confirmLink(offer))) return { status: "cancelled" };
-          approvedOffer = offer;
-        }
+        const { offer, password: linkPassword, carriesLogin } = parseOfferConnectionUrl(link);
+        if (!(await approve(offer, { source, carriesLogin }))) return { status: "cancelled" };
         const effectivePassword = password ?? linkPassword;
         const result = await this.probeAndUpsertOffer(offer, effectivePassword);
         return { status: "connected", ...result };
+      });
+    const openExternalLink = (link: string): Promise<PairingOutcome> =>
+      settlePairing(async () => {
+        // FORK(rs-lan-pairing): a direct link has no server id until the app connects, and a
+        // link meant for one saved host must reach it, so both sign in before saving.
+        if (expectedServerId || parseDirectConnectionLink(link)) {
+          return submit(link, undefined, "external");
+        }
+        const { offer, password, carriesLogin } = parseOfferConnectionUrl(link);
+        if (!(await approve(offer, { source: "external", carriesLogin }))) {
+          return { status: "cancelled" };
+        }
+        // A credential is checked with the host before anything is saved.
+        if (carriesLogin) {
+          const result = await this.probeAndUpsertOffer(offer, password);
+          return { status: "connected", ...result };
+        }
+        const profile = await this.upsertConnectionFromOffer(offer);
+        return { status: "connected", profile, serverId: profile.serverId, hostname: null };
+      });
+    return {
+      pairing: {
+        submitDirect,
+        submit: (link, password) => submit(link, password, "typed"),
       },
+      submitExternalLink: (link) => submit(link, undefined, "external"),
+      openExternalLink,
     };
   }
 
@@ -3428,28 +3506,19 @@ export class HostRuntimeStore {
     target: PairingNavigationTarget,
     expectedServerId?: string,
   ): Promise<ConnectionLinkImport> {
-    // A direct link has no server id until the app connects, so it always
-    // goes through the probing flow below.
-    if (!expectedServerId && target === "openProject" && !parseDirectConnectionLink(url)) {
-      const { offer, password } = parseOfferConnectionUrl(url);
-      if (!(await this.confirmLink(offer))) return { status: "cancelled" };
-      // A credential is checked with the host before anything is saved.
-      if (offer.invite || password) {
-        const result = await this.probeAndUpsertOffer(offer, password);
-        return { status: "connected", serverId: result.serverId };
-      }
-      const profile = await this.upsertConnectionFromOffer(offer);
-      return { status: "connected", serverId: profile.serverId };
-    }
-    const pairing = this.beginLinkPairing(expectedServerId);
-    try {
-      const result = await pairing.submit(url);
-      if (result.status === "cancelled") return result;
-      return { status: "connected", serverId: result.serverId };
-    } catch (error) {
-      const rejection = getConnectionHelloRejection(error);
-      if (!rejection || !canRecoverWithPassword(rejection)) throw error;
-      return { status: "password_required", link: url, pairing };
+    const { pairing, submitExternalLink, openExternalLink } =
+      this.createLinkPairing(expectedServerId);
+    const open = target === "openProject" ? openExternalLink : submitExternalLink;
+    const outcome = await open(url);
+    switch (outcome.status) {
+      case "connected":
+        return { status: "connected", serverId: outcome.serverId };
+      case "password_required":
+        return { ...outcome, link: url, pairing };
+      case "cancelled":
+      case "refused":
+      case "failed":
+        return outcome;
     }
   }
 
@@ -4701,11 +4770,10 @@ export interface HostMutations {
     password?: string;
     label?: string;
   }) => Promise<HostProfile>;
+  // FORK(rs-lan-pairing): nearby Mac pairing connects to the address the Mac returned.
   probeAndUpsertDirectConnection: (input: {
     endpoint: string;
     useTls?: boolean;
-    password?: string;
-    label?: string;
   }) => Promise<{ profile: HostProfile; serverId: string; hostname: string | null }>;
   probeAndUpsertRemoteSshConnection: (input: {
     host: string;
