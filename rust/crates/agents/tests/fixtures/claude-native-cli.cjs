@@ -429,7 +429,9 @@ function play(dir) {
       if (stderr) process.stderr.write(stderr);
       if (hold) {
         const child = [process.execPath, ["-e", `setTimeout(() => {}, ${hold})`]];
-        require("node:child_process").spawn(...child, { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();
+        require("node:child_process")
+          .spawn(...child, { stdio: ["ignore", "inherit", "ignore"], detached: true })
+          .unref();
       }
       await sleep(GAP_MS);
       if (signal) process.kill(process.pid, signal);
