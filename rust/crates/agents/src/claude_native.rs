@@ -19,7 +19,7 @@ mod js;
 mod launch;
 mod mcp;
 mod metrics;
-mod permissions;
+pub(crate) mod permissions;
 mod presentation;
 // Used by the turn port that follows.
 #[allow(dead_code)]
@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD};
+use permissions::Asked;
 
 /// How long a control request may take before the transport gives up on it.
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -122,8 +123,8 @@ struct St {
     /// A turn Claude started on its own, as the worker's async task.
     autonomous: Option<String>,
     turn_seq: u64,
-    /// `can_use_tool` requests awaiting the runtime, by CLI request id.
-    permissions: HashMap<String, (u64, Arc<permissions::Permission>)>,
+    /// What Claude asks the user, and what it may do without asking.
+    permissions: permissions::Ledger,
     /// Our control requests awaiting the CLI.
     controls: HashMap<String, oneshot::Sender<Result<Value, String>>>,
     control_seq: u64,
@@ -355,6 +356,7 @@ impl Inner {
                 .collect();
             let current_model = session.model.clone().unwrap_or_else(|| "default".into());
             let current_mode = session.mode.clone();
+            st.permissions.observe_mode(&session.mode);
             st.session = Some(session);
             let inventory = Self::inventory(&st);
             st.published = Some(inventory.clone());
@@ -574,7 +576,7 @@ impl Inner {
                 st.drain = true;
             }
             st.in_turn = false;
-            let permissions: Vec<_> = st.permissions.drain().collect();
+            let permissions = st.permissions.withdraw_all();
             if st.prompt.is_some() || st.autonomous.is_some() {
                 st.children.cancel_foreground(now_ms());
             }
@@ -582,14 +584,14 @@ impl Inner {
         };
         let cli = self.cli.lock().await.clone().filter(|c| !c.is_closed());
         if let Some(cli) = &cli {
-            for (request_id, (_, p)) in &permissions {
+            for (request_id, _) in &permissions {
                 let _ = cli
-                    .send_raw(&control_success(request_id, p.cancelled()))
+                    .send_raw(&control_error(request_id, permissions::ABORTED))
                     .await;
             }
         }
         if let Ok(acp) = self.acp() {
-            for (_, (acp_id, _)) in &permissions {
+            for (_, acp_id) in &permissions {
                 let _ = acp
                     .notify("$/cancel_request", json!({"requestId": acp_id}))
                     .await;
@@ -638,15 +640,27 @@ impl Inner {
             .filter(|m| MODES.iter().any(|(id, ..)| id == m))
             .ok_or_else(|| RpcError::internal("Invalid Claude mode"))?
             .to_string();
+        self.apply_mode(&mode).await?;
+        Ok(json!({}))
+    }
+
+    /// Switches the CLI's permission mode and tells the runtime. Used by the mode RPC and by
+    /// a plan approval that enters a mode (`setMode` in agent.ts).
+    async fn apply_mode(self: &Arc<Self>, mode: &str) -> Result<(), RpcError> {
         self.live_control(json!({"subtype": "set_permission_mode", "mode": mode}))
             .await?;
-        if let Some(s) = self.st().session.as_mut() {
-            s.mode = mode.clone();
+        {
+            let mut st = self.st();
+            let previous = st.session.as_ref().map(|s| s.mode.clone());
+            if let Some(s) = st.session.as_mut() {
+                s.mode = mode.into();
+            }
+            st.permissions.set_mode(previous.as_deref(), mode);
         }
         self.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}))
             .await;
         self.publish_resume_metadata().await;
-        Ok(json!({}))
+        Ok(())
     }
 
     async fn set_model(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
@@ -711,7 +725,7 @@ impl Inner {
             for (_, tx) in st.controls.drain() {
                 let _ = tx.send(Err("Claude exited".into()));
             }
-            st.permissions.clear();
+            drop(st.permissions.withdraw_all());
             st.tasks.clear();
             // The children first: none of them outlives the process.
             st.children.fail_running(now_ms());
@@ -739,45 +753,14 @@ impl Inner {
         }
     }
 
+    /// One control request from the CLI. The SDK answers what Paseo sets no callback for
+    /// itself, as `processControlRequest` does: `elicitation` declines, and a dialog nothing
+    /// answers is left silent for the CLI to settle.
     async fn on_control_request(self: &Arc<Self>, cli: &Arc<Conn>, msg: Value) {
         let request_id = msg["request_id"].as_str().unwrap_or_default().to_string();
         let request = &msg["request"];
         match request["subtype"].as_str().unwrap_or_default() {
-            "can_use_tool" => {
-                let permission = permissions::Permission::new(&self.session_id(), request);
-                let permission = match permission {
-                    Ok(p) => Arc::new(p),
-                    Err(e) => {
-                        let _ = cli
-                            .send_raw(&control_success(&request_id, json!({"behavior": "deny", "message": e, "toolUseID": request["tool_use_id"]})))
-                            .await;
-                        return;
-                    }
-                };
-                let Ok(acp) = self.acp() else { return };
-                let Ok((acp_id, reply)) = acp
-                    .send_request_with_id(permission.method, permission.params.clone())
-                    .await
-                else {
-                    return;
-                };
-                self.st()
-                    .permissions
-                    .insert(request_id.clone(), (acp_id, permission.clone()));
-                self.publish().await;
-                let (inner, cli) = (self.clone(), cli.clone());
-                tokio::spawn(async move {
-                    let result = reply.await;
-                    let pending = inner.st().permissions.remove(&request_id);
-                    if pending.is_none() {
-                        return;
-                    }
-                    inner.publish().await;
-                    let _ = cli
-                        .send_raw(&control_success(&request_id, permission.answer(&result)))
-                        .await;
-                });
-            }
+            "can_use_tool" => self.can_use_tool(cli, request_id, request.clone()).await,
             "mcp_message" => self.mcp_message(cli, request_id, request).await,
             "hook_callback" => {
                 if EFFORT_HOOKS.contains(&request["callback_id"].as_str().unwrap_or_default()) {
@@ -792,13 +775,158 @@ impl Inner {
                 }
                 let _ = cli.send_raw(&control_success(&request_id, json!({}))).await;
             }
-            other => {
-                let error = json!({"type": "control_response", "response": {
-                    "subtype": "error", "request_id": request_id,
-                    "error": format!("Paseo does not handle {other}"),
-                }});
-                let _ = cli.send_raw(&error).await;
+            "elicitation" => {
+                let _ = cli
+                    .send_raw(&control_success(&request_id, json!({"action": "decline"})))
+                    .await;
             }
+            "request_user_dialog"
+            | "remote_tool_call"
+            | "remote_plumbing_call"
+            | "remote_tools_probe"
+            | "remote_tools_reannounce" => {}
+            "oauth_token_refresh" => {
+                let _ = cli
+                    .send_raw(&control_error(
+                        &request_id,
+                        "getOAuthToken callback is not provided.",
+                    ))
+                    .await;
+            }
+            "host_auth_token_refresh" => {
+                let _ = cli
+                    .send_raw(&control_error(
+                        &request_id,
+                        "getHostAuthToken callback is not provided.",
+                    ))
+                    .await;
+            }
+            other => {
+                let _ = cli
+                    .send_raw(&control_error(
+                        &request_id,
+                        &format!("Unsupported control request subtype: {other}"),
+                    ))
+                    .await;
+            }
+        }
+    }
+
+    /// A `can_use_tool` ask (`canUseTool` in agent.ts): Bypass approves it, the user decides
+    /// it over ACP, or it is denied.
+    async fn can_use_tool(self: &Arc<Self>, cli: &Arc<Conn>, cli_id: String, request: Value) {
+        let paseo_id = format!("permission-{}", random_uuid());
+        let options = permissions::sdk_options(&request);
+        let tool_use_id = options.get("toolUseID").cloned();
+        let tool = request["tool_name"].as_str().unwrap_or_default();
+        let input = if request["input"].is_object() {
+            request["input"].clone()
+        } else {
+            json!({})
+        };
+        let asked = {
+            let mut st = self.st();
+            let st = &mut *st;
+            let (session_id, mode, cwd, servers) = match &st.session {
+                Some(s) => (
+                    s.id.clone(),
+                    Some(s.mode.clone()),
+                    s.cwd.clone(),
+                    mcp_server_names(s),
+                ),
+                None => (String::new(), None, String::new(), vec![]),
+            };
+            st.permissions.ask(
+                permissions::Asking {
+                    id: &paseo_id,
+                    cli_id: &cli_id,
+                    tool,
+                    input: &input,
+                    options: &options,
+                    mode: mode.as_deref(),
+                },
+                permissions::Scope {
+                    session_id: &session_id,
+                    servers: &servers,
+                    cwd: &cwd,
+                },
+            )
+        };
+        match asked {
+            Err(error) => {
+                let _ = cli.send_raw(&control_error(&cli_id, &error)).await;
+            }
+            Ok(Asked::Approved(result)) => {
+                let result = permissions::sdk_result(result, tool_use_id.as_ref());
+                let _ = cli.send_raw(&control_success(&cli_id, result)).await;
+            }
+            Ok(Asked::Denied {
+                result, timeline, ..
+            }) => {
+                // Denied at once: nothing awaits it, so it is withdrawn here.
+                self.st().permissions.withdraw(&cli_id);
+                if let Some(row) = timeline {
+                    self.update(row).await;
+                }
+                let result = permissions::sdk_result(result, tool_use_id.as_ref());
+                let _ = cli.send_raw(&control_success(&cli_id, result)).await;
+            }
+            Ok(Asked::Prompt { method, params, .. }) => {
+                self.prompt_permission(cli, cli_id, method, params, tool_use_id)
+                    .await;
+            }
+        }
+    }
+
+    /// Shows an ask to the runtime and answers the CLI with its reply. A reply that cannot be
+    /// delivered shows the ask again, and the ask stays pending until one can be.
+    async fn prompt_permission(
+        self: &Arc<Self>,
+        cli: &Arc<Conn>,
+        cli_id: String,
+        mut method: &'static str,
+        mut params: Value,
+        tool_use_id: Option<Value>,
+    ) {
+        loop {
+            let Ok(acp) = self.acp() else { return };
+            let Ok((acp_id, reply)) = acp.send_request_with_id(method, params).await else {
+                return;
+            };
+            self.st().permissions.sent(&cli_id, acp_id);
+            self.publish().await;
+            let reply = reply.await.ok();
+            let answer = {
+                let mut st = self.st();
+                let cwd = st
+                    .session
+                    .as_ref()
+                    .map(|s| s.cwd.clone())
+                    .unwrap_or_default();
+                st.permissions.answer(&cli_id, reply.as_ref(), &cwd)
+            };
+            // Withdrawn while it was shown: the CLI has moved on.
+            let Some(answer) = answer else { return };
+            if answer.outcome.get("error").is_some() {
+                let Some(again) = self.st().permissions.reprompt(&cli_id) else {
+                    return;
+                };
+                (method, params) = again;
+                continue;
+            }
+            if let Some(mode) = answer.outcome["mode"].as_str()
+                && let Err(e) = self.apply_mode(mode).await
+            {
+                tracing::debug!("claude plan approval mode: {e}");
+            }
+            if let Some(row) = answer.timeline {
+                self.update(row).await;
+            }
+            self.publish().await;
+            let result =
+                permissions::sdk_result(answer.outcome["result"].clone(), tool_use_id.as_ref());
+            let _ = cli.send_raw(&control_success(&cli_id, result)).await;
+            return;
         }
     }
 
@@ -824,10 +952,12 @@ impl Inner {
             }
             "control_request" => return self.on_control_request(cli, msg).await,
             "control_cancel_request" => {
-                let withdrawn = msg["request_id"]
-                    .as_str()
-                    .and_then(|id| self.st().permissions.remove(id));
-                if let Some((acp_id, _)) = withdrawn {
+                let id = msg["request_id"].as_str().unwrap_or_default().to_string();
+                let withdrawn = self.st().permissions.withdraw(&id);
+                if let Some(acp_id) = withdrawn {
+                    let _ = cli
+                        .send_raw(&control_error(&id, permissions::ABORTED))
+                        .await;
                     if let Ok(acp) = self.acp() {
                         let _ = acp
                             .notify("$/cancel_request", json!({"requestId": acp_id}))
@@ -843,6 +973,30 @@ impl Inner {
             msg["type"] == "system",
             msg["subtype"].as_str().unwrap_or_default(),
         );
+        // A mode Claude Code reports on its own, such as entering plan mode (`observePermissionMode`).
+        if system
+            && subtype == "status"
+            && let Some(mode) = msg["permissionMode"]
+                .as_str()
+                .filter(|m| MODES.iter().any(|(id, ..)| id == m))
+        {
+            let changed = {
+                let mut st = self.st();
+                st.permissions.observe_mode(mode);
+                match st.session.as_mut() {
+                    Some(s) if s.mode != mode => {
+                        s.mode = mode.into();
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            if changed {
+                self.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}))
+                    .await;
+                self.publish_resume_metadata().await;
+            }
+        }
         if system && subtype == "session_state_changed" {
             if msg["state"] == "idle" {
                 let prompt = {
@@ -1061,6 +1215,19 @@ impl Inner {
 
 fn control_success(request_id: &str, response: Value) -> Value {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}})
+}
+
+/// `mcpServerNames` in agent.ts: the configured servers, and the built-in Paseo server.
+fn mcp_server_names(s: &Session) -> Vec<String> {
+    let mut names: Vec<String> = s.mcp.iter().map(|(name, _)| name.clone()).collect();
+    if s.paseo.is_some() {
+        names.push("paseo".into());
+    }
+    names
+}
+
+fn control_error(request_id: &str, error: &str) -> Value {
+    json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": error}})
 }
 
 /// The runtime's requests.
