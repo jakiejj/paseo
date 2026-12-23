@@ -22,6 +22,9 @@ mod permissions;
 mod rewind;
 mod timeline;
 
+#[cfg(test)]
+mod parity_tests;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -78,12 +81,7 @@ const EFFORTS: [(&str, &str); 4] = [
 
 /// Start the transport and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, _cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
-    let inner = Arc::new(Inner {
-        launch: launch.clone(),
-        acp: OnceLock::new(),
-        cli: tokio::sync::Mutex::new(None),
-        st: Mutex::new(St::default()),
-    });
+    let inner = Inner::new(launch);
     let (ours, agent) = Conn::in_process_as(client, Arc::new(AcpSide(inner.clone())), None, true);
     let _ = inner.acp.set(agent);
     Ok(ours)
@@ -175,6 +173,15 @@ fn turn_error(message: impl Into<String>, kind: Option<String>) -> RpcError {
 }
 
 impl Inner {
+    fn new(launch: &Launch) -> Arc<Self> {
+        Arc::new(Self {
+            launch: launch.clone(),
+            acp: OnceLock::new(),
+            cli: tokio::sync::Mutex::new(None),
+            st: Mutex::new(St::default()),
+        })
+    }
+
     fn st(&self) -> std::sync::MutexGuard<'_, St> {
         paseo_core::lock(&self.st)
     }

@@ -24,6 +24,7 @@ const AUTH_REQUIRED: i64 = -32000;
 /// and apart from [`AUTH_REQUIRED`].
 const PROCESS_EXITED: i64 = -32099;
 const STDERR_TAIL: usize = 30;
+const IN_PROCESS_BUF: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -340,42 +341,52 @@ impl Conn {
         linked: Option<Arc<Conn>>,
         sdk_worker: bool,
     ) -> (Arc<Conn>, Arc<Conn>) {
-        const BUF: usize = 1 << 20;
-        let (a, b) = tokio::io::duplex(BUF);
-        let end = |io: tokio::io::DuplexStream,
-                   handler: Arc<dyn Handler>,
-                   linked: Option<Arc<Conn>>,
-                   sdk_worker: bool| {
-            let (r, w) = tokio::io::split(io);
-            let conn = Arc::new(Conn {
-                stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
-                pending: Mutex::new(HashMap::new()),
-                incoming: Mutex::new(HashMap::new()),
-                next_id: AtomicU64::new(1),
-                pid: linked.as_ref().and_then(|l| l.pid),
-                child: Mutex::new(None),
-                process_exited: linked.as_ref().map_or_else(
-                    || {
-                        let exited = CancellationToken::new();
-                        exited.cancel();
-                        exited
-                    },
-                    |conn| conn.process_exited.clone(),
-                ),
-                stderr: linked
-                    .as_ref()
-                    .map_or_else(Default::default, |l| l.stderr.clone()),
-                closed: Mutex::new(false),
-                sdk_worker,
-                linked,
-            });
-            conn.clone().read(r, handler);
-            conn
-        };
+        let (a, b) = tokio::io::duplex(IN_PROCESS_BUF);
         (
-            end(a, client, linked, sdk_worker),
-            end(b, agent, None, false),
+            Self::in_process_end(a, client, linked, sdk_worker),
+            Self::in_process_end(b, agent, None, false),
         )
+    }
+
+    /// [`Conn::in_process`] with the client end left as a raw stream, for a test
+    /// that reads the agent's frames in the order it wrote them.
+    #[cfg(test)]
+    pub(crate) fn in_process_raw(agent: Arc<dyn Handler>) -> (tokio::io::DuplexStream, Arc<Conn>) {
+        let (a, b) = tokio::io::duplex(IN_PROCESS_BUF);
+        (a, Self::in_process_end(b, agent, None, false))
+    }
+
+    fn in_process_end(
+        io: tokio::io::DuplexStream,
+        handler: Arc<dyn Handler>,
+        linked: Option<Arc<Conn>>,
+        sdk_worker: bool,
+    ) -> Arc<Conn> {
+        let (r, w) = tokio::io::split(io);
+        let conn = Arc::new(Conn {
+            stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
+            pending: Mutex::new(HashMap::new()),
+            incoming: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            pid: linked.as_ref().and_then(|l| l.pid),
+            child: Mutex::new(None),
+            process_exited: linked.as_ref().map_or_else(
+                || {
+                    let exited = CancellationToken::new();
+                    exited.cancel();
+                    exited
+                },
+                |conn| conn.process_exited.clone(),
+            ),
+            stderr: linked
+                .as_ref()
+                .map_or_else(Default::default, |l| l.stderr.clone()),
+            closed: Mutex::new(false),
+            sdk_worker,
+            linked,
+        });
+        conn.clone().read(r, handler);
+        conn
     }
 
     /// Read messages until the other end closes, or until a line is too large to keep: that ends

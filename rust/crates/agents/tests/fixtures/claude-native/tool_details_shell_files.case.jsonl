@@ -1,0 +1,22 @@
+{"about": "Bash with and without an error, Read, Edit and Write."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "work"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_bash", "name": "Bash", "input": {"command": "echo hi", "description": "Say hi"}}
+{"cli": "done", "id": "toolu_bash", "content": "hi", "result": {"stdout": "hi", "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false}, "error": false}
+{"cli": "tool", "id": "toolu_fail", "name": "Bash", "input": {"command": "echo hi; exit 3", "description": "Fail"}}
+{"cli": "done", "id": "toolu_fail", "content": "Exit code 3\nhi", "result": "Error: Exit code 3\nhi", "error": true}
+{"cli": "tool", "id": "toolu_read", "name": "Read", "input": {"file_path": "$CWD/a.txt"}}
+{"cli": "done", "id": "toolu_read", "content": "1\thello", "result": {"type": "text", "file": {"filePath": "$CWD/a.txt", "content": "hello", "numLines": 1, "startLine": 1, "totalLines": 1}}}
+{"cli": "tool", "id": "toolu_range", "name": "Read", "input": {"file_path": "$CWD/b.txt", "offset": 10, "limit": 2}}
+{"cli": "done", "id": "toolu_range", "content": "10\tten\n11\televen", "result": {"type": "text", "file": {"filePath": "$CWD/b.txt", "content": "ten\neleven", "numLines": 2, "startLine": 10, "totalLines": 40}}}
+{"cli": "tool", "id": "toolu_edit", "name": "Edit", "input": {"replace_all": false, "file_path": "$CWD/a.txt", "old_string": "hello", "new_string": "bye"}}
+{"cli": "done", "id": "toolu_edit", "content": "The file $CWD/a.txt has been updated successfully. (file state is current in your context — no need to Read it back)", "result": {"filePath": "$CWD/a.txt", "oldString": "hello", "newString": "bye", "originalFile": "hello\nworld\n", "structuredPatch": [{"oldStart": 1, "oldLines": 2, "newStart": 1, "newLines": 2, "lines": ["-hello", "+bye", " world"]}], "userModified": false, "replaceAll": false}}
+{"cli": "tool", "id": "toolu_write", "name": "Write", "input": {"file_path": "$CWD/c.txt", "content": "new\n"}}
+{"cli": "done", "id": "toolu_write", "content": "File created successfully at: $CWD/c.txt (file state is current in your context — no need to Read it back)", "result": {"type": "create", "filePath": "$CWD/c.txt", "content": "new\n", "structuredPatch": [], "originalFile": null, "userModified": false}}
+{"cli": "tool", "id": "toolu_missing", "name": "Read", "input": {"file_path": "$CWD/none.txt"}}
+{"cli": "done", "id": "toolu_missing", "content": "<tool_use_error>File does not exist.</tool_use_error>", "result": "Error: File does not exist.", "error": true}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}
