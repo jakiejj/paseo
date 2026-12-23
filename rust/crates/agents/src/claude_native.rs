@@ -21,8 +21,13 @@ mod mcp;
 mod metrics;
 mod permissions;
 mod presentation;
+// Used by the turn port that follows.
+#[allow(dead_code)]
+mod redact;
 mod rewind;
 mod timeline;
+#[allow(dead_code)]
+mod turn_text;
 
 #[cfg(test)]
 mod parity_tests;

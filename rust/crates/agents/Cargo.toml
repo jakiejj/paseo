@@ -18,9 +18,12 @@ async-trait.workspace = true
 base64.workspace = true
 bytes.workspace = true
 dirs.workspace = true
+# Lookarounds for the token patterns of the Claude Agent SDK (src/claude_native/redact.rs).
+fancy-regex = "0.16"
 futures.workspace = true
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 percent-encoding = "2"
+regex = "1"
 reqwest.workspace = true
 rusqlite.workspace = true
 schemars.workspace = true
