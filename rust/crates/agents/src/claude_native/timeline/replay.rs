@@ -225,7 +225,7 @@ fn goal_acknowledgement(entry: &Value) -> Option<String> {
 }
 
 /// A task notification's row (`toTaskNotificationToolCall`).
-fn notice(e: &Envelope) -> Item {
+pub(super) fn notice(e: &Envelope) -> Item {
     let row = notification::tool_call(e);
     let text = |v: &Value| v.as_str().map(String::from);
     Item::Tool(Box::new(ToolCall {

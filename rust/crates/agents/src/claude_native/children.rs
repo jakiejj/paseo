@@ -1374,8 +1374,6 @@ impl Children {
     /// A finished task that has no row in the main conversation: it is a
     /// child, or a child started it (`appendTaskNotificationEvents` and
     /// `appendUserTaskNotificationEvent` in agent.ts).
-    // Used by the notification row, which `timeline.rs` does not make yet.
-    #[allow(dead_code)]
     pub(crate) fn owns_task(&self, task: Option<&str>, tool: Option<&str>) -> bool {
         let declared = task
             .and_then(|t| self.state.by_task.get(t))

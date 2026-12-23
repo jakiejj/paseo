@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value, json};
 
+use super::notification;
 use super::partial_json::parse_partial_json_object;
 use super::tool_detail::Detail;
 use super::tool_detail::utils::js_trim;
@@ -18,6 +19,8 @@ use super::tool_mapper::{self as mapper, ToolCall};
 use assembler::{Assembler, Item as AssembledItem};
 use noise::is_transcript_noise_text;
 use tools::{Cache, handle_tool_input_delta, handle_tool_result, handle_tool_use_start, truthy};
+
+type Owned<'a> = &'a dyn Fn(Option<&str>, Option<&str>) -> bool;
 
 /// A timeline item the worker forwards (`AgentTimelineItem` for the types it sends).
 #[derive(Debug, Clone)]
@@ -43,8 +46,9 @@ pub(super) struct Timeline {
 
 impl Timeline {
     /// The tool calls and user text of one CLI message of the main conversation
-    /// (`translateMessageToEvents`). Its assistant text is in [`Timeline::text`].
-    pub(super) fn updates(&mut self, msg: &Value) -> Vec<Value> {
+    /// (`translateMessageToEvents`). Its assistant text is in [`Timeline::text`]. `owned` tells
+    /// whether a finished task, by its id and call, is or belongs to a child.
+    pub(super) fn updates(&mut self, msg: &Value, owned: Owned) -> Vec<Value> {
         // The replay of a prompt Paseo sent is already on the timeline. A Claude Code plugin's
         // prompt is not, and its replay is the only copy (`routeSdkMessageFromPump`).
         if msg["type"] == "user" && msg["isReplay"] == true && msg["origin"]["kind"] != "plugin" {
@@ -53,7 +57,8 @@ impl Timeline {
         let items = match msg["type"].as_str().unwrap_or_default() {
             "stream_event" => self.stream_event(msg),
             "assistant" => self.assistant_content(msg),
-            "user" => self.user(msg),
+            "user" => self.user(msg, owned),
+            "system" if msg["subtype"] == "task_notification" => self.task_ended(msg, owned),
             _ => vec![],
         };
         self.frames(items)
@@ -303,7 +308,23 @@ impl Timeline {
     }
 
     /// Port of `appendUserMessageEvents`: a user message's text, and its tool results.
-    fn user(&mut self, msg: &Value) -> Vec<Item> {
+    /// Port of `appendTaskNotificationEvents`. A child's own notifications are in its panel.
+    fn task_ended(&self, msg: &Value, owned: Owned) -> Vec<Item> {
+        let (task, tool) = (msg["task_id"].as_str(), msg["tool_use_id"].as_str());
+        // For a Claude Code that announces no tasks, the call says that a child ended.
+        let launched_child = tool
+            .and_then(|id| self.cache.get(id))
+            .is_some_and(|call| matches!(call.name.as_str(), "Task" | "Agent" | "Workflow"));
+        if launched_child || owned(task, tool) {
+            return vec![];
+        }
+        notification::from_system_record(msg)
+            .map(|e| replay::notice(&e))
+            .into_iter()
+            .collect()
+    }
+
+    fn user(&mut self, msg: &Value, owned: Owned) -> Vec<Item> {
         if is_synthetic_user_entry(msg) || msg["isCompactSummary"] == true {
             return vec![];
         }
@@ -315,6 +336,15 @@ impl Timeline {
             self.emitted_user_ids.insert(id.clone());
         }
         let content = &msg["message"]["content"];
+        if let Some(e) = notification::from_user_content(content, message_id.as_deref(), None) {
+            // Port of `appendUserTaskNotificationEvent`.
+            let task = e.task_ids.first().map(String::as_str);
+            return if task.is_some() && owned(task, e.tool_use_id.as_deref()) {
+                vec![]
+            } else {
+                vec![replay::notice(&e)]
+            };
+        }
         if let Some(text) = content.as_str().filter(|t| !t.is_empty()) {
             return if is_transcript_noise_text(text) {
                 vec![]

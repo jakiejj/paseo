@@ -89,7 +89,7 @@ client does not yet do what the worker does for these, so keep the worker until 
 - plan approval actions, MCP elicitation and user dialogs, rewind and file checkpoints,
   the model catalog's context window for usage before a turn's first result,
   and the daemon's or a plugin's appended system prompt;
-- the conversation row for a finished background task, and images in tool results.
+- images in tool results.
 
 `claude_provider_parity_native_projection` replays the runtime safety recording through the
 native projection, and the `claude_native_transport` lifecycle test runs the `claude-resume.jsonl`

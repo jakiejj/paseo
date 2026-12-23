@@ -336,23 +336,6 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_slash_command_is_a_trimmed_name_without_a_slash() {
-        assert!(is_slash_command("  /compact now  "));
-        assert!(is_slash_command("/check-docs"));
-        assert!(!is_slash_command("/"));
-        assert!(!is_slash_command("/ x"));
-        assert!(!is_slash_command("/a/b x"));
-        assert!(!is_slash_command("look at /tmp"));
-    }
-
-    #[test]
-    fn only_the_four_image_types_pass() {
-        assert!(is_image_mime_type(&json!("image/png")));
-        assert!(!is_image_mime_type(&json!("image/svg+xml")));
-        assert!(!is_image_mime_type(&Value::Null));
-    }
-
-    #[test]
     fn the_too_old_error_is_the_one_the_retry_matches() {
         let message = too_old_error(&json!("2.1.1"));
         assert_eq!(

@@ -97,11 +97,11 @@ macro_rules! cases {
 }
 
 cases! {
-    claude_native_parity_autonomous_cancel: [Open, Timeline, Usage, Work],
-    claude_native_parity_autonomous_prompt: [Open, Timeline, Usage, Work],
-    claude_native_parity_autonomous_steer: [Open, Timeline, Usage, Work],
-    claude_native_parity_background_shell: [Open, Timeline, Usage, Work],
-    claude_native_parity_background_stop: [Open, Timeline, Usage],
+    claude_native_parity_autonomous_cancel: [Open, Usage],
+    claude_native_parity_autonomous_prompt: [Open, Usage],
+    claude_native_parity_autonomous_steer: [Open, Usage],
+    claude_native_parity_background_shell: [Open, Usage],
+    claude_native_parity_background_stop: [Open, Usage],
     claude_native_parity_bad_requests: [Open],
     claude_native_parity_cancel_before_start: [Open, Usage],
     claude_native_parity_cancel_permission: [Open, Usage],

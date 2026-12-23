@@ -955,7 +955,10 @@ impl St {
 
     /// The timeline and usage updates of one message of the main conversation.
     fn rows(&mut self, msg: &Value) -> Vec<Event> {
-        let rows = self.timeline.updates(msg);
+        let children = &self.children;
+        let rows = self
+            .timeline
+            .updates(msg, &|task, tool| children.owns_task(task, tool));
         let configured = self.session.as_ref().and_then(|s| s.model.clone());
         let usage = self
             .metrics
