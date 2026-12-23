@@ -17,7 +17,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import type { Link, Nodes, Paragraph, PhrasingContent, Root } from "mdast";
 
 export function isPairingLinkInMarkdown(url: string): boolean {
-  return /^paseo:\/\/pair\/?#(?:connect|offer)=[^\s]+$/i.test(url);
+  return /^paseo(?:-rs)?:\/\/pair\/?#(?:connect|offer)=[^\s]+$/i.test(url);
 }
 
 // CJK, fullwidth and typographic punctuation (、。，：（）【】「」“”…) ends bare URLs and prose

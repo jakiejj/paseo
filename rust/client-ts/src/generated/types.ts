@@ -49,6 +49,11 @@ export interface AccessPolicy {
   updatedAt: string;
 }
 
+export interface AccessStatusGetResult {
+  currentAccount: CurrentAccount;
+  policy: AccessPolicy;
+}
+
 /**
  * An account as the directory lists it. Only an account manager receives
  * `permissions`, `metadata` and `createdAt`; others see `credentials` on
@@ -1471,6 +1476,10 @@ export interface Effective {
  */
 export type Empty = Record<string, unknown>;
 
+export interface EnabledParams {
+  enabled: boolean;
+}
+
 /**
  * Result of `et.session.create`: what `et-tunnel` needs to open a stream to
  * this daemon. Unused, it expires after a minute.
@@ -2408,6 +2417,17 @@ export interface NotifyConfigSetParams {
 
 export type Nullable_WorkspaceSetup = WorkspaceSetup | null;
 
+export interface OfferParams {
+  /** How long the invitation in the offer lives (default 24 hours, at most 30 days). */
+  expiresInMs?: number | null;
+}
+
+export interface OfferResult {
+  expiresAt: string;
+  /** `paseo-rs://pair#offer=<base64url JSON>`: the phone opens it to pair. */
+  url: string;
+}
+
 export interface OpenParams {
   /**
    * Absolute path of a directory: a jj repo or workspace, or a directory
@@ -3310,6 +3330,14 @@ export interface RefreshProviderCatalogParams {
   providers?: string[] | null;
 }
 
+export interface RelayEnabledSetResult {
+  enabled: boolean;
+  endpoint: string;
+  error?: string;
+  /** `connecting`, `connected` or `disconnected`. */
+  state: string;
+}
+
 export interface ReloadParams {
   /** Restart only this external plugin; all of them when absent. */
   id?: string | null;
@@ -3837,11 +3865,6 @@ export interface Status {
   /** Dictation and the LLM have a key on this host. */
   set: boolean;
   source: Source;
-}
-
-export interface StatusResult {
-  currentAccount: CurrentAccount;
-  policy: AccessPolicy;
 }
 
 export interface SteerParams {

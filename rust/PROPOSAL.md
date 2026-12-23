@@ -208,7 +208,7 @@ Each phase stops for your review with gate/replay results, the modules still mis
 ➡️ Yes.
 
 ❓ **Q6 – Remote access**: Keep the relay (B3b), i.e. phone access from outside the LAN?
-➡️ Superseded: remote access goes over Eternal Terminal (`DAEMON-SPEC.md` §6.6). Keep the relay only if browsers or Windows need access from outside the LAN.
+✅ **Decided 2026-12-23: yes.** Eternal Terminal needs a reachable host, so it cannot get past NAT or a firewall (`DAEMON-SPEC.md` §6.1).
 
 ❓ **Q7 – Terminals**: Run PTYs in-process (drop the separate terminal worker, E2) for v1?
 ➡️ Yes. Terminals then die on a daemon restart. The worker can come back as a second binary later.

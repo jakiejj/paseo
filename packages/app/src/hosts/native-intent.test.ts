@@ -7,6 +7,7 @@ const connectionLinks = [
   "paseo://pair#offer=abc",
   "paseo://pair#connect=abc",
   "paseo:///#offer=abc",
+  "paseo-rs://pair#offer=abc",
   "relay://relay.example.test:443?offer=abc",
 ];
 

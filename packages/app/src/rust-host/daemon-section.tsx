@@ -21,6 +21,7 @@ import {
   parseGroqKeyDraft,
   toDaemonStatusRows,
 } from "./daemon-model";
+import { RelaySection } from "./relay/relay-section";
 import { TextEditRow } from "./text-edit-row";
 import { useRustHostFeature } from "./client";
 
@@ -38,6 +39,7 @@ export function RustDaemonSection({ serverId }: { serverId: string }) {
   return (
     <>
       <RustDaemonStatusCard serverId={serverId} client={client} />
+      <RelaySection serverId={serverId} />
       {supportsNativePlugins ? (
         <RustPluginManagementSection serverId={serverId} client={client} />
       ) : null}

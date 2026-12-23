@@ -1,5 +1,6 @@
 import { lanService } from "@/rust-host/lan-address";
 import { lanClientConfig } from "@/rust-host/lan";
+import { relayClientConfig } from "@/rust-host/relay/relay-transport";
 import {
   DaemonClient,
   createHelloRejectedError,
@@ -87,6 +88,9 @@ function buildRelayClientConfig(input: {
     throw new Error("serverId is required to probe a relay connection");
   }
   const { connection, serverId, base } = input;
+  // FORK(rs-relay): the Rust daemon's protocol runs in a byte pipe through the relay.
+  const relayed = relayClientConfig(connection, serverId);
+  if (relayed) return { ...base, ...relayed };
   return {
     ...base,
     url: buildRelayWebSocketUrl({

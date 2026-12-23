@@ -23,7 +23,8 @@ export type RustHostFeature =
   | "groqTextToSpeech"
   | "groqSpeechToText"
   | "nativePluginManagement"
-  | "permissionGrants";
+  | "permissionGrants"
+  | "relay";
 
 export function hostHasRustFeature(
   serverInfo: DaemonServerInfo | null | undefined,
@@ -118,6 +119,18 @@ const PermissionGrantSchema = z.object({
 });
 export type PermissionGrant = z.infer<typeof PermissionGrantSchema>;
 
+// `relay.status.get` / `relay.enabled.set`.
+const RelayStatusSchema = z.object({
+  enabled: z.boolean(),
+  endpoint: z.string(),
+  state: z.enum(["connecting", "connected", "disconnected"]),
+  error: z.string().nullish(),
+});
+export type RelayStatus = z.infer<typeof RelayStatusSchema>;
+
+// `relay.offer.create`: the URL holds a single-use invitation, so it is never shown or logged.
+const RelayOfferSchema = z.object({ url: z.string() });
+
 export interface RustHostClient {
   listPlugins(): Promise<PluginListItem[]>;
   enablePlugin(pluginId: string): Promise<PluginListItem>;
@@ -145,6 +158,10 @@ export interface RustHostClient {
   /** This host's live grants held by `agentId`. */
   listPermissionGrants(agentId: string): Promise<PermissionGrant[]>;
   revokePermissionGrant(id: string): Promise<PermissionGrant>;
+  getRelayStatus(): Promise<RelayStatus>;
+  setRelayEnabled(enabled: boolean): Promise<RelayStatus>;
+  /** A pairing link that signs another of this account's devices in once. */
+  createRelayOffer(): Promise<{ url: string }>;
 }
 
 interface RustHostMethods {
@@ -165,6 +182,9 @@ interface RustHostMethods {
   createPermissionGrant(agentId: string, targets: string[]): Promise<unknown>;
   listPermissionGrants(agentId: string): Promise<unknown>;
   revokePermissionGrant(id: string): Promise<unknown>;
+  getRelayStatus(): Promise<unknown>;
+  setRelayEnabled(enabled: boolean): Promise<unknown>;
+  createRelayOffer(): Promise<unknown>;
 }
 
 const RUST_HOST_METHODS = [
@@ -185,6 +205,9 @@ const RUST_HOST_METHODS = [
   "createPermissionGrant",
   "listPermissionGrants",
   "revokePermissionGrant",
+  "getRelayStatus",
+  "setRelayEnabled",
+  "createRelayOffer",
 ] as const satisfies readonly (keyof RustHostMethods)[];
 
 function hasRustHostMethods(client: object): client is RustHostMethods {
@@ -230,5 +253,9 @@ export function getRustHostClient(client: object | null): RustHostClient | null 
       z.array(PermissionGrantSchema).parse(await client.listPermissionGrants(agentId)),
     revokePermissionGrant: async (id) =>
       PermissionGrantSchema.parse(await client.revokePermissionGrant(id)),
+    getRelayStatus: async () => RelayStatusSchema.parse(await client.getRelayStatus()),
+    setRelayEnabled: async (enabled) =>
+      RelayStatusSchema.parse(await client.setRelayEnabled(enabled)),
+    createRelayOffer: async () => RelayOfferSchema.parse(await client.createRelayOffer()),
   };
 }

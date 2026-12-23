@@ -234,7 +234,7 @@ Fill this in. The IDs refer to the sections below. "later" in the DROP column me
 | 5.4                                  | Managed processes (crash-safe child registry) — _internal; agent adapters, identity is start time + command line_          | 0                              | 0.5k                                         | [x]  | [ ]   |
 | 5.5                                  | Push notifications and attention — _via ntfy, free; no Expo push_                                                          | 0 (sources: 2.1, 4.3)          | 0.5k                                         | [x]  | [ ]   |
 | **6 Remote access**                  |                                                                                                                            |                                |                                              |      |       |
-| 6.1                                  | Relay (E2EE remote access and pairing QR) — _ET instead_                                                                   | 0                              | 2.5k                                         | [ ]  | [x]   |
+| 6.1                                  | Relay (E2EE remote access and pairing QR) — _`crates/relay`_                                                               | 0                              | 2.5k                                         | [ ]  | [x]   |
 | 6.2                                  | Network tunnel (TCP over WebSocket)                                                                                        | 0, 0.3                         | 1.8k                                         | [ ]  | [x]   |
 | 6.3                                  | Clusters (replaces connected hosts; see DESIGN.md D11)                                                                     | 0                              | new, ~3k Rust incl. client                   | [x]  | [ ]   |
 | 6.4                                  | Hub enrollment and executions                                                                                              | 2.1                            | 1.6k                                         | [ ]  | [x]   |
@@ -733,11 +733,12 @@ Shared plumbing:
   - Each client gets an end-to-end encrypted channel: `Noise_NK_25519_ChaChaPoly_SHA256`, prologue `paseo-relay-e2ee/1`.
   - The legacy NaCl box mode is refused when `requireProtectedSecurity` is set.
   - Pairing offer: `{v:2,serverId,daemonPublicKeyB64,relay}`, shared as `https://app.paseo.sh/#offer=…` and as a QR code.
+- **Built:** `crates/relay` and `crates/daemon/src/relay.rs`, protected mode only. The app opens one encrypted byte pipe per connection and runs the ordinary HTTP upgrade and WebSocket inside it, so a token never reaches the relay and sessions need no relay code. The offer adds `runtime: "rs"` and travels as `paseo-rs://pair#offer=…`, because the TypeScript app cannot drive this daemon.
 - **WS messages:** `daemon.get_pairing_offer`.
-- **Persisted:** `daemon-keypair.json`.
+- **Persisted:** `daemon-keypair.json` (RS: `relay-keypair.json`).
 - **Spec:** `docs/relay-endpoint-security.md`, SECURITY.md.
 - **Rust:** `snow` for Noise, `crypto_box` for legacy (or drop it and require protected mode), `qrcode`.
-- **If dropped:** the phone only works on the LAN, over Tailscale, or over ET (§6.6). ET needs a reachable `etserver` port and SSH access; the relay needs neither, so drop it only if every remote client can reach the host.
+- **Not replaced by ET (§6.6).** ET needs an address the phone can reach, plus SSH. With the relay both sides dial out, so it reaches a host behind NAT or a firewall.
 
 ### 6.2 Network tunnel
 

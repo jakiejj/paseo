@@ -97,10 +97,11 @@ if [ ! -d node_modules ] || [ "$(cat node_modules/.paseo-deps-key 2>/dev/null)" 
   log "timing: npm ci $((SECONDS-T0))s"
 fi
 # App deps: highlight, protocol, client, plugin. Each has its own stamp (its git tree hash plus the
-# dependency key); only the stale ones are built. A protocol rebuild also rebuilds the client.
+# dependency key); only the stale ones are built. A protocol rebuild also rebuilds the client,
+# and the client build builds relay.
 hl=$(git rev-parse "$C:packages/highlight" | hash_of)$DEPS_KEY
 pr=$(git rev-parse "$C:packages/protocol" | hash_of)$DEPS_KEY
-cl=$(git rev-parse "$C:packages/client" | hash_of)$DEPS_KEY
+cl=$(git rev-parse "$C:packages/client" "$C:packages/relay" | hash_of)$DEPS_KEY
 pl=$(git rev-parse "$C:packages/plugin" | hash_of)$DEPS_KEY
 stored() { cat ".paseo-app-$1.key" 2>/dev/null; }
 redo_pr=0; redo_cl=0

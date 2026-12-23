@@ -140,6 +140,25 @@ describe("connection offer", () => {
     );
   });
 
+  // FORK(rs-relay)
+  it("keeps the runtime a Rust daemon names, and offers without one parse as before", () => {
+    const offer = ConnectionOfferV2Schema.parse({
+      v: 2,
+      serverId: "hst_1",
+      daemonPublicKeyB64: "pubkey",
+      relay: { endpoint: "relay.paseo.sh:443", useTls: true },
+      minimumSecurityMode: "protected",
+      invite: "inv_token",
+      runtime: "rs",
+    });
+    const url = `paseo-rs://pair#offer=${encodeConnectionOffer(offer)}`;
+    expect(parseConnectionOfferFromUrl(url)).toEqual(offer);
+    expect(offer.runtime).toBe("rs");
+    const { runtime: _runtime, ...plain } = offer;
+    expect(parseConnectionOffer(plain)).toEqual(plain);
+    expect(() => parseConnectionOffer({ ...offer, runtime: 1 })).toThrow("runtime");
+  });
+
   it.each(["", "srv_not_a_route", "rt-bad", `rt-${"A".repeat(52)}`, `rt-${"a".repeat(51)}`])(
     "rejects invalid v: 3 routeId %j",
     (badRouteId) => {

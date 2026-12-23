@@ -13,7 +13,7 @@ import {
   openStreamWebSocket,
 } from "./ws-over-stream";
 
-const TOKEN_REVOKED_CLOSE = 4003;
+export const TOKEN_REVOKED_CLOSE = 4003;
 
 export interface EtTransportDeps {
   /** Open a byte stream to the daemon port on the far host (bootstraps a new ET session). */
@@ -26,7 +26,7 @@ export interface EtTransportDeps {
 
 type Handler<A extends unknown[]> = (...args: A) => void;
 
-class HandlerSet<A extends unknown[]> {
+export class HandlerSet<A extends unknown[]> {
   private readonly handlers = new Set<Handler<A>>();
   add(handler: Handler<A>): () => void {
     this.handlers.add(handler);

@@ -1,4 +1,7 @@
 import { lanClientConfig } from "@/rust-host/lan";
+import { lanService } from "@/rust-host/lan-address";
+import { assertRustOffer } from "@/rust-host/relay/offer";
+import { relayClientConfig } from "@/rust-host/relay/relay-transport";
 import { DEFAULT_DAEMON_PORT } from "@/hosts/daemon-port";
 import { i18n } from "@/i18n/i18next";
 import { createHostPluginClientBundleStore } from "@/plugins/client-bundles";
@@ -790,7 +793,7 @@ function supportsRoutesFrom(
 function networkClientConfig(
   connection: Extract<HostConnection, { type: "directTcp" | "relay" }>,
   serverId: string,
-): Pick<DaemonClientConfig, "url" | "e2ee"> {
+): Pick<DaemonClientConfig, "url" | "e2ee" | "transportFactory"> {
   if (connection.type === "directTcp") {
     const useTls = connection.useTls ?? false;
     // FORK(rs): a page served by an RS daemon dials it the way the page reached it.
@@ -803,6 +806,9 @@ function networkClientConfig(
       url: buildDaemonWebSocketUrl(endpoint, { useTls }),
     };
   }
+  // FORK(rs-relay): the Rust daemon's protocol runs in a byte pipe through the relay.
+  const relayed = relayClientConfig(connection, serverId);
+  if (relayed) return relayed;
   return {
     url: buildRelayWebSocketUrl({
       endpoint: connection.relayEndpoint,
@@ -1399,6 +1405,10 @@ export class HostRuntimeController {
     updateVersion: number,
     adopted?: AdoptedConnection,
   ): Promise<void> {
+    // FORK(rs-lan-pairing): a paired LAN route signs in with the Keychain token, so its client
+    // stays when the password of another route changes.
+    const active = findConnectionById(host, this.snapshot.activeConnectionId);
+    const passwordUnused = active?.type === "directTcp" && lanService(active.endpoint) !== null;
     const passwordChanged = this.host.password !== host.password;
     if (this.shouldResetProbesForUpdate(host, Boolean(adopted), passwordChanged)) {
       this.resetProbeState();
@@ -1414,7 +1424,7 @@ export class HostRuntimeController {
       await this.reconcileActiveClientAfterHostUpdate({
         previousHost,
         updateVersion,
-        passwordChanged,
+        passwordChanged: passwordChanged && !passwordUnused,
       });
     }
     if (!this.isCurrentHostUpdate(updateVersion)) return;
@@ -2720,6 +2730,8 @@ interface OfferLink {
 
 function parseOfferConnectionUrl(input: string): OfferLink {
   const { offer, password } = readOfferConnectionUrl(input);
+  // FORK(rs-relay)
+  assertRustOffer(offer);
   return { offer, password, carriesLogin: Boolean(offer.invite || password) };
 }
 
@@ -3647,6 +3659,34 @@ export class HostRuntimeStore {
       password,
       signal,
     });
+  }
+
+  /**
+   * FORK(rs-relay): gives a saved host a relay route from an offer that host just made. The route
+   * gets a token of its own from the offer's invitation, because a phone paired over LAN keeps its
+   * token in the Keychain for that route alone. The connection in use stays in use.
+   */
+  async addRelayRoute(serverId: string, offerUrl: string): Promise<HostProfile> {
+    const { offer } = parseOfferConnectionUrl(offerUrl);
+    if (offer.serverId !== serverId) {
+      throw new Error("This connection reaches a different host.");
+    }
+    const host = this.hosts.find((candidate) => candidate.serverId === serverId);
+    if (!host) throw new Error("Host not found");
+    const connection = relayConnectionFromOffer(offer);
+    const { password: _password, ...hostWithoutPassword } = host;
+    const probe = await this.deps.connectToDaemon({
+      host: { ...hostWithoutPassword, connections: [connection] },
+      connection,
+      ...(offer.invite ? { invite: offer.invite } : {}),
+      deviceKeys: this.deviceKeys,
+    });
+    const token = getRedeemedInviteToken(probe.client);
+    await probe.client.close().catch(() => undefined);
+    if (probe.serverId !== serverId) {
+      throw new Error("This connection reaches a different host.");
+    }
+    return this.upsertHostConnection({ serverId, connection, password: token });
   }
 
   async upsertConnectionFromListen(input: {
@@ -4895,6 +4935,8 @@ export interface HostMutations {
   setHostBadgeDisplay: (serverId: string, badgeDisplay: HostBadgeDisplay) => Promise<void>;
   removeHost: (serverId: string) => Promise<void>;
   removeConnection: (serverId: string, connectionId: string) => Promise<void>;
+  // FORK(rs-relay)
+  addRelayRoute: (serverId: string, offerUrl: string) => Promise<HostProfile>;
 }
 
 export const ExpectedConnectionHostContext = createContext<string | undefined>(undefined);
@@ -4923,6 +4965,7 @@ export function useHostMutations(): HostMutations {
         store.setHostBadgeDisplay(serverId, badgeDisplay),
       removeHost: (serverId) => store.removeHost(serverId),
       removeConnection: (serverId, connectionId) => store.removeConnection(serverId, connectionId),
+      addRelayRoute: (serverId, offerUrl) => store.addRelayRoute(serverId, offerUrl),
     }),
     [store, expectedServerId],
   );

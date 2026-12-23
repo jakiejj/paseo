@@ -45,6 +45,7 @@ use paseo_protocol::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use tokio_util::task::TaskTracker;
@@ -304,6 +305,67 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Trac
     fn connect_info(s: axum::serve::IncomingStream<'_, TrackedListener>) -> Self {
         Self {
             addr: s.remote_addr().to_string(),
+            local: false,
+            progress: s.io().progress().clone(),
+        }
+    }
+}
+
+/// A duplex byte stream that is not a socket of this machine: one relay
+/// connection, for [`serve_streams`].
+pub trait ByteStream: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> ByteStream for T {}
+
+pub type BoxedStream = Box<dyn ByteStream>;
+
+/// Serve the router on byte streams a listener hands over, one per connection:
+/// `(stream, label)`, where the label names the connection in logs and becomes
+/// `relay:<label>` as [`Peer::addr`]. The streams are never loopback and never
+/// `local`, so each one authenticates as a TCP connection does (a bad token
+/// gets the 4003 close, no token a 401). Runs until `ctx.cancel` fires. Once
+/// the sender side drops, it accepts nothing more; abort the task to stop it
+/// sooner.
+pub async fn serve_streams(
+    ctx: Ctx,
+    streams: mpsc::Receiver<(BoxedStream, String)>,
+) -> anyhow::Result<()> {
+    let app = router(ctx.clone());
+    let cancel = ctx.cancel.clone();
+    axum::serve(
+        StreamListener(streams),
+        app.into_make_service_with_connect_info::<Peer>(),
+    )
+    .with_graceful_shutdown(async move { cancel.cancelled().await })
+    .await?;
+    Ok(())
+}
+
+/// The listener behind [`serve_streams`].
+struct StreamListener(mpsc::Receiver<(BoxedStream, String)>);
+
+impl axum::serve::Listener for StreamListener {
+    type Io = Tracked<BoxedStream>;
+    type Addr = String;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.0.recv().await {
+            Some((stream, label)) => (Tracked::new(stream), label),
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok("relay".into())
+    }
+}
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, StreamListener>>
+    for Peer
+{
+    fn connect_info(s: axum::serve::IncomingStream<'_, StreamListener>) -> Self {
+        Self {
+            addr: format!("relay:{}", s.remote_addr()),
             local: false,
             progress: s.io().progress().clone(),
         }

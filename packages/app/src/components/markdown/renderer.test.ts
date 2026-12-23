@@ -66,6 +66,7 @@ it("recognizes native pairing links without accepting unrelated deep links", asy
   const source = prepareMarkdownSource(`<${url}>`).render();
   expect(await parseMarkdown(source)).toHaveProperty("children.0.children.0.attributes.url", url);
   expect(isPairingLinkInMarkdown(url)).toBe(true);
+  expect(isPairingLinkInMarkdown("paseo-rs://pair#offer=example")).toBe(true);
   expect(isPairingLinkInMarkdown("paseo://workspace#connect=example")).toBe(false);
   expect(isPairingLinkInMarkdown("paseo://pair#connect=")).toBe(false);
 });

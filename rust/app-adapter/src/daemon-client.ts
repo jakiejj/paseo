@@ -10,6 +10,10 @@ import type {
   AgentProvider,
 } from "@getpaseo/protocol/agent-types";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
+import {
+  encodeConnectionOffer,
+  parseConnectionOfferFromUrl,
+} from "@getpaseo/protocol/connection-offer";
 import { getOpenAgentTabLabel, isOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { buildVersionLabel } from "@getpaseo/protocol/version-label";
@@ -128,6 +132,7 @@ import type {
 } from "./old-client";
 import { installAbsent } from "./absent";
 import { createClientCommands } from "./client-commands";
+import { dialsRelayDirectly, isRelayedFactory, refuseRelay } from "./relay-guard";
 import { createFileMethods } from "./files";
 import type { Methods, Topics } from "../../client-ts/src/generated/api";
 import type { ClientSession as RsClientSession } from "../../client-ts/src/generated/types";
@@ -208,6 +213,22 @@ export interface PluginClientBundle {
   clientBundle: string;
 }
 
+/** `relay.status.get` / `relay.enabled.set`. */
+export interface RelayStatus {
+  enabled: boolean;
+  endpoint: string;
+  state: "connecting" | "connected" | "disconnected";
+  error?: string;
+}
+
+/** `relay.offer.create`; `url` holds a login, so never log it. */
+export interface RelayOffer {
+  url: string;
+  expiresAt: string | number;
+}
+
+const UNUSED_OFFER_TTL_MS = 60_000;
+
 export interface PluginClientBundleStore {
   load(): Promise<PluginClientBundle[]>;
   replace(bundles: PluginClientBundle[]): Promise<void>;
@@ -217,8 +238,9 @@ export interface PluginClientBundleStore {
  * The old client's config, so the app's `satisfies DaemonClientConfig` checks
  * keep their literal types. The adapter reads url, clientType, appVersion,
  * password/authHeader, localCredential, the transport, logger, timeouts, reconnect and the subagent archive opt-in.
- * The rest (e2ee, providerSnapshots, ...) is accepted
- * and ignored because the Rust protocol has no equivalent.
+ * The rest (providerSnapshots, ...) is accepted
+ * and ignored because the Rust protocol has no equivalent. A relay URL or `e2ee` is refused:
+ * the app reaches a relay through its own encrypted transport factory.
  */
 export interface DaemonClientConfig extends Omit<
   OldDaemonClientConfig,
@@ -905,6 +927,8 @@ class AdapterDaemonClient {
    */
   readonly inviteToken: string | undefined;
   private readonly closedMessage: string | undefined;
+  /** Connects through the app's encrypted relay transport. */
+  private readonly relayed: boolean;
 
   constructor(config: DaemonClientConfig) {
     this.closedMessage = config.closedMessage;
@@ -917,6 +941,7 @@ class AdapterDaemonClient {
       warn: (obj, msg) => console.warn(msg, obj),
       error: (obj, msg) => console.error(msg, obj),
     };
+    this.relayed = isRelayedFactory(config.transportFactory);
     const route = (config.transportFactory as { [ROUTE]?: RouteMarker } | undefined)?.[ROUTE];
     if (route) {
       this.conn = route.origin.conn;
@@ -931,9 +956,11 @@ class AdapterDaemonClient {
       if (invite && !given) this.inviteToken = token;
       this.conn = new Connection({
         url: config.url,
-        transportFactory:
-          config.transportFactory ??
-          createWebSocketTransportFactory(config.webSocketFactory ?? defaultWebSocketFactory),
+        transportFactory: dialsRelayDirectly(config)
+          ? refuseRelay
+          : (config.transportFactory ??
+            createWebSocketTransportFactory(config.webSocketFactory ?? defaultWebSocketFactory)),
+        relayed: this.relayed,
         token,
         credential: config.localCredential,
         ...(invite ? { invite, onInviteConsumed: config.onInviteConsumed } : {}),
@@ -1120,9 +1147,9 @@ class AdapterDaemonClient {
     return this.conn.authFailure?.rejection ?? null;
   }
 
-  // The cluster transport has neither relay negotiation nor TS frame codecs.
-  get relaySecurityFloor(): undefined {
-    return undefined;
+  /** The app's relay transport opens in protected mode or not at all. */
+  get relaySecurityFloor(): "protected" | undefined {
+    return this.relayed ? "protected" : undefined;
   }
 
   getFrameCodecs(): readonly never[] {
@@ -1137,7 +1164,7 @@ class AdapterDaemonClient {
     return false;
   }
 
-  /** Paseo RS has no relay, so the app's relay-only upload limit never applies. */
+  /** For the app's relay upload limit: RS sends small records, so the relay's message cap is moot. */
   get isRelayed(): boolean {
     return false;
   }
@@ -1330,6 +1357,10 @@ class AdapterDaemonClient {
           : {}),
         ...(info.capabilities.includes("workspace_recovery") ? { workspaceRecovery: true } : {}),
         unarchiveAgent: true,
+        // relay.*: the Rust row in host settings, and TS's relay pairing gates for the invite form.
+        ...(info.capabilities.includes("relay")
+          ? { relay: true, daemonStatusRpc: true, relayConfig: true }
+          : {}),
         ...(info.capabilities.includes("daemon_holder_restart")
           ? { agentHolderRestart: true }
           : {}),
@@ -3800,6 +3831,7 @@ class AdapterDaemonClient {
         enabled: patch.mcp.injectIntoAgents,
       } satisfies Methods["daemon.mcp_injection.set"]["params"]);
     }
+    if (patch.relay?.enabled !== undefined) await this.setRelayEnabled(patch.relay.enabled);
     if (profiles) await this.call("provider.profiles.replace", { profiles });
     return this.getDaemonConfig(requestId);
   }
@@ -3815,6 +3847,7 @@ class AdapterDaemonClient {
       ...(this.hostInfo?.capabilities.includes("agent_profiles") ? ["agentProfiles"] : []),
       ...(this.hostHasProviderSettings() ? ["providers"] : []),
       ...(this.hostHasSpeech() ? ["features"] : []),
+      ...(this.hostHasRelay() ? ["relay"] : []),
       ...(this.hostHasIdleCleanup()
         ? ["idleRuntimeCleanup", "forceIdleRuntimeCleanup", "idleRuntimeCleanupHook"]
         : []),
@@ -3824,6 +3857,9 @@ class AdapterDaemonClient {
     }
     if (patch.mcp && Object.keys(patch.mcp).some((key) => key !== "injectIntoAgents")) {
       throw notSupported("Changing these MCP settings");
+    }
+    if (patch.relay && Object.keys(patch.relay).some((key) => key !== "enabled")) {
+      throw notSupported("Changing these relay settings");
     }
   }
 
@@ -4025,6 +4061,43 @@ class AdapterDaemonClient {
   registerPushToken(_token: string, _preferences?: unknown): void {}
 
   async unregisterPushToken(_token: string): Promise<void> {}
+
+  private hostHasRelay(): boolean {
+    return this.hostInfo?.capabilities.includes("relay") === true;
+  }
+
+  /** Whether this host is reachable through a relay, and how that is going (`relay.status.get`). */
+  getRelayStatus(): Promise<RelayStatus> {
+    return this.call<RelayStatus>("relay.status.get", {});
+  }
+
+  /** Turns the relay on or off, live (`relay.enabled.set`). */
+  setRelayEnabled(enabled: boolean): Promise<RelayStatus> {
+    return this.call<RelayStatus>("relay.enabled.set", { enabled });
+  }
+
+  /** A pairing link with a single-use invitation for this account (`relay.offer.create`). */
+  createRelayOffer(options: { expiresInMs?: number } = {}): Promise<RelayOffer> {
+    return this.call<RelayOffer>("relay.offer.create", options);
+  }
+
+  /**
+   * TS's relay pairing link: where the host is, without a login. The app's invite form puts the
+   * invitation it created in it. RS offers always carry one, so it is dropped here and lapses.
+   */
+  async getDaemonPairingOffer(options?: {
+    requestId?: string;
+  }): Promise<{ requestId: string; relayEnabled: boolean; url: string }> {
+    const requestId = this.requestId(options?.requestId);
+    if (!this.hostHasRelay()) throw notSupported("Relay pairing");
+    if (!(await this.getRelayStatus()).enabled) return { requestId, relayEnabled: false, url: "" };
+    const { url } = await this.createRelayOffer({ expiresInMs: UNUSED_OFFER_TTL_MS });
+    const offer = parseConnectionOfferFromUrl(url);
+    if (!offer) throw new Error("The host sent an unreadable relay offer");
+    const { invite: _unused, ...route } = offer;
+    const base = url.slice(0, url.indexOf("#"));
+    return { requestId, relayEnabled: true, url: `${base}#offer=${encodeConnectionOffer(route)}` };
+  }
 
   /** This host's ntfy settings (`notify.config.get`); creates the random topic if none. */
   async getNotifyConfig(): Promise<NotifyConfig> {

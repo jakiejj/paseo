@@ -9037,6 +9037,152 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     useSessionStore.getState().clearSession("srv_rs_invited");
   });
 
+  // FORK(rs-relay)
+  const lanEndpoint = `studio-${"a".repeat(32)}.paseo.invalid:443`;
+  const relayToken = `psk_${"cd".repeat(24)}`;
+
+  it("gives a phone paired over LAN a relay route with its own token and leaves the LAN client alone", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const probes: Parameters<HostRuntimeControllerDeps["connectToDaemon"]>[0][] = [];
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async (probe) => {
+          probes.push(probe);
+          const client = makeConnectedProbeClient(probe.connection.type === "relay" ? 80 : 5);
+          Object.assign(client, { inviteToken: probe.invite ? relayToken : undefined });
+          return {
+            client: client as unknown as DaemonClient,
+            serverId: "hst_lan",
+            hostname: "studio",
+          };
+        },
+        getClientId: async () => "cid_lan_phone",
+      },
+    });
+    const { profile: paired } = await store.probeAndUpsertDirectConnection({
+      endpoint: lanEndpoint,
+    });
+    expect(paired.password).toBeUndefined();
+    await vi.waitFor(() => expect(store.getSnapshot("hst_lan")?.connectionStatus).toBe("online"));
+    const lanClient = store.getSnapshot("hst_lan")?.client;
+    const lanId = `direct:${lanEndpoint}`;
+    const offer = {
+      ...makeOffer({ serverId: "hst_lan" }),
+      runtime: "rs",
+      minimumSecurityMode: "protected",
+      invite: "paseo_inv_relay",
+    };
+
+    await expect(
+      store.addRelayRoute("hst_lan", encodeOfferUrl({ ...offer, serverId: "hst_other" })),
+    ).rejects.toThrow("different host");
+    expect(probes.some((probe) => probe.connection.type === "relay")).toBe(false);
+
+    await store.addRelayRoute("hst_lan", encodeOfferUrl(offer));
+    const relayProbes = () => probes.filter((probe) => probe.connection.type === "relay");
+    await vi.waitFor(() => expect(relayProbes().length).toBeGreaterThan(1));
+
+    const [redeeming, ...later] = relayProbes();
+    expect(redeeming).toMatchObject({ invite: "paseo_inv_relay" });
+    expect(redeeming?.host.password).toBeUndefined();
+    expect(later.every((probe) => !probe.invite && probe.host.password === relayToken)).toBe(true);
+    const saved = store.getHosts().find((host) => host.serverId === "hst_lan");
+    expect(saved?.connections.map((connection) => connection.type)).toEqual(["directTcp", "relay"]);
+    expect(saved?.preferredConnectionId).toBe(lanId);
+    expect(saved?.password).toBe(relayToken);
+    expect(store.getSnapshot("hst_lan")?.activeConnectionId).toBe(lanId);
+    expect(store.getSnapshot("hst_lan")?.client).toBe(lanClient);
+    expect(await storage.getItem("@paseo:daemon-registry")).not.toContain("paseo_inv_relay");
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("hst_lan");
+  });
+
+  it("falls back to the relay when the LAN is out of reach and returns once it is back", async () => {
+    useHostRuntimeClock();
+    const lan: HostConnection = {
+      id: `direct:${lanEndpoint}`,
+      type: "directTcp",
+      endpoint: lanEndpoint,
+    };
+    const clients: FakeDaemonClient[] = [];
+    const latencies: Record<string, number | Error> = { [lan.id]: 5, [relayPrimary.id]: 80 };
+    const controller = new HostRuntimeController({
+      host: makeHost({ connections: [lan, relayPrimary], preferredConnectionId: lan.id }),
+      deps: makeDeps(latencies, clients),
+    });
+    await controller.start({ autoProbe: false });
+    expect(controller.getSnapshot().activeConnectionId).toBe(lan.id);
+
+    latencies[lan.id] = new Error("LAN unreachable");
+    const lanClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    lanClient.setConnectionState({ status: "disconnected", reason: "network changed" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await controller.runProbeCycleNow();
+    expect(controller.getSnapshot().activeConnectionId).toBe(relayPrimary.id);
+
+    latencies[lan.id] = 5;
+    const relayClient = controller.getSnapshot().client as unknown as FakeDaemonClient;
+    relayClient.heartbeatReportsRtt(80);
+    for (let index = 0; index < 4; index += 1) {
+      // Foregrounding the app starts the probe intervals over.
+      controller.ensureConnected({ verify: true });
+      await vi.advanceTimersByTimeAsync(120_000);
+      await controller.runProbeCycleNow();
+    }
+    expect(controller.getSnapshot().activeConnectionId).toBe(lan.id);
+    await controller.stop();
+  });
+
+  it("dials a relay in Rust builds through the encrypted transport and refuses other daemons' offers", async () => {
+    vi.resetModules();
+    vi.doMock("@/rust-host/adapter-build", () => ({ isRustDaemonAdapterBuild: true }));
+    try {
+      const runtime = await import("./host-runtime");
+      const { buildClientConfig } = await import("@/utils/test-daemon-connection");
+      const host = makeHost({ serverId: "hst_rs", password: relayToken });
+      const configs = [
+        runtime.buildRuntimeClientConfig({
+          host,
+          connection: relayPrimary,
+          clientId: "cid",
+          runtimeGeneration: 1,
+          getConnectedOrigin: () => {
+            throw new Error("not routed");
+          },
+        }),
+        await buildClientConfig(relayPrimary, "hst_rs", { password: relayToken }),
+      ];
+      for (const config of configs) {
+        expect(config.url).toBe("ws://127.0.0.1/ws");
+        expect(config.e2ee).toBeUndefined();
+        expect(config.password).toBe(relayToken);
+        expect(config.transportFactory).toHaveProperty("relayed", true);
+      }
+
+      const connectToDaemon = vi.fn();
+      const store = new runtime.HostRuntimeStore({
+        storage: createMemoryHostRuntimeStorage(),
+        deps: {
+          createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+          connectToDaemon,
+          getClientId: async () => "cid_rs_offer",
+        },
+      });
+      const outcome = await store.beginLinkPairing().submit(encodeOfferUrl(makeOffer()));
+      expect(outcome).toMatchObject({ status: "failed" });
+      expect(String(Reflect.get(outcome, "error"))).toContain("Paseo RS");
+      expect(connectToDaemon).not.toHaveBeenCalled();
+      store.dispose();
+    } finally {
+      vi.doUnmock("@/rust-host/adapter-build");
+      vi.resetModules();
+    }
+  });
+
   const invitedStores: HostRuntimeStore[] = [];
   afterEach(() => {
     for (const store of invitedStores.splice(0)) {
