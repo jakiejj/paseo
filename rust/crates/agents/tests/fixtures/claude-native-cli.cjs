@@ -14,7 +14,8 @@
 //   {"rs":"sleep","ms"}
 // $SESSION, $CWD, $CONFIG (Claude's config directory) and $PROJECT (the cwd's folder in it)
 // are filled in. The recorders open nothing on their own except a catalog probe beforehand, as
-// the daemon does; `{"rs":"cold"}` skips it.
+// the daemon does; `{"rs":"cold"}` skips it. `$REPEAT(<n>,<text>)` in their strings is the text n
+// times over; a recording shows a very long string by its ends, length and hash.
 //
 // `cli` lines are Claude Code's side. The shapes are from Claude Code 2.1.357:
 //   {"cli":"launch"}                       the script of the next process that gets a prompt
@@ -34,7 +35,7 @@
 // $UUID is the last turn's prompt uuid and $SEEN the last expected message's. Other control requests succeed on their own.
 const fs = require("node:fs");
 const path = require("node:path");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 
 const VERSION = "2.1.357";
 const MODEL = "claude-sonnet-5-6";
@@ -470,7 +471,7 @@ function normalize(dir) {
         .replaceAll(session ?? "<session>", "<session>")
         .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, uuid);
     const clean = (value, key) => {
-      if (typeof value === "string") return text(value);
+      if (typeof value === "string") return short(text(value));
       if (typeof value === "number" && TIMES.has(key)) return "<time>";
       if (Array.isArray(value)) return value.map((entry) => clean(entry));
       if (!isObject(value)) return value;
@@ -485,6 +486,12 @@ function normalize(dir) {
   return [...frames(raw, cleaner()), ...received(read("cli.jsonl"), cleaner())]
     .map((entry) => `${JSON.stringify(entry)}\n`)
     .join("");
+}
+
+function short(text) {
+  if (text.length <= 4096) return text;
+  const hash = createHash("sha256").update(text).digest("hex").slice(0, 16);
+  return `${text.slice(0, 40)}<${text.length} characters, ${hash}>${text.slice(-60)}`;
 }
 
 const TIMES = new Set(["startedAt", "created_at", "updated_at"]);

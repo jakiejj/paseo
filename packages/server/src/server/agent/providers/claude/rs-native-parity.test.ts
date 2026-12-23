@@ -118,7 +118,10 @@ test.skipIf(process.platform === "win32").for(names)(
           .replaceAll("$SESSION", session)
           .replaceAll("$CWD", cwd)
           .replaceAll("$CONFIG", config)
-          .replaceAll("$PROJECT", cwd.replace(/[^a-zA-Z0-9]/g, "-")),
+          .replaceAll("$PROJECT", cwd.replace(/[^a-zA-Z0-9]/g, "-"))
+          .replace(/\$REPEAT\((\d+),([^)]*)\)/g, (_, n: string, text: string) =>
+            text.repeat(Number(n)),
+          ),
       ) as Step;
     const wait = async (pattern: Frame) => {
       // A response can come before the frame an earlier step waited for.

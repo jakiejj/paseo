@@ -219,6 +219,89 @@ impl Detail {
             }
         }
     }
+
+    /// Take the strings, arrays and free values of `v`, this detail's `to_value` after a size
+    /// cut. Numbers, flags and fixed names are never cut.
+    pub fn replace_values(&mut self, v: &Value) {
+        let text = |field: &mut String, key: &str| {
+            if let Some(s) = v[key].as_str() {
+                *field = s.into();
+            }
+        };
+        let maybe = |field: &mut Option<String>, key: &str| {
+            if let Some(s) = v[key].as_str() {
+                *field = Some(s.into());
+            }
+        };
+        let list = |field: &mut Option<Vec<String>>, key: &str| {
+            if let Some(items) = v[key].as_array() {
+                let strings = items.iter().filter_map(Value::as_str);
+                *field = Some(strings.map(String::from).collect());
+            }
+        };
+        match self {
+            Detail::Shell {
+                command,
+                cwd,
+                output,
+                ..
+            } => {
+                text(command, "command");
+                maybe(cwd, "cwd");
+                maybe(output, "output");
+            }
+            Detail::Read {
+                file_path, content, ..
+            }
+            | Detail::Write { file_path, content } => {
+                text(file_path, "filePath");
+                maybe(content, "content");
+            }
+            Detail::Edit {
+                file_path,
+                old_string,
+                new_string,
+                unified_diff,
+            } => {
+                text(file_path, "filePath");
+                maybe(old_string, "oldString");
+                maybe(new_string, "newString");
+                maybe(unified_diff, "unifiedDiff");
+            }
+            Detail::Search { query, fields, .. } => {
+                text(query, "query");
+                maybe(&mut fields.content, "content");
+                list(&mut fields.file_paths, "filePaths");
+                list(&mut fields.annotations, "annotations");
+                if let Some(results) = v["webResults"].as_array() {
+                    fields.web_results = Some(results.clone());
+                }
+            }
+            Detail::Fetch {
+                url,
+                prompt,
+                result,
+                code_text,
+                ..
+            } => {
+                text(url, "url");
+                maybe(prompt, "prompt");
+                maybe(result, "result");
+                maybe(code_text, "codeText");
+            }
+            Detail::PlainText {
+                label, text: body, ..
+            } => {
+                text(label, "label");
+                maybe(body, "text");
+            }
+            Detail::Plan { text: body } => text(body, "text"),
+            Detail::Unknown { input, output } => {
+                *input = v["input"].clone();
+                *output = v["output"].clone();
+            }
+        }
+    }
 }
 
 fn insert_opt(o: &mut Map<String, Value>, key: &str, value: Option<Value>) {

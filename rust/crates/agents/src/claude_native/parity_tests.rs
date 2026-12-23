@@ -126,6 +126,7 @@ cases! {
     claude_native_parity_plan_approve: [Usage],
     claude_native_parity_plan_reject: [Usage],
     claude_native_parity_question: [Usage],
+    claude_native_parity_resume_oversized: [],
     claude_native_parity_resume_transcript: [],
     claude_native_parity_resume_with_children: [Usage],
     claude_native_parity_resume_without_receipt: [Usage],
@@ -270,6 +271,19 @@ fn fields(path: &str, expected: Option<&Value>, actual: Option<&Value>, out: &mu
         show(expected),
         show(actual)
     );
+}
+
+/// Expand each `$REPEAT(<n>,<text>)`.
+fn repeat(text: &str) -> String {
+    let mut parts = text.split("$REPEAT(");
+    let mut out = parts.next().unwrap().to_string();
+    for part in parts {
+        let (count, rest) = part.split_once(',').unwrap();
+        let (unit, rest) = rest.split_once(')').unwrap();
+        out += &unit.repeat(count.parse().unwrap());
+        out += rest;
+    }
+    out
 }
 
 /// The runtime's end of the transport, reading raw frames in the order sent.
@@ -422,7 +436,7 @@ async fn run(case: &str) -> (String, Option<String>) {
             .replace("$CWD", cwd.to_str().unwrap())
             .replace("$CONFIG", config.to_str().unwrap())
             .replace("$PROJECT", &project);
-        let step: Value = serde_json::from_str(&text).unwrap();
+        let step: Value = serde_json::from_str(&repeat(&text)).unwrap();
         match step["rs"].as_str().unwrap() {
             "file" => {
                 let path = Path::new(step["path"].as_str().unwrap());

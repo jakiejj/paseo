@@ -28,6 +28,7 @@ impl Timeline {
                 Item::Tool(call) => history.launches.get(&call.call_id),
                 _ => None,
             };
+            let item = limited(item, message_id(entry));
             let Some(mut update) = self.frame(item) else {
                 continue;
             };
@@ -116,8 +117,7 @@ impl Timeline {
                     } else {
                         &Value::Null
                     };
-                    let (call, _) = handle_tool_result(&mut self.cache, block, result, &[]);
-                    items.extend(call.map(|c| Item::Tool(Box::new(c))));
+                    items.extend(self.tool_result(block, result));
                 }
             }
             return items;
@@ -139,6 +139,49 @@ impl Timeline {
             }
         }
         items
+    }
+}
+
+/// The id the worker's item carries beside its text, which counts towards the size limit.
+fn message_id(entry: &Value) -> Option<&str> {
+    match entry["type"].as_str()? {
+        "attachment" => entry["attachment"]["source_uuid"].as_str().map(js_trim),
+        "system" => entry["uuid"].as_str().map(js_trim),
+        // Text beside a tool call has no id.
+        "assistant"
+            if chunks(&entry["message"]["content"]).iter().any(|b| {
+                let kind = b["type"].as_str().unwrap_or_default();
+                kind.to_lowercase().contains("tool")
+            }) =>
+        {
+            None
+        }
+        _ => entry["uuid"].as_str(),
+    }
+    .filter(|t| !t.is_empty())
+}
+
+/// An item within the size limit: its longest strings are cut when it is over.
+fn limited(item: Item, id: Option<&str>) -> Item {
+    let text = |kind: &str, text: &str, id: Option<&str>| {
+        let mut item = json!({"type": kind, "text": text});
+        if let Some(id) = id {
+            item["messageId"] = json!(id);
+        }
+        limit::limit(&item)?["text"].as_str().map(String::from)
+    };
+    match item {
+        Item::Todo(_) => item,
+        Item::UserMessage(t) => Item::UserMessage(text("user_message", &t, id).unwrap_or(t)),
+        Item::Assistant(t) => Item::Assistant(text("assistant_message", &t, id).unwrap_or(t)),
+        Item::Reasoning(t) => Item::Reasoning(text("reasoning", &t, None).unwrap_or(t)),
+        Item::Tool(mut call) => {
+            if let Some(cut) = limit::limit(&call.to_value()) {
+                call.detail.replace_values(&cut["detail"]);
+                call.error = cut["error"].clone();
+            }
+            Item::Tool(call)
+        }
     }
 }
 

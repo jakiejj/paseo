@@ -50,7 +50,6 @@ pub struct ToolCall {
 impl ToolCall {
     /// The item as the worker's `tool_call` shape (`ToolCallTimelineItem`). The rust-anything
     /// port of the mapper returns this shape, so the crate built from it uses it.
-    #[allow(dead_code)]
     pub fn to_value(&self) -> Value {
         let mut o = Map::new();
         o.insert("type".into(), json!("tool_call"));

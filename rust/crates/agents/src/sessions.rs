@@ -1504,6 +1504,23 @@ mod tests {
         assert_eq!(encode(Path::new("/é😀")), "----");
     }
 
+    /// Claude Code composes accents before it names the folder on macOS, and a path from the
+    /// file system can hold them decomposed. The search by session finds the transcript.
+    #[test]
+    fn finds_a_transcript_whose_path_has_a_decomposed_accent() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (composed, decomposed) = (Path::new("/w/caf\u{e9}"), Path::new("/w/cafe\u{301}"));
+        let written = claude_transcript(dir.path(), composed, "s1");
+        assert_ne!(written, claude_transcript(dir.path(), decomposed, "s1"));
+        std::fs::create_dir_all(written.parent().unwrap())?;
+        std::fs::write(&written, "{}\n")?;
+        assert_eq!(
+            find_claude_transcript(dir.path(), decomposed, "s1"),
+            written
+        );
+        Ok(())
+    }
+
     #[test]
     fn skips_long_lines_and_other_cwds() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
