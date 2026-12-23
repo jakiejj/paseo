@@ -324,4 +324,40 @@ mod tests {
         let servers = external_servers(&json!([{"name": "tools", "command": "/bin/x", "env": []}]));
         assert!(servers[0].1.iter().all(|(k, _)| k != "args"));
     }
+
+    #[test]
+    fn only_a_version_before_the_name_identifies_claude_code() {
+        assert!(identifies_as_claude_code("2.1.357 (Claude Code)\n"));
+        assert!(identifies_as_claude_code("v2.1.357 (claude code)"));
+        assert!(identifies_as_claude_code("1.2.3.4 (Claude Code)"));
+        assert!(!identifies_as_claude_code("2.1 (Claude Code)"));
+        assert!(!identifies_as_claude_code("wrapper 2.1.357"));
+        assert!(!identifies_as_claude_code("2.1.357 Claude Code"));
+    }
+
+    #[test]
+    fn a_typed_slash_command_is_a_trimmed_name_without_a_slash() {
+        assert!(is_slash_command("  /compact now  "));
+        assert!(is_slash_command("/check-docs"));
+        assert!(!is_slash_command("/"));
+        assert!(!is_slash_command("/ x"));
+        assert!(!is_slash_command("/a/b x"));
+        assert!(!is_slash_command("look at /tmp"));
+    }
+
+    #[test]
+    fn only_the_four_image_types_pass() {
+        assert!(is_image_mime_type(&json!("image/png")));
+        assert!(!is_image_mime_type(&json!("image/svg+xml")));
+        assert!(!is_image_mime_type(&Value::Null));
+    }
+
+    #[test]
+    fn the_too_old_error_is_the_one_the_retry_matches() {
+        let message = too_old_error(&json!("2.1.1"));
+        assert_eq!(
+            warnings::match_initialize_version_error(&message),
+            Some(Some("2.1.1".to_string()))
+        );
+    }
 }
