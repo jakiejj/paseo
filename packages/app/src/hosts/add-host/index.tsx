@@ -93,6 +93,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
         onClose={session.close}
         onCancel={back}
         onSaved={session.complete}
+        attempt={session.attempt}
       />
       {method === "ssh" || method === "et" ? (
         <AddRemoteHostModal
@@ -116,6 +117,7 @@ function AddHostSessionView({ session }: { session: AddHostSession }) {
         onClose={session.close}
         onCancel={back}
         onSaved={session.complete}
+        attempt={session.attempt}
       />
       {method === "scan" ? (
         <AdaptiveModalSheet

@@ -341,6 +341,8 @@ export const ar: TranslationResources = {
       noClipboardImage: "لا توجد صورة في الحافظة الحالية. جرّب اللصق من لوحة المفاتيح.",
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      relayFileTooLarge:
+        "يتجاوز {{fileName}} حد الرفع عبر الترحيل البالغ {{size}}. استخدم اتصالاً مباشرًا أو Tailscale لرفع ملفات أكبر.",
     },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
@@ -3767,6 +3769,7 @@ export const ar: TranslationResources = {
         moveTabRight: "نقل علامة التبويب إلى اليمين",
         moveTabUp: "حرك علامة التبويب لأعلى",
         moveTabDown: "حرك علامة التبويب لأسفل",
+        toggleMaximizePane: "تكبير الجزء أو استعادته",
         closePane: "إغلاق الجزء",
         newTerminal: "محطة جديدة",
         searchFiles: "البحث في الملفات",

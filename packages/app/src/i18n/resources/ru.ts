@@ -339,6 +339,8 @@ export const ru: TranslationResources = {
         "В текущем буфере обмена нет изображения. Попробуйте вставить его с клавиатуры.",
       pasteImageFailed: "Не удалось вставить изображение",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
+      relayFileTooLarge:
+        "Файл {{fileName}} превышает лимит загрузки через relay ({{size}}). Для загрузки файлов большего размера используйте прямое подключение или Tailscale.",
     },
     providerSwitch: {
       switchingNextMessage: "Переключение на {{provider}} в следующем сообщении",
@@ -3822,6 +3824,7 @@ export const ru: TranslationResources = {
         moveTabRight: "Переместить вкладку вправо",
         moveTabUp: "Переместить вкладку вверх",
         moveTabDown: "Переместить вкладку вниз",
+        toggleMaximizePane: "Развернуть или восстановить панель",
         closePane: "Закрыть панель",
         newTerminal: "Новый терминал",
         searchFiles: "Поиск файлов",

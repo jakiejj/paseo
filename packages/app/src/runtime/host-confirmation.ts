@@ -94,36 +94,53 @@ export class HostConfirmations {
 
   /**
    * Resolves true without asking when the link matches a saved host exactly,
-   * unless it is an external link with a login of its own.
+   * unless it is an external link with a login of its own. Once `signal` aborts,
+   * its question is withdrawn, which answers it no, and it asks no other.
    */
   confirmLink(
     offer: ConnectionOffer,
     savedHosts: HostProfile[],
     submission: LinkSubmission,
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    // Asking would cancel the question a newer attempt is waiting on.
+    if (signal?.aborted) return Promise.resolve(false);
     const question = describeLink(offer, savedHosts, submission);
     if (!question) return Promise.resolve(true);
-    return this.ask({ ...question, id: this.nextRequestId++ });
+    return this.askUntilAborted({ ...question, id: this.nextRequestId++ }, signal);
   }
 
   /**
    * Resolves true without asking when a saved host already has this address
-   * and TLS setting, and the link carries no password or the saved one.
+   * and TLS setting, and the link carries no password or the saved one. `signal`
+   * works as in `confirmLink`.
    */
   confirmDirectLink(
     connection: DirectTcpHostConnection,
     password: string | undefined,
     savedHosts: HostProfile[],
+    signal?: AbortSignal,
   ): Promise<boolean> {
+    if (signal?.aborted) return Promise.resolve(false);
     const known = savedHosts.some(
       (host) => hostHasConnection(host, connection) && (!password || host.password === password),
     );
     if (known) return Promise.resolve(true);
-    return this.ask({
-      id: this.nextRequestId++,
-      endpoint: connection.endpoint,
-      kind: "directHost",
-    });
+    return this.askUntilAborted(
+      { id: this.nextRequestId++, endpoint: connection.endpoint, kind: "directHost" },
+      signal,
+    );
+  }
+
+  /** Asks, and withdraws the question once `signal` aborts, which answers it no. */
+  private askUntilAborted(
+    request: HostConfirmationRequest,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const answered = this.ask(request);
+    const withdraw = () => this.answer(request.id, false);
+    signal?.addEventListener("abort", withdraw, { once: true });
+    return answered.finally(() => signal?.removeEventListener("abort", withdraw));
   }
 
   private ask(request: HostConfirmationRequest): Promise<boolean> {

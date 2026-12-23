@@ -88,6 +88,7 @@ export interface WorkspaceCommandCenterLabels {
   moveTabRight: string;
   moveTabUp: string;
   moveTabDown: string;
+  toggleMaximizePane: string;
   closePane: string;
   toggleFocusMode: string;
   toggleExplorerSidebar: string;
@@ -120,6 +121,7 @@ export interface WorkspaceCommandCenterIcons {
   copy?: CommandCenterIcon;
   focusPane?: CommandCenterIcon;
   moveTab?: CommandCenterIcon;
+  maximizePane?: CommandCenterIcon;
   focusMode?: CommandCenterIcon;
   explorerSidebar?: CommandCenterIcon;
   // Workspace management action icons
@@ -143,6 +145,8 @@ export interface WorkspaceCommandCenterSource {
   shortcutKeys(actionId: string): ShortcutKey[][] | undefined;
   capabilities: {
     canSplitPanes: boolean;
+    /** A split is on screen beneath the Command Center, so there is a pane to maximize or restore. */
+    canMaximizePane: boolean;
     canOpenBrowserTabs: boolean;
     isGit: boolean;
     /** Host supports the `workspacePinning` feature. */
@@ -524,6 +528,16 @@ function buildPaneContributions(source: WorkspaceCommandCenterSource): CommandCe
       actionId: "paseo/workspace.focus.toggle",
     },
   ];
+  if (source.capabilities.canMaximizePane) {
+    paneActions.push({
+      id: "pane:maximize-toggle",
+      rank: 61,
+      title: source.labels.toggleMaximizePane,
+      keywords: ["pane", "maximize", "restore", "zoom"],
+      icon: source.icons.maximizePane,
+      actionId: "paseo/workspace.pane.maximize.toggle",
+    });
+  }
   return paneActions.map((action) => buildQueryAction(source, action));
 }
 
