@@ -1830,7 +1830,7 @@ export const fr: TranslationResources = {
         pauseAttached:
           "Suspendre la gestion automatique du daemon ? Le daemon rattaché continuera de tourner.",
         pause: "Suspendre la gestion",
-        workerUpdated: "Worker mis à jour vers la version {{version}}",
+        daemonUpdated: "Daemon mis à jour vers la version {{version}}",
         supervisorRefresh:
           "Le superviseur en cours d’exécution conserve son code d’origine. Son lanceur doit l’arrêter puis le redémarrer pour le mettre à jour.",
       },

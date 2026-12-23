@@ -1776,7 +1776,7 @@ export const zhCN: TranslationResources = {
         stopFailed: "无法停止守护进程",
         pauseAttached: "暂停自动管理守护进程？已连接的守护进程将继续运行。",
         pause: "暂停管理",
-        workerUpdated: "工作进程已更新至 {{version}}",
+        daemonUpdated: "守护进程已更新至 {{version}}",
         supervisorRefresh:
           "正在运行的监管进程仍使用原有代码。需要由启动它的程序将其停止并重新启动，以更新监管进程。",
       },
