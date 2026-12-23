@@ -237,15 +237,16 @@ impl PaseoServer {
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&request_id);
                 let result = result?;
-                let (valid, message) = if method == "tools/list" {
-                    (valid_tool_list(&result), "Invalid Paseo MCP tool list")
-                } else {
-                    (valid_call_result(&result), "Invalid Paseo MCP tool result")
-                };
-                if valid {
+                if method == "tools/list" {
+                    tool_list(&result).ok_or_else(|| {
+                        Failed::Rpc(RpcFailure::internal("Invalid Paseo MCP tool list"))
+                    })
+                } else if valid_call_result(&result) {
                     Ok(result)
                 } else {
-                    Err(Failed::Rpc(RpcFailure::internal(message)))
+                    Err(Failed::Rpc(RpcFailure::internal(
+                        "Invalid Paseo MCP tool result",
+                    )))
                 }
             }
             _ => Err(Failed::Rpc(RpcFailure::method_not_found())),
@@ -302,15 +303,44 @@ impl PaseoServer {
     }
 }
 
+/// The keys of a tool that the spec's Tool schema keeps; zod strips the rest (probe 23 of the
+/// worker capture: `madeUp` is dropped, `annotations`, `title`, `_meta` and `outputSchema` stay).
+const TOOL_KEYS: [&str; 9] = [
+    "name",
+    "title",
+    "description",
+    "inputSchema",
+    "outputSchema",
+    "annotations",
+    "icons",
+    "_meta",
+    "execution",
+];
+
 /// `specTypeSchemas.ListToolsResult` (rs-worker-mcp.ts), approximated: an object whose `tools`
-/// entries each name a tool with an object input schema. The zod shape is not reproduced.
-fn valid_tool_list(result: &Value) -> bool {
-    result.is_object()
-        && result["tools"].as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .all(|t| t["name"].is_string() && t["inputSchema"].is_object())
-        })
+/// entries each name a tool with an object input schema. Each tool keeps the spec's keys. The
+/// zod shape of the schemas below the tool level is not reproduced.
+fn tool_list(result: &Value) -> Option<Value> {
+    let tools = result["tools"].as_array()?;
+    if !result.is_object() {
+        return None;
+    }
+    let mut out = result.clone();
+    let mut kept = vec![];
+    for tool in tools {
+        if !(tool["name"].is_string() && tool["inputSchema"].is_object()) {
+            return None;
+        }
+        let mut entry = serde_json::Map::new();
+        for key in TOOL_KEYS {
+            if let Some(value) = tool.get(key) {
+                entry.insert(key.into(), value.clone());
+            }
+        }
+        kept.push(Value::Object(entry));
+    }
+    out["tools"] = Value::Array(kept);
+    Some(out)
 }
 
 /// `specTypeSchemas.CallToolResult` (rs-worker-mcp.ts), approximated: an object with a
@@ -402,7 +432,8 @@ impl Inner {
                 }) as futures::future::BoxFuture<'static, ()>
             };
             let response = match server
-                .request(request_id.clone(), &method, &params, &mut progress)
+                // Keyed as `notifications/cancelled` names it: the JSON-RPC id, as JSON text.
+                .request(id.to_string(), &method, &params, &mut progress)
                 .await
             {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -465,5 +496,247 @@ mod tests {
     #[test]
     fn unknown_methods_are_method_not_found() {
         assert_eq!(RpcFailure::method_not_found().code, -32601);
+    }
+}
+
+#[cfg(test)]
+mod http_tests {
+    use std::sync::{Arc as StdArc, Mutex};
+
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// A daemon that answers `tools/call` by the scenario named in the call's arguments, and
+    /// records each request's Authorization header.
+    async fn daemon() -> (String, StdArc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let seen = StdArc::new(Mutex::new(vec![]));
+        let record = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                let record = record.clone();
+                tokio::spawn(async move { answer(&mut sock, &record).await });
+            }
+        });
+        (url, seen)
+    }
+
+    async fn read_request(sock: &mut TcpStream) -> Option<(String, Value)> {
+        let mut buf = vec![];
+        let head_end = loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i + 4;
+            }
+            let mut chunk = [0u8; 1024];
+            let n = sock.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let length: usize = head
+            .lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|v| v.trim().parse().unwrap())
+            })
+            .unwrap_or(0);
+        while buf.len() < head_end + length {
+            let mut chunk = [0u8; 1024];
+            let n = sock.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        let body = serde_json::from_slice(&buf[head_end..]).ok()?;
+        Some((head, body))
+    }
+
+    async fn answer(sock: &mut TcpStream, seen: &Mutex<Vec<String>>) {
+        let Some((head, body)) = read_request(sock).await else {
+            return;
+        };
+        if let Some(auth) = head
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("authorization:"))
+        {
+            seen.lock().unwrap().push(auth.to_string());
+        }
+        let id = body["id"].clone();
+        let scenario = body["params"]["arguments"]["scenario"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let progress = |n: i64| {
+            format!(
+                "data: {}\n",
+                json!({"method": "notifications/progress",
+                    "params": {"progressToken": "t1", "progress": n, "total": 3}})
+            )
+        };
+        let reply = json!({"jsonrpc": "2.0", "id": id,
+            "result": {"content": [{"type": "text", "text": "done"}]}});
+        let stream = |body: String| {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+            )
+        };
+        let response = match scenario.as_str() {
+            "ok" => {
+                let text = json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"content": [{"type": "text", "text": "ok"}]}})
+                .to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                )
+            }
+            "sse" => stream(format!("{}{}data: {reply}\n", progress(1), progress(2))),
+            "noreply" => stream(progress(1)),
+            "http500" => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope".into(),
+            "redirect" => "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            "jsonerr" => {
+                let text = json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "boom"}}).to_string();
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
+            }
+            "badresult" => {
+                let text = json!({"jsonrpc": "2.0", "id": id, "result": "not an object"}).to_string();
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
+            }
+            "slow" => {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let text = reply.to_string();
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len())
+            }
+            _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+        };
+        let _ = sock.write_all(response.as_bytes()).await;
+        let _ = sock.shutdown().await;
+    }
+
+    fn server(url: String) -> PaseoServer {
+        PaseoServer::new(Endpoint {
+            url,
+            headers: vec![("Authorization".into(), "Bearer token".into())],
+        })
+        .unwrap()
+    }
+
+    type Notes = StdArc<Mutex<Vec<Value>>>;
+
+    fn sink() -> (
+        Notes,
+        impl FnMut(Value) -> futures::future::BoxFuture<'static, ()> + Send,
+    ) {
+        let notes: Notes = StdArc::new(Mutex::new(vec![]));
+        let shared = notes.clone();
+        let progress = move |note: Value| {
+            let shared = shared.clone();
+            Box::pin(async move { shared.lock().unwrap().push(note) })
+                as futures::future::BoxFuture<'static, ()>
+        };
+        (notes, progress)
+    }
+
+    async fn call(server: &PaseoServer, scenario: &str) -> (Result<Value, Failed>, Vec<Value>) {
+        let (notes, mut progress) = sink();
+        let params = json!({"name": "x", "arguments": {"scenario": scenario},
+            "_meta": {"progressToken": "t1"}});
+        let result = server
+            .request("1".into(), "tools/call", &params, &mut progress)
+            .await;
+        let notes = notes.lock().unwrap().clone();
+        (result, notes)
+    }
+
+    fn rpc_error(result: Result<Value, Failed>) -> (i64, String) {
+        match result {
+            Err(Failed::Rpc(e)) => (e.code, e.message),
+            other => panic!("expected an RPC error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_forwards_the_endpoint_headers_and_returns_the_result() {
+        let (url, seen) = daemon().await;
+        let (result, notes) = call(&server(url), "ok").await;
+        assert_eq!(result.unwrap()["content"][0]["text"], "ok");
+        assert!(notes.is_empty());
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            ["authorization: Bearer token"]
+        );
+    }
+
+    #[tokio::test]
+    async fn progress_notes_arrive_before_the_reply() {
+        let (url, _) = daemon().await;
+        let (result, notes) = call(&server(url), "sse").await;
+        assert_eq!(result.unwrap()["content"][0]["text"], "done");
+        assert_eq!(
+            notes,
+            vec![
+                json!({"method": "notifications/progress", "params": {"progressToken": "t1", "progress": 1, "total": 3}}),
+                json!({"method": "notifications/progress", "params": {"progressToken": "t1", "progress": 2, "total": 3}}),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn errors_map_as_the_worker_maps_them() {
+        let (url, _) = daemon().await;
+        let s = server(url);
+        assert_eq!(
+            rpc_error(call(&s, "http500").await.0),
+            (-32603, "Paseo MCP returned HTTP 500".into())
+        );
+        assert_eq!(
+            rpc_error(call(&s, "redirect").await.0),
+            (-32603, "fetch failed".into())
+        );
+        assert_eq!(
+            rpc_error(call(&s, "jsonerr").await.0),
+            (-32603, "boom".into())
+        );
+        assert_eq!(
+            rpc_error(call(&s, "badresult").await.0),
+            (-32603, "Invalid Paseo MCP tool result".into())
+        );
+        assert_eq!(
+            rpc_error(call(&s, "noreply").await.0),
+            (-32603, "Paseo MCP closed the stream without a reply".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_call_sends_no_reply() {
+        let (url, _) = daemon().await;
+        let s = StdArc::new(server(url));
+        let task = {
+            let s = s.clone();
+            tokio::spawn(async move { call(&s, "slow").await.0 })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        s.notify("notifications/cancelled", &json!({"requestId": 1}));
+        assert!(matches!(task.await.unwrap(), Err(Failed::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn an_unknown_method_is_method_not_found() {
+        let (url, _) = daemon().await;
+        let (notes, mut progress) = sink();
+        let _ = notes;
+        let result = server(url)
+            .request("2".into(), "resources/list", &json!({}), &mut progress)
+            .await;
+        assert_eq!(rpc_error(result), (-32601, "Method not found".into()));
     }
 }

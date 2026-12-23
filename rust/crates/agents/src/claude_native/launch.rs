@@ -3,6 +3,10 @@
 //! follow agent.ts `buildOptions` and query.ts.
 
 mod argv;
+pub(super) mod warnings;
+
+use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -24,6 +28,100 @@ const ULTRACODE_THINKING: &str = "ultracode";
 /// Inherited variables the worker's environment does not pass on: query.ts clears the
 /// entrypoint, so the CLI sees none (the SDK's `sdk-ts` default is overridden by that).
 pub(super) const UNSET_ENV: [&str; 1] = ["CLAUDE_CODE_ENTRYPOINT"];
+
+/// `parseSlashCommandInput` (agent.ts), as a test: a trimmed `/name` with no `/` in the name.
+/// JS trim removes U+FEFF and keeps U+0085, which Rust's `trim` does not.
+pub(super) fn is_slash_command(text: &str) -> bool {
+    let trimmed =
+        text.trim_matches(|c: char| c != '\u{85}' && (c.is_whitespace() || c == '\u{feff}'));
+    let Some(without_prefix) = trimmed.strip_prefix('/') else {
+        return false;
+    };
+    if without_prefix.is_empty() {
+        return false;
+    }
+    let name = without_prefix
+        .split(|c: char| c.is_whitespace())
+        .next()
+        .unwrap_or_default();
+    !name.is_empty() && !name.contains('/')
+}
+
+/// `probeClaudeLaunchVersion` (query.ts) with `parseReportedClaudeVersion` (agent.ts): the
+/// CLI's own version, trusted only when its output names itself Claude Code. Five seconds at
+/// most, as the probe's `execCommand` allows.
+pub(super) async fn probe_version(launch: &crate::acp::Launch, cwd: &Path) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(&launch.command);
+    cmd.arg("--version")
+        .current_dir(cwd)
+        .envs(&launch.env)
+        .kill_on_drop(true);
+    for name in UNSET_ENV {
+        cmd.env_remove(name);
+    }
+    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if !identifies_as_claude_code(&raw) {
+        return None;
+    }
+    warnings::parse_claude_code_version(&raw).map(|[a, b, c]| format!("{a}.{b}.{c}"))
+}
+
+/// `/\d+\.\d+\.\d+\s+\(Claude Code\)/i`: a version directly before the name, ASCII digits only.
+fn identifies_as_claude_code(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.match_indices("(claude code)").any(|(at, _)| {
+        let head = &raw[..at];
+        let before = head.trim_end_matches(char::is_whitespace);
+        before.len() < head.len() && ends_with_semver(before)
+    })
+}
+
+fn ends_with_semver(text: &str) -> bool {
+    let tail: String = text
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let parts: Vec<&str> = tail.split('.').collect();
+    parts.len() >= 3
+        && parts[parts.len() - 3..]
+            .iter()
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The SDK's message when the CLI does not read MCP servers from `initialize` (sdk.mjs,
+/// `mcp_servers_applied` not a boolean). agent.ts matches it to launch without them.
+pub(super) fn too_old_error(reported: &Value) -> String {
+    let suffix = reported
+        .as_str()
+        .map(|v| format!(" (version {v})"))
+        .unwrap_or_default();
+    format!(
+        "This Claude Code{suffix} is too old to read MCP servers over stdin, which is how this SDK sends them by default, so the session was ended and no further prompt was sent. Update the Claude Code you start through pathToClaudeCodeExecutable or spawnClaudeCodeProcess to 2.1.326 or newer, stop setting those options to use the bundled one, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on Claude Code's command line, where other users of the machine can read them."
+    )
+}
+
+/// `isImageMimeType` (agent.ts).
+pub(super) fn is_image_mime_type(value: &Value) -> bool {
+    matches!(
+        value.as_str(),
+        Some("image/jpeg" | "image/png" | "image/gif" | "image/webp")
+    )
+}
 
 pub(super) fn append_hash() -> String {
     format!("{:x}", Sha256::digest(APPEND_SYSTEM_PROMPT.as_bytes()))

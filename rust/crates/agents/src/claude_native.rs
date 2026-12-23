@@ -185,6 +185,12 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+/// The message a user sees for an SDK error (`normalizeClaudeSdkError`, agent.ts).
+fn normalized(mut e: RpcError) -> RpcError {
+    e.message = launch::warnings::normalize_sdk_error_message(&e.message);
+    e
+}
+
 fn turn_error(message: impl Into<String>, kind: Option<String>) -> RpcError {
     RpcError {
         code: -32000,
@@ -392,6 +398,58 @@ impl Inner {
 
     /// The running CLI, launching it (again) when needed.
     async fn cli(self: &Arc<Self>) -> Result<Arc<Conn>, RpcError> {
+        match self.launch_cli(None).await {
+            // agent.ts launchQuery: a CLI too old for MCP servers in initialize starts without them.
+            Err(e) => match launch::warnings::match_initialize_version_error(&e.message) {
+                Some(version)
+                    if self
+                        .st()
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| !s.mcp.is_empty()) =>
+                {
+                    self.launch_cli(Some(version)).await
+                }
+                _ => Err(normalized(e)),
+            },
+            ok => ok,
+        }
+    }
+
+    /// The external servers one launch passes in `initialize`, and whether it passes any:
+    /// none when the CLI predates them, or when a retry skips them (agent.ts
+    /// resolveMcpServersForLaunch).
+    async fn external_for_launch(
+        &self,
+        skip: Option<Option<String>>,
+    ) -> (Vec<launch::Server>, bool) {
+        let (servers, cwd) = match self.st().session.as_ref() {
+            Some(s) => (s.mcp.clone(), PathBuf::from(&s.cwd)),
+            None => return (vec![], false),
+        };
+        if servers.is_empty() {
+            return (vec![], false);
+        }
+        let version = match skip {
+            Some(version) => version,
+            None => launch::probe_version(&self.launch, &cwd).await,
+        };
+        if launch::warnings::supports_mcp_servers_via_initialize(version.as_deref()) {
+            return (servers, true);
+        }
+        let mut names: Vec<String> = servers.iter().map(|(name, _)| name.clone()).collect();
+        names.sort();
+        tracing::warn!(
+            "{}",
+            launch::warnings::skipped_external_servers_warning(&names, version.as_deref())
+        );
+        (vec![], false)
+    }
+
+    async fn launch_cli(
+        self: &Arc<Self>,
+        skip: Option<Option<String>>,
+    ) -> Result<Arc<Conn>, RpcError> {
         let mut slot = self.cli.lock().await;
         let relaunch = self.st().session.as_ref().is_some_and(|s| s.relaunch);
         if let Some(cli) = slot.take() {
@@ -412,7 +470,7 @@ impl Inner {
             Some(server) => server.capture_manifest().await,
             None => None,
         };
-        let mut external: Vec<launch::Server> = vec![];
+        let (external, via_initialize) = self.external_for_launch(skip).await;
         let (launch, cwd, generation, keep_snapshot) = {
             let mut st = self.st();
             let s = st
@@ -422,11 +480,10 @@ impl Inner {
             s.relaunch = false;
             let mut launch = self.launch.clone();
             // External servers go in `initialize` (`mcpServersDelivery: "initialize"`), so they
-            // are not on argv. The version gate for CLIs that predate it is still to come.
+            // are not on argv.
             launch
                 .args
-                .extend(launch::args(s, &s.mcp, !s.mcp.is_empty()));
-            external = s.mcp.clone();
+                .extend(launch::args(s, &external, via_initialize));
             launch.env.extend(launch::env());
             let cwd = PathBuf::from(&s.cwd);
             let keep = s.keep_snapshot;
@@ -462,6 +519,13 @@ impl Inner {
                 return Err(e);
             }
         };
+        // The CLI must confirm the servers it was sent (sdk.mjs: `mcp_servers_applied`).
+        if via_initialize && !response["mcp_servers_applied"].is_boolean() {
+            cli.kill().await;
+            return Err(RpcError::internal(launch::too_old_error(
+                &response["claude_code_version"],
+            )));
+        }
         self.st().commands = response["commands"].as_array().cloned().unwrap_or_default();
         self.publish_resume_metadata().await;
         *slot = Some(cli.clone());
@@ -541,14 +605,30 @@ impl Inner {
             .filter(|b| !b.is_empty())
             .ok_or_else(invalid)?;
         let mut content = vec![];
+        // The last typed slash command (agent.ts sendMessage): Claude Code expands it only as the
+        // message's last block, so it moves there when images or attachments follow it.
+        let mut typed_slash = None;
         for b in blocks {
             match b["type"].as_str() {
-                Some("text") => content
-                    .push(json!({"type": "text", "text": b["text"].as_str().ok_or_else(invalid)?})),
-                Some("image") => content.push(json!({"type": "image", "source": {
-                    "type": "base64", "media_type": b["mimeType"], "data": b["data"]}})),
+                Some("text") => {
+                    let text = b["text"].as_str().ok_or_else(invalid)?;
+                    // Attachments rendered as text carry a mimeType; the typed text does not.
+                    if b.get("mimeType").is_none() && launch::is_slash_command(text) {
+                        typed_slash = Some(content.len());
+                    }
+                    content.push(json!({"type": "text", "text": text}));
+                }
+                // Other mime types are dropped, as TypeScript does (isImageMimeType).
+                Some("image") if launch::is_image_mime_type(&b["mimeType"]) => content
+                    .push(json!({"type": "image", "source": {
+                        "type": "base64", "media_type": b["mimeType"], "data": b["data"]}})),
+                Some("image") => {}
                 _ => return Err(invalid()),
             }
+        }
+        if let Some(index) = typed_slash.filter(|i| *i + 1 < content.len()) {
+            let slash = content.remove(index);
+            content.push(slash);
         }
         Ok(json!({
             "type": "user",
@@ -678,14 +758,31 @@ impl Inner {
     /// Switches the CLI's permission mode and tells the runtime. Used by the mode RPC and by
     /// a plan approval that enters a mode (`setMode` in agent.ts).
     async fn apply_mode(self: &Arc<Self>, mode: &str) -> Result<(), RpcError> {
-        self.live_control(json!({"subtype": "set_permission_mode", "mode": mode}))
-            .await?;
+        let previous = self.st().session.as_ref().map(|s| s.mode.clone());
+        if let Some(s) = self.st().session.as_mut() {
+            s.mode = mode.into();
+        }
+        // TypeScript's setMode (agent.ts): ensureQuery launches the CLI in the mode when none
+        // runs, then the mode is sent to it. A failure keeps the previous mode.
+        let sent = match self.cli().await {
+            Ok(cli) => {
+                self.control(
+                    &cli,
+                    json!({"subtype": "set_permission_mode", "mode": mode}),
+                    CONTROL_TIMEOUT,
+                )
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = sent {
+            if let (Some(previous), Some(s)) = (&previous, self.st().session.as_mut()) {
+                s.mode = previous.clone();
+            }
+            return Err(e);
+        }
         {
             let mut st = self.st();
-            let previous = st.session.as_ref().map(|s| s.mode.clone());
-            if let Some(s) = st.session.as_mut() {
-                s.mode = mode.into();
-            }
             st.permissions.set_mode(previous.as_deref(), mode);
         }
         self.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}))
