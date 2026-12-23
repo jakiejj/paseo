@@ -1,0 +1,21 @@
+{"about": "Stop one background shell on request, and fail to stop an unknown one."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_bg", "name": "Bash", "input": {"command": "sleep 4; echo bgdone", "description": "Wait", "run_in_background": true}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "bz1", "run_id": "run1", "task_type": "local_bash", "description": "Wait", "start_time": 1798006993798}]}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "bz1", "tool_use_id": "toolu_bg", "description": "Wait", "is_backgrounded": true, "task_type": "local_bash"}}
+{"cli": "done", "id": "toolu_bg", "content": "Command running in background with ID: bz1.", "error": false, "result": {"stdout": "", "stderr": "", "interrupted": false, "isImage": false, "backgroundTaskId": "bz1"}}
+{"cli": "stream", "text": ["Started."]}
+{"cli": "result", "result": "Started."}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "unknown", "method": "_session/async_task/stop", "params": {"sessionId": "$SESSION", "asyncTaskId": "nope"}}
+{"rs": "wait", "for": {"id": "unknown"}}
+{"rs": "send", "id": "stop", "method": "_session/async_task/stop", "params": {"sessionId": "$SESSION", "asyncTaskId": "bz1"}}
+{"cli": "expect", "match": {"type": "control_request", "request": {"subtype": "stop_task"}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_updated", "task_id": "bz1", "patch": {"status": "killed", "end_time": 1798006997851}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_notification", "task_id": "bz1", "tool_use_id": "toolu_bg", "status": "stopped", "output_file": "/tasks/bz1.output", "summary": "Wait"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": []}}
+{"rs": "wait", "for": {"id": "stop"}}

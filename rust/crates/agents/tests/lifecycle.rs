@@ -186,7 +186,7 @@ async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Re
     let dir = tempfile::tempdir()?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
     for (provider, adapter) in [
-        ("claude", "claude-agent-acp"),
+        ("claude", "claude stream-json"),
         ("codex", "codex app-server"),
     ] {
         let answer = call_as(
@@ -197,11 +197,6 @@ async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Re
         )
         .await?;
         let verified = &answer["verified"];
-        let adapter = if provider == "claude" && cfg!(bundled_claude_worker) {
-            "claude-agent-sdk"
-        } else {
-            adapter
-        };
         assert!(
             verified["adapter"]
                 .as_str()
@@ -4383,13 +4378,16 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
                    "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_bg", "name": "Agent",
                      "input": {"subagent_type": "Explore", "description": "dig", "prompt": "dig", "run_in_background": true}}]}}),
             json!({"type": "user", "sessionId": "old-1", "cwd": cwd,
+                   "toolUseResult": {"isAsync": true, "status": "async_launched", "agentId": "a1"},
                    "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_bg", "content": "Async agent launched"}]}}),
         ]),
     )?;
     std::fs::write(
         subs.join("agent-a1.jsonl"),
-        lines(&[json!({"type": "user", "isSidechain": true,
-                       "message": {"role": "user", "content": "dig"}})]),
+        lines(
+            &[json!({"type": "user", "isSidechain": true, "agentId": "a1",
+                       "message": {"role": "user", "content": "dig"}})],
+        ),
     )?;
     std::fs::write(
         subs.join("agent-a1.meta.json"),
@@ -4453,10 +4451,10 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
     std::io::Write::write_all(
         &mut f,
         lines(&[
-            json!({"type": "assistant", "isSidechain": true,
+            json!({"type": "assistant", "isSidechain": true, "agentId": "a1",
                    "message": {"role": "assistant", "stop_reason": "tool_use", "content": [
                        {"type": "tool_use", "id": "hb", "name": "SubagentHandback", "input": {"message": "done"}}]}}),
-            json!({"type": "user", "isSidechain": true,
+            json!({"type": "user", "isSidechain": true, "agentId": "a1",
                    "message": {"content": [{"type": "tool_result", "tool_use_id": "hb", "content": "OK"}]}}),
         ])
         .as_bytes(),
@@ -7947,9 +7945,9 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
     std::fs::write(
         project.join("c-1/subagents/agent-a1.jsonl"),
         lines(&[
-            json!({"type": "user", "isSidechain": true, "timestamp": "2026-12-01T10:00:02Z",
+            json!({"type": "user", "isSidechain": true, "agentId": "a1", "timestamp": "2026-12-01T10:00:02Z",
                    "message": {"role": "user", "content": "map"}}),
-            json!({"type": "assistant", "isSidechain": true, "timestamp": "2026-12-01T10:00:05Z",
+            json!({"type": "assistant", "isSidechain": true, "agentId": "a1", "timestamp": "2026-12-01T10:00:05Z",
                    "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "three crates"}]}}),
         ]),
     )?;
@@ -9340,7 +9338,7 @@ async fn assert_idle_holder_busy(e: &Env, a: &Agent) -> anyhow::Result<()> {
 
 // Compare the same protocol boundaries as the direct SDK session in rs-worker.test.ts.
 // A resolved permission updates its original row, so compare cumulative events.
-// The native transport (`claude_transport = "native"`) sends no TypeScript
+// The native transport sends no TypeScript
 // decisions, so it is held to the same events with nothing compared.
 #[cfg(unix)]
 async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
@@ -9482,7 +9480,17 @@ async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
                 e.call("agent.prompt", json!({"id":a.id,"text":"finish"}))
                     .await?;
             }
-            4 => {}
+            // The context size and the cost reach the agent, through the daemon's own reading of
+            // the numbers in the update.
+            4 => assert_eq!(
+                serde_json::to_value(&state.last_usage)?,
+                json!({
+                    "contextWindowUsedTokens": 5,
+                    "contextWindowMaxTokens": 200_000,
+                    "totalCostUsd": 0.0125,
+                }),
+                "{state:?}"
+            ),
             _ => unreachable!(),
         }
     }
@@ -9535,15 +9543,81 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         return Ok(());
     }
     std::fs::create_dir(home.join("repo"))?;
-    std::fs::write(
-        home.join("config.toml"),
-        "[agents]\nprobe = false\nclaude_transport = \"native\"\n",
-    )?;
+    std::fs::write(home.join("config.toml"), "[agents]\nprobe = false\n")?;
     let e = Env {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,
         dir,
     };
-    claude_worker_resume(&e, true).await
+    claude_worker_resume(&e, true).await?;
+    // The tool policy approves the plan at once each time, so asking again would never end.
+    let policy = json!({"preapproved":[{"kind":"tool","name":"ExitPlanMode"}]});
+    let planned: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id":WS,"provider":"claude","prompt":"refused-plan","tool_policy":policy}),
+        )
+        .await?,
+    )?;
+    let asked = std::time::Instant::now();
+    assert_eq!(e.wait(&planned.id).await?.status, AgentStatus::Idle);
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    let items = e.items(&planned.id).await?;
+    let replies = of_kind(&items, TimelineKind::AssistantMessage);
+    let reply = replies[0].data["text"].as_str().unwrap_or_default();
+    assert!(
+        reply.contains("acceptEdits") && reply.contains("no such mode"),
+        "{reply}"
+    );
+    // An imported session's timeline is the conversation `session/load` replays.
+    let repo = e.dir.path().join("repo").canonicalize()?;
+    let folder: String = repo
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let id = "5e551011-0000-4000-8000-000000000002";
+    let row = |kind: &str, content: Value| {
+        json!({"type":kind,"sessionId":id,"cwd":repo,"uuid":format!("{kind}-{content}"),
+            "timestamp":"2026-12-01T10:00:00.000Z","message":{"role":kind,"content":content}})
+        .to_string()
+    };
+    let records = [
+        row("user", json!("List the files")),
+        row(
+            "assistant",
+            json!([{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]),
+        ),
+        row(
+            "user",
+            json!([{"type":"tool_result","tool_use_id":"t1","content":"notes.txt"}]),
+        ),
+        row("assistant", json!([{"type":"text","text":"One file."}])),
+    ];
+    let config = PathBuf::from(std::env::var("HOME")?).join(".claude/projects");
+    let project = config.join(folder);
+    std::fs::create_dir_all(&project)?;
+    std::fs::write(project.join(format!("{id}.jsonl")), records.join("\n"))?;
+    let agent: Agent = serde_json::from_value(
+        e.call(
+            "agent.import",
+            json!({"provider":"claude","session_id":id,"workspace_id":WS}),
+        )
+        .await?,
+    )?;
+    assert_eq!(agent.title, "List the files");
+    let items = e.items(&agent.id).await?;
+    let kinds: Vec<_> = items.iter().map(|i| i.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            TimelineKind::UserMessage,
+            TimelineKind::ToolCall,
+            TimelineKind::AssistantMessage,
+        ],
+        "{items:?}"
+    );
+    assert_eq!(items[2].data["text"], "One file.");
+    Ok(())
 }
 
 // Exercise the real process launcher without changing PATH in the parent test suite.
@@ -9669,7 +9743,7 @@ async fn claude_sdk_worker() -> anyhow::Result<()> {
     };
     std::fs::write(
         home.join("config.toml"),
-        format!("[agents]\nprobe = false\n{settings}\n"),
+        format!("[agents]\nprobe = false\nclaude_transport = \"sdk-worker\"\n{settings}\n"),
     )?;
     let e = Env {
         ctx: boot(home, Db::open(&home.join("paseo.db"))?).await?,

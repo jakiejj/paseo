@@ -1,0 +1,8 @@
+{"about": "A streamed reply with thinking. The whole blocks repeat the deltas."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "hello"}]}}
+{"cli": "turn"}
+{"cli": "stream", "thinking": ["Let me ", "think."], "text": ["Hel", "lo ", "there."]}
+{"cli": "result", "result": "Hello there."}
+{"rs": "wait", "for": {"id": "prompt"}}

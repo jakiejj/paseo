@@ -15,7 +15,7 @@ mod children;
 mod idle;
 mod permissions;
 mod recovery;
-mod safety;
+pub(crate) mod safety;
 
 use super::*;
 use crate::providers::RuntimeSafetyAuthority;

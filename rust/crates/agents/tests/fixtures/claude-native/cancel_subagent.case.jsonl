@@ -1,0 +1,20 @@
+{"about": "Cancel while a foreground subagent runs."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_a", "name": "Agent", "input": {"description": "Check it", "prompt": "Wait", "subagent_type": "general-purpose", "run_in_background": false}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "agenta", "run_id": "run-agenta", "tool_use_id": "toolu_a", "description": "Check it", "subagent_type": "general-purpose", "is_backgrounded": false, "spawn_depth": 1, "task_type": "local_agent", "prompt": "Wait"}}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Wait"}]}, "parent_tool_use_id": "toolu_a", "agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "tool", "id": "toolu_a1", "name": "Bash", "input": {"command": "sleep 60"}, "parent": "toolu_a", "fields": {"agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"sessionUpdate": "paseo_background_tasks", "subagents": [{"status": "running"}]}}}}
+{"rs": "sleep", "ms": 400}
+{"rs": "notify", "method": "session/cancel", "params": {"sessionId": "$SESSION"}}
+{"cli": "expect", "match": {"type": "control_request", "request": {"subtype": "interrupt"}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_updated", "task_id": "agenta", "patch": {"status": "killed", "end_time": 1798006207125}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_notification", "task_id": "agenta", "tool_use_id": "toolu_a", "status": "stopped", "output_file": "/tasks/agenta.output", "summary": "Check it"}}
+{"cli": "done", "id": "toolu_a", "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.", "error": true, "result": "User rejected tool use"}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}, "parent_tool_use_id": null}}
+{"cli": "result", "result": "", "subtype": "error_during_execution", "is_error": true, "stop_reason": "tool_use", "terminal_reason": "aborted_tools", "errors": ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"]}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}

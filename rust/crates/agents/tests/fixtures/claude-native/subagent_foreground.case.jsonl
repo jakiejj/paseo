@@ -1,0 +1,25 @@
+{"about": "A foreground subagent with a tool, a nested child and forwarded text."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_a", "name": "Agent", "input": {"description": "Check it", "prompt": "Check the file", "subagent_type": "general-purpose", "run_in_background": false}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "agenta", "run_id": "run-agenta", "tool_use_id": "toolu_a", "description": "Check it", "subagent_type": "general-purpose", "is_backgrounded": false, "spawn_depth": 1, "task_type": "local_agent", "prompt": "Check the file"}}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Check the file"}]}, "parent_tool_use_id": "toolu_a", "agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "tool", "id": "toolu_a1", "name": "Bash", "input": {"command": "echo child"}, "parent": "toolu_a", "fields": {"agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "done", "id": "toolu_a1", "content": "child", "error": false, "parent": "toolu_a", "fields": {"agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_progress", "task_id": "agenta", "tool_use_id": "toolu_a", "description": "Running echo", "subagent_type": "general-purpose", "usage": {"total_tokens": 11757, "tool_uses": 1, "duration_ms": 890}, "last_tool_name": "Bash"}}
+{"cli": "tool", "id": "toolu_b", "name": "Agent", "input": {"description": "Look deeper", "prompt": "Reply pong", "subagent_type": "general-purpose", "run_in_background": false}, "parent": "toolu_a", "fields": {"agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "agentb", "run_id": "run-agentb", "tool_use_id": "toolu_b", "description": "Look deeper", "subagent_type": "general-purpose", "is_backgrounded": false, "spawn_depth": 2, "task_type": "local_agent", "prompt": "Reply pong", "parent_task_id": "agenta"}}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Reply pong"}]}, "parent_tool_use_id": "toolu_b", "agent_id": "agentb", "subagent_type": "general-purpose", "task_description": "Look deeper"}}
+{"cli": "say", "content": [{"type": "text", "text": "pong"}], "parent": "toolu_b", "fields": {"agent_id": "agentb", "subagent_type": "general-purpose", "task_description": "Look deeper"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_updated", "task_id": "agentb", "patch": {"status": "completed", "end_time": 1798006207125}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_notification", "task_id": "agentb", "tool_use_id": "toolu_b", "status": "completed", "output_file": "/tasks/agentb.output", "summary": "pong", "usage": {"total_tokens": 12513, "tool_uses": 1, "duration_ms": 1989}}}
+{"cli": "done", "id": "toolu_b", "content": [{"type": "text", "text": "pong"}], "parent": "toolu_a", "fields": {"agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "say", "content": [{"type": "text", "text": "All fine."}], "parent": "toolu_a", "fields": {"agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_updated", "task_id": "agenta", "patch": {"status": "completed", "end_time": 1798006207125}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_notification", "task_id": "agenta", "tool_use_id": "toolu_a", "status": "completed", "output_file": "/tasks/agenta.output", "summary": "All fine.", "usage": {"total_tokens": 12513, "tool_uses": 1, "duration_ms": 1989}}}
+{"cli": "done", "id": "toolu_a", "content": [{"type": "text", "text": "All fine."}], "result": {"status": "completed", "prompt": "Check the file", "agentId": "agenta", "agentType": "general-purpose", "content": [{"type": "text", "text": "All fine."}], "totalDurationMs": 1990, "totalTokens": 12513, "totalToolUseCount": 2}}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

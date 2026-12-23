@@ -1,0 +1,23 @@
+{"about": "An exact Bash command allowed for the session, then an MCP tool and an edit."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "npm test", "description": "Test"}}
+{"cli": "ask", "id": "toolu_1", "tool": "Bash", "input": {"command": "npm test", "description": "Test"}, "request": {"description": "Test", "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test"}], "behavior": "allow", "destination": "localSettings"}]}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "allow_for_session"}}}
+{"cli": "done", "id": "toolu_1", "content": "ok", "error": false, "result": {"stdout": "ok", "stderr": "", "interrupted": false, "isImage": false}}
+{"cli": "tool", "id": "toolu_2", "name": "mcp__github__get_issue", "input": {"number": 7}}
+{"cli": "ask", "id": "toolu_2", "tool": "mcp__github__get_issue", "input": {"number": 7}, "request": {"permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "mcp__github__get_issue"}], "behavior": "allow", "destination": "localSettings"}]}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
+{"cli": "done", "id": "toolu_2", "content": [{"type": "text", "text": "Bug"}], "result": [{"type": "text", "text": "Bug"}]}
+{"cli": "tool", "id": "toolu_3", "name": "Write", "input": {"file_path": "$CWD/a.txt", "content": "hi"}}
+{"cli": "ask", "id": "toolu_3", "tool": "Write", "input": {"file_path": "$CWD/a.txt", "content": "hi"}, "request": {"description": "a.txt", "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
+{"cli": "done", "id": "toolu_3", "content": "File created successfully at: $CWD/a.txt", "result": {"type": "create", "filePath": "$CWD/a.txt", "content": "hi", "structuredPatch": [], "originalFile": null}}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

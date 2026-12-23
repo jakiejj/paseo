@@ -1,0 +1,18 @@
+{"about": "Grep, Glob, ToolSearch, WebSearch and WebFetch."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_grep", "name": "Grep", "input": {"pattern": "hello", "path": "$CWD", "output_mode": "content", "-n": true}}
+{"cli": "done", "id": "toolu_grep", "content": "a.txt:1:hello", "result": {"mode": "content", "numFiles": 0, "filenames": [], "content": "a.txt:1:hello", "numLines": 1}}
+{"cli": "tool", "id": "toolu_glob", "name": "Glob", "input": {"pattern": "*.txt"}}
+{"cli": "done", "id": "toolu_glob", "content": "$CWD/a.txt\n$CWD/b.txt", "result": {"filenames": ["$CWD/a.txt", "$CWD/b.txt"], "durationMs": 3, "numFiles": 2, "truncated": false}}
+{"cli": "tool", "id": "toolu_find", "name": "ToolSearch", "input": {"query": "select:WebFetch"}}
+{"cli": "done", "id": "toolu_find", "content": [{"type": "tool_reference", "tool_name": "WebFetch"}], "result": {"matches": ["WebFetch"], "query": "select:WebFetch", "total_deferred_tools": 13}}
+{"cli": "tool", "id": "toolu_search", "name": "WebSearch", "input": {"query": "example domain"}}
+{"cli": "done", "id": "toolu_search", "content": "Web search results for query: \"example domain\"\n\nLinks: [{\"title\":\"Example Domain\",\"url\":\"https://example.com\"}]\n\nIt is reserved.", "result": {"query": "example domain", "results": [{"tool_use_id": "srvtoolu_1", "content": [{"title": "Example Domain", "url": "https://example.com"}]}, "It is reserved."], "durationSeconds": 1.5}}
+{"cli": "tool", "id": "toolu_fetch", "name": "WebFetch", "input": {"url": "https://example.com", "prompt": "title?"}}
+{"cli": "done", "id": "toolu_fetch", "content": "The title is **Example Domain**.", "result": {"bytes": 577, "code": 200, "codeText": "OK", "result": "The title is **Example Domain**.", "durationMs": 1394, "url": "https://example.com"}}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

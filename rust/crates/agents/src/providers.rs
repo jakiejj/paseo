@@ -66,9 +66,9 @@ pub struct AgentsConfig {
     /// Decide Claude child lifecycle, history and completion routing at session open.
     #[serde(default)]
     pub claude_subagents: RuntimeSafetyAuthority,
-    /// How the daemon drives Claude Code: `sdk-worker` (default) or `native`, the
-    /// daemon's own client for the `claude` CLI (`crate::claude_native`). A plugin or a
-    /// configured `[agents.providers.claude]` command or adapter wins over it.
+    /// How the daemon drives Claude Code: `native` (default), the daemon's own client for
+    /// the `claude` CLI (`crate::claude_native`), or `sdk-worker`. A plugin or a configured
+    /// `[agents.providers.claude]` command or adapter wins over it.
     #[serde(default)]
     pub claude_transport: ClaudeTransport,
 }
@@ -77,8 +77,8 @@ pub struct AgentsConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ClaudeTransport {
-    #[default]
     SdkWorker,
+    #[default]
     Native,
 }
 
@@ -286,16 +286,23 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
 /// The built-in providers, then the plugins', then `[agents.providers]` over them.
 fn build(
     configured_providers: &BTreeMap<String, ProviderConfig>,
+    claude_transport: ClaudeTransport,
     bundled: Option<&std::path::Path>,
     plugins: &[Arc<dyn ProviderPlugin>],
 ) -> anyhow::Result<BTreeMap<String, Provider>> {
     let mut list = BTreeMap::new();
     // A custom command has always spoken ACP unless explicitly marked native.
+    let native_by_default = |id: &str| {
+        configured_providers
+            .get(id)
+            .is_none_or(|cfg| match cfg.adapter.as_deref() {
+                Some(adapter) => adapter == "native",
+                None => cfg.command.is_none(),
+            })
+    };
     let codex = configured_providers.get("codex");
-    let codex_native = codex.is_none_or(|cfg| match cfg.adapter.as_deref() {
-        Some(adapter) => adapter == "native",
-        None => cfg.command.is_none(),
-    });
+    let codex_native = native_by_default("codex");
+    let claude_native = claude_transport == ClaudeTransport::Native && native_by_default("claude");
     let builtin = crate::builtin::providers(codex_native);
     let all = builtin
         .into_iter()
@@ -303,7 +310,13 @@ fn build(
         .chain(plugins.iter().map(|p| (p.clone(), None, false)));
     for (plugin, native, enabled_by_default) in all {
         let (launches, adapter) = match &native {
-            Some(n) if plugin.id() == "codex" && codex_native => {
+            Some(n)
+                if match plugin.id() {
+                    "codex" => codex_native,
+                    "claude" => claude_native,
+                    _ => false,
+                } =>
+            {
                 (vec![n.launch.clone()], Adapter::Native(n.spawn))
             }
             _ => (plugin.launches(), Adapter::Acp),
@@ -346,8 +359,9 @@ fn build(
     }
     // Only the unmodified built-in launcher opts in. A plugin or a configured
     // command named "claude" owns its protocol and must remain untouched.
-    if let Some(path) =
-        std::env::var_os(CLAUDE_WORKER).or_else(|| bundled.map(|p| p.as_os_str().to_owned()))
+    if claude_transport == ClaudeTransport::SdkWorker
+        && let Some(path) =
+            std::env::var_os(CLAUDE_WORKER).or_else(|| bundled.map(|p| p.as_os_str().to_owned()))
         && !plugins.iter().any(|p| p.id() == "claude")
         && !configured_providers
             .get("claude")
@@ -370,27 +384,6 @@ fn build(
 }
 
 const CLAUDE_WORKER: &str = "PASEO_CLAUDE_SDK_WORKER";
-
-/// `claude_transport = "native"` is `[agents.providers.claude] adapter = "native"`
-/// unless that section already names its own command or adapter.
-fn native_claude(cfg: &mut AgentsConfig) {
-    if cfg.claude_transport != ClaudeTransport::Native {
-        return;
-    }
-    let claude = cfg
-        .providers
-        .entry("claude".into())
-        .or_insert_with(|| ProviderConfig {
-            command: None,
-            adapter: None,
-            args: vec![],
-            env: BTreeMap::new(),
-            name: None,
-        });
-    if claude.command.is_none() && claude.adapter.is_none() {
-        claude.adapter = Some("native".into());
-    }
-}
 
 fn invalid_worker(p: &Provider) -> Option<String> {
     let launch = p.candidates.first()?;
@@ -451,6 +444,7 @@ fn bundled_worker() -> anyhow::Result<Option<tempfile::TempPath>> {
 }
 
 pub struct Providers {
+    claude_transport: ClaudeTransport,
     bundled: Option<tempfile::TempPath>,
     /// `[agents.providers]`, laid over the plugins' providers on every change.
     configured: BTreeMap<String, ProviderConfig>,
@@ -464,23 +458,26 @@ pub struct Providers {
 
 impl Providers {
     pub fn load(ctx: &Ctx) -> anyhow::Result<Self> {
-        let mut cfg: AgentsConfig = ctx.config.section("agents")?;
+        let cfg: AgentsConfig = ctx.config.section("agents")?;
         let plugins = ctx.services.get::<ProviderPlugins>();
         let plugins = plugins.as_ref().map_or(&[][..], |p| &p.0[..]);
-        if !plugins.iter().any(|p| p.id() == "claude") {
-            native_claude(&mut cfg);
-        }
-        let bundled = if cfg
-            .providers
-            .get("claude")
-            .is_some_and(|p| p.command.is_some() || p.adapter.is_some())
+        let bundled = if cfg.claude_transport == ClaudeTransport::Native
+            || cfg
+                .providers
+                .get("claude")
+                .is_some_and(|p| p.command.is_some() || p.adapter.is_some())
             || std::env::var_os(CLAUDE_WORKER).is_some()
         {
             None
         } else {
             bundled_worker()?
         };
-        let list = build(&cfg.providers, bundled.as_deref(), plugins)?;
+        let list = build(
+            &cfg.providers,
+            cfg.claude_transport,
+            bundled.as_deref(),
+            plugins,
+        )?;
         ctx.db.migrate(&[&crate::store::MIGRATIONS])?;
         let cache = ctx.db.with(|c| {
             let mut s = c.prepare("SELECT provider, json FROM provider_cache")?;
@@ -495,6 +492,7 @@ impl Providers {
             Ok(out)
         })?;
         Ok(Self {
+            claude_transport: cfg.claude_transport,
             bundled,
             configured: cfg.providers,
             list: Mutex::new(Arc::new(list)),
@@ -506,7 +504,12 @@ impl Providers {
 
     /// Take the enabled plugins' providers anew (the plugin settings changed).
     pub fn set_plugins(&self, plugins: &[Arc<dyn ProviderPlugin>]) -> anyhow::Result<()> {
-        let list = build(&self.configured, self.bundled.as_deref(), plugins)?;
+        let list = build(
+            &self.configured,
+            self.claude_transport,
+            self.bundled.as_deref(),
+            plugins,
+        )?;
         *paseo_core::lock(&self.list) = Arc::new(list);
         Ok(())
     }
@@ -708,7 +711,7 @@ impl Providers {
         }
         // The plugin's pair describes claude-agent-acp, not the native transport.
         if id == "claude" && matches!(provider.candidates.first()?.adapter, Adapter::Native(_)) {
-            return None;
+            return crate::builtin::claude_native_verified();
         }
         provider.plugin.as_ref()?.verified()
     }
@@ -1028,34 +1031,59 @@ mod tests {
     use paseo_core::db::Db;
 
     #[test]
-    fn claude_transport_defaults_to_the_worker_and_switches_to_native() -> anyhow::Result<()> {
-        let dir = tempfile::tempdir()?;
-        let read = |body: &str| -> anyhow::Result<AgentsConfig> {
+    fn claude_runs_natively_unless_it_is_configured_otherwise() -> anyhow::Result<()> {
+        struct Override;
+        impl ProviderPlugin for Override {
+            fn id(&self) -> &str {
+                "claude"
+            }
+            fn name(&self) -> &str {
+                "Custom Claude"
+            }
+            fn launches(&self) -> Vec<ProviderLaunch> {
+                vec![ProviderLaunch::new("custom-claude", &[])]
+            }
+        }
+        let load = |body: &str| -> anyhow::Result<Providers> {
+            let dir = tempfile::tempdir()?;
             std::fs::write(dir.path().join("config.toml"), body)?;
-            Config::load(dir.path())?.section("agents")
+            let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+            Providers::load(&ctx)
         };
-        let mut cfg = read("[agents]\n")?;
-        assert_eq!(cfg.claude_transport, ClaudeTransport::SdkWorker);
-        native_claude(&mut cfg);
-        assert!(!cfg.providers.contains_key("claude"));
-        let mut cfg = read("[agents]\nclaude_transport = \"native\"\n")?;
-        native_claude(&mut cfg);
-        let list = build(&cfg.providers, None, &[])?;
-        assert!(matches!(
-            list["claude"].candidates[0].adapter,
-            Adapter::Native(_)
-        ));
-        assert_eq!(list["claude"].candidates[0].command, "claude");
-        // A configured command keeps its own protocol.
-        let mut cfg = read(
-            "[agents]\nclaude_transport = \"native\"\n[agents.providers.claude]\ncommand = \"x\"\n",
-        )?;
-        native_claude(&mut cfg);
-        assert!(matches!(
-            build(&cfg.providers, None, &[])?["claude"].candidates[0].adapter,
-            Adapter::Acp
-        ));
-        assert!(read("[agents]\nclaude_transport = \"sdk\"\n").is_err());
+        let launch = |p: &Providers| p.current()["claude"].candidates[0].clone();
+        for body in [
+            "",
+            "[agents]\nclaude_transport = \"native\"\n",
+            "[agents.providers.claude]\nenv = { A = \"1\" }\n",
+            "[agents.providers.claude]\nadapter = \"native\"\n",
+        ] {
+            let providers = load(body)?;
+            let native = launch(&providers);
+            assert!(matches!(native.adapter, Adapter::Native(_)), "{body}");
+            assert_eq!(native.command, "claude", "{body}");
+            assert_eq!(native.env.contains_key("A"), body.contains("A ="), "{body}");
+            assert_eq!(
+                providers.verified("claude"),
+                crate::builtin::claude_native_verified()
+            );
+        }
+        // A plugin enabled later takes the id, and gives it back when it goes.
+        let providers = load("")?;
+        providers.set_plugins(&[Arc::new(Override)])?;
+        assert_eq!(launch(&providers).command, "custom-claude");
+        assert_eq!(launch(&providers).adapter, Adapter::Acp);
+        providers.set_plugins(&[])?;
+        assert!(matches!(launch(&providers).adapter, Adapter::Native(_)));
+        // A configured command or adapter keeps its own protocol.
+        for (body, command) in [
+            ("command = \"x\"", "x"),
+            ("adapter = \"acp\"", "claude-agent-acp"),
+        ] {
+            let providers = load(&format!("[agents.providers.claude]\n{body}\n"))?;
+            assert_eq!(launch(&providers).command, command);
+            assert_eq!(launch(&providers).adapter, Adapter::Acp);
+        }
+        assert!(load("[agents]\nclaude_transport = \"sdk\"\n").is_err());
         Ok(())
     }
 
@@ -1238,6 +1266,7 @@ mod tests {
             json!({"PATH": bin, "CLAUDE_CONFIG_DIR": config, "CLAUDE_CODE_EXECUTABLE": "claude"});
         let list = build(
             &BTreeMap::from([("claude".into(), provider(json!({"env": env})))]),
+            ClaudeTransport::SdkWorker,
             Some(&worker),
             &[],
         )?;
@@ -1269,7 +1298,12 @@ mod tests {
         let codex = dir.path().join("codex");
         std::fs::write(&codex, "1")?;
         let cfg = provider(json!({"adapter": "acp", "env": {"CODEX_PATH": codex}}));
-        let list = build(&BTreeMap::from([("codex".into(), cfg)]), None, &[])?;
+        let list = build(
+            &BTreeMap::from([("codex".into(), cfg)]),
+            ClaudeTransport::Native,
+            None,
+            &[],
+        )?;
         let p = &list["codex"];
         assert_eq!(p.candidates[0].command, "codex-acp");
         let read = || Fingerprint::read(&p.candidates[0], p.plugin.as_deref());
@@ -1349,6 +1383,7 @@ mod tests {
         let resolve = |cfg| -> anyhow::Result<Launch> {
             let list = build(
                 &BTreeMap::from([("claude".into(), provider(cfg))]),
+                ClaudeTransport::SdkWorker,
                 Some(bundle.path()),
                 &[],
             )?;
@@ -1372,7 +1407,7 @@ mod tests {
     #[test]
     fn codex_defaults_to_app_server_without_reinterpreting_overrides() -> anyhow::Result<()> {
         use serde_json::json;
-        let providers = build(&BTreeMap::new(), None, &[])?;
+        let providers = build(&BTreeMap::new(), ClaudeTransport::Native, None, &[])?;
         let default = &providers["codex"].candidates[0];
         assert!(matches!(default.adapter, Adapter::Native(_)));
         assert_eq!(default.args, ["app-server"]);
@@ -1393,13 +1428,19 @@ mod tests {
                 vec![paseo_plugin::ProviderLaunch::new("custom-codex", &[])]
             }
         }
-        let plugins = build(&BTreeMap::new(), None, &[Arc::new(Override)])?;
+        let plugins = build(
+            &BTreeMap::new(),
+            ClaudeTransport::Native,
+            None,
+            &[Arc::new(Override)],
+        )?;
         assert_eq!(plugins["codex"].candidates[0].command, "custom-codex");
         assert_eq!(plugins["codex"].candidates[0].adapter, Adapter::Acp);
 
         let resolve = |config| -> anyhow::Result<Provider> {
             Ok(build(
                 &BTreeMap::from([("codex".into(), provider(config))]),
+                ClaudeTransport::Native,
                 None,
                 &[],
             )?

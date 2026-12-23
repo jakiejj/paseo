@@ -1,0 +1,9 @@
+{"about": "A SubagentHandback call in the main conversation: its report is shown as the reply and the call is hidden, and its acknowledgement too."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "report"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_handback", "name": "SubagentHandback", "input": {"message": "The report, as the subagent's final message."}}
+{"cli": "done", "id": "toolu_handback", "content": "Handed back."}
+{"cli": "result", "result": "", "idle": true}
+{"rs": "wait", "for": {"id": "prompt"}}

@@ -1,0 +1,21 @@
+{"about": "A background shell outlives the turn. Its end starts a turn of Claude's own."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_bg", "name": "Bash", "input": {"command": "sleep 4; echo bgdone", "description": "Wait", "run_in_background": true}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "bz1", "run_id": "run1", "task_type": "local_bash", "description": "Wait", "start_time": 1798006993798}]}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "bz1", "tool_use_id": "toolu_bg", "description": "Wait", "is_backgrounded": true, "task_type": "local_bash"}}
+{"cli": "done", "id": "toolu_bg", "content": "Command running in background with ID: bz1. Output is being written to: /tasks/bz1.output.", "error": false, "result": {"stdout": "", "stderr": "", "interrupted": false, "isImage": false, "backgroundTaskId": "bz1"}}
+{"cli": "stream", "text": ["Started."]}
+{"cli": "result", "result": "Started."}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"cli": "sleep", "ms": 300}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_updated", "task_id": "bz1", "patch": {"status": "completed", "end_time": 1798006997851}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_notification", "task_id": "bz1", "tool_use_id": "toolu_bg", "status": "completed", "output_file": "/tasks/bz1.output", "summary": "Background command \"Wait\" completed (exit code 0)"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": []}}
+{"cli": "emit", "message": {"type": "system", "subtype": "session_state_changed", "state": "running"}}
+{"cli": "init"}
+{"cli": "stream", "text": ["It finished."]}
+{"cli": "result", "result": "It finished.", "origin": {"kind": "task-notification"}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"sessionUpdate": "async_task_state_update"}}}}

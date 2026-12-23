@@ -1,0 +1,21 @@
+{"about": "Claude Code is killed between turns, with a background shell running."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_bg", "name": "Bash", "input": {"command": "sleep 4; echo bgdone", "description": "Wait", "run_in_background": true}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "bz1", "run_id": "run1", "task_type": "local_bash", "description": "Wait", "start_time": 1798006993798}]}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "bz1", "tool_use_id": "toolu_bg", "description": "Wait", "is_backgrounded": true, "task_type": "local_bash"}}
+{"cli": "done", "id": "toolu_bg", "content": "Command running in background with ID: bz1.", "error": false, "result": {"stdout": "", "stderr": "", "interrupted": false, "isImage": false, "backgroundTaskId": "bz1"}}
+{"cli": "stream", "text": ["Started."]}
+{"cli": "result", "result": "Started."}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"cli": "sleep", "ms": 300}
+{"cli": "exit", "signal": "SIGKILL"}
+{"rs": "sleep", "ms": 800}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "launch"}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}

@@ -1,0 +1,12 @@
+{"about": "Claude refuses the settings a model change launches it with, so the model stays as it was."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "fable", "method": "session/set_model", "params": {"sessionId": "$SESSION", "modelId": "claude-fable-5-2"}}
+{"rs": "wait", "for": {"id": "fable"}}
+{"rs": "send", "id": "one", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "on", "match": {"subtype": "apply_flag_settings", "settings": {"fastMode": false}}, "error": "Settings are managed"}
+{"cli": "turn"}
+{"cli": "stream", "text": ["One."]}
+{"cli": "result", "result": "One."}
+{"rs": "wait", "for": {"id": "one"}}
+{"rs": "sleep", "ms": 250}

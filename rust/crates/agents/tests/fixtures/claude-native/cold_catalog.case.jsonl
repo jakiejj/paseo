@@ -1,0 +1,9 @@
+{"about": "A first session with no saved catalog. Its models arrive during the turn."}
+{"rs": "cold"}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Hi."]}
+{"cli": "result", "result": "Hi."}
+{"rs": "wait", "for": {"id": "prompt"}}

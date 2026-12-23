@@ -9,6 +9,7 @@
 //! own rollout and logs `SubAgentActivity` items in the parent's.
 
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -21,8 +22,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::claude_native::children::Child;
+use crate::claude_native::history::{self, Digest};
 use crate::external_sessions::{claude_record, codex_record, message, transcript_item};
-use crate::sessions;
+use crate::sessions::{self, ClaudeRecords};
 
 /// Items an `agent.subagent.timeline` page holds without `limit`.
 pub const DEFAULT_LIMIT: usize = 200;
@@ -351,24 +354,39 @@ fn paginate(items: Items, agent_id: &str, id: &str, page: Page) -> SubagentTimel
     }
 }
 
-/// Items from `records`, each stamped with its record's time (or the last
-/// one seen).
+/// Items read record by record, each stamped with its record's time (or the
+/// last one seen).
+#[derive(Default)]
+struct Stamped {
+    out: Vec<(TimelineKind, Value)>,
+    times: Vec<Timestamp>,
+    at: Timestamp,
+}
+
+impl Stamped {
+    fn read(&mut self, v: &Value, each: impl FnOnce(&Value, &mut Vec<(TimelineKind, Value)>)) {
+        if let Some(t) = v["timestamp"].as_str().and_then(parse_iso) {
+            self.at = t;
+        }
+        each(v, &mut self.out);
+        self.times.resize(self.out.len(), self.at);
+    }
+
+    fn finish(self) -> Items {
+        let times = self.out.into_iter().zip(self.times);
+        times.map(|((k, d), t)| (k, d, t)).collect()
+    }
+}
+
 fn stamped(
     records: impl Iterator<Item = Value>,
     mut each: impl FnMut(&Value, &mut Vec<(TimelineKind, Value)>),
 ) -> Items {
-    let (mut out, mut at, mut times) = (vec![], 0, vec![]);
+    let mut items = Stamped::default();
     for v in records {
-        if let Some(t) = v["timestamp"].as_str().and_then(parse_iso) {
-            at = t;
-        }
-        each(&v, &mut out);
-        times.resize(out.len(), at);
+        items.read(&v, &mut each);
     }
-    out.into_iter()
-        .zip(times)
-        .map(|((k, d), t)| (k, d, t))
-        .collect()
+    items.finish()
 }
 
 // ---- summaries -------------------------------------------------------------
@@ -377,6 +395,18 @@ fn stamped(
 type SummaryCache<T> = Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, Arc<T>)>>;
 
 fn cached<T>(cache: &SummaryCache<T>, path: &Path, build: impl FnOnce(&Path) -> T) -> Arc<T> {
+    match try_cached(cache, path, |p| Ok::<_, std::convert::Infallible>(build(p))) {
+        Ok(s) => s,
+        Err(e) => match e {},
+    }
+}
+
+/// [`cached`] for a summary that can fail. A failure is not kept, so the next call retries.
+fn try_cached<T, E>(
+    cache: &SummaryCache<T>,
+    path: &Path,
+    build: impl FnOnce(&Path) -> Result<T, E>,
+) -> Result<Arc<T>, E> {
     let meta = std::fs::metadata(path).ok();
     let key = (
         meta.as_ref().map_or(0, std::fs::Metadata::len),
@@ -386,16 +416,16 @@ fn cached<T>(cache: &SummaryCache<T>, path: &Path, build: impl FnOnce(&Path) -> 
         && let Some((len, mtime, s)) = c.get(path)
         && (*len, *mtime) == key
     {
-        return s.clone();
+        return Ok(s.clone());
     }
-    let s = Arc::new(build(path));
+    let s = Arc::new(build(path)?);
     if let Ok(mut c) = cache.lock() {
         if c.len() >= CACHE_FILES {
             c.clear();
         }
         c.insert(path.to_path_buf(), (key.0, key.1, s.clone()));
     }
-    s
+    Ok(s)
 }
 
 fn subtitle(parts: &[Option<String>]) -> Option<String> {
@@ -413,512 +443,198 @@ fn effort_label(e: &str) -> String {
         .unwrap_or_default()
 }
 
-fn tokens_label(t: u64) -> String {
-    if t < 1000 {
-        format!("{t} tokens")
-    } else {
-        format!("{}k tokens", (t as f64 / 100.0).round() / 10.0)
-    }
-}
-
 // ---- Claude Code -----------------------------------------------------------
 
-/// A `Task`/`Agent` tool call.
-#[derive(Debug, Clone)]
-struct Decl {
-    id: String,
-    title: Option<String>,
-    description: Option<String>,
-    at: Option<Timestamp>,
+/// What each agent wrote in one transcript: `None` is the main conversation.
+type Digests = Vec<(Option<String>, Arc<Digest>)>;
+
+static CLAUDE_CACHE: LazyLock<SummaryCache<Digests>> = LazyLock::new(Mutex::default);
+
+/// The agent a sidechain record belongs to. Claude Code wrote children into the
+/// main transcript before it gave each its own file.
+fn sidechain_agent(v: &Value) -> Option<&str> {
+    (v["isSidechain"] == true).then(|| v["agentId"].as_str())?
 }
 
-#[derive(Debug, Default)]
-struct ClaudeSummary {
-    decls: Vec<Decl>,
-    first: Option<Timestamp>,
-    last: Option<Timestamp>,
-    model: Option<String>,
-    tokens: Option<u64>,
-    /// What the transcript ends on, as a child's own fallback outcome.
-    tail: ChildTail,
-    /// Facts about the Task calls this transcript made, in order, folded
-    /// into their outcomes by [`outcomes`].
-    events: Vec<TaskEvent>,
-}
-
-/// What a child's transcript ends on (TS `ChildTail`). `handback` is set
-/// while its last act was a `SubagentHandback` call: Claude Code ends an
-/// auto-mode child's run with that call, so its last assistant entry stops
-/// on `tool_use`, never `end_turn`. It holds the call id and whether a
-/// successful result delivered it.
-#[derive(Debug, Default, Clone)]
-struct ChildTail {
-    status: Option<TranscriptStatus>,
-    handback: Option<(String, bool)>,
-}
-
-/// A child whose run ended on a delivered handback is complete once its
-/// sidecar says it finished (TS `readChildOutcome`). The parent normally
-/// records that as a task notification, but has none when its session ended
-/// before Claude wrote one.
-fn child_outcome(tail: &ChildTail, meta: &Value) -> Option<TranscriptStatus> {
-    tail.status.or_else(|| {
-        (meta["finished"] == true && matches!(tail.handback, Some((_, true))))
-            .then_some(TranscriptStatus::Completed)
-    })
-}
-
-/// One transcript fact that bears on a Task call's outcome (TS
-/// `readClaudeReplayParentFacts`).
-#[derive(Debug, Clone)]
-enum TaskEvent {
-    /// A `Task`/`Agent` call.
-    Declared {
-        id: String,
-        background: bool,
-    },
-    /// A `SendMessage` call that resumes the child named `to`.
-    Resume {
-        id: String,
-        to: String,
-    },
-    /// A tool result. `launched` when it is a background launch, which is
-    /// not the outcome; `agent` is the legacy `agentId:` its text names.
-    Result {
-        id: String,
-        error: bool,
-        launched: bool,
-        agent: Option<String>,
-        resumed: Option<String>,
-    },
-    Notification(Notice),
-}
-
-/// A `<task-notification>` as a user, system or queued record.
-#[derive(Debug, Clone)]
-struct Notice {
-    tool_use_id: Option<String>,
-    task_ids: Vec<String>,
-    status: TranscriptStatus,
-    /// Claude inferred this stop because the previous session ended.
-    restart_stop: bool,
-}
-
-/// TS `mapTaskStatus`: paused or pending tasks read as running.
-fn task_status(s: &str) -> Option<TranscriptStatus> {
-    match s {
-        "pending" | "running" | "paused" => Some(TranscriptStatus::Running),
-        "completed" => Some(TranscriptStatus::Completed),
-        "failed" => Some(TranscriptStatus::Failed),
-        "killed" | "stopped" => Some(TranscriptStatus::Canceled),
-        _ => None,
+fn claude_digests(path: &Path) -> std::io::Result<Digests> {
+    let mut order: HashMap<Option<String>, usize> = HashMap::new();
+    let mut out: Vec<(Option<String>, Digest)> = vec![];
+    for v in ClaudeRecords::open(path)? {
+        let v = v?;
+        let agent = sidechain_agent(&v).map(String::from);
+        if agent.is_none() && v["isSidechain"] == true {
+            continue;
+        }
+        let i = *order.entry(agent.clone()).or_insert_with(|| {
+            out.push((agent, Digest::default()));
+            out.len() - 1
+        });
+        out[i].1.read(&v);
     }
+    Ok(out.into_iter().map(|(a, d)| (a, Arc::new(d))).collect())
 }
 
-/// The trimmed body of the first `<tag>`, matched case-insensitively.
-fn tag_value(text: &str, tag: &str) -> Option<String> {
-    tag_values(text, tag).into_iter().next()
+/// A session's transcripts, as `indexHistory` (claude/transcript-history.ts) finds them.
+pub(crate) struct ClaudeHistory {
+    /// The main conversation's file, whether or not it exists.
+    pub(crate) transcript: PathBuf,
+    pub(crate) replay: history::Replay,
+    /// The files that hold each child's records, by agent id.
+    files: HashMap<String, Vec<PathBuf>>,
+    /// The transcripts of each workflow run's own agents, by run id.
+    runs: HashMap<String, Vec<PathBuf>>,
+    workflows: Vec<history::Workflow>,
 }
 
-fn tag_values(text: &str, tag: &str) -> Vec<String> {
-    // ASCII lowercasing keeps byte offsets.
-    let lower = text.to_ascii_lowercase();
-    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
-    let mut out = vec![];
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(&open) {
-        let start = from + i + open.len();
-        let Some(j) = lower[start..].find(&close) else {
-            break;
-        };
-        let body = text[start..start + j].trim();
-        if !body.is_empty() {
-            out.push(body.to_string());
-        }
-        from = start + j + close.len();
-    }
-    out
-}
-
-/// A record's task notification (TS
-/// `readTaskNotificationOutcomeFromHistoryRecord`), with a known status.
-fn notice(v: &Value) -> Option<Notice> {
-    let s = |k: &str| v[k].as_str().map(str::trim).filter(|t| !t.is_empty());
-    let text: Option<String> = match v["type"].as_str()? {
-        "user" => {
-            if v["origin"]["kind"] != "task-notification" {
-                return None;
-            }
-            let parts: Vec<&str> = match &v["message"]["content"] {
-                Value::String(t) => vec![t.trim()],
-                Value::Array(blocks) => blocks
-                    .iter()
-                    .flat_map(|b| [b["text"].as_str(), b["input"].as_str()])
-                    .flatten()
-                    .map(str::trim)
-                    .collect(),
-                _ => return None,
-            };
-            let text = parts
-                .into_iter()
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n");
-            if !text.contains("<task-notification>") {
-                return None;
-            }
-            Some(text)
-        }
-        "system" if s("subtype") == Some("task_notification") => s("content").map(str::to_string),
-        "queue-operation" => {
-            let c = s("content")?;
-            if !(c.starts_with("<task-notification>") && c.ends_with("</task-notification>")) {
-                return None;
-            }
-            Some(c.to_string())
-        }
-        _ => return None,
+/// A directory's entries by name, as Node lists them; none when it does not exist.
+fn dir_entries(dir: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {
+    let mut entries = match std::fs::read_dir(dir).and_then(Iterator::collect::<Result<Vec<_>, _>>)
+    {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => vec![],
+        Err(e) => return Err(sessions::with_path(&e, dir)),
     };
-    let text = text.as_deref().unwrap_or_default();
-    let structured = v["type"] != "user";
-    let field = |k: &str| structured.then(|| s(k).map(str::to_string)).flatten();
-    let mut task_ids: Vec<String> = field("task_id").into_iter().collect();
-    for id in tag_values(text, "task-id") {
-        if !task_ids.contains(&id) {
-            task_ids.push(id);
-        }
-    }
-    let status = task_status(
-        &field("status")
-            .or_else(|| tag_value(text, "status"))
-            .unwrap_or_default(),
-    )?;
-    let summary = field("summary").or_else(|| tag_value(text, "summary"));
-    Some(Notice {
-        tool_use_id: field("tool_use_id")
-            .or_else(|| tag_value(text, "tool-use-id"))
-            .or_else(|| tag_value(text, "tool_use_id")),
-        task_ids,
-        status,
-        restart_stop: status == TranscriptStatus::Canceled
-            && summary.is_some_and(|t| {
-                t.starts_with("Background agent \"")
-                    && t.ends_with("\" didn't finish before the previous session ended")
-            }),
-    })
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    Ok(entries)
 }
 
-/// The `agentId:` a launch result's text names (TS
-/// `readLegacyClaudeSubagentId`, run on the JSON of the content).
-fn legacy_agent_id(content: &Value) -> Option<String> {
-    let json = content.to_string();
-    let rest = &json[json.find("agentId:")? + "agentId:".len()..];
-    let rest = rest.trim_start_matches(char::is_whitespace);
-    let id: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
-    (!id.is_empty()).then_some(id)
-}
-
-/// Each declared Task call's outcome as the transcript that made it records
-/// it: its result, or the latest task notification naming it. `sidecars`
-/// maps a child's agent id to the Task call its meta file names.
-fn outcomes(
-    events: &[TaskEvent],
-    sidecars: &HashMap<String, String>,
-) -> HashMap<String, TranscriptStatus> {
-    // Task call id -> background.
-    let mut calls: HashMap<&str, bool> = HashMap::new();
-    let mut links: HashMap<&str, &str> = HashMap::new();
-    let mut resumes: HashMap<&str, &str> = HashMap::new();
-    let mut latest_resume: HashMap<&str, &str> = HashMap::new();
-    // Call id -> (status, the resume that reported it).
-    let mut out: HashMap<String, (TranscriptStatus, Option<String>)> = HashMap::new();
-    for e in events {
-        match e {
-            TaskEvent::Declared { id, background } => {
-                calls.insert(id, *background);
-            }
-            TaskEvent::Resume { id, to } => {
-                resumes.insert(id, to);
-            }
-            TaskEvent::Result {
-                id,
-                error,
-                launched,
-                agent,
-                resumed,
-            } => {
-                if let Some(r) = resumed
-                    && resumes.contains_key(id.as_str())
-                {
-                    resumes.insert(id, r);
-                    latest_resume.insert(r, id);
-                }
-                // A background call's success is the launch, not the outcome.
-                if !launched && (*error || calls.get(id.as_str()) != Some(&true)) {
-                    let status = if *error {
-                        TranscriptStatus::Failed
-                    } else {
-                        TranscriptStatus::Completed
-                    };
-                    out.insert(id.clone(), (status, None));
-                }
-                if calls.contains_key(id.as_str())
-                    && let Some(a) = agent
-                {
-                    links.insert(a, id);
-                }
-            }
-            TaskEvent::Notification(n) => {
-                let mut found: Vec<(String, Option<String>, Option<&str>)> = vec![];
-                if let Some(tool) = &n.tool_use_id {
-                    // A resumed child keeps its task id, but Claude reports its
-                    // outcome under the SendMessage call.
-                    let launch = resumes
-                        .get(tool.as_str())
-                        .filter(|t| n.task_ids.first().map(String::as_str) == Some(**t))
-                        .and_then(|t| {
-                            sidecars
-                                .get(*t)
-                                .map(String::as_str)
-                                .filter(|c| calls.contains_key(c))
-                                .or_else(|| links.get(*t).copied())
-                        });
-                    match launch {
-                        Some(l) => found.push((l.to_string(), Some(tool.clone()), None)),
-                        None => found.push((tool.clone(), None, None)),
-                    }
-                } else {
-                    // Stopped tasks can omit the tool-use id; their launch
-                    // results already link the task ids.
-                    for t in &n.task_ids {
-                        if let Some(l) = links.get(t.as_str()) {
-                            found.push((l.to_string(), None, n.restart_stop.then_some(t.as_str())));
-                        }
-                    }
-                }
-                for (call, resume, restart) in found {
-                    let prev = out.get(&call);
-                    // Claude infers a restart stop when it cannot find delivery
-                    // of a completion. A queued completion for the latest
-                    // successful resume is direct evidence of the outcome.
-                    if let Some(t) = restart
-                        && let Some((TranscriptStatus::Completed, Some(r))) = prev
-                        && latest_resume.get(t).copied() == Some(r.as_str())
-                    {
-                        continue;
-                    }
-                    out.insert(call, (n.status, resume));
-                }
-            }
-        }
-    }
-    out.into_iter()
-        .filter(|(id, _)| calls.contains_key(id.as_str()))
-        .map(|(id, (s, _))| (id, s))
-        .collect()
-}
-
-static CLAUDE_CACHE: LazyLock<SummaryCache<ClaudeSummary>> = LazyLock::new(Mutex::default);
-
-fn non_empty(v: &Value) -> Option<String> {
-    v.as_str().filter(|s| !s.is_empty()).map(str::to_string)
-}
-
-fn claude_summary(path: &Path) -> ClaudeSummary {
-    let mut s = ClaudeSummary::default();
-    for v in sessions::records(path) {
-        let at = v["timestamp"].as_str().and_then(parse_iso);
-        if let Some(t) = at {
-            s.first.get_or_insert(t);
-            s.last = Some(t);
-        }
-        let msg = &v["message"];
-        match v["type"].as_str() {
-            Some("assistant") => {
-                if let Some(m) = non_empty(&msg["model"]).filter(|m| m != "<synthetic>") {
-                    s.model = Some(m);
-                }
-                let u = &msg["usage"];
-                if u.is_object() {
-                    s.tokens = Some(
-                        [
-                            "input_tokens",
-                            "cache_creation_input_tokens",
-                            "cache_read_input_tokens",
-                            "output_tokens",
-                        ]
-                        .iter()
-                        .filter_map(|k| u[*k].as_u64())
-                        .sum(),
-                    );
-                }
-                let mut handback = None;
-                for b in msg["content"].as_array().into_iter().flatten() {
-                    if b["type"] != "tool_use" {
-                        continue;
-                    }
-                    let Some(id) = non_empty(&b["id"]) else {
-                        continue;
-                    };
-                    let input = &b["input"];
-                    match b["name"].as_str() {
-                        Some("Task" | "Agent") => {
-                            let background = input["run_in_background"] == true;
-                            s.events.push(TaskEvent::Declared {
-                                id: id.clone(),
-                                background,
-                            });
-                            s.decls.push(Decl {
-                                id,
-                                title: non_empty(&input["subagent_type"]),
-                                description: non_empty(&input["description"]),
-                                at,
-                            });
-                        }
-                        Some("SendMessage") => {
-                            if let Some(to) =
-                                non_empty(&input["to"]).filter(|t| !t.trim().is_empty())
-                            {
-                                s.events.push(TaskEvent::Resume {
-                                    id,
-                                    to: to.trim().to_string(),
-                                });
-                            }
-                        }
-                        Some("SubagentHandback") => {
-                            handback.get_or_insert((id, false));
-                        }
-                        _ => {}
-                    }
-                }
-                s.tail = if msg["stop_reason"] == "end_turn" {
-                    ChildTail {
-                        status: Some(TranscriptStatus::Completed),
-                        handback: None,
-                    }
-                } else {
-                    ChildTail {
-                        status: None,
-                        handback,
-                    }
-                };
-            }
-            Some("user") => {
-                if let Some(n) = notice(&v) {
-                    s.events.push(TaskEvent::Notification(n));
-                }
-                let content = &msg["content"];
-                let texts: Vec<&str> = match content {
-                    Value::String(t) => vec![t.as_str()],
-                    Value::Array(blocks) => blocks
-                        .iter()
-                        .filter(|b| b["type"] == "text")
-                        .filter_map(|b| b["text"].as_str())
-                        .collect(),
-                    _ => vec![],
-                };
-                // A launch in the background (`run_in_background`, or Claude
-                // Code backgrounding the agent on its own, with no flag in
-                // the input) is not the outcome (TS `async_launched`).
-                let result = &v["toolUseResult"];
-                let launched = result["status"] == "async_launched";
-                for b in content.as_array().into_iter().flatten() {
-                    if b["type"] != "tool_result" {
-                        continue;
-                    }
-                    let Some(id) = b["tool_use_id"].as_str() else {
-                        continue;
-                    };
-                    let error = b["is_error"] == true;
-                    // A handback whose result is an error handed nothing back.
-                    if texts.is_empty()
-                        && let Some((call, delivered)) = &mut s.tail.handback
-                        && call == id
-                    {
-                        *delivered = !error;
-                    }
-                    s.events.push(TaskEvent::Result {
-                        id: id.to_string(),
-                        error,
-                        launched,
-                        agent: legacy_agent_id(&b["content"]),
-                        resumed: (!error && result["success"] == true)
-                            .then(|| non_empty(&result["resumedAgentId"]))
-                            .flatten()
-                            .filter(|r| !r.trim().is_empty()),
-                    });
-                }
-                // Tool results carry no user text and leave the tail alone.
-                if !texts.is_empty() {
-                    s.tail = ChildTail {
-                        status: texts
-                            .iter()
-                            .any(|t| t.starts_with("[Request interrupted by user"))
-                            .then_some(TranscriptStatus::Canceled),
-                        handback: None,
-                    };
-                }
-            }
-            Some("system" | "queue-operation") => {
-                if let Some(n) = notice(&v) {
-                    s.events.push(TaskEvent::Notification(n));
-                }
-            }
-            _ => {}
-        }
-    }
-    s
-}
-
-struct ClaudeChild {
-    path: PathBuf,
-    /// `<aid>` of `agent-<aid>.jsonl`: Claude's task id for the child.
-    agent_id: String,
-    meta: Value,
-    summary: Arc<ClaudeSummary>,
-}
-
-impl ClaudeChild {
-    fn tool_use_id(&self) -> Option<&str> {
-        self.meta["toolUseId"].as_str().filter(|s| !s.is_empty())
-    }
-}
-
-/// The parent transcript and the subagent files beside it.
-fn claude_files(
+/// The children and workflows of a session, or `None` when it has no transcript. One that
+/// exists and cannot be read is an error, never a shorter history. `now` dates a child whose
+/// records have no time.
+pub(crate) fn claude_history(
     state_dir: &Path,
     cwd: &Path,
     session_id: &str,
-) -> Option<(PathBuf, Vec<ClaudeChild>)> {
-    let parent = sessions::claude_transcript(state_dir, cwd, session_id);
-    let dir = parent.with_extension("").join("subagents");
-    let mut children = vec![];
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = e.path();
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if !(name.starts_with("agent-") && name.ends_with(".jsonl")) {
-            continue;
-        }
-        let meta = std::fs::read(path.with_extension("meta.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(Value::Null);
-        let agent_id = name["agent-".len()..name.len() - ".jsonl".len()].to_string();
-        let summary = cached(&CLAUDE_CACHE, &path, claude_summary);
-        children.push(ClaudeChild {
-            path,
-            agent_id,
-            meta,
-            summary,
-        });
+    now: Timestamp,
+) -> std::io::Result<Option<ClaudeHistory>> {
+    let parent = sessions::find_claude_transcript(state_dir, cwd, session_id);
+    match std::fs::metadata(&parent) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(sessions::with_path(&e, &parent)),
     }
-    Some((parent, children))
+    let session = parent.with_extension("");
+    let root = session.join("subagents");
+    let mut transcripts = vec![parent.clone()];
+    let mut runs: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let mut metas: HashMap<String, history::Meta> = HashMap::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for e in dir_entries(&dir)? {
+            let (path, Ok(kind)) = (e.path(), e.file_type()) else {
+                continue;
+            };
+            if kind.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let name = e.file_name();
+            let Some(name) = name.to_str().filter(|_| kind.is_file()) else {
+                continue;
+            };
+            if name.ends_with(".jsonl") {
+                // A workflow's agents, `workflows/<run>/…`, belong to its row.
+                let run = path.strip_prefix(&root).ok().and_then(|p| {
+                    let parts: Vec<_> = p.iter().collect();
+                    (parts.len() >= 3 && parts[0] == "workflows").then(|| parts[1].to_owned())
+                });
+                match run {
+                    Some(run) => runs
+                        .entry(run.to_string_lossy().into_owned())
+                        .or_default()
+                        .push(path),
+                    None => transcripts.push(path),
+                }
+            } else if let Some(agent) = name
+                .strip_prefix("agent-")
+                .and_then(|n| n.strip_suffix(".meta.json"))
+                && let Some(meta) = read_text(&path).and_then(|t| history::parse_meta(&t))
+            {
+                metas.insert(agent.into(), meta);
+            }
+        }
+    }
+    let mut main = Arc::<Digest>::default();
+    let mut agents: Vec<(String, Arc<Digest>)> = vec![];
+    let mut files: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for (i, path) in transcripts.into_iter().enumerate() {
+        for (agent, digest) in try_cached(&CLAUDE_CACHE, &path, claude_digests)?.iter() {
+            let Some(agent) = agent else {
+                if i == 0 {
+                    main = digest.clone();
+                }
+                continue;
+            };
+            files.entry(agent.clone()).or_default().push(path.clone());
+            match agents.iter_mut().find(|(id, _)| id == agent) {
+                Some((_, d)) => Arc::make_mut(d).append((**digest).clone()),
+                None => agents.push((agent.clone(), digest.clone())),
+            }
+        }
+    }
+    let sources: Vec<_> = agents
+        .iter()
+        .map(|(agent_id, digest)| history::Source {
+            agent_id,
+            meta: metas.get(agent_id),
+            digest,
+        })
+        .collect();
+    let workflows: Vec<_> = dir_entries(&session.join("workflows"))?
+        .into_iter()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .filter_map(|p| history::parse_workflow(&read_text(&p)?))
+        .collect();
+    Ok(Some(ClaudeHistory {
+        transcript: parent,
+        replay: history::replay(&main, &sources, &workflows, now),
+        files,
+        runs,
+        workflows,
+    }))
+}
+
+/// `history`, for a caller that lists what it can show. An unreadable one is logged.
+fn or_logged<T>(history: std::io::Result<Option<T>>) -> Option<T> {
+    history.unwrap_or_else(|e| {
+        tracing::warn!("reading Claude history: {e}");
+        None
+    })
+}
+
+fn read_text(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+impl ClaudeHistory {
+    /// The files of the child listed as `id`, with the agents whose records it owns.
+    fn child_files(&self, id: &str) -> Vec<(&str, &Path)> {
+        self.replay
+            .tasks
+            .iter()
+            .filter(|t| t.id == id)
+            .flat_map(|t| {
+                let files = self.files.get(&t.task_id).into_iter().flatten();
+                files.map(|f| (t.task_id.as_str(), f.as_path()))
+            })
+            .collect()
+    }
+
+    fn status(&self, child: &Child) -> TranscriptStatus {
+        let status = match child.status {
+            "completed" => TranscriptStatus::Completed,
+            "failed" => TranscriptStatus::Failed,
+            "canceled" => TranscriptStatus::Canceled,
+            _ => TranscriptStatus::Running,
+        };
+        match self.child_files(&child.id).last() {
+            Some((_, path)) => replay_status(status, path),
+            None => status,
+        }
+    }
 }
 
 pub(crate) fn claude_list(
@@ -926,64 +642,22 @@ pub(crate) fn claude_list(
     cwd: &Path,
     session_id: &str,
 ) -> Vec<TranscriptSubagent> {
-    let Some((parent, children)) = claude_files(state_dir, cwd, session_id) else {
+    let Some(mut history) = or_logged(claude_history(state_dir, cwd, session_id, 0)) else {
         return vec![];
     };
-    let parent_summary = cached(&CLAUDE_CACHE, &parent, claude_summary);
-    let sidecars: HashMap<String, String> = children
-        .iter()
-        .filter_map(|c| Some((c.agent_id.clone(), c.tool_use_id()?.trim().to_string())))
-        .collect();
-    // Each declaration, with the subagent that made it and the outcome its
-    // transcript records.
-    let mut declared: HashMap<&str, (&Decl, Option<&str>, Option<TranscriptStatus>)> =
-        HashMap::new();
-    let sources = std::iter::once((None, &parent_summary))
-        .chain(children.iter().map(|c| (c.tool_use_id(), &c.summary)));
-    for (by, sum) in sources {
-        let outcomes = outcomes(&sum.events, &sidecars);
-        for d in &sum.decls {
-            declared
-                .entry(d.id.as_str())
-                .or_insert((d, by, outcomes.get(&d.id).copied()));
-        }
-    }
+    let children = std::mem::take(&mut history.replay.children);
     let mut out: Vec<TranscriptSubagent> = children
-        .iter()
-        .filter_map(|c| {
-            let id = c.tool_use_id()?;
-            let &(decl, by, outcome) = declared.get(id)?;
-            let sum = &c.summary;
-            // The parent's outcome wins over the child's own (TS
-            // `link.status ?? readChildOutcome`).
-            let status = outcome
-                .or_else(|| child_outcome(&sum.tail, &c.meta))
-                .unwrap_or(TranscriptStatus::Running);
-            let title = decl
-                .title
-                .clone()
-                .or_else(|| non_empty(&c.meta["agentType"]));
-            let model = sum.model.clone().or_else(|| non_empty(&c.meta["model"]));
-            let effort = non_empty(&c.meta["effort"]).map(|e| effort_label(&e));
-            let tokens = sum.tokens.filter(|t| *t > 0).map(tokens_label);
-            let detail = model.is_some() || effort.is_some() || tokens.is_some();
-            let created_at = sum.first.or(decl.at).unwrap_or(0);
-            Some(TranscriptSubagent {
-                id: id.to_string(),
-                parent_subagent_id: by.map(str::to_string),
-                description: decl
-                    .description
-                    .clone()
-                    .or_else(|| non_empty(&c.meta["description"])),
-                status: replay_status(status, &c.path),
-                tool_call_id: Some(id.to_string()),
-                subtitle: detail
-                    .then(|| subtitle(&[title.clone(), model, effort, tokens]))
-                    .flatten(),
-                title,
-                created_at,
-                updated_at: sum.last.unwrap_or(created_at),
-            })
+        .into_iter()
+        .map(|c| TranscriptSubagent {
+            status: history.status(&c),
+            id: c.id,
+            parent_subagent_id: c.parent_subagent_id,
+            title: c.title,
+            description: c.description,
+            tool_call_id: c.tool_call_id,
+            subtitle: c.subtitle,
+            created_at: c.created_at,
+            updated_at: c.updated_at,
         })
         .collect();
     out.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
@@ -996,19 +670,70 @@ pub(crate) fn claude_items(
     session_id: &str,
     id: &str,
 ) -> Option<Vec<(TranscriptItem, Timestamp)>> {
-    // Only a listed (declared) subagent; the summaries are cached.
-    if !claude_list(state_dir, cwd, session_id)
-        .iter()
-        .any(|x| x.id == id)
-    {
-        return None;
+    let history = or_logged(claude_history(state_dir, cwd, session_id, 0))?;
+    or_logged(history.items(id)).map(transcript_items)
+}
+
+impl ClaudeHistory {
+    /// The panel of the child or workflow listed as `id`.
+    fn items(&self, id: &str) -> std::io::Result<Option<Items>> {
+        if let Some(run) = self.replay.runs.get(id) {
+            return self.workflow_items(run).map(Some);
+        }
+        let files = self.child_files(id);
+        if files.is_empty() {
+            return Ok(None);
+        }
+        let mut items = Stamped::default();
+        for (agent, path) in files {
+            for v in ClaudeRecords::open(path)? {
+                let v = v?;
+                if sidechain_agent(&v) == Some(agent) {
+                    items.read(&v, claude_record);
+                }
+            }
+        }
+        Ok(Some(items.finish()))
     }
-    let (_, children) = claude_files(state_dir, cwd, session_id)?;
-    let child = children.iter().find(|c| c.tool_use_id() == Some(id))?;
-    Some(transcript_items(stamped(
-        sessions::records(&child.path),
-        claude_record,
-    )))
+
+    /// A workflow's panel, as `observeWorkflowTimeline` (claude/subagents/
+    /// workflow-replay-source.ts) builds it: what it was asked, what its agents did in
+    /// time order, and its result unless one of them said it.
+    fn workflow_items(&self, run: &str) -> std::io::Result<Items> {
+        let mut entries: Vec<(Option<Timestamp>, Value)> = vec![];
+        for path in self.runs.get(run).into_iter().flatten() {
+            for v in ClaudeRecords::open(path)? {
+                let v = v?;
+                let result = v["message"]["content"]
+                    .as_array()
+                    .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
+                // The prompts its script wrote are not the user's.
+                if v["type"] != "user" || result {
+                    entries.push((v["timestamp"].as_str().and_then(parse_iso), v));
+                }
+            }
+        }
+        entries.sort_by_key(|(at, _)| (at.is_none(), *at));
+        let mut items = stamped(entries.into_iter().map(|(_, v)| v), claude_record);
+        let Some(workflow) = self.workflows.iter().rfind(|w| w.run_id == run) else {
+            return Ok(items);
+        };
+        let started = workflow.started_at().unwrap_or(0);
+        let last = items.last().map_or(started, |(.., at)| *at);
+        if let Some(text) = history::workflow_result(&workflow.result)
+            && !items.iter().any(|(kind, data, _)| {
+                *kind == TimelineKind::AssistantMessage
+                    && data["text"].as_str().map(str::trim) == Some(text.trim())
+            })
+        {
+            let at = workflow.finished_at().unwrap_or(last);
+            items.push((TimelineKind::AssistantMessage, message(&text), at));
+        }
+        if let Some(prompt) = workflow.description() {
+            items.insert(0, (TimelineKind::UserMessage, message(&prompt), started));
+        }
+        Ok(items)
+    }
 }
 
 // ---- Codex -----------------------------------------------------------------
@@ -1036,6 +761,10 @@ struct CodexSummary {
     status: Option<TranscriptStatus>,
     first: Option<Timestamp>,
     last: Option<Timestamp>,
+}
+
+fn non_empty(v: &Value) -> Option<String> {
+    v.as_str().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
 static CODEX_CACHE: LazyLock<SummaryCache<CodexSummary>> = LazyLock::new(Mutex::default);
@@ -1366,10 +1095,58 @@ mod tests {
         assert_eq!(parse_iso("not a time"), None);
     }
 
+    /// A child whose prompt and tool result are over 1 MiB.
     #[test]
-    fn labels_tokens_and_effort() {
-        assert_eq!(tokens_label(999), "999 tokens");
-        assert_eq!(tokens_label(12_345), "12.3k tokens");
+    fn a_claude_panel_shows_records_of_any_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
+        write_jsonl(
+            &parent,
+            &[json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_a", "name": "Agent", "input": {"prompt": "x"}}]}})],
+        );
+        let long = "word ".repeat(400_000);
+        let side = |kind: &str, content: Value| {
+            json!({"type": kind, "isSidechain": true, "agentId": "a1", "uuid": "u",
+                   "message": {"role": kind, "content": content}})
+        };
+        let child = parent.with_extension("").join("subagents/agent-a1.jsonl");
+        write_jsonl(
+            &child,
+            &[
+                side("user", json!(long)),
+                side("assistant", json!([{"type": "text", "text": long}])),
+                side("assistant", json!([{"type": "text", "text": "Fine."}])),
+            ],
+        );
+        std::fs::write(
+            child.with_extension("meta.json"),
+            r#"{"toolUseId":"toolu_a"}"#,
+        )
+        .unwrap();
+        let items = claude_items(dir.path(), Path::new("/w"), "s1", "toolu_a").unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(items[1].0.data["text"].as_str().unwrap().len() > 1 << 20);
+    }
+
+    #[test]
+    fn an_unreadable_child_transcript_is_an_error_and_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = || claude_history(dir.path(), Path::new("/w"), "s1", 0);
+        assert!(read().unwrap().is_none(), "a missing transcript is none");
+        let parent = sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
+        write_jsonl(&parent, &[json!({"type": "user"})]);
+        // Where the folder of children should be.
+        let children = parent.with_extension("").join("subagents");
+        std::fs::create_dir_all(children.parent().unwrap()).unwrap();
+        std::fs::write(&children, "").unwrap();
+        assert!(read().is_err());
+        std::fs::remove_file(&children).unwrap();
+        assert!(read().unwrap().is_some());
+    }
+
+    #[test]
+    fn labels_effort() {
         assert_eq!(effort_label("xhigh"), "Extra High");
         assert_eq!(effort_label("high"), "High");
     }
@@ -1417,6 +1194,12 @@ mod tests {
             {"type":"tool_result","tool_use_id":id,"is_error":err,"content":"done"}]}})
     }
 
+    fn launched(id: &str) -> Value {
+        let mut launch = result(id, false);
+        launch["toolUseResult"] = json!({"isAsync": true, "status": "async_launched"});
+        launch
+    }
+
     /// Claude Code backgrounds an agent on its own: no `run_in_background`
     /// in the input, and the parent's result is the launch. The subagent
     /// still runs, so the idle adapter must not be stopped as a session
@@ -1441,7 +1224,7 @@ mod tests {
             json!({"type":"user","isSidechain":true,"timestamp":"2026-01-01T00:00:03Z","message":{"role":"user","content":"review"}}),
             json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:04Z","message":{"role":"assistant","stop_reason":null,"content":[{"type":"thinking","thinking":"..."}]}}),
         ];
-        write_jsonl(&subs.join("agent-a1.jsonl"), &child);
+        write_jsonl(&subs.join("agent-a1.jsonl"), &of("a1", &child));
         let meta = subs.join("agent-a1.meta.json");
         let write_meta = |m: Value| std::fs::write(&meta, m.to_string()).expect("test fixture");
         write_meta(json!({"toolUseId":"t1","requestShape":"background"}));
@@ -1460,12 +1243,22 @@ mod tests {
         // A finished sidecar alone is not the outcome (TS `readChildOutcome`).
         write_meta(json!({"toolUseId":"t1","requestShape":"background","finished":true}));
         child.push(json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"more"}]}}));
-        write_jsonl(&subs.join("agent-a1.jsonl"), &child);
+        write_jsonl(&subs.join("agent-a1.jsonl"), &of("a1", &child));
         assert_eq!(list(&s)[0].status, SubagentStatus::Running);
         // It finished on a delivered handback.
         child.extend(handback(false));
-        write_jsonl(&subs.join("agent-a1.jsonl"), &child);
+        write_jsonl(&subs.join("agent-a1.jsonl"), &of("a1", &child));
         assert_eq!(list(&s)[0].status, SubagentStatus::Completed);
+    }
+
+    /// A child's records name it.
+    fn of(agent: &str, lines: &[Value]) -> Vec<Value> {
+        let name = |v: &Value| {
+            let mut v = v.clone();
+            v["agentId"] = json!(agent);
+            v
+        };
+        lines.iter().map(name).collect()
     }
 
     /// An auto-mode child's last act: a `SubagentHandback` call and its result.
@@ -1489,12 +1282,12 @@ mod tests {
                 task("t1", "Explore", false),
                 task("t2", "general-purpose", true),
                 result("t1", true),
-                result("t2", false),
+                launched("t2"),
             ],
         );
         let subs = parent.with_extension("").join("subagents");
         let child = |aid: &str, tool: &str, lines: &[Value], meta: Value| {
-            write_jsonl(&subs.join(format!("agent-{aid}.jsonl")), lines);
+            write_jsonl(&subs.join(format!("agent-{aid}.jsonl")), &of(aid, lines));
             let mut m = meta;
             m["toolUseId"] = json!(tool);
             std::fs::write(subs.join(format!("agent-{aid}.meta.json")), m.to_string())
@@ -1513,11 +1306,11 @@ mod tests {
             "t2",
             &[
                 json!({"type":"user","isSidechain":true,"timestamp":"2026-01-01T00:00:03Z","message":{"role":"user","content":"work"}}),
-                json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:04Z","message":{"role":"assistant","model":"claude-x","stop_reason":"tool_use",
+                json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:04Z","effort":"xhigh","message":{"role":"assistant","model":"claude-x","stop_reason":"tool_use",
                     "usage":{"input_tokens":1000,"cache_read_input_tokens":200,"output_tokens":34},
                     "content":[{"type":"text","text":"on it"},{"type":"tool_use","id":"t3","name":"Task","input":{"subagent_type":"nested"}}]}}),
             ],
-            json!({"effort":"xhigh"}),
+            json!({}),
         );
         child("a3", "t3", &handback(false), json!({"finished": true}));
         // Not declared anywhere: skipped.
@@ -1576,6 +1369,64 @@ mod tests {
         assert_eq!(page.items[0].index, 1);
         assert!(page.has_older && page.has_newer);
         assert!(timeline(&s, "agent-1", "zz", Page::default()).is_none());
+    }
+
+    /// A run's agents write beside its subagents; its summary has the outcome.
+    #[test]
+    fn lists_a_workflow_with_its_panel() {
+        let dir = tempfile::tempdir().expect("test fixture");
+        let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
+        // The session started in another directory.
+        let parent = sessions::claude_transcript(&state, Path::new("/elsewhere"), "s1");
+        let mut launch = result("w1", false);
+        launch["message"]["content"][0]["content"] = json!("Started.\nRun ID: wf_a-1");
+        write_jsonl(
+            &parent,
+            &[
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"Workflow","input":{}}]}}),
+                launch,
+            ],
+        );
+        let session = parent.with_extension("");
+        let text = |at: &str, text: &str| json!({"type":"assistant","isSidechain":true,"agentId":"x","timestamp":at,"message":{"content":[{"type":"text","text":text}]}});
+        let run = session.join("subagents/workflows/wf_a-1");
+        write_jsonl(
+            &run.join("agent-x.jsonl"),
+            &[
+                json!({"type":"user","isSidechain":true,"agentId":"x","timestamp":"2026-01-01T00:00:01Z","message":{"content":"scripted prompt"}}),
+                text("2026-01-01T00:00:04Z", "later"),
+            ],
+        );
+        write_jsonl(
+            &run.join("agent-y.jsonl"),
+            &[text("2026-01-01T00:00:03Z", "sooner")],
+        );
+        std::fs::create_dir_all(session.join("workflows")).expect("test fixture");
+        std::fs::write(
+            session.join("workflows/wf_a-1.json"),
+            json!({"runId":"wf_a-1","summary":"Audit","status":"completed","totalTokens":2000,
+                "startTime":1_767_225_600_000_i64,"timestamp":"2026-01-01T00:00:09Z","result":{"answer":"All good"}})
+            .to_string(),
+        )
+        .expect("test fixture");
+        let s = Session {
+            transcripts: Arc::new(crate::sessions::Claude),
+            state_dir: state,
+            cwd,
+            session_id: "s1".into(),
+        };
+        let rows = list(&s);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, SubagentStatus::Completed);
+        assert_eq!(rows[0].description.as_deref(), Some("Audit"));
+        assert_eq!(rows[0].subtitle.as_deref(), Some("Workflow · 2k tokens"));
+        let panel = timeline(&s, "agent-1", "w1", Page::default()).expect("a panel");
+        let texts: Vec<_> = panel
+            .items
+            .iter()
+            .map(|i| i.data["text"].as_str().expect("text item"))
+            .collect();
+        assert_eq!(texts, ["Audit", "sooner", "later", "All good"]);
     }
 
     #[test]

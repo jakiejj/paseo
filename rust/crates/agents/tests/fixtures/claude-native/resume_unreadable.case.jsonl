@@ -1,0 +1,6 @@
+{"about": "Loading a transcript that cannot be read fails each time, and is not an empty conversation. A folder stands at its path."}
+{"rs": "file", "path": "$CONFIG/projects/$PROJECT/5e551011-0000-4000-8000-000000000005.jsonl/keep", "lines": [{"parentUuid": null, "isSidechain": false, "userType": "external", "cwd": "$CWD", "sessionId": "5e551011-0000-4000-8000-000000000005", "version": "2.1.357", "type": "user", "message": {"role": "user", "content": "x"}, "uuid": "00000000-0000-4000-8000-000000000001", "timestamp": "2026-12-01T10:00:01.000Z"}]}
+{"rs": "send", "id": "open", "method": "session/load", "params": {"cwd": "$CWD", "sessionId": "5e551011-0000-4000-8000-000000000005", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "again", "method": "session/load", "params": {"cwd": "$CWD", "sessionId": "5e551011-0000-4000-8000-000000000005", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "again"}}

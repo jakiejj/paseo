@@ -1,0 +1,24 @@
+{"about": "Claude Code exits while a plan waits for approval. The late approval, back to Bypass, changes nothing and starts nothing; the next prompt starts Claude Code in plan mode."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "bypass", "method": "session/set_mode", "params": {"sessionId": "$SESSION", "modeId": "bypassPermissions"}}
+{"rs": "wait", "for": {"id": "bypass"}}
+{"rs": "send", "id": "plan", "method": "session/set_mode", "params": {"sessionId": "$SESSION", "modeId": "plan"}}
+{"rs": "wait", "for": {"id": "plan"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "plan it"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_plan", "name": "ExitPlanMode", "input": {"plan": "# Rename\n\n1. Move the file.\n", "planFilePath": "/plans/rename.md"}}
+{"cli": "ask", "id": "toolu_plan", "tool": "ExitPlanMode", "input": {"plan": "# Rename\n\n1. Move the file.\n", "planFilePath": "/plans/rename.md"}, "request": {}, "wait": false}
+{"cli": "sleep", "ms": 200}
+{"cli": "exit", "code": 1, "stderr": "Fatal: out of cheese\n"}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "sleep", "ms": 1000}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "implement_resume"}}}
+{"rs": "sleep", "ms": 500}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "launch"}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}

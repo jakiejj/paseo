@@ -30,6 +30,34 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Record each process an in-process adapter starts for `agent_id` later on, and
+/// forget the one it replaces, until the adapter's connection is dropped.
+pub(crate) async fn follow(
+    ctx: Ctx,
+    mut pids: tokio::sync::watch::Receiver<Option<u32>>,
+    agent_id: String,
+) {
+    let mut recorded = None;
+    loop {
+        let pid = *pids.borrow_and_update();
+        if pid != recorded {
+            if let Some(old) = recorded {
+                forget(&ctx, old).await;
+            }
+            if let Some(pid) = pid {
+                record(&ctx, pid, &agent_id).await;
+            }
+            recorded = pid;
+        }
+        if pids.changed().await.is_err() {
+            break;
+        }
+    }
+    if let Some(old) = recorded {
+        forget(&ctx, old).await;
+    }
+}
+
 /// `(start time, command line)` of a live process, `None` when it is gone
 /// (or a zombie).
 pub fn identity(pid: u32) -> Option<(String, String)> {
