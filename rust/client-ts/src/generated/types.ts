@@ -187,6 +187,12 @@ export interface AgentCreateParams {
   /** Images sent with the first prompt; with no `prompt` text they make the first prompt alone. */
   images?: Image[];
   labels?: Record<string, string>;
+  /**
+   * Omitted, the provider's default. For an agent's child: the agent's own mode on the same
+   * provider, and on another one its unattended mode if the agent runs unattended itself. An
+   * agent whose mode asks for permission must name a mode of another provider, and cannot
+   * name a more permissive one than its own (`permission_tier` in `provider.list`).
+   */
   mode?: string | null;
   model?: string | null;
   /**
@@ -230,6 +236,12 @@ export interface AgentCreateParams {
    * refuses unmatched requests refuses them too.
    */
   tool_policy?: ToolPolicy | null;
+  /**
+   * Nobody watches this agent, as in a scheduled run: without `mode` it starts in the
+   * provider's unattended mode, which does not ask for permission. It gives an agent's child
+   * no more than `mode` could.
+   */
+  unattended?: boolean;
   /** Omit to share the calling agent's workspace on this host. Required otherwise. */
   workspace_id?: string | null;
 }
@@ -362,6 +374,18 @@ export interface AgentPage {
   has_more: boolean;
   /** How many agents matched in all. */
   total_count: number;
+}
+
+export interface AgentProviderSwitchManyEntry {
+  background: boolean;
+  from: Setup;
+  id: string;
+  /** Why it is `busy`, `waiting`, `blocked` or `failed`. */
+  reason?: string;
+  state: State;
+  title: string;
+  to?: Setup;
+  workspace_id: string;
 }
 
 export interface AgentRenameParams {
@@ -876,7 +900,17 @@ export interface Choice {
    * what a new session starts with.
    */
   is_default?: boolean;
+  /**
+   * Modes only: the provider's no-prompt mode, which unattended work such as a scheduled run
+   * starts in unless it names one.
+   */
+  is_unattended?: boolean;
   name: string;
+  /**
+   * Modes only: what the mode lets the agent do unasked: `planning`, `safe`, `moderate` or
+   * `dangerous`, least first. Absent when the provider does not say.
+   */
+  permission_tier?: string;
   /**
    * Models only: the thinking (reasoning effort) levels, from the model's
    * own `_meta.reasoningEfforts`, else the session's `thought_level` option.
@@ -1454,7 +1488,7 @@ export interface EditorWorktreeInput {
 export interface Effective {
   budget_ms: number;
   enabled: boolean;
-  rules: Rule[];
+  rules: WorkspaceCacheRulesRule[];
 }
 
 /**
@@ -1462,28 +1496,6 @@ export interface Effective {
  * fields. Also the result `{}` where a method documents one.
  */
 export type Empty = Record<string, unknown>;
-
-export interface Entry {
-  /**
-   * `file`, `dir` or `symlink`; a symlink to a directory in the workspace
-   * is a `dir`.
-   */
-  kind: string;
-  /**
-   * Last modification, ms since the epoch. For a symlink to a file in the
-   * workspace, the file's: writes through the link replace that file, so
-   * this is what `if_mtime` compares against.
-   */
-  mtime: number;
-  name: string;
-  /** Relative to the workspace root. */
-  path: string;
-  /**
-   * For a symlink to a file in the workspace, of that file (as `file.read`
-   * reports it); for any other symlink, of the link itself.
-   */
-  size: number;
-}
 
 /**
  * Result of `et.session.create`: what `et-tunnel` needs to open a stream to
@@ -1523,6 +1535,28 @@ export interface FileContent {
   revision?: string;
   size: number;
   text?: string;
+}
+
+export interface FileListEntry {
+  /**
+   * `file`, `dir` or `symlink`; a symlink to a directory in the workspace
+   * is a `dir`.
+   */
+  kind: string;
+  /**
+   * Last modification, ms since the epoch. For a symlink to a file in the
+   * workspace, the file's: writes through the link replace that file, so
+   * this is what `if_mtime` compares against.
+   */
+  mtime: number;
+  name: string;
+  /** Relative to the workspace root. */
+  path: string;
+  /**
+   * For a symlink to a file in the workspace, of that file (as `file.read`
+   * reports it); for any other symlink, of the link itself.
+   */
+  size: number;
 }
 
 export interface FileListParams {
@@ -1617,6 +1651,11 @@ export interface ForgeStatusParams {
 }
 
 export interface ForkParams {
+  /**
+   * The new agent's permission mode, by the rules of `agent.create`'s `mode`. Default the
+   * source's (when the provider stays the same).
+   */
+  agent_mode?: string | null;
   /** Last timeline rev to carry over; default the latest. */
   at_rev?: number | null;
   id: string;
@@ -1731,6 +1770,11 @@ export interface HandoffParams {
 }
 
 export interface HandoffTo {
+  /**
+   * The new agent's permission mode, by the rules of `agent.create`'s `mode`. Default the
+   * source's (when the provider stays the same).
+   */
+  agent_mode?: string | null;
   /** Cluster host to start the new agent on; default this host. */
   host?: string | null;
   model?: string | null;
@@ -3145,6 +3189,11 @@ export interface ProviderSwitch {
   /** Session config options (by id or category, e.g. `thought_level`). */
   options?: Record<string, string>;
   provider: string;
+  /**
+   * Wait at the front of the queue until the agent has no work left, its
+   * background work included ([`AgentRt::queue_switch`]).
+   */
+  when_settled?: boolean;
 }
 
 export interface PullRequest {
@@ -3478,16 +3527,14 @@ export interface Row {
   lastUsedAt: number | null;
 }
 
-/** A merged rule, ready to detect and clone. */
 export interface Rule {
-  busy: string | null;
-  enabled: boolean;
-  keys: string[];
-  name: string;
-  path: string;
-  /** The last layer that set any field of this rule. */
-  source: Layer;
-  when: string[];
+  /** The source effort. Absent: any. */
+  effort?: string | null;
+  /** The source model's id. Absent: agents with no model recorded. */
+  model?: string | null;
+  /** Absent: the source's effort. */
+  to_effort?: string | null;
+  to_model: string;
 }
 
 /** `workspace.cache_rules` params. */
@@ -3707,6 +3754,12 @@ export interface SetScopeResult {
   updated: boolean;
 }
 
+export interface Setup {
+  effort?: string;
+  mode?: string;
+  model?: string;
+}
+
 export interface SetupCommand {
   command: string;
   duration_ms?: number;
@@ -3851,6 +3904,24 @@ export interface StartResult {
   preview?: boolean;
   session: string;
 }
+
+export type State =
+  | "switched" | "failed"
+  /** Can switch now. */
+  | "ready"
+  /**
+   * Works, or has background work a switch would end. Applied, it switches
+   * when that ends, or at once with `force`.
+   */
+  | "busy"
+  /** No turn for a while. It switches only when named. */
+  | "inactive"
+  /** The map does not cover it, or the target does not offer what it asks for. */
+  | "blocked"
+  /** Will switch when its work ends. `agent.queue.remove` cancels it. */
+  | "waiting"
+  /** Forced: its work is being stopped, then it switches. */
+  | "switching";
 
 export interface Status {
   /** Dictation and the LLM have a key on this host. */
@@ -4024,6 +4095,62 @@ export interface Suggestion {
   name: string;
   /** Absolute path. */
   path: string;
+}
+
+export interface SwitchMany {
+  agents: AgentProviderSwitchManyEntry[];
+  /** The map used: the one sent, or the suggestion to edit and send back. */
+  map: SwitchMap;
+}
+
+export interface SwitchManyParams {
+  /**
+   * Switch the agents. Off: report what would happen. An agent must preview
+   * first, show the user the map and the agents, and wait for their answer.
+   */
+  apply?: boolean;
+  /**
+   * Stop agents that work and switch them now. Their unfinished turn,
+   * permission requests and background work end; the new provider is told to
+   * go on. Off: they switch when their work ends. Only when the user asks.
+   */
+  force?: boolean;
+  /** Move agents of this provider. */
+  from: string;
+  /**
+   * The agents to move. Required with `apply`; a preview without it covers
+   * every agent of `from`.
+   */
+  ids?: string[] | null;
+  /**
+   * Agents whose last turn is older are `inactive`: a preview leaves them
+   * out, and they switch only when named in `ids`. Default 3; 0 for no limit.
+   */
+  inactive_after_days?: number | null;
+  /** The map. Absent: suggest one, which only a preview may do. */
+  map?: SwitchMapInput | null;
+  /** To this one. */
+  to: string;
+}
+
+export interface SwitchMap {
+  /**
+   * The target's mode for each source mode. An agent whose mode is missing
+   * here is blocked, so a switch never changes permissions unseen.
+   */
+  modes: Record<string, string>;
+  /** The first rule that matches an agent applies. */
+  rules: Rule[];
+}
+
+export interface SwitchMapInput {
+  /**
+   * The target's mode for each source mode. An agent whose mode is missing
+   * here is blocked, so a switch never changes permissions unseen.
+   */
+  modes?: Record<string, string>;
+  /** The first rule that matches an agent applies. */
+  rules: Rule[];
 }
 
 export interface SwitchParams {
@@ -4915,6 +5042,18 @@ export interface WorkspaceCache {
   /** The rule that named the cache. */
   rule: string;
   status: CacheStatus;
+}
+
+/** A merged rule, ready to detect and clone. */
+export interface WorkspaceCacheRulesRule {
+  busy: string | null;
+  enabled: boolean;
+  keys: string[];
+  name: string;
+  path: string;
+  /** The last layer that set any field of this rule. */
+  source: Layer;
+  when: string[];
 }
 
 /**

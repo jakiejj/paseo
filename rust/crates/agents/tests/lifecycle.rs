@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -518,11 +518,13 @@ async fn antigravity_full_access_mode() -> anyhow::Result<()> {
     assert_eq!(
         modes,
         json!([
-            {"id": "default", "name": "Default", "icon": "Shield"},
-            {"id": "plan", "name": "Plan", "icon": "ShieldEllipsis"},
+            {"id": "default", "name": "Default", "icon": "Shield",
+             "permission_tier": "safe"},
+            {"id": "plan", "name": "Plan", "icon": "ShieldEllipsis", "permission_tier": "safe"},
             {"id": "full-access", "name": "Full access",
              "description": "Approve tool requests without asking.", "is_default": true,
-             "icon": "ShieldOff", "color_tier": "dangerous"},
+             "icon": "ShieldOff", "color_tier": "dangerous",
+             "permission_tier": "dangerous", "is_unattended": true},
         ])
     );
 
@@ -608,64 +610,94 @@ async fn antigravity_full_access_approves_nothing_while_leaving() -> anyhow::Res
     Ok(())
 }
 
-/// An agent's Antigravity child on another provider starts in Full access, the default, as a
-/// new agent does (TS `applyInitialConfig`).
+/// Full access is Antigravity's default, but it approves unasked: only an agent that runs
+/// unattended itself gets a child in it by naming no mode (TS "cannot inherit mode").
 #[tokio::test]
-async fn antigravity_child_starts_in_full_access() -> anyhow::Result<()> {
+async fn antigravity_child_of_an_unattended_agent_starts_in_full_access() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    std::fs::create_dir(dir.path().join("repo"))?;
-    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
-    std::fs::write(
-        dir.path().join("config.toml"),
-        format!(
-            "[agents]\nprobe = false\n[agents.providers.antigravity]\ncommand = {bin:?}\nargs = [\"acp\"]\n[agents.providers.fake]\ncommand = {bin:?}\nname = \"Fake\"\n"
-        ),
-    )?;
+    write_config_with_tiers(dir.path())?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
-    let parent = call_as(
-        &ctx,
-        &phone(),
-        "agent.create",
-        json!({"workspace_id": WS, "provider": "fake", "prompt": "hi", "mode": "default"}),
-    )
-    .await?;
-    let parent_id = parent["id"].as_str().unwrap_or_default().to_string();
-    call_as(
-        &ctx,
-        &phone(),
-        "agent.wait",
-        json!({"id": parent_id, "timeout_ms": 10_000}),
-    )
-    .await?;
-    let me = Caller::Agent {
-        name: "agent".into(),
-        agent_id: parent_id.clone(),
-        workspace_id: WS.into(),
-        host: ctx.host_id.clone(),
-        account_id: None,
-        grants: None,
+    let mut parents = vec![];
+    for mode in ["default", "bypassPermissions"] {
+        let made = call_as(
+            &ctx,
+            &phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "claude", "mode": mode}),
+        )
+        .await?;
+        parents.push(serde_json::from_value::<Agent>(made)?);
+    }
+    let child = |parent: &Agent| {
+        let me = as_agent(&ctx, parent);
+        let ctx = &ctx;
+        let p = json!({"workspace_id": WS, "provider": "antigravity", "prompt": "hi"});
+        async move { call_as(ctx, &me, "agent.create", p).await }
     };
-    let child = call_as(
-        &ctx,
-        &me,
-        "agent.create",
-        json!({"workspace_id": WS, "provider": "antigravity", "prompt": "hi"}),
-    )
-    .await?;
+    let refused = child(&parents[0]).await;
+    assert_eq!(refused.err().map(|e| e.code), Some("bad_request".into()));
+    let made = child(&parents[1]).await?;
     let done = call_as(
         &ctx,
         &phone(),
         "agent.wait",
-        json!({"id": child["id"], "timeout_ms": 10_000}),
+        json!({"id": made["id"], "timeout_ms": 10_000}),
     )
     .await?;
     assert!(
         done["parent"]
             .as_str()
-            .is_some_and(|p| p.ends_with(&parent_id)),
+            .is_some_and(|p| p.ends_with(&parents[1].id)),
         "{done}"
     );
     assert_eq!(done["mode"], "full-access");
+    ctx.cancel.cancel();
+    paseo_agents::shutdown(&ctx).await;
+    Ok(())
+}
+
+/// Moving agents to another provider is no way around the permission prompts: an agent that asks
+/// cannot move one that asks, itself included, to a mode that does not. The user can.
+#[tokio::test]
+async fn an_asking_agent_cannot_switch_agents_to_an_unattended_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with_tiers(dir.path())?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let mut made = vec![];
+    for mode in ["default", "bypassPermissions"] {
+        let a = call_as(
+            &ctx,
+            &phone(),
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "claude", "mode": mode}),
+        )
+        .await?;
+        made.push(serde_json::from_value::<Agent>(a)?);
+    }
+    let (asks, free) = (&made[0], &made[1]);
+    for (caller, blocked) in [
+        (as_agent(&ctx, asks), true),
+        (as_agent(&ctx, free), false),
+        (phone(), false),
+    ] {
+        let r = call_as(
+            &ctx,
+            &caller,
+            "agent.provider.switch_many",
+            json!({"from": "claude", "to": "antigravity", "map": {
+                "rules": [{"to_model": "m1"}],
+                "modes": {"default": "full-access", "bypassPermissions": "full-access"}}}),
+        )
+        .await?;
+        let state = |a: &Agent| {
+            let all = r["agents"].as_array().into_iter().flatten();
+            all.filter(|e| e["id"] == json!(a.id))
+                .map(|e| e["state"] == "blocked")
+                .next()
+        };
+        assert_eq!(state(asks), Some(blocked), "{r}");
+        assert_eq!(state(free), Some(false), "it never asked: {r}");
+    }
     ctx.cancel.cancel();
     paseo_agents::shutdown(&ctx).await;
     Ok(())
@@ -6048,7 +6080,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         )
         .await;
     assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
-    // A remote caller may not pick a mode for the child.
+    // A remote caller may not pick a more permissive mode for the child, or one the provider
+    // does not describe.
     let r = e
         .ctx
         .call_local(
@@ -6067,6 +6100,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
 /// `parent` (an agent on the host under test).
 struct MidHost {
     parent: String,
+    /// Its provider and mode.
+    runs: Mutex<(&'static str, &'static str)>,
     down: std::sync::atomic::AtomicBool,
 }
 
@@ -6085,9 +6120,10 @@ impl paseo_core::Router for MidHost {
         if host != "hst_mid" || method != "agent.get" || params["id"] != "agt_mid" {
             return Err(ApiError::not_found("nothing there"));
         }
+        let (provider, mode) = *paseo_core::lock(&self.runs);
         Ok(
-            json!({"id": "agt_mid", "workspace_id": "wks_elsewhere", "provider": "fake",
-            "title": "mid", "status": "idle", "mode": "default", "capabilities": [],
+            json!({"id": "agt_mid", "workspace_id": "wks_elsewhere", "provider": provider,
+            "title": "mid", "status": "idle", "mode": mode, "capabilities": [],
             "archived": false, "created_at": 0, "updated_at": 0, "parent": self.parent}),
         )
     }
@@ -6115,6 +6151,7 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     let sibling = e.create(None).await?;
     let router = Arc::new(MidHost {
         parent: format!("{}/{}", e.ctx.host_id, a.id),
+        runs: Mutex::new(("fake", "default")),
         down: false.into(),
     });
     e.ctx.set_router(router.clone());
@@ -6174,37 +6211,251 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// [`write_config`]'s `fake` provider, which describes no modes, next to Claude and Antigravity,
+/// whose plugins do. All three run the fake adapter, with modes `default` and `plan`.
+fn write_config_with_tiers(home: &Path) -> anyhow::Result<()> {
+    write_config(home)?;
+    let bin = env!("CARGO_BIN_EXE_paseo-fake-acp");
+    let mut config = std::fs::read_to_string(home.join("config.toml"))?;
+    for id in ["claude", "antigravity"] {
+        config.push_str(&format!(
+            "\n[agents.providers.{id}]\ncommand = {bin:?}\nargs = [\"acp\"]\n"
+        ));
+    }
+    std::fs::write(home.join("config.toml"), config)?;
+    Ok(())
+}
+
+/// TS `resolveAndValidateCreateAgentMode` and `checkModeCeiling`, for the children an agent
+/// starts on any provider. TS leaves a child's mode to the harness; RS holds it to the caller's.
 #[tokio::test]
-async fn child_mode_must_match_the_parent() -> anyhow::Result<()> {
-    let e = env().await?;
-    let a = e.create(Some("hi")).await?;
-    assert_eq!(e.wait(&a.id).await?.mode.as_deref(), Some("default"));
-    let me = Caller::Agent {
-        name: "agent".into(),
-        agent_id: a.id.clone(),
-        workspace_id: WS.into(),
-        host: e.ctx.host_id.clone(),
+async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with_tiers(dir.path())?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let start = |caller: Caller, params: Value| {
+        let ctx = ctx.clone();
+        async move {
+            let mut p = json!({"workspace_id": WS});
+            for (key, value) in params.as_object().into_iter().flatten() {
+                p[key] = value.clone();
+            }
+            call_as(&ctx, &caller, "agent.create", p).await
+        }
+    };
+    let parent = |provider: &'static str, mode: Value| {
+        let start = &start;
+        let ctx = &ctx;
+        async move {
+            let p = json!({"provider": provider, "mode": mode});
+            let agent: Agent = serde_json::from_value(start(phone(), p).await?)?;
+            anyhow::Ok(as_agent(ctx, &agent))
+        }
+    };
+
+    // Clients choose freely, from the modes there are. Without one it is the provider's
+    // default, or its unattended mode where nobody watches.
+    for (params, mode) in [
+        (json!({"provider": "claude"}), Value::Null),
+        (json!({"provider": "claude", "mode": " "}), Value::Null),
+        (
+            json!({"provider": "claude", "mode": "bypassPermissions"}),
+            json!("bypassPermissions"),
+        ),
+        (
+            json!({"provider": "claude", "unattended": true}),
+            json!("bypassPermissions"),
+        ),
+        (
+            json!({"provider": "antigravity", "unattended": true}),
+            json!("full-access"),
+        ),
+        (
+            json!({"provider": "claude", "unattended": true, "mode": "plan"}),
+            json!("plan"),
+        ),
+        // Its plugin declares no unattended mode.
+        (json!({"provider": "fake", "unattended": true}), Value::Null),
+    ] {
+        let made = start(phone(), params.clone()).await?;
+        assert_eq!(made["mode"], mode, "{params}");
+    }
+    let bad = start(phone(), json!({"provider": "claude", "mode": "nope"})).await;
+    assert!(bad.is_err_and(|e| e.code == "bad_request" && e.message.contains("Available modes")));
+
+    let asks = parent("claude", json!("default")).await?;
+    let plans = parent("claude", json!("plan")).await?;
+    let edits = parent("claude", json!("acceptEdits")).await?;
+    let never_asks = parent("antigravity", json!("full-access")).await?;
+    let unclassified = parent("fake", json!("default")).await?;
+    for (caller, params, mode) in [
+        // The same provider: the caller's own mode, or a stricter one.
+        (&asks, json!({"provider": "claude"}), "default"),
+        (
+            &asks,
+            json!({"provider": "claude", "unattended": true}),
+            "default",
+        ),
+        (&asks, json!({"provider": "claude", "mode": "plan"}), "plan"),
+        (
+            &unclassified,
+            json!({"provider": "fake", "mode": "default"}),
+            "default",
+        ),
+        // Another provider: up to the caller's tier.
+        (
+            &asks,
+            json!({"provider": "antigravity", "mode": "default"}),
+            "default",
+        ),
+        (
+            &edits,
+            json!({"provider": "antigravity", "mode": "accept-edits"}),
+            "accept-edits",
+        ),
+        // An unattended caller's child is unattended too, unless it names a mode.
+        (
+            &never_asks,
+            json!({"provider": "claude"}),
+            "bypassPermissions",
+        ),
+        (
+            &never_asks,
+            json!({"provider": "claude", "mode": "plan"}),
+            "plan",
+        ),
+        (
+            &never_asks,
+            json!({"provider": "fake", "mode": "plan"}),
+            "plan",
+        ),
+    ] {
+        let made = start(caller.clone(), params.clone()).await?;
+        assert_eq!(made["mode"], mode, "{params}");
+    }
+    for (caller, params, code) in [
+        // An unattended mode, by name or through `unattended`.
+        (
+            &asks,
+            json!({"provider": "claude", "mode": "bypassPermissions"}),
+            "forbidden",
+        ),
+        (
+            &asks,
+            json!({"provider": "antigravity", "mode": "full-access"}),
+            "forbidden",
+        ),
+        (
+            &asks,
+            json!({"provider": "antigravity", "unattended": true}),
+            "forbidden",
+        ),
+        (
+            &asks,
+            json!({"provider": "claude", "mode": "bypassPermissions", "detached": true}),
+            "forbidden",
+        ),
+        // A more permissive tier.
+        (
+            &plans,
+            json!({"provider": "claude", "mode": "default"}),
+            "forbidden",
+        ),
+        (
+            &asks,
+            json!({"provider": "claude", "mode": "acceptEdits"}),
+            "forbidden",
+        ),
+        (
+            &edits,
+            json!({"provider": "antigravity", "mode": "auto"}),
+            "forbidden",
+        ),
+        // A mode the provider does not describe, on either side.
+        (
+            &asks,
+            json!({"provider": "fake", "mode": "plan"}),
+            "forbidden",
+        ),
+        (
+            &unclassified,
+            json!({"provider": "fake", "mode": "plan"}),
+            "forbidden",
+        ),
+        (
+            &unclassified,
+            json!({"provider": "claude", "mode": "plan"}),
+            "forbidden",
+        ),
+        // Nothing to inherit on another provider.
+        (&asks, json!({"provider": "antigravity"}), "bad_request"),
+        (&asks, json!({"provider": "fake"}), "bad_request"),
+    ] {
+        let refused = start(caller.clone(), params.clone()).await;
+        assert_eq!(
+            refused.err().map(|e| e.code).as_deref(),
+            Some(code),
+            "{params}"
+        );
+    }
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+/// The same rules through a fork, and for a caller that lives on another host.
+#[tokio::test]
+async fn forks_and_remote_callers_keep_the_mode_ceiling() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_config_with_tiers(dir.path())?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let made = call_as(
+        &ctx,
+        &phone(),
+        "agent.create",
+        json!({"workspace_id": WS, "provider": "claude", "mode": "default"}),
+    )
+    .await?;
+    let agent: Agent = serde_json::from_value(made)?;
+    let me = as_agent(&ctx, &agent);
+    let fork = |mode: &'static str| {
+        let p = json!({"id": agent.id, "provider": "antigravity", "agent_mode": mode});
+        let (ctx, me) = (&ctx, &me);
+        async move { call_as(ctx, me, "agent.fork", p).await }
+    };
+    assert_eq!(fork("plan").await?["mode"], "plan");
+    let refused = fork("full-access").await;
+    assert_eq!(refused.err().map(|e| e.code), Some("forbidden".into()));
+
+    ctx.scopes.add(Arc::new(Grant("hst_mid/agt_mid", "wks_2")));
+    let mid = Caller::Agent {
+        name: "mid".into(),
+        agent_id: "agt_mid".into(),
+        workspace_id: "wks_elsewhere".into(),
+        host: "hst_mid".into(),
         account_id: None,
         grants: None,
     };
-    let create = |mode: &str| {
-        e.ctx.call_local(
-            me.clone(),
+    let router = Arc::new(MidHost {
+        parent: String::new(),
+        runs: Mutex::new(("claude", "default")),
+        down: false.into(),
+    });
+    ctx.set_router(router.clone());
+    for (runs, ok) in [
+        (("claude", "default"), false),
+        (("antigravity", "full-access"), true),
+    ] {
+        *paseo_core::lock(&router.runs) = runs;
+        let child = call_as(
+            &ctx,
+            &mid,
             "agent.create",
-            json!({"workspace_id": WS, "provider": "fake", "mode": mode}),
-            None,
-            None,
+            json!({"workspace_id": "wks_2", "provider": "claude", "mode": "bypassPermissions"}),
         )
-    };
-    let r = create("plan").await;
-    assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
-    create("default").await?;
-    // Clients choose freely.
-    e.call(
-        "agent.create",
-        json!({"workspace_id": WS, "provider": "fake", "mode": "plan"}),
-    )
-    .await?;
+        .await;
+        assert_eq!(child.is_ok(), ok, "{runs:?} {child:?}");
+    }
+    ctx.cancel.cancel();
     Ok(())
 }
 

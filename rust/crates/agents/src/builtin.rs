@@ -11,9 +11,9 @@ use std::sync::Arc;
 use crate::acp::NativeSpawn;
 
 use paseo_plugin::{
-    BackgroundTasks, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
-    ProviderPlugin, SessionArchive, SessionRewind, SideConversations, ToolCall, ToolCallContext,
-    ToolCallPatch, Transcripts, VerifiedVersions,
+    BackgroundTasks, McpToolIdentity, ModePermission, ProviderCatalog, ProviderChoice,
+    ProviderLaunch, ProviderPlugin, SessionArchive, SessionRewind, SideConversations, ToolCall,
+    ToolCallContext, ToolCallPatch, Transcripts, VerifiedVersions,
 };
 
 fn verified(adapter: &str, cli: &str) -> Option<VerifiedVersions> {
@@ -114,6 +114,17 @@ impl ProviderPlugin for Claude {
         }
     }
 
+    /// TS `CLAUDE_MODES` (`provider-manifest.ts`).
+    fn mode_permission(&self, id: &str) -> Option<ModePermission> {
+        match id {
+            "plan" => Some(ModePermission::PLANNING),
+            "default" => Some(ModePermission::SAFE),
+            "acceptEdits" | "auto" => Some(ModePermission::MODERATE),
+            "bypassPermissions" => Some(ModePermission::UNATTENDED),
+            _ => None,
+        }
+    }
+
     /// The model list is what this account's Claude Code offers now; the SDK takes any id.
     fn runs_unlisted_models(&self) -> bool {
         true
@@ -191,6 +202,31 @@ impl ProviderPlugin for Codex {
             }
         }
         launches
+    }
+
+    /// The app-server's modes are fixed; codex-acp reports its own.
+    fn fallback_catalog(&self) -> ProviderCatalog {
+        let modes = crate::codex::items::MODES.iter().filter(|_| self.native);
+        ProviderCatalog {
+            models: vec![],
+            modes: modes
+                .map(|(id, name, description)| ProviderChoice {
+                    description: Some((*description).into()),
+                    ..ProviderChoice::new(id, name)
+                })
+                .collect(),
+        }
+    }
+
+    /// TS `CODEX_MODES` (`provider-manifest.ts`), and codex-acp's ids for the same policies.
+    /// `read-only` asks before every edit and command.
+    fn mode_permission(&self, id: &str) -> Option<ModePermission> {
+        match id {
+            "read-only" => Some(ModePermission::SAFE),
+            "auto" | "auto-review" | "agent" => Some(ModePermission::MODERATE),
+            "full-access" | "agent-full-access" => Some(ModePermission::UNATTENDED),
+            _ => None,
+        }
     }
 
     /// The `codex` that codex-acp runs; the native adapter launches it directly.

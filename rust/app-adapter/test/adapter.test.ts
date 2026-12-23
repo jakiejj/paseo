@@ -159,6 +159,7 @@ describe("modes", () => {
           is_default: true,
           icon: "ShieldOff",
           color_tier: "dangerous",
+          is_unattended: true,
         },
       ]),
     ).toEqual([
@@ -169,6 +170,7 @@ describe("modes", () => {
         description: "Approve tool requests without asking.",
         icon: "ShieldOff",
         colorTier: "dangerous",
+        isUnattended: true,
       },
     ]);
   });

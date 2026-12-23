@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
-use paseo_plugin::{ProviderLaunch, ProviderPlugin, ProviderPlugins};
+use paseo_plugin::{
+    ModePermission, ModePrivilege, OfferedMode, ProviderLaunch, ProviderPlugin, ProviderPlugins,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +136,14 @@ pub struct Choice {
     /// without asking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_tier: Option<String>,
+    /// Modes only: what the mode lets the agent do unasked: `planning`, `safe`, `moderate` or
+    /// `dangerous`, least first. Absent when the provider does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_tier: Option<String>,
+    /// Modes only: the provider's no-prompt mode, which unattended work such as a scheduled run
+    /// starts in unless it names one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_unattended: bool,
 }
 
 impl Choice {
@@ -736,6 +746,44 @@ impl Providers {
             .unwrap_or_default()
     }
 
+    /// The modes a new agent can pick, with what the provider says about them, and whether that
+    /// is all of them: until the adapter has reported its own, only what the plugin declares.
+    pub(crate) fn offered_modes(&self, id: &str) -> (Vec<OfferedMode>, bool) {
+        let list = self.current();
+        let Some(p) = list.get(id) else {
+            return (vec![], false);
+        };
+        let reported = paseo_core::lock(&self.cache)
+            .get(id)
+            .map(|cat| cat.modes.clone());
+        let (mut modes, all) = match reported {
+            Some(modes) if !modes.is_empty() => (modes, true),
+            _ if !p.fallback.modes.is_empty() => (p.fallback.modes.clone(), true),
+            reported => (vec![], reported.is_some()),
+        };
+        if let Some(auto) = p.plugin.as_ref().and_then(|p| p.auto_accept_mode()) {
+            with_auto_accept(&mut modes, auto);
+        }
+        let offer = |mode: Choice| OfferedMode {
+            permission: mode_permission(p, &mode.id),
+            id: mode.id,
+        };
+        (modes.into_iter().map(offer).collect(), all)
+    }
+
+    /// What an agent of provider `id` in `mode` may do unasked.
+    pub(crate) fn privilege(&self, id: &str, mode: Option<String>) -> ModePrivilege {
+        let list = self.current();
+        let permission = mode
+            .as_ref()
+            .and_then(|mode| mode_permission(list.get(id)?, mode));
+        ModePrivilege {
+            provider: id.into(),
+            mode,
+            permission,
+        }
+    }
+
     /// Remember what an adapter reported. Empty lists keep the previous value
     /// (an adapter that omits models on `session/load` still has them).
     ///
@@ -857,6 +905,11 @@ impl Providers {
                     }
                     with_auto_accept(&mut cat.modes, auto);
                 }
+                for mode in &mut cat.modes {
+                    let permission = mode_permission(p, &mode.id);
+                    mode.permission_tier = permission.map(|p| p.tier.as_str().into());
+                    mode.is_unattended = permission.is_some_and(|p| p.unattended);
+                }
                 ProviderInfo {
                     id: id.clone(),
                     name: p.name.clone(),
@@ -920,6 +973,15 @@ impl Fingerprint {
             files,
         }
     }
+}
+
+/// What `p`'s plugin says mode `id` allows; the mode the daemon adds approves unasked.
+fn mode_permission(p: &Provider, id: &str) -> Option<ModePermission> {
+    let plugin = p.plugin.as_ref()?;
+    if plugin.auto_accept_mode().is_some_and(|a| a.mode.id == id) {
+        return Some(ModePermission::UNATTENDED);
+    }
+    plugin.mode_permission(id)
 }
 
 /// The provider's modes with its unattended mode added (TS `autoAcceptMode`): last, and the

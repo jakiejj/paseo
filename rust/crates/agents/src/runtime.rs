@@ -53,6 +53,7 @@ mod host;
 use host::Host;
 pub(crate) use host::Route;
 mod idle;
+mod modes;
 mod recovery;
 mod steer;
 mod tasks;
@@ -3445,9 +3446,9 @@ impl AgentRt {
         let Catalog { models, modes } = self.providers.catalog(&agent.provider);
         // The unattended mode (`ProviderPlugin::auto_accept_mode`) runs the
         // session in its native mode. An agent created without a mode starts in
-        // it when it is the default, children included (TS
-        // `applyInitialConfig`). `child_mode` leaves a child without a mode only
-        // when it runs on another provider than its parent.
+        // it when it is the default (TS `applyInitialConfig`). `start_mode`
+        // leaves a child without a mode only when its parent on the same
+        // provider has none.
         let auto = self.auto_accept(&agent.provider);
         let wanted_mode = agent.mode.clone().or_else(|| {
             auto.as_ref()
@@ -3541,7 +3542,7 @@ impl AgentRt {
                 continue;
             };
             // The mode goes through `mode` only: a child agent's mode is
-            // checked (`child_mode`), its options are not.
+            // checked (`start_mode`), its options are not.
             if is_mode_option(o, mode_cfg.as_deref()) {
                 self.system(&format!(
                     "Option {key} sets the mode; set the mode with `mode` instead"
@@ -3584,9 +3585,18 @@ impl AgentRt {
         }
         // A child runs in the mode it was created with or not at all: any
         // other could skip the permission prompts its parent runs under.
-        // A transport change must never silently loosen a saved policy.
-        if (direct || (agent.parent.is_some() && cur_mode.is_some()))
-            && let Some(want) = native_want.as_ref()
+        // A transport change must never silently loosen a saved policy. A
+        // detached agent has no parent, so a looser mode stops anyone's.
+        let looser = |want: &str| {
+            let tier = |mode: &str| {
+                let mode = self.providers.privilege(&agent.provider, Some(mode.into()));
+                mode.permission.map(|p| p.tier)
+            };
+            let cur = cur_mode.as_deref().and_then(tier);
+            tier(want).zip(cur).is_some_and(|(want, cur)| cur > want)
+        };
+        if let Some(want) = native_want.as_ref()
+            && (direct || (agent.parent.is_some() && cur_mode.is_some()) || looser(want))
             && cur_mode.as_ref() != Some(want)
         {
             let cur = cur_mode.as_deref().unwrap_or("an unknown mode");

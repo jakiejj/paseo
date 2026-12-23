@@ -27,7 +27,7 @@ use crate::runtime::{Page, SessionOptions, without_background};
 use crate::{profiles, search, subagents};
 
 /// How long `provider.list` waits for the catalog probes it starts.
-const PROBE_WAIT: Duration = Duration::from_secs(15);
+pub(crate) const PROBE_WAIT: Duration = Duration::from_secs(15);
 /// `agent.wait` without `timeout_ms`.
 const DEFAULT_WAIT: Duration = Duration::from_secs(10 * 60);
 const DEFAULT_TIMELINE_LIMIT: u64 = 200;
@@ -163,8 +163,17 @@ pub(crate) struct CreateParams {
     images: Vec<Image>,
     #[serde(default)]
     model: Option<String>,
+    /// Omitted, the provider's default. For an agent's child: the agent's own mode on the same
+    /// provider, and on another one its unattended mode if the agent runs unattended itself. An
+    /// agent whose mode asks for permission must name a mode of another provider, and cannot
+    /// name a more permissive one than its own (`permission_tier` in `provider.list`).
     #[serde(default)]
     mode: Option<String>,
+    /// Nobody watches this agent, as in a scheduled run: without `mode` it starts in the
+    /// provider's unattended mode, which does not ask for permission. It gives an agent's child
+    /// no more than `mode` could.
+    #[serde(default)]
+    unattended: bool,
     #[serde(default)]
     title: Option<String>,
     /// Session config options, applied at session start like `agent.set_option`:
@@ -814,7 +823,17 @@ pub(crate) async fn create_as(
     let background = p.background.unwrap_or(caller_background);
     // Never inherited: an agent's own children are hidden unless it says otherwise.
     let hidden = p.hidden.unwrap_or(caller.is_agent());
-    let mode = child_mode(ctx, agents, caller, &p.provider, p.mode).await?;
+    let parent_mode = match caller {
+        Caller::Agent { .. } => Some(caller_mode(ctx, agents, caller).await.map_err(|e| {
+            ApiError::forbidden(format!(
+                "could not look up the calling agent to check the child's mode: {e}"
+            ))
+        })?),
+        _ => None,
+    };
+    let mode = agents
+        .start_mode(&p.provider, p.mode, parent_mode, p.unattended)
+        .await?;
     let detached = p.detached.unwrap_or(false);
     // TS create_agent: `subscribe` defaults to `!detached` for an agent caller.
     let subscriber = caller
@@ -915,7 +934,7 @@ async fn caller_cwd(ctx: &Ctx, agents: &Agents, caller: &Caller) -> Option<std::
 }
 
 /// The calling agent's provider and mode, on whichever host it lives.
-async fn caller_mode(
+pub(crate) async fn caller_mode(
     ctx: &Ctx,
     agents: &Agents,
     caller: &Caller,
@@ -933,38 +952,6 @@ async fn caller_mode(
     .run(ctx)
     .await?;
     serde_json::from_value(v).map_err(internal)
-}
-
-/// The mode a new agent starts in. Clients choose freely. An agent's child
-/// runs in the agent's own mode (same provider) or the provider's default
-/// (another provider): anything else could skip the permission prompts the
-/// agent runs under, so asking for it is `forbidden`.
-async fn child_mode(
-    ctx: &Ctx,
-    agents: &Agents,
-    caller: &Caller,
-    provider: &str,
-    mode: Option<String>,
-) -> ApiResult<Option<String>> {
-    if !caller.is_agent() {
-        return Ok(mode);
-    }
-    let (parent_provider, parent_mode) = caller_mode(ctx, agents, caller).await.map_err(|e| {
-        ApiError::forbidden(format!(
-            "could not look up the calling agent to check the child's mode: {e}"
-        ))
-    })?;
-    let inherited = if parent_provider == provider {
-        parent_mode
-    } else {
-        None
-    };
-    if mode.is_some() && mode != inherited {
-        return Err(ApiError::forbidden(
-            "agents may not choose a mode for their children other than their own",
-        ));
-    }
-    Ok(inherited)
 }
 
 /// Where an agent may start a child: a workspace already in its scope, or,

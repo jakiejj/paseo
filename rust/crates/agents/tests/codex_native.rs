@@ -265,33 +265,25 @@ async fn codex_speed_uses_the_advertised_tier_and_resets_on_model_change() -> an
 #[tokio::test]
 async fn codex_saved_modes_preserve_their_sandbox_and_unknown_modes_never_prompt()
 -> anyhow::Result<()> {
-    for (mode, expected) in [
-        ("agent", Some("workspaceWrite")),
-        ("agent-full-access", Some("dangerFullAccess")),
-        ("read-only", Some("readOnly")),
-        ("unknown-policy", None),
+    let create =
+        |mode: &str| json!({"workspace_id":WS,"provider":"codex","mode":mode,"prompt":"hello"});
+    for (mode, sandbox) in [
+        ("agent", "workspaceWrite"),
+        ("agent-full-access", "dangerFullAccess"),
+        ("read-only", "readOnly"),
     ] {
         let e = env().await?;
-        let agent: Agent = serde_json::from_value(
-            e.call(
-                "agent.create",
-                json!({
-                    "workspace_id":WS,"provider":"codex","mode":mode,"prompt":"hello"
-                }),
-            )
-            .await?,
-        )?;
+        let agent: Agent = serde_json::from_value(e.call("agent.create", create(mode)).await?)?;
         let done = e.wait(&agent.id).await?;
         let log = e.log();
         let turns = sent(&log, "turn/start");
-        if let Some(sandbox) = expected {
-            assert_eq!(done.status, AgentStatus::Idle);
-            assert_eq!(turns[0]["params"]["sandboxPolicy"]["type"], sandbox);
-        } else {
-            assert_eq!(done.status, AgentStatus::Error);
-            assert!(turns.is_empty());
-        }
+        assert_eq!(done.status, AgentStatus::Idle);
+        assert_eq!(turns[0]["params"]["sandboxPolicy"]["type"], sandbox);
     }
+    let e = env().await?;
+    let refused = e.call("agent.create", create("unknown-policy")).await;
+    assert_eq!(refused.err().map(|e| e.code), Some("bad_request".into()));
+    assert!(sent(&e.log(), "turn/start").is_empty());
     Ok(())
 }
 

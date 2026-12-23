@@ -13,6 +13,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::modes::ModePermission;
+
 /// A command line that starts an ACP adapter on stdio.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderLaunch {
@@ -327,6 +329,15 @@ pub trait ProviderPlugin: Send + Sync {
 
     /// Icon for an ACP mode, including modes learned before the plugin was upgraded.
     fn mode_icon(&self, _id: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// What an ACP mode lets the agent do unasked, for every id the provider has or had. The
+    /// daemon picks the mode of unattended work with it, and stops an agent from starting another
+    /// one in a more permissive mode ([`crate::modes`]). `None`, the default, leaves a mode
+    /// unclassified. The [`ProviderPlugin::auto_accept_mode`] is unattended without it.
+    fn mode_permission(&self, id: &str) -> Option<ModePermission> {
+        let _ = id;
         None
     }
 
