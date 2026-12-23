@@ -1,0 +1,17 @@
+{"about": "Requests the worker refuses."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "again", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "again"}}
+{"rs": "send", "id": "empty", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": []}}
+{"rs": "wait", "for": {"id": "empty"}}
+{"rs": "send", "id": "other", "method": "session/prompt", "params": {"sessionId": "nope", "prompt": [{"type": "text", "text": "x"}]}}
+{"rs": "wait", "for": {"id": "other"}}
+{"rs": "send", "id": "mode", "method": "session/set_mode", "params": {"sessionId": "$SESSION", "modeId": "nope"}}
+{"rs": "wait", "for": {"id": "mode"}}
+{"rs": "send", "id": "option", "method": "session/set_config_option", "params": {"sessionId": "$SESSION", "configId": "nope", "value": "x"}}
+{"rs": "wait", "for": {"id": "option"}}
+{"rs": "send", "id": "method", "method": "session/nope", "params": {"sessionId": "$SESSION"}}
+{"rs": "wait", "for": {"id": "method"}}
+{"rs": "send", "id": "stop", "method": "_session/async_task/stop", "params": {"sessionId": "$SESSION", "asyncTaskId": "x"}}
+{"rs": "wait", "for": {"id": "stop"}}

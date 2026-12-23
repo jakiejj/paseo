@@ -17,7 +17,7 @@
 // the daemon does; `{"rs":"cold"}` skips it.
 //
 // `cli` lines are Claude Code's side. The shapes are from Claude Code 2.1.357:
-//   {"cli":"launch"}                       the script of the next process
+//   {"cli":"launch"}                       the script of the next process that gets a prompt
 //   {"cli":"on","match","response"|"error"} answer such control requests with this, always
 //   {"cli":"turn","match"}                 take a prompt and open its turn
 //   {"cli":"expect","match"}               wait for a stdin message
@@ -31,7 +31,7 @@
 //   {"cli":"exit","code"|"signal","stderr"}
 //   {"cli":"sleep","ms"}
 // "parent" on say, tool, done and ask puts the message in that Agent call's child.
-// $UUID is the last prompt's uuid. Other control requests succeed on their own.
+// $UUID is the last turn's prompt uuid and $SEEN the last expected message's. Other control requests succeed on their own.
 const fs = require("node:fs");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
@@ -135,13 +135,15 @@ function play(dir) {
     (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
   const session = flag("--resume") ?? flag("--session-id") ?? randomUUID();
   let uuid = "";
+  let seen = "";
   let permissionMode = flag("--permission-mode") ?? "default";
   const fill = (step) =>
     JSON.parse(
       JSON.stringify(step)
         .replaceAll("$SESSION", session)
         .replaceAll("$CWD", process.cwd())
-        .replaceAll("$UUID", uuid),
+        .replaceAll("$UUID", uuid)
+        .replaceAll("$SEEN", seen),
     );
   const sections = [[]];
   for (const line of discovery ? [] : readLines(path.join(dir, "case.jsonl"))) {
@@ -149,10 +151,17 @@ function play(dir) {
     if (step.cli === "launch") sections.push([]);
     else if (step.cli) sections.at(-1).push(step);
   }
-  // A case may open with its first `launch` line or leave it out.
-  if (sections[0].length === 0) sections.shift();
-  const script = discovery ? [] : (sections[launch - 1] ?? []);
-  const answers = script.filter((step) => step.cli === "on");
+  // Changing a setting can start a process that never gets a prompt, or several. So a process
+  // takes the next script with its first prompt, and until then only uses its `on` lines.
+  const claims = path.join(dir, "claims");
+  const next = () => sections[readLines(claims).length] ?? [];
+  let script;
+  const claim = () => {
+    if (script || discovery) return;
+    script = next();
+    fs.appendFileSync(claims, `${launch}\n`);
+    void run();
+  };
 
   const inbox = [];
   let wake = () => {};
@@ -179,7 +188,10 @@ function play(dir) {
       if (!discovery) record({ launch, stdin: message });
       if (message.type === "control_request") {
         const { request, request_id } = message;
-        const answer = answers.map(fill).find((step) => contains(request, step.match));
+        const answer = (script ?? next())
+          .filter((step) => step.cli === "on")
+          .map(fill)
+          .find((step) => contains(request, step.match));
         if (request.subtype === "set_permission_mode") permissionMode = request.mode;
         const defaults =
           { initialize: INITIALIZE, interrupt: { still_queued: [] } }[request.subtype] ?? {};
@@ -195,6 +207,7 @@ function play(dir) {
         });
       }
       inbox.push(message);
+      if (message.type === "user") claim();
       wake();
     })
     .on("close", () => process.exit(0));
@@ -263,7 +276,7 @@ function play(dir) {
     emit: ({ message }) => emit(message),
     expect: async ({ match }) => {
       const message = await take(match);
-      if (message.type === "user") uuid = message.uuid;
+      seen = message.uuid ?? "";
     },
     turn: async ({ match }) => {
       const message = await take({ type: "user", ...match });
@@ -418,13 +431,13 @@ function play(dir) {
       else process.exit(code);
     },
   };
-  void (async () => {
+  async function run() {
     for (const step of script) {
       if (step.cli !== "ask") await endMessage?.();
       await steps[step.cli](fill(step));
     }
     await endMessage?.();
-  })();
+  }
 }
 
 /**
@@ -436,30 +449,40 @@ function play(dir) {
  *   recovery report on open and `probed` in inventories;
  * - an inventory equal to the one before it, as the worker sends one per event, and one sent
  *   before the open response, which carries it. The runtime drops updates that early;
+ * - of inventories in a row with the same tasks and subagents, all but the last. The worker
+ *   probes idleness on a timer, so what it reports in between depends on scheduling;
  * - how CLI flags are spelled (`--a=b` or `--a b`) and their order.
  */
 function normalize(dir) {
   const { cwd, config } = JSON.parse(fs.readFileSync(path.join(dir, "paths.json"), "utf8"));
-  const uuid = numbering("uuid");
-  const text = (value) =>
-    value
-      .replaceAll(config, "<config>")
-      .replaceAll(cwd, "<cwd>")
-      .replaceAll(cwd.replace(/[^a-zA-Z0-9]/g, "-"), "<project>")
-      .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, uuid);
-  const clean = (value, key) => {
-    if (typeof value === "string") return text(value);
-    if (typeof value === "number" && TIMES.has(key)) return "<time>";
-    if (Array.isArray(value)) return value.map((entry) => clean(entry));
-    if (!isObject(value)) return value;
-    return Object.fromEntries(
-      Object.keys(value)
-        .sort()
-        .map((name) => [text(name), clean(value[name], name)]),
-    );
-  };
   const read = (file) => readLines(path.join(dir, file)).map((line) => JSON.parse(line));
-  return [...frames(read("frames.jsonl"), clean), ...received(read("cli.jsonl"), clean)]
+  const raw = read("frames.jsonl");
+  const session = raw.find(({ result }) => result?.sessionId)?.result.sessionId;
+  // Numbered apart on each side, so a frame that one run lacks changes no number on the other.
+  const cleaner = () => {
+    const uuid = numbering("uuid");
+    const text = (value) =>
+      value
+        .replaceAll(config, "<config>")
+        .replaceAll(cwd, "<cwd>")
+        .replaceAll(dir, "<home>")
+        .replaceAll(cwd.replace(/[^a-zA-Z0-9]/g, "-"), "<project>")
+        .replaceAll(session ?? "<session>", "<session>")
+        .replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, uuid);
+    const clean = (value, key) => {
+      if (typeof value === "string") return text(value);
+      if (typeof value === "number" && TIMES.has(key)) return "<time>";
+      if (Array.isArray(value)) return value.map((entry) => clean(entry));
+      if (!isObject(value)) return value;
+      return Object.fromEntries(
+        Object.keys(value)
+          .sort()
+          .map((name) => [text(name), clean(value[name], name)]),
+      );
+    };
+    return clean;
+  };
+  return [...frames(raw, cleaner()), ...received(read("cli.jsonl"), cleaner())]
     .map((entry) => `${JSON.stringify(entry)}\n`)
     .join("");
 }
@@ -474,37 +497,52 @@ function numbering(label) {
   };
 }
 
-const inventory = ({ probed: _probed, ...rest }) => rest;
-
 function frames(raw, clean) {
   const request = numbering("request");
   let session;
-  let published;
-  const sessionUpdate = ({ sessionId, update }) => {
-    if (update.sessionUpdate.startsWith("paseo_claude_")) return [];
-    const other = sessionId === session ? {} : { session: sessionId };
-    if (update.sessionUpdate !== "paseo_background_tasks") return [clean({ update, ...other })];
-    const entry = clean({ update: inventory(update), ...other });
-    const before = published;
-    published = JSON.stringify(entry.update);
-    return published === before || session === undefined ? [] : [entry];
-  };
-  const response = ({ id, result, error }) => {
+  const all = raw.flatMap(({ id, method, params, result, error }) => {
+    if (method === "session/update") {
+      const { sessionId, update } = params;
+      if (update.sessionUpdate.startsWith("paseo_claude_")) return [];
+      if (update.sessionUpdate === "paseo_background_tasks") {
+        if (session === undefined) return [];
+        delete update.probed;
+      }
+      return [clean(sessionId === session ? { update } : { update, session: sessionId })];
+    }
+    if (method === "$/cancel_request") return [{ withdrawn: request(params.requestId) }];
+    if (method && id === undefined) return [clean({ notification: method, params })];
+    if (method) return [clean({ request: request(id), method, params })];
     if (result?.sessionId) {
       session = result.sessionId;
-      const { paseo } = result._meta;
-      paseo.inventory = inventory(paseo.inventory);
-      delete paseo.recovery;
-      published = JSON.stringify(clean(paseo.inventory));
+      delete result._meta.paseo.inventory.probed;
+      delete result._meta.paseo.recovery;
     }
     return [clean({ response: id, result, error })];
-  };
-  return raw.flatMap(({ id, method, params, result, error }) => {
-    if (method === "session/update") return sessionUpdate(params);
-    if (method === "$/cancel_request") return [{ withdrawn: request(params.requestId) }];
-    if (!method) return response({ id, result, error });
-    if (id === undefined) return [clean({ notification: method, params })];
-    return [clean({ request: request(id), method, params })];
+  });
+  return settled(all);
+}
+
+/** Without the inventories that say nothing new or were replaced at once. */
+function settled(all) {
+  const inventory = ({ update, result }) =>
+    update?.sessionUpdate === "paseo_background_tasks" ? update : result?._meta?.paseo?.inventory;
+  const work = (update) => JSON.stringify([update?.tasks, update?.subagents]);
+  let published;
+  return all.filter((entry, index) => {
+    const current = inventory(entry);
+    if (!current) return true;
+    const following = all[index + 1]?.update;
+    if (
+      entry.update &&
+      following?.sessionUpdate === "paseo_background_tasks" &&
+      work(following) === work(current)
+    ) {
+      return false;
+    }
+    const before = published;
+    published = JSON.stringify(current);
+    return !entry.update || published !== before;
   });
 }
 

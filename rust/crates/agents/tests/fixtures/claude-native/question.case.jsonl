@@ -1,0 +1,18 @@
+{"about": "AskUserQuestion answered, with a custom answer, and then declined."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_q", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cold"}]}, {"question": "Which sizes?", "header": "Size", "multiSelect": true, "options": [{"label": "S", "description": "Small"}, {"label": "L", "description": "Large"}]}]}}
+{"cli": "ask", "id": "toolu_q", "tool": "AskUserQuestion", "input": {"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cold"}]}, {"question": "Which sizes?", "header": "Size", "multiSelect": true, "options": [{"label": "S", "description": "Small"}, {"label": "L", "description": "Large"}]}]}, "request": {}}
+{"rs": "wait", "for": {"method": "elicitation/create"}}
+{"rs": "reply", "result": {"action": "accept", "content": {"question_0": "Red", "question_1": ["S", "L"], "question_1_custom": "XL"}}}
+{"cli": "done", "id": "toolu_q", "content": "Your questions have been answered: \"Which color?\"=\"Red\", \"Which sizes?\"=\"S, L, XL\".", "result": {"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cold"}]}, {"question": "Which sizes?", "header": "Size", "multiSelect": true, "options": [{"label": "S", "description": "Small"}, {"label": "L", "description": "Large"}]}], "answers": {"Which color?": "Red", "Which sizes?": "S, L, XL"}}}
+{"cli": "tool", "id": "toolu_q2", "name": "AskUserQuestion", "input": {"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cold"}]}, {"question": "Which sizes?", "header": "Size", "multiSelect": true, "options": [{"label": "S", "description": "Small"}, {"label": "L", "description": "Large"}]}]}}
+{"cli": "ask", "id": "toolu_q2", "tool": "AskUserQuestion", "input": {"questions": [{"question": "Which color?", "header": "Color", "multiSelect": false, "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cold"}]}, {"question": "Which sizes?", "header": "Size", "multiSelect": true, "options": [{"label": "S", "description": "Small"}, {"label": "L", "description": "Large"}]}]}, "request": {}}
+{"rs": "wait", "for": {"method": "elicitation/create"}}
+{"rs": "reply", "result": {"action": "decline"}}
+{"cli": "done", "id": "toolu_q2", "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.", "error": true, "result": "User rejected tool use"}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

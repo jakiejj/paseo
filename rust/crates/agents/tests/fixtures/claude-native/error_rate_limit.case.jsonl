@@ -1,0 +1,14 @@
+{"about": "A turn that ends at a usage limit, and one that works afterwards."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "say", "model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your limit · resets 3pm"}], "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, "fields": {"error": "rate_limit"}}
+{"cli": "result", "result": "You've hit your limit · resets 3pm", "is_error": true, "stop_reason": "stop_sequence", "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, "modelUsage": {}, "total_cost_usd": 0, "api_error_status": 429}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}

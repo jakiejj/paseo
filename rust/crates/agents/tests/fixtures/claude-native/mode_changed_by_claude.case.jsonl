@@ -1,0 +1,11 @@
+{"about": "Claude enters plan mode itself. The runtime learns the new mode."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_1", "name": "EnterPlanMode", "input": {}}
+{"cli": "emit", "message": {"type": "system", "subtype": "status", "status": null, "permissionMode": "plan"}}
+{"cli": "done", "id": "toolu_1", "content": "Entered plan mode.", "result": {"message": "Entered plan mode."}}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

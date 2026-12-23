@@ -1,0 +1,27 @@
+{"about": "Local commands: /usage prints its text, /compact compacts, /rewind reaches Claude, though the commands list it as the provider's own."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "/usage"}]}}
+{"cli": "turn"}
+{"cli": "emit", "message": {"type": "assistant", "message": {"id": "local-usage", "model": "<synthetic>", "role": "assistant", "stop_reason": "end_turn", "stop_sequence": null, "type": "message", "usage": {"input_tokens": 0, "output_tokens": 0}, "content": [{"type": "text", "text": "Estimated cost: $0.0000"}]}, "parent_tool_use_id": null, "local_command_source": "<local-command-stdout>Estimated cost: $0.0000</local-command-stdout>", "local_command_run": {"command": "usage", "args": ""}}}
+{"cli": "emit", "message": {"type": "user", "uuid": "$UUID", "message": {"role": "user", "content": "<command-name>/usage</command-name>\n            <command-message>usage</command-message>\n            <command-args></command-args>"}, "parent_tool_use_id": null, "isReplay": true}}
+{"cli": "result", "result": "Estimated cost: $0.0000", "local_command": "usage", "total_cost_usd": 0, "modelUsage": {}, "num_turns": 0, "stop_reason": null, "duration_api_ms": 0, "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "compact", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "/compact"}]}}
+{"cli": "turn"}
+{"cli": "emit", "message": {"type": "system", "subtype": "status", "status": "compacting"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "status", "status": null, "compact_result": "success"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "compact_boundary", "compact_metadata": {"trigger": "manual", "pre_tokens": 21496, "post_tokens": 3338, "duration_ms": 4845}}}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": "This session is being continued from a previous conversation that ran out of context. The summary below covers the earlier portion."}, "parent_tool_use_id": null, "isReplay": false, "isSynthetic": true}}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": "<local-command-stdout>Compacted </local-command-stdout>"}, "parent_tool_use_id": null, "isReplay": true}}
+{"cli": "emit", "message": {"type": "user", "uuid": "$UUID", "message": {"role": "user", "content": "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>"}, "parent_tool_use_id": null, "isReplay": true}}
+{"cli": "result", "result": "", "local_command": "compact", "num_turns": 0, "stop_reason": null, "duration_api_ms": 0, "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
+{"rs": "wait", "for": {"id": "compact"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "rewind", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "/rewind 5e551011-0000-4000-8000-0000000000ff"}]}}
+{"cli": "turn"}
+{"cli": "emit", "message": {"type": "assistant", "message": {"id": "local-rewind", "model": "<synthetic>", "role": "assistant", "stop_reason": "end_turn", "stop_sequence": null, "type": "message", "usage": {"input_tokens": 0, "output_tokens": 0}, "content": [{"type": "text", "text": "/rewind isn't available in this environment."}]}, "parent_tool_use_id": null, "local_command_source": "<local-command-stdout>/rewind isn't available in this environment.</local-command-stdout>", "local_command_run": {"command": "rewind", "args": ""}}}
+{"cli": "emit", "message": {"type": "user", "uuid": "$UUID", "message": {"role": "user", "content": "<command-name>/rewind</command-name>\n            <command-message>rewind</command-message>\n            <command-args></command-args>"}, "parent_tool_use_id": null, "isReplay": true}}
+{"cli": "result", "result": "/rewind isn't available in this environment.", "local_command": "rewind", "total_cost_usd": 0, "modelUsage": {}, "num_turns": 0, "stop_reason": null, "duration_api_ms": 0, "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}}
+{"rs": "wait", "for": {"id": "rewind"}}

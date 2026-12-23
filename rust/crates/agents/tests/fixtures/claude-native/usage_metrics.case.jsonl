@@ -1,0 +1,14 @@
+{"about": "Usage and session metrics over two turns, with a cache miss in the second."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["One."], "usage": {"input_tokens": 10, "cache_creation_input_tokens": 20000, "cache_read_input_tokens": 0, "output_tokens": 300}}
+{"cli": "result", "result": "One.", "total_cost_usd": 0.0321, "usage": {"input_tokens": 10, "cache_creation_input_tokens": 20000, "cache_read_input_tokens": 0, "output_tokens": 300}}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "more"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Two."], "usage": {"input_tokens": 1500, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 20010, "output_tokens": 1200}}
+{"cli": "result", "result": "Two.", "total_cost_usd": 1.2345, "usage": {"input_tokens": 1500, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 20010, "output_tokens": 1200}}
+{"rs": "wait", "for": {"id": "next"}}
