@@ -84,8 +84,9 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
     // After a hand-back the holder can be newer than this daemon. An older build must not open a
     // store it cannot read.
     let store = home.join(crate::holder_fixture::STORE);
+    let path = store.clone();
     let readable =
-        tokio::task::spawn_blocking(move || crate::holder_owner::readable(&store)).await?;
+        tokio::task::spawn_blocking(move || crate::holder_owner::readable(&path)).await?;
     if let Err(e) = readable {
         tracing::info!(from, to = own, "agent holder kept: newer store: {e:#}");
         return Ok(());
@@ -152,6 +153,10 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
             continue;
         }
         idle_since = None;
+        if let Err(e) = crate::holder_owner::warm_store(&store, &ctx.cancel).await {
+            tracing::warn!(from, to = own, "agent holder kept: check its store: {e:#}");
+            return Ok(());
+        }
         stale.tried = Some(own.clone());
         save(ctx, &stale).await?;
         tracing::info!(

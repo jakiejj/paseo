@@ -1316,6 +1316,15 @@ async fn holder_refresh(
         }
         tokio::time::sleep(REFRESH_POLL).await;
     }
+    let store = ctx.config.home.join(crate::holder_fixture::STORE);
+    if let Err(e) = crate::holder_owner::warm_store(&store, &ctx.cancel).await {
+        tracing::warn!(
+            from,
+            to,
+            "upgrade: agent holder kept: check its store: {e:#}"
+        );
+        return None;
+    }
     #[cfg(feature = "holder-fixture")]
     refresh_gate(&ctx.config.home).await;
     Some(HolderRefresh {
