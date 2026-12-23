@@ -13,6 +13,39 @@ const session_id = value("--resume") || value("--session-id") || randomUUID();
 const send = (x) => console.log(JSON.stringify({ uuid: randomUUID(), session_id, ...x }));
 const permissionId = randomUUID();
 let refusedPlan = false;
+function acknowledge(x) {
+  if (x.request.subtype === "initialize") {
+    // Each launch's systemPrompt.snapshot: false re-renders Claude Code's recorded prompt.
+    require("node:fs").appendFileSync(
+      `${__filename}.${value("--resume") ? "resume" : "new"}.snapshot`,
+      `${x.request.systemPromptSnapshot === false ? "rerendered" : "kept"}\n`,
+    );
+  }
+  if (x.request.subtype === "initialize" && x.request.sdkMcpServers?.includes("paseo")) {
+    // Both the direct TS provider and the packaged RS worker run a private copy of this CLI.
+    require("node:fs").writeFileSync(
+      `${__filename}.${value("--resume") ? "resume" : "new"}.sdk`,
+      "paseo",
+    );
+  }
+  send({
+    type: "control_response",
+    response: {
+      subtype: "success",
+      request_id: x.request_id,
+      response: {
+        mcp_servers_applied: true,
+        commands: [],
+        models: [],
+        agents: [],
+        account: {},
+        output_style: "default",
+        available_output_styles: [],
+        mcpServers: [],
+      },
+    },
+  });
+}
 rl.on("line", (s) => {
   const x = JSON.parse(s);
   // A plan whose mode this CLI refuses ("refused-plan").
@@ -24,39 +57,7 @@ rl.on("line", (s) => {
     });
     return;
   }
-  if (x.type === "control_request") {
-    if (x.request.subtype === "initialize") {
-      // Each launch's systemPrompt.snapshot: false re-renders Claude Code's recorded prompt.
-      require("node:fs").appendFileSync(
-        `${__filename}.${value("--resume") ? "resume" : "new"}.snapshot`,
-        `${x.request.systemPromptSnapshot === false ? "rerendered" : "kept"}\n`,
-      );
-    }
-    if (x.request.subtype === "initialize" && x.request.sdkMcpServers?.includes("paseo")) {
-      // Both the direct TS provider and the packaged RS worker run a private copy of this CLI.
-      require("node:fs").writeFileSync(
-        `${__filename}.${value("--resume") ? "resume" : "new"}.sdk`,
-        "paseo",
-      );
-    }
-    send({
-      type: "control_response",
-      response: {
-        subtype: "success",
-        request_id: x.request_id,
-        response: {
-          mcp_servers_applied: true,
-          commands: [],
-          models: [],
-          agents: [],
-          account: {},
-          output_style: "default",
-          available_output_styles: [],
-          mcpServers: [],
-        },
-      },
-    });
-  }
+  if (x.type === "control_request") acknowledge(x);
   if (x.type === "user") {
     send({
       type: "system",
