@@ -279,6 +279,24 @@ pub struct LinkInfo {
     pub removed: bool,
 }
 
+/// What one link costs a route.
+#[derive(Debug, Clone, Copy)]
+pub struct LinkCost {
+    pub ms: u32,
+    /// False when `ms` stands in for a link without a ping sample.
+    pub measured: bool,
+}
+
+/// The cheapest path to a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub hops: u32,
+    /// The neighbour the path starts with.
+    pub first: String,
+    /// Summed ping times, or `None` while a link on the path is unmeasured.
+    pub cost_ms: Option<u32>,
+}
+
 /// The committed cluster record.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ClusterState {
@@ -464,8 +482,8 @@ impl ClusterState {
         reported: &HashMap<String, HashSet<String>>,
         target: Option<&str>,
         max_hops: u32,
-        cost: impl Fn(&str, &str) -> Option<u32>,
-    ) -> HashMap<String, (u32, String)> {
+        cost: impl Fn(&str, &str) -> Option<LinkCost>,
+    ) -> HashMap<String, Route> {
         let reports = |x: &str, y: &str| reported.get(x).is_some_and(|up| up.contains(y));
         let links = self.live_links();
         let mut neighbours: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -484,10 +502,10 @@ impl ClusterState {
         }
 
         // Settle the destination before equally costly partial paths.
-        let mut queue = BinaryHeap::from([Reverse((0_u64, true, 0_u32, me, me))]);
+        let mut queue = BinaryHeap::from([Reverse((0_u64, true, 0_u32, me, me, true))]);
         let mut routes = HashMap::new();
         let mut expanded = HashMap::new();
-        while let Some(Reverse((total, _, hops, first, host))) = queue.pop() {
+        while let Some(Reverse((total, _, hops, first, host, measured))) = queue.pop() {
             // A costlier but shorter prefix can still reach peers beyond the
             // cheaper prefix's remaining hop budget.
             if expanded.get(host).is_some_and(|&depth| depth <= hops) {
@@ -495,9 +513,11 @@ impl ClusterState {
             }
             expanded.insert(host, hops);
             if host != me {
-                routes
-                    .entry(host.to_owned())
-                    .or_insert_with(|| (hops, first.to_owned()));
+                routes.entry(host.to_owned()).or_insert_with(|| Route {
+                    hops,
+                    first: first.to_owned(),
+                    cost_ms: measured.then(|| u32::try_from(total).unwrap_or(u32::MAX)),
+                });
                 if Some(host) == target {
                     break;
                 }
@@ -509,14 +529,17 @@ impl ClusterState {
                 if expanded.get(next).is_some_and(|&depth| depth <= hops + 1) {
                     continue;
                 }
-                let Some(ms) = cost(host, next) else { continue };
+                let Some(link) = cost(host, next) else {
+                    continue;
+                };
                 let first = if host == me { next } else { first };
                 queue.push(Reverse((
-                    total + u64::from(ms.max(1)),
+                    total + u64::from(link.ms.max(1)),
                     Some(next) != target,
                     hops + 1,
                     first,
                     next,
+                    measured && link.measured,
                 )));
             }
         }
@@ -866,6 +889,10 @@ mod tests {
 
     #[test]
     fn routes_rank_live_paths_by_latency_within_the_hop_limit() {
+        fn path(route: &Route) -> (u32, &str) {
+            (route.hops, &route.first)
+        }
+        let ms = |ms| Some(LinkCost { ms, measured: true });
         let mut s = ClusterState::default();
         for h in ["a", "b", "c", "d"] {
             apply(&mut s, add_member(h), 1, "a");
@@ -889,41 +916,51 @@ mod tests {
             ("d".to_string(), set(&["a", "c"])),
         ]);
         let all = set(&["b", "d"]);
-        let r = s.routes("a", &all, &reported, None, 8, |_, _| Some(1));
-        assert_eq!(r.get("c").map(|x| x.0), Some(2));
-        assert_eq!(r.get("b"), Some(&(1, "b".to_string())));
+        let r = s.routes("a", &all, &reported, None, 8, |_, _| ms(1));
+        assert_eq!(r.get("c").map(|x| x.hops), Some(2));
+        assert_eq!(r.get("b").map(path), Some((1, "b")));
         // A slow direct link loses to three faster links, unless the remaining
         // hop budget is too small. Equal costs favor the shorter path.
-        let delay = |from: &str, to: &str| Some(if (from, to) == ("a", "d") { 80 } else { 5 });
+        let delay = |from: &str, to: &str| ms(if (from, to) == ("a", "d") { 80 } else { 5 });
         let r = s.routes("a", &all, &reported, None, 8, delay);
-        assert_eq!(r["d"], (3, "b".into()));
-        let r = s.routes("a", &all, &reported, Some("d"), 2, delay);
-        assert_eq!(r["d"], (1, "d".into()));
+        assert_eq!(path(&r["d"]), (3, "b"));
+        assert_eq!(r["d"].cost_ms, Some(15));
+        // One unmeasured link makes the whole cost unknown, not a guess.
         let r = s.routes("a", &all, &reported, None, 8, |from, to| {
-            Some(if (from, to) == ("a", "d") { 15 } else { 5 })
+            Some(LinkCost {
+                ms: 5,
+                measured: (from, to) != ("b", "c"),
+            })
         });
-        assert_eq!(r["d"], (1, "d".into()));
+        assert_eq!(r["b"].cost_ms, Some(5));
+        assert_eq!(r["c"].cost_ms, None);
+        let r = s.routes("a", &all, &reported, Some("d"), 2, delay);
+        assert_eq!(path(&r["d"]), (1, "d"));
+        let r = s.routes("a", &all, &reported, None, 8, |from, to| {
+            ms(if (from, to) == ("a", "d") { 15 } else { 5 })
+        });
+        assert_eq!(path(&r["d"]), (1, "d"));
         // Once the direct path wins, even an equally expensive first hop
         // cannot improve it. Never evaluate that neighbour's onward links.
         for first_hop in [5, 80] {
             let r = s.routes("a", &all, &reported, Some("d"), 8, |from, to| {
                 assert_eq!(from, "a");
-                Some(if to == "d" { 5 } else { first_hop })
+                ms(if to == "d" { 5 } else { first_hop })
             });
-            assert_eq!(r["d"], (1, "d".into()));
+            assert_eq!(path(&r["d"]), (1, "d"));
         }
         // a-d down: d is reached through b and c.
         let only_b = set(&["b"]);
-        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
-        assert_eq!(r.get("d"), Some(&(3, "b".to_string())));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| ms(1));
+        assert_eq!(r.get("d").map(path), Some((3, "b")));
         // A link counts only when both ends report it: c says c-d is down,
         // whatever d's stale report says.
         reported.insert("c".into(), set(&["b"]));
-        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| ms(1));
         assert!(!r.contains_key("d"));
         // No report from a host: none of its far links count.
         reported.remove("c");
-        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| ms(1));
         assert_eq!(r.keys().collect::<Vec<_>>(), vec!["b"]);
         reported.insert("c".into(), set(&["b", "d"]));
         // A removed member drops out of routing.
@@ -935,7 +972,7 @@ mod tests {
             2,
             "a",
         );
-        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| Some(1));
+        let r = s.routes("a", &only_b, &reported, None, 8, |_, _| ms(1));
         assert!(!r.contains_key("d"));
         assert!(
             ClusterCmd::AddLink {

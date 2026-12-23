@@ -408,6 +408,9 @@ const ADAPTIVE_SWITCH_THRESHOLD_MS = 40;
 const ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO = 0.35;
 const MAX_STALE_TIMELINE_PAGE_ATTEMPTS = 3;
 const ADAPTIVE_SWITCH_CONSECUTIVE_PROBES = 3;
+// FORK(host-route-cost): moving between entry hosts opens no new socket, so smaller gains count.
+const ROUTED_SWITCH_THRESHOLD_MS = 15;
+const ROUTED_SWITCH_MIN_IMPROVEMENT_RATIO = 0.2;
 const CONFIGURED_OVERRIDE_BOOTSTRAP_RETRY_MS = 1_000;
 
 function toActiveConnection(connection: HostConnection): ActiveConnection {
@@ -730,6 +733,21 @@ function allUnavailable(
   probes: ReadonlyMap<string, ConnectionProbeState>,
 ): boolean {
   return connections.every((connection) => probes.get(connection.id)?.status === "unavailable");
+}
+
+// FORK(host-route-cost): how much faster a route must be before leaving the active one.
+function requiredRouteImprovementMs(
+  active: HostConnection,
+  candidate: HostConnection,
+  activeRttMs: number,
+): number {
+  if (active.type === "routed" && candidate.type === "routed") {
+    return Math.max(ROUTED_SWITCH_THRESHOLD_MS, activeRttMs * ROUTED_SWITCH_MIN_IMPROVEMENT_RATIO);
+  }
+  return Math.max(
+    ADAPTIVE_SWITCH_THRESHOLD_MS,
+    activeRttMs * ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO,
+  );
 }
 
 function probeIntervalForConnection(
@@ -1102,6 +1120,10 @@ export class HostRuntimeController {
   private switchCandidateHitCount = 0;
   private inactiveOnlineProbeBackoffStep = 0;
   private activeRttSamples: Array<{ at: number; rttMs: number }> = [];
+  // FORK(host-route-cost): a routed ping stops at the entry host, so the rest of the way is added
+  // from what that host reports. Keyed by entry host and by connection.
+  private routeCosts = new Map<string, number | null>();
+  private entryRtts = new Map<string, number>();
   private clientIdPromise: Promise<string> | null = null;
   private clientIdHash: string | null = null;
   private hostUpdateVersion = 0;
@@ -1532,6 +1554,63 @@ export class HostRuntimeController {
     this.limitRetryTimers.set(connectionId, timer);
   }
 
+  /** FORK(host-route-cost): what `originServerId` says reaching this host from there costs. */
+  setRouteCost(originServerId: string, costMs: number | null): void {
+    if (this.routeCosts.get(originServerId) === costMs) return;
+    this.routeCosts.set(originServerId, costMs);
+    for (const connection of this.host.connections) {
+      if (connection.type !== "routed" || connection.originServerId !== originServerId) continue;
+      const entryRttMs = this.entryRtts.get(connection.id);
+      const probe = this.snapshot.probeByConnectionId.get(connection.id);
+      if (entryRttMs !== undefined && probe?.status === "available") {
+        this.setConnectionProbe(connection.id, this.measuredProbe(connection.id, entryRttMs));
+      }
+    }
+    this.recheckBetterRoutes();
+  }
+
+  /** The probe result for a ping of `rttMs`, with the rest of the route added. */
+  private measuredProbe(connectionId: string, rttMs: number): ConnectionProbeState {
+    this.entryRtts.set(connectionId, rttMs);
+    const costMs = this.routeCostMs(connectionId);
+    return { status: "available", latencyMs: costMs === null ? null : rttMs + costMs };
+  }
+
+  private routeCostMs(connectionId: string | null): number | null {
+    const connection = findConnectionById(this.host, connectionId);
+    if (connection?.type !== "routed") return 0;
+    const costMs = this.routeCosts.get(connection.originServerId);
+    if (costMs !== undefined) return costMs;
+    // Not reported yet. Only a Rust client's routed pings stop at the entry host.
+    return isRustDaemonAdapterBuild ? null : 0;
+  }
+
+  /** A new cost can make another entry host the better one: measure it now, not on its backoff. */
+  private recheckBetterRoutes(): void {
+    const active = findConnectionById(this.host, this.snapshot.activeConnectionId);
+    if (active?.type !== "routed") return;
+    const activeMs = this.snapshot.probeByConnectionId.get(active.id)?.latencyMs ?? null;
+    if (activeMs === null) return;
+    for (const candidate of this.host.connections) {
+      if (candidate.type !== "routed" || candidate.id === active.id) continue;
+      if (candidate.id === this.switchCandidateConnectionId) continue;
+      const candidateMs = this.snapshot.probeByConnectionId.get(candidate.id)?.latencyMs ?? null;
+      if (candidateMs === null) continue;
+      if (activeMs - candidateMs >= requiredRouteImprovementMs(active, candidate, activeMs)) {
+        this.connectionLastProbedAt.delete(candidate.id);
+      }
+    }
+  }
+
+  /** While a faster entry host is winning, confirm it at the steady pace. */
+  private isConfirmingRoutedSwitch(connection: HostConnection): boolean {
+    return (
+      connection.type === "routed" &&
+      connection.id === this.switchCandidateConnectionId &&
+      findConnectionById(this.host, this.snapshot.activeConnectionId)?.type === "routed"
+    );
+  }
+
   private setConnectionProbe(connectionId: string, probe: ConnectionProbeState): void {
     if (probe.status === "available") this.limitRefusals.delete(connectionId);
     const probeByConnectionId = new Map(this.snapshot.probeByConnectionId);
@@ -1541,7 +1620,7 @@ export class HostRuntimeController {
 
   private recordActiveLatencySample(connectionId: string, rttMs: number): void {
     this.recordActiveRttSample(rttMs, performance.now());
-    this.setConnectionProbe(connectionId, { status: "available", latencyMs: rttMs });
+    this.setConnectionProbe(connectionId, this.measuredProbe(connectionId, rttMs));
   }
 
   private resetProbeState(): void {
@@ -1604,6 +1683,7 @@ export class HostRuntimeController {
           inactiveOnlineIntervalMs,
           now,
         );
+        if (this.isConfirmingRoutedSwitch(connection)) return now - lastProbed >= PROBE_STEADY_MS;
         return now - lastProbed >= interval;
       }),
       this.host.preferredConnectionId,
@@ -1786,10 +1866,7 @@ export class HostRuntimeController {
               }
               if (rttMs !== null) {
                 this.recordActiveRttSample(rttMs, performance.now());
-                publishConnectionProbe(connection.id, {
-                  status: "available",
-                  latencyMs: rttMs,
-                });
+                publishConnectionProbe(connection.id, this.measuredProbe(connection.id, rttMs));
               }
               return;
             }
@@ -1799,10 +1876,7 @@ export class HostRuntimeController {
               return;
             }
 
-            publishConnectionProbe(connection.id, {
-              status: "available",
-              latencyMs: rttMs,
-            });
+            publishConnectionProbe(connection.id, this.measuredProbe(connection.id, rttMs));
           } catch (error) {
             // A refusal says nothing about the member; a stale one only adds a retry the cycle dedupes.
             if (isLimitExceededError(error)) {
@@ -1875,8 +1949,8 @@ export class HostRuntimeController {
       sampledCandidates
         .flatMap((connection) => {
           const probe = probeByConnectionId.get(connection.id);
-          return probe?.status === "available"
-            ? [{ connectionId: connection.id, latencyMs: probe.latencyMs }]
+          return probe?.status === "available" && probe.latencyMs !== null
+            ? [{ connection, connectionId: connection.id, latencyMs: probe.latencyMs }]
             : [];
         })
         .sort((left, right) => left.latencyMs - right.latencyMs)[0] ?? null;
@@ -1892,9 +1966,10 @@ export class HostRuntimeController {
       return;
     }
 
-    const requiredImprovementMs = Math.max(
-      ADAPTIVE_SWITCH_THRESHOLD_MS,
-      activeRttMs * ADAPTIVE_SWITCH_MIN_IMPROVEMENT_RATIO,
+    const requiredImprovementMs = requiredRouteImprovementMs(
+      activeConnection,
+      fastest.connection,
+      activeRttMs,
     );
     const improvement = activeRttMs - fastest.latencyMs;
     if (improvement < requiredImprovementMs) {
@@ -1948,7 +2023,8 @@ export class HostRuntimeController {
     for (const sample of this.activeRttSamples) {
       if (sample.rttMs < baseline) baseline = sample.rttMs;
     }
-    return baseline;
+    const costMs = this.routeCostMs(this.snapshot.activeConnectionId);
+    return costMs === null ? null : baseline + costMs;
   }
 
   private inactiveOnlineProbeIntervalMs(): number {
@@ -1989,7 +2065,7 @@ export class HostRuntimeController {
       connectionId,
       rttMs === null
         ? { status: "pending", latencyMs: null }
-        : { status: "available", latencyMs: rttMs },
+        : this.measuredProbe(connectionId, rttMs),
     );
     this.updateSnapshot({ probeByConnectionId: new Map(probeByConnectionId) });
   }
@@ -4020,6 +4096,7 @@ export class HostRuntimeStore {
             target.serverId,
             this.acquireDirectoryDemand(target.serverId),
           );
+        this.controllers.get(target.serverId)?.setRouteCost(serverId, target.costMs);
         if (previouslyOnline && target.online && !previouslyOnline.has(target.serverId))
           void this.controllers.get(target.serverId)?.reconnectVia(serverId);
       }

@@ -64,7 +64,9 @@ export function formatHostRuntimeSection(input: {
         describeConnectionKind(connection.type),
         isActive ? "active" : "inactive",
         probe ? `probe=${probe.status}` : "probe=unknown",
-        probe?.status === "available" ? `latency=${Math.round(probe.latencyMs)}ms` : null,
+        probe?.status === "available" && probe.latencyMs !== null
+          ? `latency=${Math.round(probe.latencyMs)}ms`
+          : null,
       ]
         .filter(Boolean)
         .join(", "),

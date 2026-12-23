@@ -29,7 +29,9 @@ use tokio_util::sync::CancellationToken;
 use crate::api::{RemovedParams, RemovedResult};
 use crate::code::{advertised, removed_url, ws_url};
 use crate::log::{ClusterLog, Flood, LwwLog};
-use crate::state::{ClusterCmd, ClusterState, Entry, EntryValue, name_announcement};
+use crate::state::{
+    ClusterCmd, ClusterState, Entry, EntryValue, LinkCost, Route, name_announcement,
+};
 
 /// Calls stop after this many links (loops between hosts with stale views).
 pub const MAX_HOPS: u32 = 8;
@@ -101,6 +103,10 @@ const TUNNEL_CHUNK: usize = 64 << 10;
 pub struct HostStatus {
     #[serde(flatten)]
     pub info: HostInfo,
+    /// Summed ping times of the links a call to this host crosses. A client adds its own ping to
+    /// this host to rank entry hosts. Absent while a link is unmeasured, and from older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_ms: Option<u32>,
     /// Why a direct link is down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -752,7 +758,7 @@ impl Cluster {
         state: &ClusterState,
         target: Option<&str>,
         max_hops: u32,
-    ) -> HashMap<String, (u32, String)> {
+    ) -> HashMap<String, Route> {
         let reports = lock(&self.reports);
         let reported = reports
             .values()
@@ -771,11 +777,11 @@ impl Cluster {
                 }
                 // A reverse measurement covers mixed-version links. Give unknown
                 // links equal provisional cost so an unmeasured path still works.
-                Some(
-                    measured(from, to)
-                        .or_else(|| measured(to, from))
-                        .unwrap_or(UNMEASURED_RTT_MS),
-                )
+                let sample = measured(from, to).or_else(|| measured(to, from));
+                Some(LinkCost {
+                    ms: sample.unwrap_or(UNMEASURED_RTT_MS),
+                    measured: sample.is_some(),
+                })
             },
         )
     }
@@ -990,7 +996,7 @@ impl Cluster {
         let state = self.log.state();
         self.routes(&state, Some(target), MAX_HOPS - hops)
             .remove(target)
-            .map(|(_, first)| first)
+            .map(|route| route.first)
             .ok_or_else(|| ApiError::unavailable(format!("host {target} is not reachable")))
     }
 
@@ -1077,6 +1083,7 @@ impl Cluster {
                 reachable: true,
                 hops: Some(0),
             },
+            cost_ms: Some(0),
             error: None,
             version: Some(self.ctx.version.clone()),
             revision: paseo_protocol::build_revision().map(String::from),
@@ -1130,8 +1137,9 @@ impl Cluster {
                     name: m.name,
                     address: m.address,
                     reachable: route.is_some(),
-                    hops: route.map(|r| r.0),
+                    hops: route.map(|r| r.hops),
                 },
+                cost_ms: route.and_then(|r| r.cost_ms),
                 error,
                 version,
                 revision,

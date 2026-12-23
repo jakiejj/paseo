@@ -23,11 +23,11 @@ describe("Rust host discovery", () => {
     const stop = observeHostDirectory("h1", client, (found) => seen.push(found));
 
     hosts!.snapshot([host("h1", "laptop"), host("h2", "desktop")], { resumed: false });
-    expect(seen).toEqual([[{ serverId: "h2", label: "desktop", online: true }]]);
-    hosts!.delta({ op: "upsert", item: host("h3", "server") });
+    expect(seen).toEqual([[{ serverId: "h2", label: "desktop", online: true, costMs: null }]]);
+    hosts!.delta({ op: "upsert", item: { ...host("h3", "server"), cost_ms: 10 } });
     expect(seen.at(-1)).toEqual([
-      { serverId: "h2", label: "desktop", online: true },
-      { serverId: "h3", label: "server", online: true },
+      { serverId: "h2", label: "desktop", online: true, costMs: null },
+      { serverId: "h3", label: "server", online: true, costMs: 10 },
     ]);
 
     stop();
