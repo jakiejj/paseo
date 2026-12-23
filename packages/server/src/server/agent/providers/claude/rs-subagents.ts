@@ -85,6 +85,8 @@ export type SubagentDecision =
 
 export interface SubagentFrame {
   routedBy?: "rust" | "fallback";
+  // TEMP(subagent-fallback-reason): remove once the cause of bakery's fallbacks is known.
+  fallback?: { reason: string; waitMs: number };
   inputs: SubagentInput[];
   expected: SubagentDecision[];
 }
@@ -190,6 +192,14 @@ const routeSchema = z.object({
 });
 type Route = z.infer<typeof routeSchema>;
 
+// TEMP(subagent-fallback-reason): remove once the cause of bakery's fallbacks is known.
+// The worker's router answers "timeout" or "closed" itself; an RPC error has no result.
+function fallbackReason(value: unknown): string {
+  if (value === "timeout" || value === "closed") return value;
+  if (value === null) return "empty";
+  return value === undefined ? "error" : "rejected";
+}
+
 export class ClaudeSubagentRecorder {
   route?: Route;
   private current?: SubagentInput;
@@ -234,12 +244,19 @@ export class ClaudeSubagentRecorder {
 
   private async accept(input: SubagentInput, answer: Promise<unknown>) {
     const frame = this.pending;
+    const asked = performance.now();
     const value = await answer;
     this.routing = undefined;
     if (frame !== this.pending || this.current !== input) return;
     const parsed = routeSchema.safeParse(value);
     if (frame) frame.routedBy = parsed.success ? "rust" : "fallback";
     if (parsed.success) this.route = parsed.data;
+    // TEMP(subagent-fallback-reason): remove once the cause of bakery's fallbacks is known.
+    else if (frame)
+      frame.fallback = {
+        reason: fallbackReason(value),
+        waitMs: Math.round(performance.now() - asked),
+      };
   }
 
   private label(value: string): string {

@@ -519,7 +519,7 @@ export class ClaudeWorker {
       const answer = new Promise<unknown>((resolve) => {
         this.childRequests.set(id, resolve);
       });
-      const timeout = setTimeout(() => this.childRequests.get(id)?.(null), 2000);
+      const timeout = setTimeout(() => this.childRequests.get(id)?.("timeout"), 2000);
       try {
         this.send({ id, method: "_paseo/claude/subagents", params: { sessionId, input } });
         return await answer;
@@ -690,7 +690,7 @@ export class ClaudeWorker {
   }
   async close() {
     this.closed = true;
-    for (const finish of this.childRequests.values()) finish(null);
+    for (const finish of this.childRequests.values()) finish("closed");
     await Promise.all([this.catalog.close(), this.live?.close()]);
   }
 }

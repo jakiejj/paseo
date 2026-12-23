@@ -5581,16 +5581,29 @@ impl Handler for AgentRt {
     ) -> Result<Value, RpcError> {
         match method {
             "_paseo/claude/subagents" if conn.sdk_worker => {
+                let asked = Instant::now();
                 let st = self.st.lock().await;
-                Ok(st
+                let lock_ms = asked.elapsed().as_millis() as u64;
+                let worker = st
                     .live
                     .as_ref()
                     .filter(|live| {
                         Arc::ptr_eq(&live.conn, conn) && params["sessionId"] == live.session_id
                     })
-                    .and_then(Live::worker)
-                    .and_then(|worker| worker.child_decision(&params["input"]))
-                    .unwrap_or(Value::Null))
+                    .and_then(Live::worker);
+                let session_live = worker.is_some();
+                let decision = worker.and_then(|worker| worker.child_decision(&params["input"]));
+                // TEMP(subagent-fallback-reason): remove once the cause of bakery's fallbacks is known.
+                if decision.is_none() || lock_ms >= 500 {
+                    tracing::warn!(
+                        agent = %self.agent().id,
+                        lock_ms,
+                        session_live,
+                        answered = decision.is_some(),
+                        "Claude subagents: slow or empty decision"
+                    );
+                }
+                Ok(decision.unwrap_or(Value::Null))
             }
             "session/request_permission" => self.ask_permission(params).await,
             "elicitation/create" => self.ask_question(params).await,

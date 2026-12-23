@@ -263,7 +263,12 @@ impl Children {
             Some("rust") => self.routed += 1,
             Some("fallback") => {
                 self.fallbacks += 1;
-                tracing::warn!("Claude subagents: decision unavailable, used TypeScript");
+                // TEMP(subagent-fallback-reason): remove once the cause of bakery's fallbacks is known.
+                tracing::warn!(
+                    reason = update["fallback"]["reason"].as_str().unwrap_or("unknown"),
+                    wait_ms = update["fallback"]["waitMs"].as_u64(),
+                    "Claude subagents: decision unavailable, used TypeScript"
+                );
             }
             _ => {}
         }
