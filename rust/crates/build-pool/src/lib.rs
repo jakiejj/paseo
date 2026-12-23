@@ -117,10 +117,18 @@ fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
     ensure!(p.starts_with(root), "path outside build root: {relative}");
     Ok(p)
 }
+/// The remote this checkout's work lands on, and its URL. In a fork's checkout `origin` can be
+/// the upstream repository, so a remote named `fork` wins.
+fn home_remote(repo: &Path) -> Result<Option<(&'static str, String)>> {
+    for remote in ["fork", "origin"] {
+        if let Ok(url) = output(git(repo)?.args(["remote", "get-url", remote])) {
+            return Ok(Some((remote, url)));
+        }
+    }
+    Ok(None)
+}
 fn project_url(repo: &Path) -> Result<String> {
-    Ok(output(git(repo)?.args(["remote", "get-url", "origin"]))
-        .or_else(|_| output(git(repo)?.args(["remote", "get-url", "fork"])))
-        .unwrap_or_else(|_| repo.display().to_string()))
+    Ok(home_remote(repo)?.map_or_else(|| repo.display().to_string(), |(_, url)| url))
 }
 fn project_key(repo: &Path) -> Result<String> {
     Ok(digest([project_url(repo)?.as_bytes()]))
@@ -307,20 +315,17 @@ fn archive(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
 
 /// Only what is on the trunk may seed other checkouts.
 fn on_trunk(repo: &Path, rev: &str) -> Result<bool> {
-    for remote in ["origin", "fork"] {
-        if output(git(repo)?.args(["remote", "get-url", remote])).is_err() {
-            continue;
-        }
-        let head = format!("refs/remotes/{remote}/HEAD");
-        let trunk = output(git(repo)?.args(["symbolic-ref", "-q", &head]))
-            .unwrap_or_else(|_| format!("refs/remotes/{remote}/main"));
-        return Ok(git(repo)?
-            .args(["merge-base", "--is-ancestor", rev, &trunk])
-            .stderr(Stdio::null())
-            .status()?
-            .success());
-    }
-    Ok(false)
+    let Some((remote, _)) = home_remote(repo)? else {
+        return Ok(false);
+    };
+    let head = format!("refs/remotes/{remote}/HEAD");
+    let trunk = output(git(repo)?.args(["symbolic-ref", "-q", &head]))
+        .unwrap_or_else(|_| format!("refs/remotes/{remote}/main"));
+    Ok(git(repo)?
+        .args(["merge-base", "--is-ancestor", rev, &trunk])
+        .stderr(Stdio::null())
+        .status()?
+        .success())
 }
 
 /// The compiler this Cargo command will use, `+toolchain` and overrides included.

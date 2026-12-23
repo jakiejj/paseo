@@ -7,5 +7,6 @@ Type=oneshot
 # PATH comes from a drop-in written by scripts/ci/install.sh (the tools this host finds).
 Nice=10
 IOSchedulingClass=idle
-TimeoutStartSec=45min
+# Includes waiting for the build pool.
+TimeoutStartSec=2h
 ExecStart=/bin/bash %h/.local/bin/upstream-watch.sh hourly

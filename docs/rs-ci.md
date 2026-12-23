@@ -90,7 +90,7 @@ outside the gate.
 For branches that predate the pool, run
 `paseo-build register --from /trusted/main/paseo.json` in each project on the
 host. Use a trusted file because recipes execute commands. Workspaces sharing
-the same remote URL inherit those recipes when their own `buildPool` section
+the same remote URL (`fork`, or else `origin`) inherit those recipes when their own `buildPool` section
 is absent. To replace one known outdated section as well, pass
 `--supersede /path/to/old/paseo.json`. Other branch recipes keep precedence.
 Registration saves a copy, so repeat it when the defaults change. Check
