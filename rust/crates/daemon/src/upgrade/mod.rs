@@ -25,6 +25,8 @@ pub mod handover;
 mod holder_bump;
 #[cfg(unix)]
 mod holder_restart;
+#[cfg(unix)]
+mod holder_stale;
 pub mod preflight;
 #[cfg(unix)]
 pub mod trial;
@@ -78,6 +80,11 @@ pub struct UpgradeConfig {
     /// the holder and attaches as is. The old daemon serves meanwhile. An
     /// agent blocked on a person's answer ends the wait at once.
     pub refresh_wait_secs: u64,
+    /// After an upgrade kept the holder: how long every agent must be idle
+    /// before the daemon replaces it.
+    pub refresh_idle_secs: u64,
+    /// Alert once when the holder still runs an old build after this long.
+    pub refresh_alert_secs: u64,
 }
 
 impl Default for UpgradeConfig {
@@ -92,6 +99,8 @@ impl Default for UpgradeConfig {
             canary_timeout_secs: 180,
             health_every_secs: 15,
             refresh_wait_secs: 120,
+            refresh_idle_secs: 60,
+            refresh_alert_secs: 4 * 3600,
         }
     }
 }
@@ -1444,6 +1453,8 @@ pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
     ctx.services.put(up.clone());
     #[cfg(unix)]
     holder_restart::register(ctx, reg, up.clone());
+    #[cfg(unix)]
+    holder_stale::watch(ctx, up.clone());
     reg.method(
         "daemon.upgrade.start",
         MethodOpts::client(

@@ -186,6 +186,8 @@ fn main() -> ExitCode {
         ("holder_fixture_refreshes_an_idle_holder", 31),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_refresh_hands_back_busy", 37),
+        #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
+        ("holder_fixture_replaces_an_old_holder_once_idle", 41),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_qualifies_antigravity", 32),
         #[cfg(all(unix, feature = "holder-fixture"))]
@@ -273,6 +275,8 @@ fn main() -> ExitCode {
                 31 => holder_bump::refreshes().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 37 => holder_bump::refresh_hands_back_busy().await,
+                #[cfg(all(unix, feature = "holder-fixture", feature = "extras"))]
+                41 => holder_bump::replaces_old_once_idle().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 32 => holder_providers::qualifies("antigravity").await,
                 #[cfg(all(unix, feature = "holder-fixture"))]

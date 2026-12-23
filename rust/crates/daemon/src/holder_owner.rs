@@ -96,16 +96,21 @@ pub(crate) fn claimed(home: &Path) -> anyhow::Result<bool> {
     })
 }
 
+/// The store's schemas are not newer than this build's.
+pub(crate) fn readable(store: &Path) -> anyhow::Result<()> {
+    Db::check_readable(
+        store,
+        &[&paseo_core::ctx::MIGRATIONS, &paseo_agents::MIGRATIONS],
+    )
+}
+
 /// A marked store this build can own: a SQLite database that passes
 /// `quick_check`, whose schemas are not newer than this build's, and that is
 /// not pinned to another host. A store that fails stays fenced: no holder
 /// opens it and the daemon does not start.
 pub(crate) fn check_store(store: &Path, host: Option<&str>) -> anyhow::Result<()> {
     let checked = (|| {
-        Db::check_readable(
-            store,
-            &[&paseo_core::ctx::MIGRATIONS, &paseo_agents::MIGRATIONS],
-        )?;
+        readable(store)?;
         let db = paseo_core::db::connect(store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
         ensure!(check == "ok", "quick_check: {check}");

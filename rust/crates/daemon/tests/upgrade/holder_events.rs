@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::holder_boot::{STORE, TIMEOUT, unix_client};
 use super::holder_start::{alive, daemon, get, holder_pid, marked_home, signal, stop, until};
 
-type Pushes = Arc<Mutex<Vec<String>>>;
+pub(super) type Pushes = Arc<Mutex<Vec<String>>>;
 
 pub async fn delivers_agent_events() -> anyhow::Result<()> {
     let temp = tempfile::Builder::new().prefix("pe").tempdir_in("/tmp")?;
@@ -48,7 +48,7 @@ pub async fn delivers_agent_events() -> anyhow::Result<()> {
 }
 
 /// A stand-in ntfy server: the body of every post.
-async fn ntfy() -> anyhow::Result<(String, Pushes)> {
+pub(super) async fn ntfy() -> anyhow::Result<(String, Pushes)> {
     let pushes: Pushes = Arc::default();
     let p = pushes.clone();
     let app = axum::Router::new().fallback(move |body: String| {
@@ -66,7 +66,7 @@ async fn ntfy() -> anyhow::Result<(String, Pushes)> {
     Ok((url, pushes))
 }
 
-fn pushed(pushes: &Pushes) -> Vec<String> {
+pub(super) fn pushed(pushes: &Pushes) -> Vec<String> {
     pushes.lock().map(|v| v.clone()).unwrap_or_default()
 }
 

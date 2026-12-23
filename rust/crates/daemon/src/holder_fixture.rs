@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{MappedMutexGuard, Mutex, MutexGuard};
 
-const STORE: &str = "agent-runtime/paseo.db";
+pub(crate) const STORE: &str = "agent-runtime/paseo.db";
 
 pub struct Front {
     controller: Mutex<Option<Controller>>,

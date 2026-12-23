@@ -2,6 +2,7 @@
 import React from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DictationStatus } from "@/hooks/use-dictation";
 
 vi.mock("react-native", async (importOriginal) => {
   const actual = await importOriginal<typeof import("react-native")>();
@@ -64,13 +65,15 @@ const fake = vi.hoisted(() => ({
 vi.mock("@/hooks/use-dictation", async () => {
   const ReactModule = await import("react");
   return {
+    awaitsDictationDecision: (status: DictationStatus) =>
+      status.kind === "failed" || status.kind === "empty",
     useDictation: (options: NonNullable<typeof fake.options>) => {
       fake.options = options;
       const [state, setState] = ReactModule.useState<Record<string, unknown>>({
         isRecording: false,
         isProcessing: false,
         partialTranscript: "",
-        status: "idle",
+        status: { kind: "idle" },
       });
       fake.setState = (patch) => setState((current) => ({ ...current, ...patch }));
       return {
@@ -208,13 +211,13 @@ afterEach(() => {
 
 beforeEach(() => {
   fake.startDictation.mockImplementation(async () =>
-    fake.setState?.({ isRecording: true, status: "recording" }),
+    fake.setState?.({ isRecording: true, status: { kind: "recording" } }),
   );
   fake.confirmDictation.mockImplementation(async () =>
-    fake.setState?.({ isRecording: false, isProcessing: true, status: "processing" }),
+    fake.setState?.({ isRecording: false, isProcessing: true, status: { kind: "uploading" } }),
   );
   fake.cancelDictation.mockImplementation(async () =>
-    fake.setState?.({ isRecording: false, partialTranscript: "", status: "idle" }),
+    fake.setState?.({ isRecording: false, partialTranscript: "", status: { kind: "idle" } }),
   );
 });
 
@@ -241,7 +244,7 @@ function renderQuoteReplyInput(
 async function deliverTranscript(text: string) {
   await act(async () => {
     fake.options?.onTranscript(text, { requestId: "r1" });
-    fake.setState?.({ isProcessing: false, partialTranscript: "", status: "idle" });
+    fake.setState?.({ isProcessing: false, partialTranscript: "", status: { kind: "idle" } });
   });
 }
 
