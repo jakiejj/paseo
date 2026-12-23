@@ -188,6 +188,17 @@ impl Timeline {
         Some(update)
     }
 
+    /// The card of a call that launched a subagent, named by the child.
+    pub(super) fn child_card(&mut self, card: super::children::Card) -> Value {
+        let open = self.open.contains(&card.id);
+        if card.running() {
+            self.open.insert(card.id.clone());
+        } else {
+            self.open.remove(&card.id);
+        }
+        card.update(open)
+    }
+
     fn usage(&self, result: &Value) -> Option<Value> {
         let size = result["modelUsage"]
             .as_object()?

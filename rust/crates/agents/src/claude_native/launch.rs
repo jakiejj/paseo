@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::mcp::SERVER_NAME;
-use super::{STOP_HOOK, Session};
+use super::{EFFORT_HOOKS, STOP_HOOK, Session};
 
 /// The append the worker launches with: RS sends the system prompt itself.
 pub(super) const APPEND_SYSTEM_PROMPT: &str = "";
@@ -174,9 +174,9 @@ pub(super) fn initialize(
     let mut init = json!({
         "subtype": "initialize",
         "hooks": {
-            "PreToolUse": [{"hookCallbackIds": ["hook_0"]}],
-            "PostToolUse": [{"hookCallbackIds": ["hook_1"]}],
-            "SubagentStop": [{"hookCallbackIds": ["hook_2"]}],
+            "PreToolUse": [{"hookCallbackIds": [EFFORT_HOOKS[0]]}],
+            "PostToolUse": [{"hookCallbackIds": [EFFORT_HOOKS[1]]}],
+            "SubagentStop": [{"hookCallbackIds": [EFFORT_HOOKS[2]]}],
             "Stop": [{"hookCallbackIds": [STOP_HOOK]}],
         },
         "appendSystemPrompt": APPEND_SYSTEM_PROMPT,

@@ -97,9 +97,11 @@ macro_rules! cases {
 }
 
 cases! {
+    claude_native_parity_cancel_subagents: [Open, Timeline, Usage, Work, State],
     claude_native_parity_cancel_tool: [Open, Timeline, Usage, Work, State, Replies, Stdin],
     claude_native_parity_permission_allow: [Open, Timeline, Usage, State],
     claude_native_parity_streamed_reply: [Open, Timeline, Usage, State],
+    claude_native_parity_subagents: [Open, Timeline, Usage, Work, State, Stdin],
     claude_native_parity_tool_details_shell_files: [Open, Timeline, Usage, State],
     claude_native_parity_whole_reply: [Open, Usage, State],
 }

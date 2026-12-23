@@ -12,13 +12,15 @@
 //! (thinking effort) relaunches it with `--resume` before the next prompt.
 
 mod catalog;
-mod children;
+pub(crate) mod children;
 mod events;
 mod history;
+mod js;
 mod launch;
 mod mcp;
 mod metrics;
 mod permissions;
+mod presentation;
 mod rewind;
 mod timeline;
 
@@ -40,7 +42,9 @@ use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a cancel waits for the CLI to acknowledge the interrupt.
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
-/// The Stop hook's callback id in `initialize`: after the three subagent effort hooks.
+/// The callback ids in `initialize`, numbered as the SDK numbers them: the hooks
+/// that name a subagent's effort (`buildSubagentEffortHooks`), then Stop.
+const EFFORT_HOOKS: [&str; 3] = ["hook_0", "hook_1", "hook_2"];
 const STOP_HOOK: &str = "hook_3";
 
 /// `DEFAULT_MODES` in claude/agent.ts.
@@ -121,6 +125,7 @@ struct St {
     /// Background tasks with their real fields, by task id, in CLI order.
     tasks: Vec<Value>,
     task_tools: HashMap<String, String>,
+    children: children::Children,
     tool_commands: HashMap<String, (String, String)>,
     published: Option<Value>,
     resume_metadata: Option<Value>,
@@ -224,11 +229,12 @@ impl Inner {
         let idle = st.prompt.is_none()
             && st.autonomous.is_none()
             && st.permissions.is_empty()
-            && !st.in_turn;
+            && !st.in_turn
+            && !st.children.running();
         json!({
             "sessionUpdate": "paseo_background_tasks",
             "tasks": st.tasks,
-            "subagents": [],
+            "subagents": st.children.listed(),
             "canStopRuntime": idle && st.tasks.is_empty(),
             "idle": idle,
         })
@@ -564,6 +570,9 @@ impl Inner {
             }
             st.in_turn = false;
             let permissions: Vec<_> = st.permissions.drain().collect();
+            if st.prompt.is_some() || st.autonomous.is_some() {
+                st.children.cancel_foreground(now_ms());
+            }
             (st.prompt.take(), permissions, st.autonomous.take())
         };
         let cli = self.cli.lock().await.clone().filter(|c| !c.is_closed());
@@ -699,6 +708,9 @@ impl Inner {
             }
             st.permissions.clear();
             st.tasks.clear();
+            // The children first: none of them outlives the process.
+            st.children.fail_running(now_ms());
+            st.children.cancel_foreground(now_ms());
             st.in_turn = false;
             st.drain = false;
             (st.prompt.take(), st.cancelled, st.autonomous.take())
@@ -763,6 +775,10 @@ impl Inner {
             }
             "mcp_message" => self.mcp_message(cli, request_id, request).await,
             "hook_callback" => {
+                if EFFORT_HOOKS.contains(&request["callback_id"].as_str().unwrap_or_default()) {
+                    self.st().children.observe_hook(&request["input"], now_ms());
+                    self.publish().await;
+                }
                 if request["callback_id"] == STOP_HOOK
                     && request["input"]["hook_event_name"] == "Stop"
                 {
@@ -844,9 +860,10 @@ impl Inner {
             }
             return;
         }
+        // A background child's frames belong to no turn of the main conversation.
         let started = (system && subtype == "init")
-            || msg["type"] == "assistant"
-            || msg["type"] == "stream_event";
+            || (children::sidechain_parent(&msg).is_none()
+                && (msg["type"] == "assistant" || msg["type"] == "stream_event"));
         let autonomous = {
             let mut st = self.st();
             if system && subtype == "init" {
@@ -873,7 +890,7 @@ impl Inner {
             self.publish().await;
         }
         // Runtime safety first, then the inventory it describes, then the timeline.
-        let (input, updates, tasks_changed) = {
+        let (input, cards, updates) = {
             let mut st = self.st();
             let input = st.labels.input(&msg);
             let cwd = st
@@ -942,21 +959,24 @@ impl Inner {
                 }
                 st.tasks = next;
             }
+            let cards = st.children.observe(&msg, now_ms());
+            let cards: Vec<_> = cards
+                .into_iter()
+                .map(|card| st.timeline.child_card(card))
+                .collect();
             // An interrupted turn's late output stays out of the timeline.
             let updates = if st.drain {
                 vec![]
             } else {
                 st.timeline.updates(&msg, &cwd)
             };
-            (input, updates, tasks_changed)
+            (input, cards, updates)
         };
         if let Some(input) = input {
             self.frame(input).await;
         }
-        if tasks_changed {
-            self.publish().await;
-        }
-        for update in updates {
+        self.publish().await;
+        for update in cards.into_iter().chain(updates) {
             self.update(update).await;
         }
         if msg["type"] == "result" {
@@ -979,6 +999,11 @@ impl Inner {
         let (prompt, outcome) = {
             let mut st = self.st();
             st.in_turn = false;
+            let status = if failed { "failed" } else { "completed" };
+            st.children.finish_all(status, now_ms());
+            if failed && st.prompt.is_some() && st.autonomous.is_none() && !st.drain {
+                st.children.cancel_foreground(now_ms());
+            }
             if std::mem::take(&mut st.drain) {
                 (None, None)
             } else if st.autonomous.is_some() {
