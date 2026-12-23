@@ -32,6 +32,8 @@ export const ConnectionOfferV2Schema = z.object({
   // protected endpoint security; clients pin it before their first handshake.
   minimumSecurityMode: z.literal("protected").optional(),
   invite: z.string().min(1).optional(),
+  // FORK(rs-relay): `rs` for a Rust daemon, which speaks another protocol inside the tunnel.
+  runtime: z.string().min(1).optional(),
 });
 
 /**
@@ -48,6 +50,8 @@ export const ConnectionOfferV3Schema = z.object({
   }),
   minimumSecurityMode: z.literal("protected").optional(),
   invite: z.string().min(1).optional(),
+  // FORK(rs-relay): `rs` for a Rust daemon, which speaks another protocol inside the tunnel.
+  runtime: z.string().min(1).optional(),
 });
 
 export const ConnectionOfferSchema = z.discriminatedUnion("v", [

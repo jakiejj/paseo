@@ -160,7 +160,7 @@ Stays deferred past v2: Raft for the cluster record (V10 explains why), native C
 
 **Proposal:** ask for them in ACP first; add a native adapter only for a provider whose ACP adapter still lacks them when V1–V8 ship.
 
-- Track the ACP spec for in-turn messages and task control. If ACP adds them, implement them in `crates/agents/src/acp.rs` and the reserved `agent.steer` and `agent.task.stop` light up for every provider that supports them.
+- Track the ACP spec for in-turn messages and task control. If ACP adds them, implement them in `crates/provider/src/acp.rs` and the reserved `agent.steer` and `agent.task.stop` light up for every provider that supports them.
 - Otherwise, the first native adapter is Codex through `codex app-server` (documented JSON-RPC with `turn/steer`), behind the ACP-shaped trait D4 describes. Claude follows only if needed, since its control protocol is undocumented.
 
 **Why:** with V3 covering rewind, steering is the remaining reason for native adapters, and the queue-on-turn-end fallback already works.

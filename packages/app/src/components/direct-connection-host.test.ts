@@ -192,6 +192,7 @@ describe("parseDirectConnectionPaste", () => {
 describe("isImportableConnectionLink", () => {
   it.each([
     "https://app.paseo.sh/#offer=abc",
+    "paseo-rs://pair#offer=abc",
     "relay://relay.example:443/srv_alpha?key=AAAA",
     "tcp://100.87.114.102:33367?invite=paseo_inv_test",
     "tcp://[2001:db8::7]:6767?ssl=true&invite=paseo_inv_test",

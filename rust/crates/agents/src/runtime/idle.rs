@@ -218,7 +218,7 @@ impl Agents {
             return Err(Block::Veto);
         }
         if !force && native {
-            match conn.request(crate::codex::CAN_STOP, json!({})).await {
+            match conn.request(paseo_codex::codex::CAN_STOP, json!({})).await {
                 Ok(Value::Bool(true)) => {}
                 Ok(_) => return Err(Block::Veto),
                 Err(error) => return Err(Block::Failure(error.to_string())),

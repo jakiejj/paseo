@@ -701,9 +701,10 @@ async fn list_pages(
     // symlinks can touch a network filesystem.
     let cwd = cwd.to_owned();
     tokio::task::spawn_blocking(move || {
-        let dir = crate::sessions::canonical(Path::new(&cwd));
-        found
-            .retain(|row| row.cwd == cwd || crate::sessions::canonical(Path::new(&row.cwd)) == dir);
+        let dir = paseo_provider::transcript::canonical(Path::new(&cwd));
+        found.retain(|row| {
+            row.cwd == cwd || paseo_provider::transcript::canonical(Path::new(&row.cwd)) == dir
+        });
         found
     })
     .await

@@ -14,6 +14,9 @@ paseo-protocol = { path = "crates/protocol" }
 paseo-core = { path = "crates/core" }
 paseo-workspaces = { path = "crates/workspaces" }
 paseo-terminals = { path = "crates/terminals" }
+paseo-provider = { path = "crates/provider" }
+paseo-claude = { path = "crates/claude" }
+paseo-codex = { path = "crates/codex" }
 paseo-agents = { path = "crates/agents" }
 # `default-features = false`: members opt into `et` (ET transport, C deps).
 paseo-cluster = { path = "crates/cluster", default-features = false }
@@ -27,6 +30,7 @@ paseo-speech-local = { path = "crates/speech-local", default-features = false }
 paseo-threads = { path = "crates/threads" }
 paseo-forge = { path = "crates/forge" }
 paseo-jj = { path = "crates/jj" }
+paseo-relay = { path = "crates/relay" }
 
 anyhow = "1"
 async-trait = "0.1"

@@ -1,0 +1,35 @@
+[package]
+name = "paseo-claude"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+paseo-core.workspace = true
+paseo-plugin.workspace = true
+paseo-provider.workspace = true
+paseo-protocol.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+dirs.workspace = true
+futures.workspace = true
+rand.workspace = true
+regex = "1"
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+paseo-provider = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

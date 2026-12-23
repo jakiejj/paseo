@@ -91,7 +91,7 @@ async fn latest_release(provider: &str, executable: &Path) -> anyhow::Result<Str
             .ok_or_else(|| anyhow::anyhow!("{url} has no version"));
     }
     if provider == "codex" {
-        return crate::codex::release::latest(&client).await;
+        return paseo_codex::codex::release::latest(&client).await;
     }
     let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
         .map(PathBuf::from)
@@ -374,8 +374,8 @@ impl Agents {
                 });
             }
         };
-        let exe =
-            crate::acp::which(command).ok_or_else(|| ApiError::unavailable("Not installed"))?;
+        let exe = paseo_provider::acp::which(command)
+            .ok_or_else(|| ApiError::unavailable("Not installed"))?;
         Ok(lane
             .check(version, refresh, latest_release(provider, &exe))
             .await)
@@ -402,7 +402,7 @@ impl Agents {
         }
         let agents = self.clone();
         let task = tokio::spawn(async move {
-            let result = match crate::acp::which(command) {
+            let result = match paseo_provider::acp::which(command) {
                 Some(exe) if wait => match tokio::time::timeout(
                     Duration::from_secs(180),
                     lane.run(&exe, agents.ctx.cancel.clone()),

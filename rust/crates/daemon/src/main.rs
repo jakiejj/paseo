@@ -152,6 +152,11 @@ enum Cmd {
         #[arg(long, requires = "et")]
         user: Option<String>,
     },
+    /// The relay route: reach this host through the relay from the phone.
+    Relay {
+        #[command(subcommand)]
+        cmd: RelayCmd,
+    },
     /// Skills installed into agent CLIs.
     Skill {
         #[command(subcommand)]
@@ -688,6 +693,20 @@ enum HostCmd {
     /// Redeem an invitation link from `paseo pair --invite` and save the
     /// token it gives this machine, which `--url` then uses without `--token`.
     Add { link: String },
+}
+
+/// The relay route of this host.
+#[derive(Subcommand)]
+enum RelayCmd {
+    /// Whether the relay route is enabled, and its connection state.
+    Status,
+    /// Turn the relay route on: saved in config.toml and applied without a restart.
+    Enable,
+    /// Turn the relay route off.
+    Disable,
+    /// Print a single-use pairing link and QR code for this host over the relay
+    /// (the relay must be enabled).
+    Pair,
 }
 
 #[derive(Subcommand)]
@@ -1911,6 +1930,18 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             }
         },
         Cmd::Hosts => api.show(View::Hosts, "host.list", Value::Null).await?,
+        Cmd::Relay { cmd } => match cmd {
+            RelayCmd::Status => relay_state(api.call("relay.status.get", json!({})).await?),
+            RelayCmd::Enable => relay_state(
+                api.call("relay.enabled.set", json!({ "enabled": true }))
+                    .await?,
+            ),
+            RelayCmd::Disable => relay_state(
+                api.call("relay.enabled.set", json!({ "enabled": false }))
+                    .await?,
+            ),
+            RelayCmd::Pair => relay_pair(api).await?,
+        },
         Cmd::Usage { cmd } => match cmd {
             UsageCmd::Features {
                 since,
@@ -2256,6 +2287,38 @@ async fn pair_invite(
     Ok(Output::Text(text, json))
 }
 
+/// `relay status|enable|disable`: the route's state in one line (`--json` prints the result).
+fn relay_state(v: Value) -> Output {
+    let enabled = v["enabled"].as_bool().unwrap_or(false);
+    let mut text = format!(
+        "relay {} ({}, {})",
+        if enabled { "enabled" } else { "disabled" },
+        v["state"].as_str().unwrap_or("unknown"),
+        v["endpoint"].as_str().unwrap_or_default(),
+    );
+    if let Some(error) = v["error"].as_str() {
+        text.push_str(&format!("\nerror: {error}"));
+    }
+    Output::Text(text, v)
+}
+
+/// `relay pair`: a single-use offer for this host over the relay, as the link
+/// the app opens and a QR code of it. No token is issued here.
+async fn relay_pair(api: &Api) -> anyhow::Result<Output> {
+    use paseo_daemon::pair;
+    let offer = api.call("relay.offer.create", json!({})).await?;
+    let url = offer["url"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("the daemon returned no pairing link"))?;
+    let text = format!(
+        "{}\nRelay pairing link, single use, expires {}. Scan the QR code with the Paseo app, \
+         or open this link on the phone:\n  {url}",
+        pair::qr(url)?,
+        offer["expiresAt"].as_str().unwrap_or("in 24 hours"),
+    );
+    Ok(Output::Text(text, offer))
+}
+
 /// `token redeem`: choose a token and redeem `invite` for it, the hello
 /// naming the device `name`.
 async fn token_redeem(
@@ -2559,6 +2622,16 @@ mod tests {
             Cli::try_parse_from(["paseo", "agent", "create", "--cwd", ".", "--workspace", "w"])
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn relay_commands_parse() -> anyhow::Result<()> {
+        for verb in ["status", "enable", "disable", "pair"] {
+            let cli = Cli::try_parse_from(["paseo", "relay", verb])?;
+            assert!(matches!(cli.cmd, Cmd::Relay { .. }), "{verb}");
+        }
+        assert!(Cli::try_parse_from(["paseo", "relay"]).is_err());
         Ok(())
     }
 

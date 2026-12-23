@@ -27,6 +27,8 @@ export interface ConnectionOfferV2 {
   // protected endpoint security; clients pin it before their first handshake.
   minimumSecurityMode?: "protected";
   invite?: string;
+  // FORK(rs-relay): `rs` for a Rust daemon, which speaks another protocol inside the tunnel.
+  runtime?: string;
 }
 
 export interface ConnectionOfferV3 {
@@ -40,6 +42,8 @@ export interface ConnectionOfferV3 {
   };
   minimumSecurityMode?: "protected";
   invite?: string;
+  // FORK(rs-relay): `rs` for a Rust daemon, which speaks another protocol inside the tunnel.
+  runtime?: string;
 }
 
 export type ConnectionOffer = ConnectionOfferV2 | ConnectionOfferV3;
@@ -85,6 +89,7 @@ export function buildConnectionOffer(input: {
   routeId?: string;
   minimumSecurityMode?: "protected";
   invite?: string;
+  runtime?: string;
 }): ConnectionOffer {
   const relay = {
     endpoint: input.endpoint,
@@ -94,6 +99,7 @@ export function buildConnectionOffer(input: {
     input.minimumSecurityMode === "protected" ? { minimumSecurityMode: "protected" } : {};
   const inviteField: { invite?: string } =
     typeof input.invite === "string" && input.invite.length > 0 ? { invite: input.invite } : {};
+  const runtimeField: { runtime?: string } = input.runtime ? { runtime: input.runtime } : {};
   if (input.routeId !== undefined) {
     return {
       v: 3,
@@ -102,6 +108,7 @@ export function buildConnectionOffer(input: {
       relay: { ...relay, routeId: input.routeId },
       ...minimumSecurity,
       ...inviteField,
+      ...runtimeField,
     };
   }
   return {
@@ -111,6 +118,7 @@ export function buildConnectionOffer(input: {
     relay,
     ...minimumSecurity,
     ...inviteField,
+    ...runtimeField,
   };
 }
 
@@ -134,6 +142,14 @@ function parseBaseConnectionOfferRelay(relay: unknown): {
     endpoint: relayRecord.endpoint,
     ...(relayRecord.useTls !== undefined ? { useTls: relayRecord.useTls } : {}),
   };
+}
+
+function parseOfferRuntime(runtime: unknown): string | undefined {
+  if (runtime === undefined) return undefined;
+  if (typeof runtime !== "string" || runtime.length === 0) {
+    throw new Error("Invalid connection offer runtime");
+  }
+  return runtime;
 }
 
 export function parseConnectionOffer(payload: unknown): ConnectionOffer {
@@ -178,6 +194,7 @@ export function parseConnectionOffer(payload: unknown): ConnectionOffer {
     routeId,
     minimumSecurityMode,
     invite,
+    runtime: parseOfferRuntime(record.runtime),
   });
 }
 

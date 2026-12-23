@@ -34,9 +34,6 @@ use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
-use crate::elicitation;
-use crate::procs;
 use crate::profiles;
 use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
 use crate::seed::{RewindResult, RewindUndone};
@@ -44,6 +41,9 @@ use crate::store;
 pub(crate) use crate::store::{Options as SessionOptions, Page};
 use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
 use crate::tool_policy;
+use paseo_provider::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
+use paseo_provider::elicitation;
+use paseo_provider::procs;
 
 mod catalog;
 mod control;
@@ -115,7 +115,7 @@ const PROBE_GRACE: Duration = Duration::from_secs(2);
 /// How long `cancel` waits for a prompt being written before sending anyway.
 const CANCEL_GATE: Duration = Duration::from_secs(5);
 /// A Stop repeated this long after the first forces the turn to end
-/// ([`crate::acp::FORCE_CANCEL_METHOD`]); sooner, it joins the first (TS
+/// ([`paseo_provider::acp::FORCE_CANCEL_METHOD`]); sooner, it joins the first (TS
 /// `FORCE_INTERRUPT_MIN_ELAPSED_MS`), so a double tap does not kill a
 /// provider that is still winding down.
 const FORCE_STOP_AFTER: Duration = Duration::from_secs(2);
@@ -132,7 +132,7 @@ const STRAY_QUIET: Duration = Duration::from_millis(500);
 
 /// A turn an adapter started without a prompt, as Claude Code does when a
 /// background task it ran finishes: an open `turn` async task
-/// ([`crate::acp::air_client_meta`]). It runs the agent like a prompt turn
+/// ([`paseo_provider::acp::air_client_meta`]). It runs the agent like a prompt turn
 /// until the task ends or the adapter that reported it exits.
 struct ProviderTurn {
     task: String,
@@ -1416,8 +1416,8 @@ impl AgentRt {
         let Some(task) = update["asyncTaskId"].as_str() else {
             return;
         };
-        if update["sessionUpdate"] == crate::acp::ASYNC_TASK_SPAWNED {
-            if update["taskType"] != crate::acp::ASYNC_TASK_TURN
+        if update["sessionUpdate"] == paseo_provider::acp::ASYNC_TASK_SPAWNED {
+            if update["taskType"] != paseo_provider::acp::ASYNC_TASK_TURN
                 || st.busy
                 || st.provider_turn.is_some()
                 || st.agent.archived
@@ -1445,7 +1445,7 @@ impl AgentRt {
             .await;
             return;
         }
-        if !crate::acp::async_task_ended(&update["state"])
+        if !paseo_provider::acp::async_task_ended(&update["state"])
             || !st.provider_turn.as_ref().is_some_and(|t| t.task == task)
         {
             return;
@@ -3088,7 +3088,7 @@ impl AgentRt {
         if live.native_codex
             && let Some(text) = res["codexProposal"].as_str()
         {
-            let request = crate::codex::plans::request(text);
+            let request = paseo_codex::codex::plans::request(text);
             if !self.policy_answers_plan(&request, text).await {
                 self.open_permission(
                     &request,
@@ -3625,7 +3625,7 @@ impl AgentRt {
         if !models.is_empty() || sets_unchecked {
             capabilities.push("set_model".to_string());
         }
-        if crate::acp::steering_supported(&init) {
+        if paseo_provider::acp::steering_supported(&init) {
             capabilities.push("steer".to_string());
         }
         let tasks = self.start_tasks(conn, &session_id, agent, ws, &init).await;
@@ -3775,7 +3775,7 @@ impl AgentRt {
         let a = self.agent();
         tracing::warn!(agent = %a.id, provider = %a.provider, by, "agent turn still running after Stop; forcing it to end");
         let request = live.conn.request(
-            crate::acp::FORCE_CANCEL_METHOD,
+            paseo_provider::acp::FORCE_CANCEL_METHOD,
             json!({"sessionId": live.session_id}),
         );
         let error = match tokio::time::timeout(FORCE_STOP_TIMEOUT, request).await {
@@ -3980,7 +3980,7 @@ impl AgentRt {
 
     fn plan_prompt(text: &str, by: &str) -> Prompt {
         Prompt {
-            text: crate::codex::plans::follow_up(text),
+            text: paseo_codex::codex::plans::follow_up(text),
             uploaded_images: Vec::new(),
             images: Vec::new(),
             sender: by.to_owned(),
@@ -4061,7 +4061,7 @@ impl AgentRt {
             }
             return Ok(reply);
         }
-        let withdrawn = crate::acp::request_withdrawn();
+        let withdrawn = paseo_provider::acp::request_withdrawn();
         let Some((request_id, rx)) = self.open_permission(&params, None, withdrawn.clone()).await
         else {
             return Ok(json!({"outcome": cancelled_outcome()}));
@@ -4322,7 +4322,7 @@ impl AgentRt {
     /// the elicitation reply. A form Paseo cannot show is cancelled.
     async fn ask_question(&self, params: Value) -> Result<Value, RpcError> {
         let cancel = json!({"action": "cancel"});
-        let withdrawn = crate::acp::request_withdrawn();
+        let withdrawn = paseo_provider::acp::request_withdrawn();
         let tool_call_id = params["toolCallId"]
             .as_str()
             .unwrap_or_default()
@@ -5300,7 +5300,9 @@ impl AgentRt {
         };
         match conn {
             Some(conn) => {
-                conn.request(crate::codex::CAN_STOP, json!({})).await.ok()
+                conn.request(paseo_codex::codex::CAN_STOP, json!({}))
+                    .await
+                    .ok()
                     != Some(Value::Bool(true))
             }
             None => false,
@@ -5500,7 +5502,9 @@ impl Handler for AgentRt {
         {
             tasks.watch.session_update(update);
         }
-        if kind == crate::acp::ASYNC_TASK_SPAWNED || kind == crate::acp::ASYNC_TASK_STATE {
+        if kind == paseo_provider::acp::ASYNC_TASK_SPAWNED
+            || kind == paseo_provider::acp::ASYNC_TASK_STATE
+        {
             self.provider_turn_update(&mut st, conn, update).await;
             return;
         }
@@ -7162,7 +7166,7 @@ fn initialize_params() -> Value {
             // Form elicitations are how claude-agent-acp asks AskUserQuestion
             // (without this it disables the tool) and codex-acp its questions.
             "elicitation": {"form": {}},
-            "_meta": crate::acp::air_client_meta(),
+            "_meta": paseo_provider::acp::air_client_meta(),
         },
         "clientInfo": {"name": "paseo", "version": paseo_protocol::BUILD_VERSION},
     })
@@ -7650,7 +7654,7 @@ mod tests {
             0,
             0,
         );
-        let launch = crate::acp::Launch {
+        let launch = paseo_provider::acp::Launch {
             command: "sleep".into(),
             args: vec!["30".into()],
             env: Default::default(),

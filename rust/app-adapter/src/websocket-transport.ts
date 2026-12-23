@@ -4,6 +4,7 @@ import type {
   WebSocketFactory,
   WebSocketLike,
 } from "./transport-types";
+import { assertNotRelay, assertRelayRoutingOnly } from "./relay-guard";
 
 type GlobalWebSocketConstructor = new (
   url: string,
@@ -22,6 +23,7 @@ export function defaultWebSocketFactory(
   url: string,
   options?: { headers?: Record<string, string>; protocols?: string[] },
 ): WebSocketLike {
+  assertRelayRoutingOnly(url, options);
   const Ws = globalWebSocket();
   return options?.protocols === undefined ? new Ws(url) : new Ws(url, options.protocols);
 }
@@ -31,6 +33,7 @@ export function nativeWebSocketFactory(
   url: string,
   options?: { headers?: Record<string, string>; protocols?: string[] },
 ): WebSocketLike {
+  assertRelayRoutingOnly(url, options);
   return new (globalWebSocket())(url, options?.protocols, { headers: options?.headers });
 }
 nativeWebSocketFactory.supportsDrain = false;
@@ -75,6 +78,7 @@ function unwrap(arg: unknown, isBinaryHint?: unknown): { data: unknown; isBinary
 
 export function createWebSocketTransportFactory(factory: WebSocketFactory): DaemonTransportFactory {
   return ({ url, headers, protocols }): DaemonTransport => {
+    assertNotRelay(url);
     const ws = factory(url, { headers, protocols });
     try {
       ws.binaryType = "arraybuffer";

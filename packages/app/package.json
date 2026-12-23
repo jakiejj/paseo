@@ -61,6 +61,7 @@
     "@getpaseo/highlight": "*",
     "@getpaseo/plugin": "*",
     "@getpaseo/protocol": "*",
+    "@getpaseo/relay": "*",
     "@gorhom/bottom-sheet": "5.2.14",
     "@gorhom/portal": "1.0.14",
     "@legendapp/list": "3.7.1",

@@ -47,6 +47,7 @@ pub mod listeners;
 pub mod logfile;
 pub mod pair;
 pub mod pidfile;
+pub mod relay;
 pub mod remotes;
 pub mod render;
 pub mod service;
@@ -322,6 +323,7 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     // `daemon.update.apply` refuses a marked home; `daemon.upgrade.start`
     // probes its holder before it drains.
     update::init(ctx, &mut reg);
+    relay::init(ctx, &mut reg);
     if let Some(installed) = &process.exe {
         if let Some(worker) = paseo_speech_local::WorkerCommand::for_daemon(Some(installed.clone()))
         {
@@ -465,6 +467,7 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
     if let Err(e) = shim::install(&config.home, &exe) {
         tracing::warn!("installing the jj/git shims at {}: {e}", exe.display());
     }
+    let serves_relay = !opts.process.sandbox;
     let ctx = build_with(config, opts.process).await?;
     #[cfg(unix)]
     if let Some(attempt) = opts.handed_back {
@@ -497,6 +500,9 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
         let _ = l.send(&upgrade::handover::Msg::Ready).await;
         tokio::spawn(upgrade::trial::run(ctx.clone(), l.clone()));
     }
+    if serves_relay {
+        relay::start_run(&ctx);
+    }
     let res = match opts.listeners {
         Some(l) => serve_listeners(&ctx, l).await,
         None => tokio::try_join!(
@@ -506,6 +512,9 @@ pub async fn run_with(config: Config, opts: RunOpts) -> anyhow::Result<RunEnd> {
         .map(|_| ()),
     };
     shutdown(&ctx).await;
+    // The relay slot is free once its sockets closed; the next run's relay
+    // starts only after this returns (main.rs serves runs one at a time).
+    relay::finish_run(&ctx).await;
     res?;
     #[cfg(unix)]
     if opts.link.as_ref().is_some_and(|l| l.handed_back()) {

@@ -222,15 +222,18 @@ fn line(model: &str) -> Option<(String, Class)> {
 }
 
 /// The same line first: Antigravity also sells Claude and GPT models, from a
-/// quota of its own. Then the same class, then the target's default.
+/// quota of its own. Then the same class, then the target's default. Within a
+/// line or class the first model listed wins: providers list their newest first,
+/// while the default can be an old one the user's config still names.
 fn suggest_model<'a>(from: Option<&str>, target: &'a ProviderInfo) -> Option<&'a Choice> {
     let default = target.models.iter().find(|m| m.is_default);
-    let ordered = || default.into_iter().chain(&target.models);
     let of = |m: &Choice| line(&m.id).or_else(|| line(&m.name));
     let same = from.and_then(line).and_then(|(word, class)| {
-        ordered()
+        let mut models = target.models.iter();
+        models
+            .clone()
             .find(|m| of(m).is_some_and(|(w, _)| w == word))
-            .or_else(|| ordered().find(|m| of(m).is_some_and(|(_, c)| c == class)))
+            .or_else(|| models.find(|m| of(m).is_some_and(|(_, c)| c == class)))
     });
     same.or(default).or_else(|| target.models.first())
 }
@@ -813,6 +816,19 @@ mod tests {
         assert_eq!(to(&used[1]), want("gpt-6-luna", "low", "auto"));
         // Codex has no mode that always asks: the user has to choose.
         assert_eq!(to(&used[2]), Err("no mapping for mode default".into()));
+    }
+
+    #[test]
+    fn suggests_the_first_listed_model_of_the_class_not_an_older_default() {
+        let mut target = codex();
+        target.models = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-sol"]
+            .map(|m| choice(m, &[]))
+            .into();
+        target.models[2].is_default = true;
+        let to = |from: &str| suggest_model(Some(from), &target).map(|m| m.id.as_str());
+        assert_eq!(to("opus"), Some("gpt-6.3-astra"));
+        // No model of its class: the default.
+        assert_eq!(to("haiku"), Some("gpt-6-sol"));
     }
 
     #[test]

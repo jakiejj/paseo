@@ -3,6 +3,7 @@ import { rustV2 } from "./rust-v2";
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { permissionGrants } from "./permission-grants";
+import { rustRelay } from "./rust-relay";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
@@ -4685,4 +4686,5 @@ export const ptBR: TranslationResources = {
   },
   mcpServer: mcpServer["pt-BR"],
   permissionGrants: permissionGrants["pt-BR"],
+  rustRelay: rustRelay["pt-BR"],
 };

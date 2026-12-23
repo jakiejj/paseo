@@ -6,6 +6,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+paseo-codex.workspace = true
+paseo-claude.workspace = true
+paseo-provider.workspace = true
 paseo-core.workspace = true
 paseo-skills.workspace = true
 # Agents in jj workspaces: shim env, .jj/paseo-agents (src/jj.rs).
@@ -16,22 +19,16 @@ paseo-plugin.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 base64.workspace = true
-bytes.workspace = true
 dirs.workspace = true
-# Lookarounds for the token patterns of the Claude Agent SDK (src/claude_native/redact.rs).
 futures.workspace = true
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
-percent-encoding = "2"
-regex = "1"
 reqwest.workspace = true
 rusqlite.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha1.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

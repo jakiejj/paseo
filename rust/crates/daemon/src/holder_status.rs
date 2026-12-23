@@ -204,7 +204,7 @@ async fn gather(home: &Path) -> anyhow::Result<Facts> {
     f.store = Some(store.display().to_string());
     let host = crate::holder_owner::host_id(home).ok();
     match crate::holder_owner::check_store(&store, host.as_deref()) {
-        Ok(()) => match paseo_agents::live_adapter_groups(&store) {
+        Ok(()) => match paseo_provider::procs::live_recorded(&store) {
             Ok(groups) => f.live_adapters = groups,
             Err(e) => f.store_error = Some(format!("read its adapter processes: {e:#}")),
         },

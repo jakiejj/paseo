@@ -2,6 +2,7 @@ import { usesJj } from "../workspace-terms";
 import { rustV2 } from "./rust-v2";
 import { mcpServer } from "./mcp-server";
 import { permissionGrants } from "./permission-grants";
+import { rustRelay } from "./rust-relay";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
@@ -4785,6 +4786,7 @@ export const en = {
   },
   mcpServer: mcpServer.en,
   permissionGrants: permissionGrants.en,
+  rustRelay: rustRelay.en,
 } as const;
 
 type WidenStringLeaves<T> = {

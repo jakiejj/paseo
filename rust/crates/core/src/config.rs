@@ -31,6 +31,7 @@ pub const SECTIONS: &[&str] = &[
     "notify",
     "plugins",
     "projects",
+    "relay",
     "secrets",
     "skills",
     "terminals",
@@ -324,13 +325,45 @@ fn kernel_nodename() -> Option<String> {
 /// Persists `host_name` in `home/config.toml` and keeps the rest of the file. The file is
 /// replaced by rename, so a crash never leaves a half-written config.
 pub fn write_host_name(home: &Path, name: &str) -> anyhow::Result<()> {
+    edit_config(home, |table| {
+        table.insert("host_name".into(), toml::Value::String(name.into()));
+        Ok(())
+    })
+}
+
+/// Persists `key` in the `[section]` table of `home/config.toml`, keeping every
+/// other table and key. The rewrite drops comments, as [`write_host_name`] does.
+pub fn write_section_key(
+    home: &Path,
+    section: &str,
+    key: &str,
+    value: toml::Value,
+) -> anyhow::Result<()> {
+    edit_config(home, |table| {
+        if !table.contains_key(section) {
+            table.insert(section.into(), toml::Value::Table(toml::Table::new()));
+        }
+        let Some(toml::Value::Table(t)) = table.get_mut(section) else {
+            anyhow::bail!("[{section}] in config.toml is not a table");
+        };
+        t.insert(key.into(), value);
+        Ok(())
+    })
+}
+
+/// Read-modify-write of `home/config.toml`. The file is replaced by rename, so
+/// a crash never leaves a half-written config.
+fn edit_config(
+    home: &Path,
+    edit: impl FnOnce(&mut toml::Table) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let path = home.join("config.toml");
     let mut table: toml::Table = match std::fs::read_to_string(&path) {
         Ok(s) => toml::from_str(&s).with_context(|| path.display().to_string())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
         Err(e) => return Err(e.into()),
     };
-    table.insert("host_name".into(), toml::Value::String(name.into()));
+    edit(&mut table)?;
     let tmp = home.join("config.toml.tmp");
     std::fs::create_dir_all(home)?;
     std::fs::write(&tmp, toml::to_string(&table)?)?;
@@ -359,6 +392,39 @@ mod tests {
         let cfg = Config::load(dir.path())?;
         assert_eq!(cfg.host_name(), "m1pro");
         assert_eq!(cfg.server.listen.addrs(), ["127.0.0.1:1"]);
+        Ok(())
+    }
+
+    #[test]
+    fn write_section_key_sets_one_key_and_keeps_the_rest() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "host_name = \"m1\"\n[server]\nlisten = \"127.0.0.1:1\"\n[relay]\nendpoint = \"relay.example:443\"\n",
+        )?;
+        write_section_key(dir.path(), "relay", "enabled", toml::Value::Boolean(true))?;
+        let cfg = Config::load(dir.path())?;
+        assert_eq!(cfg.host_name(), "m1");
+        assert_eq!(cfg.server.listen.addrs(), ["127.0.0.1:1"]);
+        let relay = cfg.sections.get("relay").context("[relay]")?;
+        assert_eq!(relay.get("enabled"), Some(&toml::Value::Boolean(true)));
+        assert_eq!(
+            relay.get("endpoint").and_then(toml::Value::as_str),
+            Some("relay.example:443")
+        );
+        // A missing file gets the section too.
+        let fresh = tempfile::tempdir()?;
+        write_section_key(
+            fresh.path(),
+            "relay",
+            "enabled",
+            toml::Value::Boolean(false),
+        )?;
+        let cfg = Config::load(fresh.path())?;
+        assert_eq!(
+            cfg.sections.get("relay").and_then(|r| r.get("enabled")),
+            Some(&toml::Value::Boolean(false))
+        );
         Ok(())
     }
 

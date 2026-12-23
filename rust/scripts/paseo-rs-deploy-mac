@@ -204,13 +204,14 @@ else
   hash_of() { shasum -a 256 | cut -c1-40; }
   DEPS_KEY=$(git -C "$SRC" rev-parse "$C:package-lock.json" "$C:package.json" | hash_of)
   # App deps: highlight, protocol, client, plugin. Each has its own stamp (git tree hash plus the
-  # dependency key); only stale ones are built, and a protocol rebuild also rebuilds the client.
+  # dependency key); only stale ones are built, and a protocol rebuild also rebuilds the
+  # client. The client build builds relay.
   app_deps() {
     local hl pr cl pl redo_pr=0 redo_cl=0
     stored() { cat ".paseo-app-$1.key" 2>/dev/null; }
     hl=$(git rev-parse "$C:packages/highlight" | hash_of)$DEPS_KEY
     pr=$(git rev-parse "$C:packages/protocol" | hash_of)$DEPS_KEY
-    cl=$(git rev-parse "$C:packages/client" | hash_of)$DEPS_KEY
+    cl=$(git rev-parse "$C:packages/client" "$C:packages/relay" | hash_of)$DEPS_KEY
     pl=$(git rev-parse "$C:packages/plugin" | hash_of)$DEPS_KEY
     [ "$(stored protocol)" = "$pr" ] || redo_pr=1
     { [ "$redo_pr" = 1 ] || [ "$(stored client)" != "$cl" ]; } && redo_cl=1

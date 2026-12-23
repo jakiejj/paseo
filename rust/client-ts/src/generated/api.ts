@@ -73,7 +73,7 @@ export interface Methods {
   /** Your account and its permissions, and the access policy */
   "access.status.get": {
     params: T.Empty;
-    result: T.StatusResult;
+    result: T.AccessStatusGetResult;
   };
   /** Archive an agent and its children in the same workspace: stops their processes and revokes their tokens */
   "agent.archive": {
@@ -990,6 +990,21 @@ export interface Methods {
     params: T.ProviderEnabledParams;
     result: T.ProviderInfo[];
   };
+  /** Turn the relay route on or off: persisted to [relay] enabled in config.toml and applied now, without a restart */
+  "relay.enabled.set": {
+    params: T.EnabledParams;
+    result: T.RelayEnabledSetResult;
+  };
+  /** A pairing offer for this host over the relay, with a single-use invitation for the caller's own account. Needs the relay enabled */
+  "relay.offer.create": {
+    params: T.OfferParams;
+    result: T.OfferResult;
+  };
+  /** The relay route: whether it is enabled, its endpoint and connection state */
+  "relay.status.get": {
+    params: T.Empty;
+    result: T.RelayEnabledSetResult;
+  };
   /** Every method and topic with JSON schemas */
   "rpc.list": {
     params: T.Empty;
@@ -1730,6 +1745,9 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "provider.profiles.replace": { perm: "client", mcp: false, doc: "Save the host's complete agent profile list atomically" },
   "provider.profiles.set": { perm: "client", mcp: false, doc: "Create or replace a provider profile, chosen at agent.create {profile}" },
   "provider.settings.set_enabled": { perm: "client", mcp: false, doc: "Set which providers can be selected for new agents on this host" },
+  "relay.enabled.set": { perm: "client", mcp: false, doc: "Turn the relay route on or off: persisted to [relay] enabled in config.toml and applied now, without a restart" },
+  "relay.offer.create": { perm: "client", mcp: false, doc: "A pairing offer for this host over the relay, with a single-use invitation for the caller's own account. Needs the relay enabled" },
+  "relay.status.get": { perm: "client", mcp: false, doc: "The relay route: whether it is enabled, its endpoint and connection state" },
   "rpc.list": { perm: "agent", mcp: false, doc: "Every method and topic with JSON schemas" },
   "schedule.create": { perm: "agent", mcp: true, doc: "Create or replace a recurring prompt" },
   "schedule.delete": { perm: "agent", mcp: true, doc: "Remove a recurring prompt" },

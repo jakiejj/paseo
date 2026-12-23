@@ -42,7 +42,7 @@ The code reads Cargo's internal layout (`build/<package>/<hash>/`). If a Cargo r
 
 ## Build log
 
-Each finished job appends a line to `builds.jsonl` in the pool root: tool, wait and run time, exit code, units compiled, and `seed` (`hit`, `missing`, `no-cow`, `off`, `failed`). `paseo-build status` sums the last 24 hours of Cargo jobs in `cargo24h`. Use it to see whether first builds hit and whether repeat builds compile nothing.
+Each finished job appends a line to `builds.jsonl` in the pool root: tool, working directory, command, wait and run time, exit code, units compiled, and `seed` (`hit`, `missing`, `no-cow`, `off`, `failed`). Arguments can hold secrets, so only Cargo's are logged, and those only up to `--`. `pool-events.jsonl` records each snapshot the disk floor removed or refused, with the free space at that moment; `paseo-build status` shows the last ten as `snapshotEvents`. `paseo-build status` sums the last 24 hours of Cargo jobs in `cargo24h`. Use it to see whether first builds hit and whether repeat builds compile nothing.
 
 ## Build label
 

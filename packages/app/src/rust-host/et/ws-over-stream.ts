@@ -43,14 +43,12 @@ export interface OpenStreamWebSocketOptions {
   url: string;
   headers?: Record<string, string>;
   protocols?: string[];
-  random?: () => number;
   maxMessageBytes?: number;
 }
 
-function randomBytes(n: number, random: () => number): Uint8Array {
-  const out = new Uint8Array(n);
-  for (let i = 0; i < n; i++) out[i] = Math.floor(random() * 256) & 0xff;
-  return out;
+/** RFC 6455 §10.3: masks and the handshake key come from a strong source of entropy. */
+function randomBytes(n: number): Uint8Array {
+  return globalThis.crypto.getRandomValues(new Uint8Array(n));
 }
 
 export function encodeClientFrame(
@@ -108,11 +106,17 @@ interface Frame {
 function createFrameReader(stream: ByteStream, initial: Uint8Array, maxMessage: number) {
   let buffer = initial;
   const need = async (n: number) => {
-    while (buffer.length < n) {
+    if (buffer.length >= n) return;
+    // Join once: a large message arrives in thousands of chunks.
+    const chunks = [buffer];
+    let total = buffer.length;
+    while (total < n) {
       const chunk = await stream.read(READ_CHUNK);
       if (chunk === null) throw new Error("Connection closed");
-      buffer = buffer.length === 0 ? chunk : concatBytes([buffer, chunk]);
+      chunks.push(chunk);
+      total += chunk.length;
     }
+    buffer = concatBytes(chunks);
   };
   const readLength = async (): Promise<{ length: number; offset: number }> => {
     const short = buffer[1] & 0x7f;
@@ -191,7 +195,6 @@ export async function openStreamWebSocket(
   options: OpenStreamWebSocketOptions,
   events: StreamWebSocketEvents,
 ): Promise<StreamWebSocket> {
-  const random = options.random ?? Math.random;
   const maxMessage = options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE;
   const { stream } = options;
   const { host, path } = requestTarget(options.url);
@@ -200,7 +203,7 @@ export async function openStreamWebSocket(
     `Host: ${host}`,
     "Upgrade: websocket",
     "Connection: Upgrade",
-    `Sec-WebSocket-Key: ${base64Encode(randomBytes(16, random))}`,
+    `Sec-WebSocket-Key: ${base64Encode(randomBytes(16))}`,
     "Sec-WebSocket-Version: 13",
   ];
   if (options.protocols && options.protocols.length > 0) {
@@ -236,7 +239,7 @@ export async function openStreamWebSocket(
     return next;
   };
   const sendFrame = (opcode: number, payload: Uint8Array) =>
-    write(encodeClientFrame(opcode, payload, randomBytes(4, random)));
+    write(encodeClientFrame(opcode, payload, randomBytes(4)));
 
   const finish = (code: number, reason: string, error?: Error) => {
     if (closed) return;

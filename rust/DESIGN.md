@@ -322,7 +322,7 @@ These are already sound; borrow them as they are:
 | 4.2 Terminal worker    | D7 `pty-holder`                                       |
 | 7.4 Plugins, 7.6 Usage | D8 hooks and Rust plugins                             |
 | 6.3 Connected hosts    | Replaced by D11 clusters (required)                   |
-| 6.1 Relay, 6.4 Hub     | Not in this design                                    |
+| 6.4 Hub                | Not in this design                                    |
 | Client                 | D10: shared app, Rust operations and RS topic store   |
 | Windows desktop        | Not in v1: the daemon builds for Linux and macOS only |
 

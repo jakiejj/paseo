@@ -88,6 +88,11 @@ export function deviceKindOf(
 export interface ConnectionOptions {
   url: string;
   transportFactory: DaemonTransportFactory;
+  /**
+   * The factory reaches this one daemon through an encrypted relay tunnel, whatever the URL says:
+   * the token goes in the header only, no other member is dialed, and compression is worth it.
+   */
+  relayed?: boolean;
   token?: string;
   clientName?: string;
   /** The device this client is; sent in every hello. */
@@ -213,6 +218,11 @@ const LIVENESS_INTERVAL_MS = 10_000;
 const LIVENESS_TIMEOUT_MS = 15_000;
 /** The daemon closes a connection whose token was revoked with this code. */
 const TOKEN_REVOKED_CLOSE = 4003;
+/**
+ * The relay tunnel's endpoint security failed (TS `PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE`). Another
+ * attempt meets the same key, so it stops here until the user or the app asks again.
+ */
+export const ENDPOINT_SECURITY_CLOSE = 4002;
 /** The daemon evicted this session. Nothing is revoked, so the device may sign in again. */
 const SESSION_EVICTED_CLOSE = 4401;
 const utf8 = new TextDecoder();
@@ -325,9 +335,13 @@ export class Connection {
     return this.onFallback() ? this.welcome?.host : undefined;
   }
 
+  private failover(): ConnectionOptions["failover"] {
+    return this.opts.relayed ? false : this.opts.failover;
+  }
+
   /** The entry URL first; after `afterAttempts` failures, rotate through the members. */
   private pickUrl(): string {
-    const f = this.opts.failover;
+    const f = this.failover();
     if (f === false || this.members.length === 0) return this.opts.url;
     const after = Math.max(1, f?.afterAttempts ?? FAILOVER_AFTER_ATTEMPTS);
     if (this.attempt <= after) return this.opts.url;
@@ -418,6 +432,7 @@ export class Connection {
   }
 
   private tokenInHeaderOnly(): boolean {
+    if (this.opts.relayed) return true;
     if (this.opts.tokenIn) return this.opts.tokenIn === "header";
     if ((this.opts.transportFactory as { headerAuth?: boolean }).headerAuth === true) return true;
     // React Native's WebSocket takes headers; a browser's cannot.
@@ -468,7 +483,7 @@ export class Connection {
     const configured = this.opts.frameCodecs;
     const names = configured?.filter((c): c is string => typeof c === "string") ?? [];
     if (configured && (configured.length === 0 || names.length > 0)) return names;
-    return isLocalDaemonUrl(this.url) ? [] : offeredCodecs();
+    return isLocalDaemonUrl(this.url) && !this.opts.relayed ? [] : offeredCodecs();
   }
 
   private token(): string | undefined {
@@ -580,6 +595,10 @@ export class Connection {
           this.authFailure = new DaemonAuthenticationError("incorrect_password");
           this.shouldReconnect = false;
         }
+        if (code === ENDPOINT_SECURITY_CLOSE && this.opts.relayed) {
+          this.lastError = reason;
+          this.shouldReconnect = false;
+        }
         this.handleClose(reason);
       }),
       transport.onError((event) => {
@@ -611,7 +630,7 @@ export class Connection {
     });
     this.lastRttMs = null;
     this.scheduleLiveness();
-    if (welcome.cluster && this.opts.failover !== false) void this.learnMembers();
+    if (welcome.cluster && this.failover() !== false) void this.learnMembers();
     if (this.onFallback()) this.scheduleReturnProbe();
     for (const l of Array.from(this.welcomeListeners)) l(welcome);
     // Resubscribe everything; topics with a seq resume where they left off. Another
@@ -644,7 +663,7 @@ export class Connection {
   }
 
   private scheduleReturnProbe(): void {
-    const f = this.opts.failover;
+    const f = this.failover();
     if (f === false || this.returnTimer || this.returnProbe || this.returnDrain) return;
     this.returnTimer = setTimeout(() => {
       this.returnTimer = null;

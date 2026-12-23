@@ -111,7 +111,7 @@ behavior with a Rust test.
 
 Run the replays from `rust/`:
 
-- `cargo test -p paseo-agents --lib provider_parity` for provider decisions.
+- `cargo test -p paseo-agents -p paseo-claude -p paseo-codex --lib provider_parity` for provider decisions.
 - `cargo test -p paseo-agents --test codex_native -- codex_provider_parity` for the Codex
   app-server.
 
@@ -121,7 +121,7 @@ labels, so preserve equality and event order when you extend a recording.
 For a Claude transport change, run `bash scripts/ci/provider-parity.sh sync` from the repo root,
 then the native client's own tests from `rust/`:
 
-- `cargo test -p paseo-agents --lib claude_native`
+- `cargo test -p paseo-claude --lib claude_native`
 - `cargo test -p paseo-agents --test lifecycle claude_native`
 
 They play a scripted `claude` CLI, so they need no live account. Put `node` on `PATH`: the

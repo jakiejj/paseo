@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use paseo_plugin::{Task, TaskSession, TaskSink, TaskWatch, async_trait};
 use serde_json::{Value, json};
 
-use crate::acp;
+use paseo_provider::acp;
 
 pub(super) struct Events {
     session: TaskSession,

@@ -63,7 +63,7 @@ pub async fn recovers() -> anyhow::Result<()> {
         let _ = signal(pid, "-CONT");
         let _ = signal(pid, "-KILL");
     }
-    for group in paseo_agents::live_adapter_groups(&home.join(STORE)).unwrap_or_default() {
+    for group in paseo_provider::procs::live_recorded(&home.join(STORE)).unwrap_or_default() {
         kill_group(group);
     }
     result

@@ -16,7 +16,7 @@ use paseo_plugin::{RewindFork, SessionRewind};
 use paseo_protocol::types::{TimelineItem, TimelineKind};
 use serde_json::{Value, json};
 
-use crate::acp::{Conn, RpcError};
+use paseo_provider::acp::{Conn, RpcError};
 
 /// One prompt as the provider got it: the `user_message` rows of a group sent together
 /// (`data.batch`), or a single row. As TS agent-timeline.ts `providerGroups`.
@@ -159,13 +159,13 @@ impl SessionRewind for ClaudeRewind {
             .state_dir
             .as_deref()
             .context("no Claude state directory")?;
-        let path = crate::sessions::claude_transcript(state, &f.cwd, &f.session_id);
+        let path = paseo_claude::sessions::claude_transcript(state, &f.cwd, &f.session_id);
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         let new_id = new_session_id();
         let forked = fork_claude_transcript(&text, f.ordinal, &f.prompt, &new_id)?;
         write_new(
-            &crate::sessions::claude_transcript(state, &f.cwd, &new_id),
+            &paseo_claude::sessions::claude_transcript(state, &f.cwd, &new_id),
             &forked,
         )?;
         Ok(new_id)
@@ -184,7 +184,7 @@ pub(crate) struct CodexRewind;
 #[async_trait]
 impl SessionRewind for CodexRewind {
     async fn fork_before_prompt(&self, f: &RewindFork) -> anyhow::Result<String> {
-        crate::codex::one_shot(&f.launch, &f.cwd, |conn| async move {
+        paseo_codex::codex::one_shot(&f.launch, &f.cwd, |conn| async move {
             codex_fork(&conn, f).await
         })
         .await
@@ -197,7 +197,7 @@ async fn codex_fork(conn: &Conn, f: &RewindFork) -> anyhow::Result<String> {
     let model = f
         .model
         .as_deref()
-        .map(|m| crate::codex::items::split_model_choice(m).0);
+        .map(|m| paseo_codex::codex::items::split_model_choice(m).0);
     // Match revertCodexConversation: no writes to the parent, no rollback
     // on the copy. A full fork followed by revert is not a supported RPC.
     let forked = conn
@@ -361,7 +361,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let (state, cwd) = (dir.path().join("claude"), dir.path().join("repo"));
         std::fs::create_dir_all(&cwd)?;
-        let original = crate::sessions::claude_transcript(&state, &cwd, "sess-1");
+        let original = paseo_claude::sessions::claude_transcript(&state, &cwd, "sess-1");
         std::fs::create_dir_all(original.parent().unwrap_or(&cwd))?;
         let text = [
             line("p1", None, "user", json!("first ask")),
@@ -395,8 +395,9 @@ mod tests {
         };
         let new_id = ClaudeRewind.fork_before_prompt(&fork).await?;
         assert_ne!(new_id, "sess-1");
-        let forked =
-            std::fs::read_to_string(crate::sessions::claude_transcript(&state, &cwd, &new_id))?;
+        let forked = std::fs::read_to_string(paseo_claude::sessions::claude_transcript(
+            &state, &cwd, &new_id,
+        ))?;
         assert!(
             forked.contains("first ask") && !forked.contains("second ask"),
             "{forked}"

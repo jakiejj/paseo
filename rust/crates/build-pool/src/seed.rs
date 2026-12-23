@@ -1,8 +1,9 @@
 //! Copy-on-write snapshots of a warm Cargo target.
 
-use crate::{Lease, Pool, cache, cargo::Invocation, digest, pool};
+use crate::{Lease, Pool, builds, cache, cargo::Invocation, digest, pool};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, CWD, Timestamps, UTIME_OMIT, utimensat};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -384,8 +385,14 @@ pub async fn publish(
         .collect();
     prune(source, target, &record, cargo)?;
     let v = rustix::fs::statvfs(&pool.root)?;
-    if v.f_bavail.saturating_mul(v.f_frsize) >> 30 < pool.limits.free_disk_gib {
+    let free = v.f_bavail.saturating_mul(v.f_frsize) >> 30;
+    if free < pool.limits.free_disk_gib {
         eprintln!("build pool: skipping Rust snapshot below disk floor");
+        builds::event(
+            pool,
+            "publish-skipped",
+            json!({"freeGib": free, "snapshot": about}),
+        );
         return Ok(());
     }
     fs::create_dir_all(base)?;
@@ -452,7 +459,9 @@ pub fn list(pool: &Pool) -> serde_json::Value {
     all.into_iter().map(|(_, row)| row).collect()
 }
 
-pub fn reclaim(pool: &Pool) -> bool {
+/// Remove the snapshots nobody is reading. `free_gib` is the free disk that triggered this, and
+/// goes into the event each removal records.
+pub fn reclaim(pool: &Pool, free_gib: u64) -> bool {
     let Ok(entries) = fs::read_dir(pool.root.join("rust")) else {
         return false;
     };
@@ -463,12 +472,26 @@ pub fn reclaim(pool: &Pool) -> bool {
             && let Ok(Some(_lock)) = pool::lock(&base.join("lock"))
         {
             removed |= clean_pending(&base).unwrap_or(false);
+            let about = snapshot_about(&base);
             if let Ok(Some(old)) = retire(&base) {
+                builds::event(
+                    pool,
+                    "snapshot-reclaimed",
+                    json!({"freeGib": free_gib, "snapshot": about}),
+                );
                 removed |= old.close().is_ok();
             }
         }
     }
     removed
+}
+
+/// The `about` file of the snapshot in `base`, or null when there is none.
+fn snapshot_about(base: &Path) -> serde_json::Value {
+    fs::read(base.join("snapshot").join("about"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(serde_json::Value::Null)
 }
 
 /// Linux stamps files from a clock that ticks every few milliseconds. Wait until a later write is
@@ -917,11 +940,39 @@ edition="2024"
         assert_eq!(binary(&b)?, "new");
         assert_eq!(bytes(&base)?, before);
         let guard = cache::reader(&base.join("lock")).await?;
-        assert!(!reclaim(&pool));
+        assert!(!reclaim(&pool, 7));
         drop(guard);
-        assert!(reclaim(&pool));
+        assert!(reclaim(&pool, 7));
         assert!(base.join("lock").is_file());
         assert_eq!(adopt(&base, &b, &[]).await, Adoption::Missing);
+        let last = builds::recent_events(&pool)
+            .pop()
+            .expect("an eviction event");
+        assert_eq!(last["event"], "snapshot-reclaimed");
+        assert_eq!(last["freeGib"], 7);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_publish_says_why() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let a = checkout(&root, "a")?;
+        run(&a, &["build"])?;
+        let refused = Pool {
+            root: root.clone(),
+            limits: pool::Limits {
+                free_disk_gib: u64::MAX,
+                ..Default::default()
+            },
+        };
+        let base = root.join("namespace");
+        share(&refused, &base, &a).await?;
+        assert!(!base.join("snapshot").exists());
+        let events = builds::recent_events(&refused);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["event"], "publish-skipped");
+        assert!(events[0]["freeGib"].is_u64());
         Ok(())
     }
 

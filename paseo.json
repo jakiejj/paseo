@@ -52,7 +52,19 @@
           },
           {
             "dir": "rust",
-            "cmd": ["cargo", "test", "-p", "paseo-agents", "--no-run"]
+            "cmd": [
+              "cargo",
+              "test",
+              "-p",
+              "paseo-provider",
+              "-p",
+              "paseo-claude",
+              "-p",
+              "paseo-codex",
+              "-p",
+              "paseo-agents",
+              "--no-run"
+            ]
           }
         ]
       },

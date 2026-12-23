@@ -289,7 +289,7 @@ pub async fn run(config: Config) -> anyhow::Result<()> {
         () = stop_signal() => Ok(None),
     };
     let groups = if matches!(&served, Ok(Some(_))) {
-        paseo_agents::live_adapter_groups(&store).context("read the holder's adapter groups")
+        paseo_provider::procs::live_recorded(&store).context("read the holder's adapter groups")
     } else {
         Ok(Vec::new())
     };

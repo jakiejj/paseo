@@ -11,13 +11,15 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
-use paseo_plugin::{OnText, ProviderLaunch, SideConversation, SideConversations, SideOpen};
+use paseo_plugin::{OnText, SideConversation, SideConversations, SideOpen};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::{Adapter, Conn, Handler, Launch, RpcError};
-use crate::codex::items;
+use paseo_codex::codex::{items, launch_app_server as launch};
+#[cfg(test)]
+use paseo_plugin::ProviderLaunch;
+use paseo_provider::acp::{Conn, Handler, RpcError};
 
 /// Codex's `SIDE_DEVELOPER_INSTRUCTIONS` with its temporary side-chat line.
 const DEVELOPER: &str = include_str!("side_dev.txt");
@@ -72,25 +74,6 @@ fn model_effort(id: &str) -> (&str, Option<&str>) {
     match id.split_once('/') {
         Some((m, e)) => (m, Some(e)),
         None => (id, None),
-    }
-}
-
-/// `codex app-server`: the agent's own command when it runs one, else `codex` on PATH.
-pub(crate) fn launch(l: &ProviderLaunch) -> Launch {
-    let app_server = l.args.iter().any(|a| a == "app-server");
-    Launch {
-        command: if app_server {
-            l.command.clone()
-        } else {
-            "codex".into()
-        },
-        args: if app_server {
-            l.args.clone()
-        } else {
-            vec!["app-server".into()]
-        },
-        env: l.env.clone(),
-        adapter: Adapter::Native(crate::codex::spawn),
     }
 }
 

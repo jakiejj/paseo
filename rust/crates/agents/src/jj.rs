@@ -15,7 +15,7 @@ use paseo_core::{ApiError, ApiResult, Ctx};
 use paseo_jj::agents::{ENV_AGENT, ENV_GIT, ENV_JJ, SHIM_DIR, is_shared, write_agents};
 use paseo_protocol::types::Workspace;
 
-use crate::acp::Launch;
+use paseo_provider::acp::Launch;
 
 /// The jj instructions, sent with the first prompt of each adapter
 /// connection. `<bookmark>` becomes the workspace's bookmark.

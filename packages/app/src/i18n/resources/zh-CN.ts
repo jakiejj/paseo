@@ -3,6 +3,7 @@ import { rustV2 } from "./rust-v2";
 import { type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { permissionGrants } from "./permission-grants";
+import { rustRelay } from "./rust-relay";
 import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
@@ -4601,4 +4602,5 @@ export const zhCN: TranslationResources = {
   },
   mcpServer: mcpServer["zh-CN"],
   permissionGrants: permissionGrants["zh-CN"],
+  rustRelay: rustRelay["zh-CN"],
 };
