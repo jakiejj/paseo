@@ -40,8 +40,8 @@ use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a cancel waits for the CLI to acknowledge the interrupt.
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
-/// The Stop hook's callback id in `initialize`.
-const STOP_HOOK: &str = "hook_0";
+/// The Stop hook's callback id in `initialize`: after the three subagent effort hooks.
+const STOP_HOOK: &str = "hook_3";
 
 /// `DEFAULT_MODES` in claude/agent.ts.
 const MODES: [(&str, &str, &str); 5] = [
@@ -132,7 +132,10 @@ struct St {
 struct Session {
     id: String,
     cwd: String,
-    mcp: Value,
+    /// The external MCP servers, in request order.
+    mcp: Vec<launch::Server>,
+    /// The builtin Paseo server, served in process (`mcp.rs`).
+    paseo: Option<Arc<mcp::PaseoServer>>,
     /// Launch with `--resume`: the conversation exists.
     resume: bool,
     mode: String,
@@ -306,7 +309,12 @@ impl Inner {
         let session = Session {
             id: id.clone(),
             cwd: cwd.into(),
-            mcp: launch::mcp_config(&params["mcpServers"]),
+            mcp: launch::external_servers(&params["mcpServers"]),
+            paseo: mcp::builtin_endpoint(&params["mcpServers"])
+                .map(mcp::PaseoServer::new)
+                .transpose()
+                .map_err(|e| RpcError::internal(format!("{e:#}")))?
+                .map(Arc::new),
             resume: resuming,
             mode: meta["modeId"]
                 .as_str()
@@ -367,6 +375,13 @@ impl Inner {
                 self.exited().await;
             }
         }
+        // The SDK captures the in-process server before it sends `initialize`.
+        let paseo = self.st().session.as_ref().and_then(|s| s.paseo.clone());
+        let manifest = match &paseo {
+            Some(server) => server.capture_manifest().await,
+            None => None,
+        };
+        let mut external: Vec<launch::Server> = vec![];
         let (launch, cwd, generation, keep_snapshot) = {
             let mut st = self.st();
             let s = st
@@ -375,7 +390,12 @@ impl Inner {
                 .ok_or_else(|| RpcError::internal("No open Claude session"))?;
             s.relaunch = false;
             let mut launch = self.launch.clone();
-            launch.args.extend(launch::args(s));
+            // External servers go in `initialize` (`mcpServersDelivery: "initialize"`), so they
+            // are not on argv. The version gate for CLIs that predate it is still to come.
+            launch
+                .args
+                .extend(launch::args(s, &s.mcp, !s.mcp.is_empty()));
+            external = s.mcp.clone();
             launch.env.extend(launch::env());
             let cwd = PathBuf::from(&s.cwd);
             let keep = s.keep_snapshot;
@@ -386,8 +406,9 @@ impl Inner {
             inner: self.clone(),
             generation,
         });
-        let cli = Conn::spawn_process(&launch, &cwd, handler)
-            .map_err(|e| RpcError::internal(format!("{e:#}")))?;
+        let cli =
+            Conn::spawn_process_unsetting(&launch, &cwd, handler, launch::UNSET_ENV.as_slice())
+                .map_err(|e| RpcError::internal(format!("{e:#}")))?;
         {
             let mut st = self.st();
             st.labels.clear();
@@ -401,7 +422,7 @@ impl Inner {
         }
         self.frame(json!({"type": "reset"})).await;
         self.publish().await;
-        let init = launch::initialize(keep_snapshot);
+        let init = launch::initialize(keep_snapshot, paseo.is_some(), manifest, &external);
         let response = match self.control(&cli, init, CONTROL_TIMEOUT).await {
             Ok(r) => r,
             Err(e) => {
@@ -740,6 +761,7 @@ impl Inner {
                         .await;
                 });
             }
+            "mcp_message" => self.mcp_message(cli, request_id, request).await,
             "hook_callback" => {
                 if request["callback_id"] == STOP_HOOK
                     && request["input"]["hook_event_name"] == "Stop"

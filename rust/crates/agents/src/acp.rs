@@ -259,6 +259,16 @@ impl Conn {
         cwd: &Path,
         handler: Arc<dyn Handler>,
     ) -> anyhow::Result<Arc<Conn>> {
+        Self::spawn_process_unsetting(launch, cwd, handler, &[])
+    }
+
+    /// [`Conn::spawn_process`], also without the inherited variables named in `unset`.
+    pub fn spawn_process_unsetting(
+        launch: &Launch,
+        cwd: &Path,
+        handler: Arc<dyn Handler>,
+        unset: &[&str],
+    ) -> anyhow::Result<Arc<Conn>> {
         // A missing folder otherwise fails the spawn with ENOENT against the adapter's binary, which
         // reads as a missing node. Say which folder is gone; the TypeScript daemon says the same.
         ensure_working_dir(cwd)?;
@@ -270,6 +280,9 @@ impl Conn {
             if key.to_string_lossy().starts_with("PASEO_") {
                 cmd.env_remove(key);
             }
+        }
+        for key in unset {
+            cmd.env_remove(key);
         }
         cmd.args(&launch.args)
             .envs(&launch.env)

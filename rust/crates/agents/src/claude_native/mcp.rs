@@ -1,1 +1,469 @@
 //! The daemon's Paseo MCP server, served to the CLI in process (`mcp_message`).
+//!
+//! Port of rs-worker-mcp.ts (`createWorkerPaseoServer`): the CLI sees the server as an
+//! in-process `sdk` server named `paseo`, and its `tools/list` and `tools/call` go to the
+//! daemon's `/mcp` endpoint. The bearer token stays in this process, out of argv and the
+//! CLI's environment (the SDK sends an argv server's headers on the command line).
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use std::sync::Arc;
+
+use super::{Inner, random_uuid};
+use crate::acp::Conn;
+
+mod sse;
+
+/// The server's name, as the CLI addresses it (`PASEO_MCP_SERVER_NAME`).
+pub(super) const SERVER_NAME: &str = "paseo";
+/// `serverInfo.version` in rs-worker-mcp.ts.
+const SERVER_VERSION: &str = "2.0.0";
+/// The legacy protocol revisions the MCP server library answers `initialize` with, the
+/// latest first (`SUPPORTED_PROTOCOL_VERSIONS` in @modelcontextprotocol/core).
+const PROTOCOL_VERSIONS: [&str; 5] = [
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+    "2024-10-07",
+];
+/// The SDK version the worker's bundled SDK reports, in the manifest capture's clientInfo.
+const SDK_VERSION: &str = "0.3.354";
+
+/// The response to a notification in the SDK's `mcp_message` branch (sdk.mjs).
+fn notification_reply() -> Value {
+    json!({"jsonrpc": "2.0", "result": {}, "id": 0})
+}
+
+/// Why a call produced no reply: a JSON-RPC error, or the CLI cancelled it (no reply is sent).
+#[derive(Debug)]
+pub(super) enum Failed {
+    Rpc(RpcFailure),
+    Cancelled,
+}
+
+/// A JSON-RPC error: the McpServer library's code and message.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct RpcFailure {
+    pub code: i64,
+    pub message: String,
+}
+
+impl RpcFailure {
+    fn method_not_found() -> Self {
+        Self {
+            code: -32601,
+            message: "Method not found".into(),
+        }
+    }
+
+    /// A thrown error inside a handler (the library's InternalError).
+    pub(super) fn internal(message: impl Into<String>) -> Self {
+        Self {
+            code: -32603,
+            message: message.into(),
+        }
+    }
+}
+
+/// `pairs` in rs-worker.ts: `[{name, value}]` to a header map, a later name overrides an earlier.
+fn header_pairs(pairs: &Value) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    for p in pairs.as_array().into_iter().flatten() {
+        let (Some(name), Some(value)) = (p["name"].as_str(), p["value"].as_str()) else {
+            continue;
+        };
+        match out.iter_mut().find(|(n, _)| n == name) {
+            Some(entry) => entry.1 = value.into(),
+            None => out.push((name.into(), value.into())),
+        }
+    }
+    out
+}
+
+/// The daemon endpoint of a `paseoBuiltin` server in `session/new`.
+pub(super) struct Endpoint {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+/// The endpoint of the builtin Paseo server, when the session gets one. rs-worker.ts uses it
+/// only when no external server is named `paseo`.
+pub(super) fn builtin_endpoint(servers: &Value) -> Option<Endpoint> {
+    let external_paseo = servers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|s| s["name"] == SERVER_NAME && s["paseoBuiltin"] != true);
+    if external_paseo {
+        return None;
+    }
+    let mut builtin = None;
+    for s in servers.as_array().into_iter().flatten() {
+        if s["name"] == SERVER_NAME && s["type"] == "http" && s["paseoBuiltin"] == true {
+            builtin = Some(Endpoint {
+                url: s["url"].as_str().unwrap_or_default().into(),
+                headers: header_pairs(&s["headers"]),
+            });
+        }
+    }
+    builtin
+}
+
+/// The server one CLI process talks to. Calls are answered as they finish, so a
+/// long call never holds the CLI's message pump.
+pub(super) struct PaseoServer {
+    endpoint: Endpoint,
+    client: reqwest::Client,
+    /// The JSON-RPC id of the next call to the daemon (`++id` in rs-worker-mcp.ts).
+    next_id: AtomicU64,
+    /// Calls awaiting a reply, by the CLI's request id (JSON text, so `1` and `"1"` differ).
+    calls: Mutex<HashMap<String, CancellationToken>>,
+}
+
+impl PaseoServer {
+    pub(super) fn new(endpoint: Endpoint) -> anyhow::Result<Self> {
+        // rs-worker-mcp.ts sends `redirect: "error"`: a redirect never reaches the daemon.
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?;
+        Ok(Self {
+            endpoint,
+            client,
+            next_id: AtomicU64::new(0),
+            calls: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// `notifications/cancelled`: stops the call the CLI names, which sends no reply.
+    fn cancel(&self, params: &Value) {
+        let key = params["requestId"].to_string();
+        if let Some(token) = self
+            .calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key)
+        {
+            token.cancel();
+        }
+    }
+
+    /// `tools/list` and `tools/call`: the daemon's reply, or the error it maps to.
+    async fn forward(
+        &self,
+        method: &str,
+        params: &Value,
+        cancel: &CancellationToken,
+        progress: &mut (dyn FnMut(Value) -> futures::future::BoxFuture<'static, ()> + Send),
+    ) -> Result<Value, Failed> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let body = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": if params.is_null() { json!({}) } else { params.clone() },
+            "id": id,
+        });
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (name, value) in &self.endpoint.headers {
+            let (Ok(name), Ok(value)) = (
+                reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+                reqwest::header::HeaderValue::from_str(value),
+            ) else {
+                continue;
+            };
+            headers.insert(name, value);
+        }
+        headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("application/json, text/event-stream"),
+        );
+        headers.insert(
+            reqwest::header::CONTENT_TYPE,
+            reqwest::header::HeaderValue::from_static("application/json"),
+        );
+        let send = self
+            .client
+            .post(&self.endpoint.url)
+            .headers(headers)
+            .json(&body)
+            .send();
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Err(Failed::Cancelled),
+            r = send => r,
+        }
+        .map_err(|_| Failed::Rpc(RpcFailure::internal("fetch failed")))?;
+        let status = response.status();
+        // A redirect is an error for fetch with `redirect: "error"`.
+        if status.is_redirection() {
+            return Err(Failed::Rpc(RpcFailure::internal("fetch failed")));
+        }
+        if !status.is_success() {
+            return Err(Failed::Rpc(RpcFailure::internal(format!(
+                "Paseo MCP returned HTTP {}",
+                status.as_u16()
+            ))));
+        }
+        match sse::read_reply(response, cancel, progress).await? {
+            sse::Reply::Error(message) => Err(Failed::Rpc(RpcFailure::internal(message))),
+            sse::Reply::Result(result) => Ok(result),
+        }
+    }
+
+    /// One request from the CLI, answered as the McpServer library answers it.
+    pub(super) async fn request(
+        &self,
+        request_id: String,
+        method: &str,
+        params: &Value,
+        progress: &mut (dyn FnMut(Value) -> futures::future::BoxFuture<'static, ()> + Send),
+    ) -> Result<Value, Failed> {
+        match method {
+            "initialize" => Ok(initialize_result(params)),
+            "ping" => Ok(json!({})),
+            "tools/list" | "tools/call" => {
+                let cancel = CancellationToken::new();
+                self.calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(request_id.clone(), cancel.clone());
+                let result = self.forward(method, params, &cancel, progress).await;
+                self.calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&request_id);
+                let result = result?;
+                let (valid, message) = if method == "tools/list" {
+                    (valid_tool_list(&result), "Invalid Paseo MCP tool list")
+                } else {
+                    (valid_call_result(&result), "Invalid Paseo MCP tool result")
+                };
+                if valid {
+                    Ok(result)
+                } else {
+                    Err(Failed::Rpc(RpcFailure::internal(message)))
+                }
+            }
+            _ => Err(Failed::Rpc(RpcFailure::method_not_found())),
+        }
+    }
+
+    /// The manifest of this server, as the SDK captures it before `initialize`
+    /// (sdk.mjs `captureSdkMcpServerManifests`): the server's own `initialize` answer and,
+    /// when it advertises tools, its `tools/list`. None when either answers with an error.
+    pub(super) async fn capture_manifest(&self) -> Option<Value> {
+        let mut quiet =
+            |_: Value| -> futures::future::BoxFuture<'static, ()> { Box::pin(async {}) };
+        let init = self
+            .request(
+                "sdk-manifest-capture:initialize".into(),
+                "initialize",
+                &json!({
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "claude-code", "title": "Claude Code",
+                        "description": "Anthropic's agentic coding tool",
+                        "websiteUrl": "https://claude.com/claude-code", "version": SDK_VERSION},
+                }),
+                &mut quiet,
+            )
+            .await
+            .ok()?;
+        self.notify("notifications/initialized", &json!({}));
+        let mut manifest = json!({"initializeResult": init.clone()});
+        // `"tools" in capabilities`, not null (sdk.mjs captureSdkMcpServerManifests).
+        if !init["capabilities"]["tools"].is_null() {
+            let list = self
+                .request(
+                    "sdk-manifest-capture:tools-list".into(),
+                    "tools/list",
+                    &json!({}),
+                    &mut quiet,
+                )
+                .await
+                .ok()?;
+            // A paginated list is left to the CLI.
+            if list.get("nextCursor").is_none() {
+                manifest["toolsListResult"] = list;
+            }
+        }
+        Some(manifest)
+    }
+
+    /// A notification from the CLI: only cancellation has an effect.
+    pub(super) fn notify(&self, method: &str, params: &Value) {
+        if method == "notifications/cancelled" {
+            self.cancel(params);
+        }
+    }
+}
+
+/// `specTypeSchemas.ListToolsResult` (rs-worker-mcp.ts), approximated: an object whose `tools`
+/// entries each name a tool with an object input schema. The zod shape is not reproduced.
+fn valid_tool_list(result: &Value) -> bool {
+    result.is_object()
+        && result["tools"].as_array().is_some_and(|tools| {
+            tools
+                .iter()
+                .all(|t| t["name"].is_string() && t["inputSchema"].is_object())
+        })
+}
+
+/// `specTypeSchemas.CallToolResult` (rs-worker-mcp.ts), approximated: an object with a
+/// `content` array, optional `structuredContent` object and `isError` boolean.
+fn valid_call_result(result: &Value) -> bool {
+    result.is_object()
+        && result["content"].is_array()
+        && (result.get("structuredContent").is_none_or(Value::is_object))
+        && (result.get("isError").is_none_or(Value::is_boolean))
+}
+
+/// `_oninitialize` of the MCP server library: echo a supported legacy revision, else the
+/// latest, with the server identity and the `tools` capability (`registerCapabilities`).
+fn initialize_result(params: &Value) -> Value {
+    let requested = params["protocolVersion"].as_str().unwrap_or_default();
+    let version = PROTOCOL_VERSIONS
+        .iter()
+        .find(|v| **v == requested)
+        .copied()
+        .unwrap_or(PROTOCOL_VERSIONS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}},
+        "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+    })
+}
+
+/// The wire message the CLI gets for a server message, a JSON-RPC envelope around `method`.
+fn server_notification(method: &str, params: &Value) -> Value {
+    json!({"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+impl Inner {
+    /// An `mcp_message` control request from the CLI (the SDK's `mcp_message` branch).
+    pub(super) async fn mcp_message(
+        self: &Arc<Self>,
+        cli: &Arc<Conn>,
+        request_id: String,
+        request: &Value,
+    ) {
+        let server = self.st().session.as_ref().and_then(|s| s.paseo.clone());
+        let name = request["server_name"].as_str().unwrap_or_default();
+        let Some(server) = server.filter(|_| name == SERVER_NAME) else {
+            // `U7` in sdk.mjs, with the name the CLI asked for.
+            let error = json!({"type": "control_response", "response": {
+                "subtype": "error", "request_id": request_id,
+                "error": format!("SDK MCP server not found: {name}"),
+            }});
+            let _ = cli.send_raw(&error).await;
+            return;
+        };
+        let message = request["message"].clone();
+        let is_request =
+            message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null());
+        if !is_request {
+            // A notification gets the SDK's fixed reply; cancellation is its only effect here.
+            if let Some(method) = message["method"].as_str() {
+                server.notify(method, &message["params"]);
+            }
+            let _ = cli
+                .send_raw(&super::control_success(
+                    &request_id,
+                    json!({"mcp_response": notification_reply()}),
+                ))
+                .await;
+            return;
+        }
+        // Answered on its own task, so the CLI's message pump keeps reading.
+        let cli = cli.clone();
+        tokio::spawn(async move {
+            let id = message["id"].clone();
+            let method = message["method"].as_str().unwrap_or_default().to_string();
+            let params = message["params"].clone();
+            // Each progress note goes to the CLI before the reply, as readReply awaits them.
+            let mut progress = |note: Value| {
+                let cli = cli.clone();
+                Box::pin(async move {
+                    let message = server_notification(
+                        note["method"].as_str().unwrap_or_default(),
+                        &note["params"],
+                    );
+                    let _ = cli
+                        .send_raw(
+                            &json!({"type": "control_request", "request_id": random_uuid(),
+                            "request": {"subtype": "mcp_message", "server_name": SERVER_NAME,
+                                "message": message}}),
+                        )
+                        .await;
+                }) as futures::future::BoxFuture<'static, ()>
+            };
+            let response = match server
+                .request(request_id.clone(), &method, &params, &mut progress)
+                .await
+            {
+                Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                Err(Failed::Rpc(e)) => json!({"jsonrpc": "2.0", "id": id,
+                    "error": {"code": e.code, "message": e.message}}),
+                // A cancelled call gets no reply.
+                Err(Failed::Cancelled) => return,
+            };
+            let _ = cli
+                .send_raw(&super::control_success(
+                    &request_id,
+                    json!({"mcp_response": response}),
+                ))
+                .await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_echoes_a_supported_revision_else_the_latest() {
+        let r = initialize_result(&json!({"protocolVersion": "2025-06-18"}));
+        assert_eq!(r["protocolVersion"], "2025-06-18");
+        let r = initialize_result(&json!({"protocolVersion": "1999-01-01"}));
+        assert_eq!(r["protocolVersion"], "2025-11-25");
+        assert_eq!(
+            r["serverInfo"],
+            json!({"name": "paseo", "version": "2.0.0"})
+        );
+    }
+
+    #[test]
+    fn builtin_endpoint_yields_to_an_external_paseo_server() {
+        let builtin = json!([{"name": "paseo", "type": "http", "url": "http://x/mcp",
+            "headers": [{"name": "Authorization", "value": "Bearer t"}], "paseoBuiltin": true}]);
+        let e = builtin_endpoint(&builtin).expect("builtin");
+        assert_eq!(
+            e.headers,
+            vec![("Authorization".to_string(), "Bearer t".to_string())]
+        );
+        let both = json!([builtin[0].clone(), {"name": "paseo", "type": "http", "url": "http://y/mcp", "headers": []}]);
+        assert!(builtin_endpoint(&both).is_none());
+    }
+
+    #[test]
+    fn header_pairs_keeps_the_last_value_of_a_name() {
+        let pairs = json!([{"name": "A", "value": "1"}, {"name": "B", "value": "2"}, {"name": "A", "value": "3"}]);
+        assert_eq!(
+            header_pairs(&pairs),
+            vec![
+                ("A".to_string(), "3".to_string()),
+                ("B".to_string(), "2".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_methods_are_method_not_found() {
+        assert_eq!(RpcFailure::method_not_found().code, -32601);
+    }
+}
