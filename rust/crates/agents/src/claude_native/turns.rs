@@ -239,7 +239,9 @@ impl St {
     /// A control request to the query `generation`, queued now and answered later.
     pub(super) fn request(&mut self, generation: u64, request: Value) -> Answer {
         let (tx, rx) = oneshot::channel();
-        if !self.turns.owns(generation) {
+        // A query that ended during its launch answers nothing either.
+        let ended = self.turns.query.as_ref().is_some_and(|q| q.ended.is_some());
+        if ended || !self.turns.owns(generation) {
             let _ = tx.send(Err(QUERY_CLOSED.into()));
             return rx;
         }
@@ -1619,14 +1621,14 @@ impl Inner {
             None => None,
         };
         let external = self.external_for_launch(skip).await;
-        let (answer, generation, receipt, startup) = self.with(|st| {
+        let (answer, generation, receipt) = self.with(|st| {
             if st.closed {
                 return Err(SESSION_CLOSED.to_string());
             }
             let s = st.session.as_ref().ok_or("No open Claude session")?;
             let (receipt, keep_snapshot) = launch::plan_prompt_snapshot(s);
             let caps = self.catalog.capabilities(s.opts.model.as_deref());
-            let startup = s.opts.startup_settings(&caps);
+            let settings = s.opts.launch_settings(&caps);
             let mut launch = self.launch.clone();
             // External servers go in `initialize` (`mcpServersDelivery: "initialize"`), so they
             // are not on argv.
@@ -1635,6 +1637,7 @@ impl Inner {
                 mode.unwrap_or(&s.mode),
                 &external,
                 !external.is_empty(),
+                settings,
             ));
             launch.env.extend(launch::env());
             let cwd = PathBuf::from(&s.cwd);
@@ -1680,45 +1683,11 @@ impl Inner {
                 gone: watch::Sender::new(()),
             });
             let init = launch::initialize(keep_snapshot, paseo.is_some(), manifest, &external);
-            Ok((st.request(generation, init), generation, receipt, startup))
+            Ok((st.request(generation, init), generation, receipt))
         })?;
-        // Port of `initializeLaunchedQuery`: only external servers make a launch wait for Claude.
-        let setup = if external.is_empty() {
-            let inner = self.clone();
-            tokio::spawn(async move {
-                let answer = answer.await;
-                if let Some(settings) = startup {
-                    let applied = inner
-                        .control(
-                            generation,
-                            json!({"subtype": "apply_flag_settings", "settings": settings}),
-                        )
-                        .await;
-                    if let Err(e) = applied {
-                        tracing::warn!("claude did not take the launch settings: {e}");
-                    }
-                }
-                inner.with(|st| st.initialized(generation, answer.ok().and_then(Result::ok)));
-            });
-            Ok(())
-        } else {
-            match answer.await {
-                // The CLI must confirm the servers it was sent (the SDK's check).
-                Ok(Ok(response)) if !response["mcp_servers_applied"].is_boolean() => {
-                    Err(launch::too_old_error(&response["claude_code_version"]))
-                }
-                Ok(Ok(response)) => {
-                    self.with(|st| st.initialized(generation, Some(response)));
-                    if self.st().closed {
-                        Err(SESSION_CLOSED.to_string())
-                    } else {
-                        Ok(())
-                    }
-                }
-                Ok(Err(e)) => Err(e),
-                Err(_) => Err(QUERY_CLOSED.into()),
-            }
-        };
+        let setup = self
+            .initialize_launched(generation, answer, !external.is_empty())
+            .await;
         if let Err(e) = setup {
             // A half-set-up query must not serve the next attempt.
             if self.st().turns.owns(generation) {
@@ -1743,6 +1712,42 @@ impl Inner {
             st.pump_ended(error.as_deref());
             Some(generation)
         }))
+    }
+
+    /// Port of `initializeLaunchedQuery` (agent.ts): only external servers make a launch wait
+    /// for `initialize`, and every launch waits for its flag settings.
+    async fn initialize_launched(
+        self: &Arc<Self>,
+        generation: u64,
+        answer: Answer,
+        external: bool,
+    ) -> Result<(), String> {
+        if external {
+            let response = answer.await.unwrap_or_else(|_| Err(QUERY_CLOSED.into()))?;
+            // The CLI must confirm the servers it was sent (the SDK's check).
+            if !response["mcp_servers_applied"].is_boolean() {
+                return Err(launch::too_old_error(&response["claude_code_version"]));
+            }
+            self.with(|st| st.initialized(generation, Some(response)));
+            if self.st().closed {
+                return Err(SESSION_CLOSED.into());
+            }
+        } else {
+            let inner = self.clone();
+            tokio::spawn(async move {
+                let answer = answer.await;
+                inner.with(|st| st.initialized(generation, answer.ok().and_then(Result::ok)));
+            });
+        }
+        // Read now: a setting can change while Claude starts.
+        let settings = self.st().session.as_ref().and_then(|s| {
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            s.opts.startup_settings(&caps)
+        });
+        match settings {
+            Some(settings) => self.apply_flag_settings(generation, settings).await,
+            None => Ok(()),
+        }
     }
 
     /// Port of `retireQuery` (agent.ts).
@@ -1880,7 +1885,7 @@ impl Inner {
         if let Some(q) = query {
             q.conn.kill().await;
         }
-        self.catalog.close().await;
+        self.catalog.close();
     }
 }
 

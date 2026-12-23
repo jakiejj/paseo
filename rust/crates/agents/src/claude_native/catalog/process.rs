@@ -2,13 +2,12 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::manifest::{names_claude_code, parse_code_version};
@@ -43,21 +42,6 @@ const DISCOVERY_ARGS: [&str; 9] = [
     "--no-session-persistence",
 ];
 
-/// A discovery process that may still be exiting after its caller stopped waiting.
-pub(crate) struct Exiting {
-    kill: Arc<Notify>,
-    done: watch::Receiver<bool>,
-}
-
-/// `exitingDiscoveries`: one per catalog, as the TypeScript map is one per worker process.
-pub(crate) type Registry = Mutex<Vec<Arc<Exiting>>>;
-
-fn locked(registry: &Registry) -> std::sync::MutexGuard<'_, Vec<Arc<Exiting>>> {
-    registry
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 /// `resolveClaudeBinary`: the launch's command found on `PATH` under the process environment.
 /// `None` when Claude Code is not installed.
 pub(crate) fn resolve_binary(launch: &Launch, env: &BTreeMap<String, String>) -> Option<PathBuf> {
@@ -76,14 +60,12 @@ pub(crate) fn process_env(launch: &Launch) -> BTreeMap<String, String> {
 }
 
 /// `discoverClaudeModels`: runs `claude` in a private directory and returns the result of its
-/// `initialize`, or why it did not answer. A run that answered keeps its process until it exits
-/// on its own (the CLI may be refreshing a login), and kills it after [`DISCOVERY_EXIT_GRACE`].
+/// `initialize`, or why it did not answer. Either way the process is left to exit on its own.
 pub(crate) async fn discover(
     binary: &Path,
     launch_args: &[String],
     env: &BTreeMap<String, String>,
     closing: &CancellationToken,
-    registry: Arc<Registry>,
 ) -> Result<Value, String> {
     let cwd = tempfile::Builder::new()
         .prefix(DISCOVERY_CWD_PREFIX)
@@ -104,26 +86,8 @@ pub(crate) async fn discover(
         },
         _ = closing.cancelled() => Err("Claude worker closed".to_string()),
     };
-    match answer {
-        Ok(response) => {
-            // Ending input is what lets the CLI exit once its own work is done.
-            session.stdin = None;
-            let kill = Arc::new(Notify::new());
-            let (done_tx, done_rx) = watch::channel(false);
-            let entry = Arc::new(Exiting {
-                kill: kill.clone(),
-                done: done_rx,
-            });
-            locked(&registry).push(entry.clone());
-            tokio::spawn(let_exit(session, cwd, kill, done_tx, entry, registry));
-            Ok(response)
-        }
-        Err(error) => {
-            session.retire().await;
-            let _ = std::fs::remove_dir_all(&cwd);
-            Err(error)
-        }
-    }
+    tokio::spawn(let_exit(session, cwd));
+    answer
 }
 
 /// A discovery process and its I/O.
@@ -217,83 +181,60 @@ impl Session {
         }
         Err("Claude exited".into())
     }
-
-    /// Stops the process and its group, and reaps it.
-    async fn retire(mut self) {
-        self.stdin = None;
-        if let Some(pid) = self.child.id() {
-            procs::stop_group(pid, KILL_GRACE).await;
-        }
-        let _ = self.child.start_kill();
-        let _ = self.child.wait().await;
-        self.stderr_drain.abort();
-    }
 }
 
-/// `letDiscoveryExit`: lets the process exit on its own, kills it after the grace period or when
-/// asked, then removes its directory and leaves the registry.
-async fn let_exit(
-    session: Session,
-    cwd: PathBuf,
-    kill: Arc<Notify>,
-    done: watch::Sender<bool>,
-    entry: Arc<Exiting>,
-    registry: Arc<Registry>,
-) {
+/// `letDiscoveryExit`: ends the CLI's input, lets the process exit on its own, kills it after
+/// [`DISCOVERY_EXIT_GRACE`], then removes its directory. The CLI may be refreshing a login, and
+/// killing it then logs the user out.
+///
+/// Nobody waits for this, and closing the transport does not end it. The worker does both
+/// (`waitForExitingClaudeModelDiscoveries`, `killExitingClaudeModelDiscoveries`) because RS kills
+/// its process group after a probe. Here the daemon outlives the probe.
+async fn let_exit(session: Session, cwd: PathBuf) {
     let Session {
         mut child,
         mut lines,
+        stdin,
         stderr_drain,
-        ..
     } = session;
-    let pid = child.id();
+    drop(stdin);
     let drain = tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    let mut exited = tokio::spawn(async move { child.wait().await });
-    let finished = tokio::select! {
-        _ = &mut exited => true,
-        _ = tokio::time::sleep(DISCOVERY_EXIT_GRACE) => false,
-        _ = kill.notified() => false,
-    };
-    if !finished {
-        if let Some(pid) = pid {
+    if tokio::time::timeout(DISCOVERY_EXIT_GRACE, child.wait())
+        .await
+        .is_err()
+    {
+        if let Some(pid) = child.id() {
             procs::stop_group(pid, KILL_GRACE).await;
         }
-        let _ = exited.await;
+        let _ = child.start_kill();
+        let _ = child.wait().await;
     }
     drain.abort();
     stderr_drain.abort();
     let _ = std::fs::remove_dir_all(&cwd);
-    locked(&registry).retain(|other| !Arc::ptr_eq(other, &entry));
-    let _ = done.send(true);
-}
-
-/// `waitForExitingClaudeModelDiscoveries`: waits up to `timeout` for discoveries to exit.
-pub(crate) async fn wait_exiting(registry: &Registry, timeout: Duration) {
-    let waits: Vec<watch::Receiver<bool>> = locked(registry)
-        .iter()
-        .map(|entry| entry.done.clone())
-        .collect();
-    let all = async {
-        for mut done in waits {
-            let _ = done.wait_for(|finished| *finished).await;
-        }
-    };
-    let _ = tokio::time::timeout(timeout, all).await;
-}
-
-/// `killExitingClaudeModelDiscoveries`: kills what is still exiting, on daemon shutdown.
-pub(crate) async fn kill_exiting(registry: &Registry) {
-    let entries: Vec<Arc<Exiting>> = locked(registry).clone();
-    for entry in entries {
-        entry.kill.notify_one();
-        let mut done = entry.done.clone();
-        let _ = done.wait_for(|finished| *finished).await;
-    }
 }
 
 /// `removeAbandonedClaudeDiscoveryDirs`: directories left by processes that died before they
-/// could clean up.
+/// could clean up. Nothing waits for it, as in TypeScript: reading a temporary directory with
+/// many entries takes seconds. It has its own thread because the runtime's shutdown waits for
+/// blocking tasks. One runs at a time.
 pub(crate) fn remove_abandoned_dirs() {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("claude-discovery-cleanup".into())
+        .spawn(|| {
+            scan_abandoned_dirs();
+            RUNNING.store(false, Ordering::Release);
+        });
+    if started.is_err() {
+        RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn scan_abandoned_dirs() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
@@ -368,4 +309,37 @@ fn version_label(raw: &str) -> Option<String> {
             super::js::number_string(patch)
         )
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The reply comes at once from a CLI that is still busy after it answered, and closing the
+    /// transport leaves that CLI running.
+    #[tokio::test]
+    async fn a_discovery_neither_waits_for_the_cli_to_exit_nor_kills_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let finished = dir.path().join("finished");
+        let script = format!(
+            r#"read -r line
+echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"paseo_discovery_1","response":{{"models":[]}}}}}}'
+while read -r line; do :; done
+sleep 1
+touch '{}'"#,
+            finished.display()
+        );
+        let args = ["-c".to_string(), script, "claude".to_string()];
+        let env = BTreeMap::from([("PATH".to_string(), std::env::var("PATH").unwrap())]);
+        let closing = CancellationToken::new();
+        let answer = discover(Path::new("/bin/sh"), &args, &env, &closing).await;
+        assert_eq!(answer, Ok(json!({"models": []})));
+        assert!(!finished.exists(), "waited for the CLI to exit");
+        closing.cancel();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !finished.exists() {
+            assert!(tokio::time::Instant::now() < deadline, "the CLI was killed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
 }

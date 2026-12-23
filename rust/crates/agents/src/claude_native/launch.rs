@@ -362,7 +362,15 @@ fn servers_option(servers: &[Server]) -> Value {
 
 /// The SDK options of this launch, as sdk.mjs reads them for the CLI's arguments. The
 /// thinking option maps as `resolveThinkingConfig` does (agent.ts).
-pub(super) fn options(s: &Session, mode: &str, external: &[Server], via_initialize: bool) -> Value {
+///
+/// `settings` are the flag settings of `buildCliOptions` (`OptionState::launch_settings`).
+pub(super) fn options(
+    s: &Session,
+    mode: &str,
+    external: &[Server],
+    via_initialize: bool,
+    settings: Option<Value>,
+) -> Value {
     let mut options = json!({
         "pathToClaudeCodeExecutable": "claude",
         "permissionMode": mode,
@@ -386,6 +394,9 @@ pub(super) fn options(s: &Session, mode: &str, external: &[Server], via_initiali
             options["effort"] = json!(effort);
         }
     }
+    if let Some(settings) = settings {
+        options["settings"] = settings;
+    }
     if let Some(model) = &s.opts.model {
         options["model"] = json!(model);
     }
@@ -403,8 +414,9 @@ pub(super) fn args(
     mode: &str,
     external: &[Server],
     via_initialize: bool,
+    settings: Option<Value>,
 ) -> Vec<String> {
-    argv::cli_args(&options(s, mode, external, via_initialize))
+    argv::cli_args(&options(s, mode, external, via_initialize, settings))
 }
 
 /// The control request that opens the CLI's stream-json session. The hook callbacks are

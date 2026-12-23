@@ -192,6 +192,15 @@ impl Session {
         };
     }
 
+    /// The config keeps the model and thinking level the options hold.
+    fn sync_model_config(&mut self) {
+        self.set_config("model", self.opts.model.as_ref().map(|m| json!(m)));
+        self.set_config(
+            "thinkingOptionId",
+            self.opts.thinking.as_ref().map(|t| json!(t)),
+        );
+    }
+
     /// Port of `currentResumeMetadata` (rs-worker.ts) and `describePersistence` (agent.ts).
     ///
     /// TypeScript compares the metadata as text. Here it is compared as a value, because the
@@ -483,6 +492,12 @@ impl Inner {
             .unwrap_or_else(|_| Err("Query closed before response received".into()))
     }
 
+    /// `applyFlagSettings` of the SDK's query.
+    async fn apply_flag_settings(&self, generation: u64, settings: Value) -> Result<(), String> {
+        let request = json!({"subtype": "apply_flag_settings", "settings": settings});
+        self.control(generation, request).await.map(|_| ())
+    }
+
     /// Port of `setModel` (agent.ts).
     async fn set_model(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
         let model = match params["modelId"].as_str() {
@@ -491,82 +506,78 @@ impl Inner {
                 Some(js::trim(required(&params["modelId"])?).to_string()).filter(|m| !m.is_empty())
             }
         };
-        let (previous_query, previous) = {
-            let st = self.st();
-            (
-                st.turns.query.as_ref().map(|q| q.generation),
-                st.session
-                    .as_ref()
-                    .map(|s| (s.opts.clone(), s.restart_needed)),
-            )
-        };
-        let Some((previous_opts, previous_restart)) = previous else {
-            return Err(turn_error("No open Claude session", None));
-        };
-        // Port of `setModel` (agent.ts): the options reconcile to the new model, then the
-        // running CLI takes what it can live.
-        let change = {
+        let no_session = || turn_error("No open Claude session", None);
+        let (previous_query, previous_restart, change) = {
             let mut st = self.st();
-            let s = st
-                .session
-                .as_mut()
-                .ok_or_else(|| turn_error("No open Claude session", None))?;
+            let query = st.turns.query.as_ref().map(|q| q.generation);
+            let s = st.session.as_mut().ok_or_else(no_session)?;
+            let restart = s.restart_needed;
             let change = s
                 .opts
-                .set_model(model.clone(), |m| self.catalog.capabilities(m));
-            s.set_config("model", model.as_ref().map(|m| json!(m)));
-            s.set_config(
-                "thinkingOptionId",
-                s.opts.thinking.as_ref().map(|t| json!(t)),
-            );
-            s.restart_needed |= change.relaunch;
+                .begin_model_change(model.clone(), |m| self.catalog.capabilities(m));
+            s.sync_model_config();
+            s.restart_needed |= change.reconciled.is_some();
+            (query, restart, change)
+        };
+        let applied = match self.ensure_query(None).await {
+            // A new process was launched with the model.
+            Ok(live) if previous_query != Some(live) => Ok(live),
+            Ok(live) => {
+                let mut request = json!({"subtype": "set_model"});
+                if let Some(m) = &model {
+                    request["model"] = json!(m);
+                }
+                self.control(live, request).await.map(|_| live)
+            }
+            Err(e) => Err(e),
+        };
+        let live = match applied {
+            Ok(live) => live,
+            Err(e) => {
+                if let Some(s) = self.st().session.as_mut() {
+                    s.opts.undo_model_change(change);
+                    s.sync_model_config();
+                    s.restart_needed = previous_restart;
+                }
+                let message = launch::warnings::normalize_sdk_error_message(&e);
+                return Err(turn_error(message, None));
+            }
+        };
+        // Claude has the model from here, so a failure below leaves it in place.
+        let ultracode = {
+            let mut st = self.st();
+            let s = st.session.as_mut().ok_or_else(no_session)?;
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            s.opts.model_changed(&change, &caps)
+        };
+        if let Some(settings) = ultracode {
+            self.apply_flag_settings(live, settings)
+                .await
+                .map_err(|e| turn_error(e, None))?;
+        }
+        let fast = {
+            let st = self.st();
+            let s = st.session.as_ref().ok_or_else(no_session)?;
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            s.opts
+                .fast_mode_after_model_change(&caps)
+                .map(|settings| (settings, caps.supports_fast_mode))
+        };
+        if let Some((settings, supported)) = fast {
+            self.apply_flag_settings(live, settings)
+                .await
+                .map_err(|e| turn_error(e, None))?;
+            if !supported && let Some(s) = self.st().session.as_mut() {
+                s.opts.fast_mode = false;
+            }
+        }
+        if let Some(s) = self.st().session.as_mut() {
             s.catalog_window = self
                 .catalog
-                .capabilities(model.as_deref())
+                .capabilities(s.opts.model.as_deref())
                 .context_window_max_tokens
                 .map(|tokens| tokens as f64);
-            change
-        };
-        let mut applied = self.ensure_query(None).await;
-        if let Ok(live) = applied
-            && previous_query == Some(live)
-        {
-            let mut request = json!({"subtype": "set_model"});
-            if let Some(m) = &model {
-                request["model"] = json!(m);
-            }
-            applied = self.control(live, request).await.map(|_| live);
-            if let (Ok(live), Some(settings)) = (&applied, change.live.clone()) {
-                applied = self
-                    .control(
-                        *live,
-                        json!({"subtype": "apply_flag_settings", "settings": settings}),
-                    )
-                    .await
-                    .map(|_| *live);
-            }
-        }
-        if let Err(e) = applied {
-            let mut st = self.st();
-            if let Some(s) = st.session.as_mut() {
-                s.set_config("model", previous_opts.model.as_ref().map(|m| json!(m)));
-                s.set_config(
-                    "thinkingOptionId",
-                    previous_opts.thinking.as_ref().map(|t| json!(t)),
-                );
-                s.opts = previous_opts;
-                s.restart_needed = previous_restart;
-            }
-            return Err(turn_error(
-                launch::warnings::normalize_sdk_error_message(&e),
-                None,
-            ));
-        }
-        {
-            let mut st = self.st();
-            if let Some(s) = st.session.as_mut() {
-                s.persisted = None;
-            }
+            s.persisted = None;
         }
         Ok(json!({"configOptions": self.config_options().await}))
     }
@@ -589,7 +600,6 @@ impl Inner {
                 let (query, live) = {
                     let mut st = self.st();
                     let query = st.turns.query.as_ref().map(|q| q.generation);
-                    let restart = st.session.as_ref().is_some_and(|s| s.restart_needed);
                     let s = st
                         .session
                         .as_mut()
@@ -599,19 +609,16 @@ impl Inner {
                         .opts
                         .plan_fast_mode(enabled, &caps)
                         .map_err(|e| turn_error(e, None))?;
-                    (query.filter(|_| !restart), live)
+                    (query, live)
                 };
                 if let (Some(query), Some(settings)) = (query, live) {
-                    self.control(
-                        query,
-                        json!({"subtype": "apply_flag_settings", "settings": settings}),
-                    )
-                    .await
-                    .map_err(|e| turn_error(e, None))?;
+                    // Also to a process the next prompt replaces, as TypeScript does.
+                    self.apply_flag_settings(query, settings)
+                        .await
+                        .map_err(|e| turn_error(e, None))?;
                 }
                 if let Some(s) = self.st().session.as_mut() {
                     s.opts.fast_mode = enabled;
-                    s.persisted = None;
                 }
             }
             _ => return Err(turn_error("Unknown Claude option", None)),
@@ -639,19 +646,15 @@ impl Inner {
             (live, query.filter(|_| !restart))
         };
         let applied = match (live, query) {
-            (Some(settings), Some(query)) => match self
-                .control(
-                    query,
-                    json!({"subtype": "apply_flag_settings", "settings": settings}),
-                )
-                .await
-            {
-                Ok(_) => true,
-                Err(e) => {
-                    tracing::warn!("claude did not take a live effort change: {e}");
-                    false
+            (Some(settings), Some(query)) => {
+                match self.apply_flag_settings(query, settings).await {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!("claude did not take a live effort change: {e}");
+                        false
+                    }
                 }
-            },
+            }
             _ => false,
         };
         if !applied && let Some(s) = self.st().session.as_mut() {

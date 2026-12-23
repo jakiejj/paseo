@@ -26,9 +26,8 @@ mod saved;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
@@ -39,8 +38,6 @@ use manifest::{Capabilities, Effort, ModelDefinition, ResolvedCatalog, ThinkingO
 
 pub(crate) use options::OptionState;
 
-/// `PROBE_EXIT_WAIT_MS`: a probe waits this long for discoveries that are exiting on their own.
-const PROBE_EXIT_WAIT: Duration = Duration::from_secs(5);
 /// `MODEL_ALIASES`: the aliases Claude Code accepts although the list does not name them.
 const MODEL_ALIASES: [&str; 4] = ["default", "opus", "sonnet", "haiku"];
 
@@ -61,8 +58,6 @@ pub(crate) struct Catalog {
     file: PathBuf,
     /// Ends discoveries and version reads when the transport closes.
     closing: CancellationToken,
-    /// The discoveries still exiting on their own.
-    exiting: Arc<process::Registry>,
     state: Mutex<State>,
 }
 
@@ -101,7 +96,6 @@ impl Catalog {
             env,
             file,
             closing: CancellationToken::new(),
-            exiting: Arc::new(process::Registry::default()),
             state: Mutex::new(State::default()),
         }
     }
@@ -117,7 +111,6 @@ impl Catalog {
         self.read_saved();
         if probe {
             let fetched = self.fetch_live().await?;
-            process::wait_exiting(&self.exiting, PROBE_EXIT_WAIT).await;
             // Keep the last discovered catalog over a failed refresh.
             if !fetched.incomplete || self.state().saved.is_none() {
                 self.publish(fetched);
@@ -145,10 +138,9 @@ impl Catalog {
         self.state().outdated.unwrap_or(true)
     }
 
-    /// `ClaudeWorkerCatalog.close`: ends the discoveries still exiting.
-    pub(crate) async fn close(&self) {
+    /// `ClaudeWorkerCatalog.close`: ends the discovery or version read in progress.
+    pub(crate) fn close(&self) {
         self.closing.cancel();
-        process::kill_exiting(&self.exiting).await;
     }
 
     /// `availableModels()`: the `session/new` and `session/load` model list.
@@ -286,7 +278,6 @@ impl Catalog {
             &self.launch.args,
             &self.env,
             &self.closing,
-            self.exiting.clone(),
         )
         .await
         {

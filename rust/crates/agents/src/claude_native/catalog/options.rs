@@ -33,13 +33,15 @@ pub(crate) struct OptionState {
     pub independent_ultracode: bool,
 }
 
-/// What a model change needs from the running CLI.
+/// A model change in progress: what `setModel` keeps to undo it, and what it still has to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelChange {
-    /// The next prompt starts a new process: the thinking level was reconciled.
-    pub relaunch: bool,
-    /// Flag settings to apply to the running CLI, when there are any.
-    pub live: Option<Value>,
+    previous_model: Option<String>,
+    previous_thinking: Option<String>,
+    previous_ultracode: Option<bool>,
+    /// `reconciledThinking`: the thinking level the new model falls back to (`Some(None)` is the
+    /// default). The next launch must start a new process for it.
+    pub reconciled: Option<Option<String>>,
 }
 
 /// Port of `isClaudeThinkingOption`.
@@ -106,6 +108,19 @@ impl OptionState {
     /// `resolveFastModeSetting`: `None` when the model cannot take fast mode.
     pub(crate) fn resolve_fast_mode(&self, caps: &Capabilities) -> Option<bool> {
         caps.supports_fast_mode.then_some(self.fast_mode)
+    }
+
+    /// The `settings` a process is launched with (`buildCliOptions`), as `[key, value]` pairs in
+    /// order. `None` when there are none.
+    pub(crate) fn launch_settings(&self, caps: &Capabilities) -> Option<Value> {
+        let mut settings = Vec::new();
+        if let Some(fast) = self.resolve_fast_mode(caps) {
+            settings.push(json!(["fastMode", fast]));
+        }
+        if let Some(ultracode) = self.resolve_ultracode(caps) {
+            settings.push(json!(["ultracode", ultracode]));
+        }
+        (!settings.is_empty()).then_some(Value::Array(settings))
     }
 
     /// The flag settings a new CLI process gets once it starts (`initializeLaunchedQuery`), or
@@ -183,48 +198,60 @@ impl OptionState {
         Some(Value::Object(settings))
     }
 
-    /// `setModel`: the model changes, and the thinking level and flags follow it.
-    /// `caps_of` reads a model's capabilities from the current catalog.
-    pub(crate) fn set_model(
+    /// The first half of `setModel`: the model changes, and a thinking level it cannot have is
+    /// reconciled. `caps_of` reads a model's capabilities from the current catalog.
+    pub(crate) fn begin_model_change(
         &mut self,
         model: Option<String>,
         caps_of: impl Fn(Option<&str>) -> Capabilities,
     ) -> ModelChange {
-        let previous_caps = caps_of(self.model.as_deref());
-        let previous_ultracode = self.resolve_ultracode(&previous_caps);
-        // A model that cannot turn thinking off gets the level it falls back to. The worker
-        // reports that level as its `effort` too (`thinking_option_changed`).
-        let mut relaunch = false;
+        let previous_ultracode = self.resolve_ultracode(&caps_of(self.model.as_deref()));
+        let previous_thinking = self.thinking.clone();
+        // `resolveReconciledThinkingOption`: Thinking Off needs a model that takes it.
+        let mut reconciled = None;
         if self.thinking.as_deref() == Some(DISABLED_THINKING_OPTION_ID) {
             let caps = caps_of(model.as_deref());
             if !caps.supports_thinking_disabled {
                 let fallback = caps
                     .fallback_thinking_option_id
                     .map(|level| level.as_str().to_string());
-                self.effort_seen = fallback.clone().unwrap_or_else(|| "default".into());
-                self.thinking = fallback;
-                relaunch = true;
-            }
-        }
-        self.model = model;
-        let caps = caps_of(self.model.as_deref());
-        let ultracode = self.resolve_ultracode(&caps);
-        let mut flags = Map::new();
-        if ultracode != previous_ultracode && self.ultracode.is_some() {
-            flags.insert("ultracode".into(), json!(ultracode.unwrap_or(false)));
-        }
-        if self.fast_mode {
-            let supported = caps.supports_fast_mode;
-            flags.insert("fastMode".into(), json!(supported));
-            if !supported {
-                // Off, not removed: a stored `fast_mode: true` must not turn it back on.
-                self.fast_mode = false;
+                self.thinking = fallback.clone();
+                reconciled = Some(fallback);
             }
         }
         ModelChange {
-            relaunch,
-            live: (!flags.is_empty()).then_some(Value::Object(flags)),
+            previous_model: std::mem::replace(&mut self.model, model),
+            previous_thinking,
+            previous_ultracode,
+            reconciled,
         }
+    }
+
+    /// Claude did not take the model: back to the one before.
+    pub(crate) fn undo_model_change(&mut self, change: ModelChange) {
+        self.model = change.previous_model;
+        self.thinking = change.previous_thinking;
+    }
+
+    /// Claude runs the new model. The worker reports a reconciled level as its `effort`
+    /// (`thinking_option_changed`). Returns the ultracode setting to apply, when it changed.
+    pub(crate) fn model_changed(
+        &mut self,
+        change: &ModelChange,
+        caps: &Capabilities,
+    ) -> Option<Value> {
+        if let Some(thinking) = &change.reconciled {
+            self.effort_seen = thinking.clone().unwrap_or_else(|| "default".into());
+        }
+        let ultracode = self.resolve_ultracode(caps);
+        (ultracode != change.previous_ultracode && self.ultracode.is_some())
+            .then(|| json!({"ultracode": ultracode.unwrap_or(false)}))
+    }
+
+    /// The fast-mode setting to apply after a model change, when fast mode is on.
+    pub(crate) fn fast_mode_after_model_change(&self, caps: &Capabilities) -> Option<Value> {
+        self.fast_mode
+            .then(|| json!({"fastMode": caps.supports_fast_mode}))
     }
 
     /// `applyOptions({fast_mode})` for the worker's `fast-mode`: the flag settings for the change,
@@ -404,19 +431,41 @@ mod tests {
     }
 
     #[test]
-    fn a_model_without_thinking_off_falls_back_and_relaunches() {
+    fn launch_settings_carry_ultracode_even_without_its_own_control() {
+        let old = state(Some("ultracode"), false);
+        assert_eq!(
+            old.launch_settings(&opus()),
+            Some(json!([["ultracode", true]]))
+        );
+        assert_eq!(old.startup_settings(&opus()), None);
+        let new = state(Some("ultracode"), true);
+        assert_eq!(
+            new.launch_settings(&opus_five()),
+            Some(json!([["fastMode", false], ["ultracode", true]]))
+        );
+        assert_eq!(state(None, true).launch_settings(&opus()), None);
+    }
+
+    #[test]
+    fn a_model_without_thinking_off_falls_back_until_the_change_is_undone() {
         let mut opts = state(Some("off"), true);
-        let change = opts.set_model(Some("claude-opus-5-6".into()), |model| {
+        opts.model = Some("claude-opus-5".into());
+        opts.effort_seen = "off".into();
+        let before = opts.clone();
+        let change = opts.begin_model_change(Some("claude-opus-5-6".into()), |model| {
             if model == Some("claude-opus-5-6") {
                 opus()
             } else {
                 opus_five()
             }
         });
-        assert!(change.relaunch);
+        assert_eq!(change.reconciled, Some(Some("medium".into())));
         assert_eq!(opts.thinking.as_deref(), Some("medium"));
+        let mut undone = opts.clone();
+        undone.undo_model_change(change.clone());
+        assert_eq!(undone, before);
+        assert_eq!(opts.model_changed(&change, &opus()), None);
         assert_eq!(opts.effort_seen, "medium");
-        assert_eq!(change.live, None);
     }
 
     #[test]
@@ -434,12 +483,33 @@ mod tests {
     }
 
     #[test]
-    fn switching_to_a_model_without_fast_mode_turns_fast_mode_off() {
+    fn a_model_change_sends_fast_mode_only_while_it_is_on() {
         let mut opts = state(None, true);
+        assert_eq!(opts.fast_mode_after_model_change(&opus()), None);
         opts.fast_mode = true;
-        let change = opts.set_model(Some("claude-opus-5-6".into()), |_| opus());
-        assert_eq!(change.live, Some(json!({"fastMode": false})));
-        assert!(!opts.fast_mode, "off, not removed");
+        assert_eq!(
+            opts.fast_mode_after_model_change(&opus()),
+            Some(json!({"fastMode": false}))
+        );
+        assert_eq!(
+            opts.fast_mode_after_model_change(&opus_five()),
+            Some(json!({"fastMode": true}))
+        );
+    }
+
+    #[test]
+    fn a_model_change_sends_ultracode_only_when_it_resolves_differently() {
+        let mut opts = state(Some("high"), true);
+        opts.ultracode = Some(true);
+        let none = || create_capabilities(CapabilityInput::default());
+        let caps_of = |model: Option<&str>| if model.is_none() { none() } else { opus() };
+        let change = opts.begin_model_change(None, caps_of);
+        assert_eq!(
+            opts.model_changed(&change, &none()),
+            Some(json!({"ultracode": false}))
+        );
+        let change = opts.begin_model_change(None, caps_of);
+        assert_eq!(opts.model_changed(&change, &none()), None);
     }
 
     #[test]
