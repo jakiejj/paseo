@@ -112,6 +112,7 @@ cases! {
     claude_native_parity_cold_catalog: [Usage],
     claude_native_parity_compaction: [Usage],
     claude_native_parity_crash_idle: [Usage],
+    claude_native_parity_crash_stdout_held: [Timeline, Usage, Work, Replies, Launch, Stdin],
     claude_native_parity_crash_mid_turn: [Usage],
     claude_native_parity_crash_plan: [Usage],
     claude_native_parity_error_api: [Usage],

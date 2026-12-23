@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 /// ACP protocol version we speak.
@@ -147,6 +147,9 @@ pub trait Handler: Send + Sync + 'static {
     ) -> Result<Value, RpcError>;
     /// The process exited or its stdout closed.
     async fn closed(&self, conn: &Arc<Conn>);
+    /// The process exited, for one spawned with a grace period: once, before
+    /// [`Handler::closed`], and also while something else holds its stdout open.
+    async fn process_exited(&self, _conn: &Arc<Conn>, _status: Option<std::process::ExitStatus>) {}
     /// A JSON object that is neither a request, a response nor a notification: a
     /// provider's own line protocol on the same stdio (Claude Code's stream-json).
     /// Called inline by the reader, in order. Ignored unless the handler wants it.
@@ -242,8 +245,8 @@ pub struct Conn {
     /// The process behind an in-process adapter: killed with this one.
     linked: Mutex<Option<Arc<Conn>>>,
     linked_pid: tokio::sync::watch::Sender<Option<u32>>,
-    /// How long a killed process gets after SIGTERM to exit by itself.
-    grace: std::time::Duration,
+    /// Set for a process that gets time to clean up; it owns the child and stdin.
+    supervised: Option<supervised::Supervised>,
 }
 
 impl Conn {
@@ -314,10 +317,18 @@ impl Conn {
         // Own process group, so killing it also takes down the adapter's children.
         #[cfg(unix)]
         cmd.process_group(0);
+        let (supervised, lines) = (!grace.is_zero())
+            .then(|| supervised::Supervised::new(grace))
+            .unzip();
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("failed to start {}: {e}", launch.command))?;
-        let stdin = child.stdin.take().map(|s| Box::new(s) as Writer);
+        let mut stdin = child.stdin.take().map(|s| Box::new(s) as Writer);
+        if let (Some(supervised), Some(lines)) = (&supervised, lines)
+            && let Some(stdin) = stdin.take()
+        {
+            supervised.start_writer(lines, stdin);
+        }
         let stdout = child
             .stdout
             .take()
@@ -329,15 +340,20 @@ impl Conn {
             incoming: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             pid: child.id(),
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(None),
             process_exited: CancellationToken::new(),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             closed: Mutex::new(false),
             sdk_worker: launch.adapter == Adapter::ClaudeSdkWorker,
             linked: Mutex::new(None),
             linked_pid: Default::default(),
-            grace,
+            supervised,
         });
+        if conn.supervised.is_some() {
+            supervised::watch(conn.clone(), child, handler.clone());
+        } else {
+            *paseo_core::lock(&conn.child) = Some(child);
+        }
         if let Some(err) = stderr {
             let tail = conn.stderr.clone();
             tokio::spawn(async move {
@@ -420,7 +436,7 @@ impl Conn {
             sdk_worker,
             linked: Mutex::new(linked),
             linked_pid: Default::default(),
-            grace: std::time::Duration::ZERO,
+            supervised: None,
         });
         conn.clone().read(r, handler);
         conn
@@ -471,6 +487,9 @@ impl Conn {
             let pending: Vec<_> = paseo_core::lock(&reader_conn.pending).drain().collect();
             for (_, tx) in pending {
                 let _ = tx.send(Err(err.clone()));
+            }
+            if let Some(supervised) = &reader_conn.supervised {
+                supervised.stdout_closed(&reader_conn).await;
             }
             handler.closed(&reader_conn).await;
             reader_conn.reap();
@@ -572,6 +591,9 @@ impl Conn {
     async fn write(&self, msg: &Value) -> Result<(), RpcError> {
         let mut line = msg.to_string();
         line.push('\n');
+        if let Some(supervised) = &self.supervised {
+            return supervised.send(line);
+        }
         let mut guard = self.stdin.lock().await;
         let Some(stdin) = guard.as_mut() else {
             return Err(RpcError::closed(""));
@@ -684,6 +706,9 @@ impl Conn {
     /// The exit status, once stdout closed. None when the process was killed from
     /// here, or did not exit within two seconds and was killed then.
     pub(crate) async fn exit_status(&self) -> Option<std::process::ExitStatus> {
+        if let Some(supervised) = &self.supervised {
+            return supervised.status();
+        }
         let mut child = paseo_core::lock(&self.child).take()?;
         let status =
             match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
@@ -697,16 +722,25 @@ impl Conn {
         status
     }
 
-    /// Wait for the child to exit, including when the stdout reader took it for reaping.
+    /// Wait for the child to exit, including when the stdout reader took it for reaping. An
+    /// in-process end waits for the process linked to it now.
     pub async fn wait_for_process_exit(&self) {
+        let linked = paseo_core::lock(&self.linked).clone();
+        if let Some(process) = linked {
+            return process.process_exited.cancelled().await;
+        }
         self.process_exited.cancelled().await;
     }
 
     /// Stop the adapter and everything it started. Signals first: a write
     /// blocked on a full stdin pipe holds the stdin lock until the process dies.
-    pub async fn kill(&self) {
+    pub async fn kill(self: &Arc<Self>) {
+        if let Some(supervised) = &self.supervised {
+            self.mark_closed();
+            return supervised.terminate(self).await;
+        }
         let linked = paseo_core::lock(&self.linked).clone();
-        if let Some(l) = linked {
+        if let Some(l) = &linked {
             Box::pin(l.kill()).await;
         }
         #[cfg(unix)]
@@ -722,14 +756,8 @@ impl Conn {
         let child = paseo_core::lock(&self.child).take();
         if let Some(mut child) = child {
             let exited = self.process_exited.clone();
-            let grace = self.grace;
-            if grace.is_zero() {
-                let _ = child.start_kill();
-            }
+            let _ = child.start_kill();
             tokio::spawn(async move {
-                if !grace.is_zero() && tokio::time::timeout(grace, child.wait()).await.is_err() {
-                    let _ = child.start_kill();
-                }
                 if child.wait().await.is_ok() {
                     exited.cancel();
                 }
@@ -740,6 +768,13 @@ impl Conn {
         let writer = self.stdin.lock().await.take();
         if let Some(mut w) = writer {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), w.shutdown()).await;
+        }
+        // A process with a grace period is not gone yet, and a daemon that is shutting down
+        // would leave what it started behind.
+        if let Some(process) = linked
+            && let Some(supervised) = &process.supervised
+        {
+            supervised.ended(&process).await;
         }
     }
 
@@ -960,6 +995,10 @@ fn ensure_working_dir(cwd: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+mod supervised;
+
+#[cfg(all(test, unix))]
+mod process_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

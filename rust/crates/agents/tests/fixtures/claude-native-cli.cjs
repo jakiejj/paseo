@@ -29,7 +29,7 @@
 //   {"cli":"done","id","content"}          its result
 //   {"cli":"ask","tool","input","request"} can_use_tool, then wait for the answer
 //   {"cli":"result", ...fields}            end the turn; "idle":false keeps the session running
-//   {"cli":"exit","code"|"signal","stderr"}
+//   {"cli":"exit","code"|"signal","stderr","hold"} "hold": a child keeps stdout open this many ms
 //   {"cli":"sleep","ms"}
 // "parent" on say, tool, done and ask puts the message in that Agent call's child.
 // $UUID is the last turn's prompt uuid and $SEEN the last expected message's. Other control requests succeed on their own.
@@ -425,8 +425,12 @@ function play(dir) {
       if (uuid) await lifecycle(uuid, "completed");
       if (idle !== false) await state("idle");
     },
-    exit: async ({ code, signal, stderr }) => {
+    exit: async ({ code, signal, stderr, hold }) => {
       if (stderr) process.stderr.write(stderr);
+      if (hold) {
+        const child = [process.execPath, ["-e", `setTimeout(() => {}, ${hold})`]];
+        require("node:child_process").spawn(...child, { stdio: ["ignore", "inherit", "ignore"], detached: true }).unref();
+      }
       await sleep(GAP_MS);
       if (signal) process.kill(process.pid, signal);
       else process.exit(code);
