@@ -32,12 +32,12 @@ struct Frame {
 
 /// A task's real fields, resolved from the labels the frames carried.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Detail {
-    pub(super) id: String,
-    pub(super) description: Option<String>,
-    pub(super) command: Option<String>,
+pub(crate) struct Detail {
+    pub(crate) id: String,
+    pub(crate) description: Option<String>,
+    pub(crate) command: Option<String>,
     /// The time of the frame that first listed the task.
-    pub(super) started_at: Option<i64>,
+    pub(crate) started_at: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -90,12 +90,12 @@ struct ToolInput {
 /// `safetyId` next to the real values.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Item {
-    pub(super) id: String,
-    pub(super) kind: String,
-    pub(super) description: Option<String>,
-    pub(super) command: Option<String>,
-    pub(super) can_stop: bool,
+pub(crate) struct Item {
+    pub(crate) id: String,
+    pub(crate) kind: String,
+    pub(crate) description: Option<String>,
+    pub(crate) command: Option<String>,
+    pub(crate) can_stop: bool,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
@@ -119,7 +119,7 @@ enum Support {
 /// with the worker's. A worker reset clears the decision state, not the
 /// counts.
 #[derive(Default)]
-pub(super) struct Decisions {
+pub(crate) struct Decisions {
     state: State,
     counts: RuntimeSafetyComparison,
     /// A frame failed to parse since the last reset, so the state missed an
@@ -158,7 +158,7 @@ fn label(value: &Option<String>) -> Option<String> {
 }
 
 impl Decisions {
-    pub(super) fn new(authority: RuntimeSafetyAuthority) -> Self {
+    pub(crate) fn new(authority: RuntimeSafetyAuthority) -> Self {
         let mut decisions = Self::default();
         decisions.counts.authority = authority;
         decisions
@@ -166,7 +166,7 @@ impl Decisions {
 
     /// Applies one frame and compares the decisions. True when the Rust
     /// inventory changed.
-    pub(super) fn compare(&mut self, update: &Value) -> bool {
+    pub(crate) fn compare(&mut self, update: &Value) -> bool {
         let counts = &mut self.counts;
         let Ok(frame) = Frame::deserialize(update) else {
             counts.invalid += 1;
@@ -222,26 +222,26 @@ impl Decisions {
         changed
     }
 
-    pub(super) fn can_stop_runtime(&self) -> bool {
+    pub(crate) fn can_stop_runtime(&self) -> bool {
         !self.lost && self.state.can_stop()
     }
 
-    pub(super) fn has_pending_wakeup(&self) -> bool {
+    pub(crate) fn has_pending_wakeup(&self) -> bool {
         self.lost || self.state.pending()
     }
 
     /// The last inventory Rust published.
-    pub(super) fn inventory(&self) -> &[Item] {
+    pub(crate) fn inventory(&self) -> &[Item] {
         self.state.published.as_deref().unwrap_or_default()
     }
 
-    pub(super) fn counts(&self) -> RuntimeSafetyComparison {
+    pub(crate) fn counts(&self) -> RuntimeSafetyComparison {
         self.counts.clone()
     }
 
     /// The item's real fields, or None while a label is unresolved (a worker
     /// that predates label resolution sends none).
-    pub(super) fn detail(&self, item: &Item) -> Option<Detail> {
+    pub(crate) fn detail(&self, item: &Item) -> Option<Detail> {
         let real = |label: &Option<String>| match label {
             Some(label) => self.labels.get(label).cloned().map(Some),
             None => Some(None),

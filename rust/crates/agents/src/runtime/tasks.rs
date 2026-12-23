@@ -3,7 +3,7 @@
 //! follows a live session through it and lists the `background_tasks` capability when the watch
 //! started. Nothing here knows where a provider's tasks come from.
 
-mod worker;
+pub(crate) mod worker;
 use super::*;
 use paseo_plugin::{AdapterLink, Task, TaskSession, TaskSink, TaskWatch};
 
@@ -234,13 +234,22 @@ impl AgentRt {
         if conn.sdk_worker {
             let cfg: crate::providers::AgentsConfig =
                 self.ctx.config.section("agents").unwrap_or_default();
+            // The native transport decides both in Rust and has no TypeScript side to follow.
+            let native = init["_meta"]["paseo"]["claudeNative"] == 1;
+            let owner = |configured| {
+                if native {
+                    crate::providers::RuntimeSafetyAuthority::Rust
+                } else {
+                    configured
+                }
+            };
             let worker = Arc::new(worker::Worker::new(
                 conn.clone(),
                 &agent.id,
                 session_id.into(),
                 sink,
-                cfg.claude_runtime_safety,
-                cfg.claude_task_details,
+                owner(cfg.claude_runtime_safety),
+                owner(cfg.claude_task_details),
             ));
             return Some(guard(worker.clone(), Some(worker)));
         }
