@@ -1846,6 +1846,11 @@ export interface HostOutcome {
 /** One entry of `host.list` and the `hosts` topic. */
 export interface HostStatus {
   address?: string;
+  /**
+   * Summed ping times of the links a call to this host crosses. A client adds its own ping to
+   * this host to rank entry hosts. Absent while a link is unmeasured, and from older hosts.
+   */
+  cost_ms?: number;
   /** Why a direct link is down. */
   error?: string;
   /** Hops from this host; 0 is this host. */

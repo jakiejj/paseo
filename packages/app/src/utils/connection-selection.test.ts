@@ -30,6 +30,32 @@ function probes(input: Record<string, ConnectionProbeState>): Map<string, Connec
 }
 
 describe("selectBestConnection", () => {
+  it("ranks a reachable route of unknown cost after every measured one, but still uses it", () => {
+    const candidates: ConnectionCandidate[] = [
+      { connectionId: "direct:a", connection: makeDirect("direct:a", "a:6767") },
+      { connectionId: "direct:b", connection: makeDirect("direct:b", "b:6767") },
+    ];
+    const unknown = { status: "available", latencyMs: null } as const;
+    expect(
+      selectBestConnection({
+        candidates,
+        probeByConnectionId: probes({
+          "direct:a": unknown,
+          "direct:b": { status: "available", latencyMs: 900 },
+        }),
+      }),
+    ).toBe("direct:b");
+    expect(
+      selectBestConnection({
+        candidates,
+        probeByConnectionId: probes({
+          "direct:a": unknown,
+          "direct:b": { status: "unavailable", latencyMs: null },
+        }),
+      }),
+    ).toBe("direct:a");
+  });
+
   it("picks the available connection with lowest latency regardless of transport", () => {
     const candidates: ConnectionCandidate[] = [
       { connectionId: "direct:a", connection: makeDirect("direct:a", "a:6767") },

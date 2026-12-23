@@ -21,7 +21,12 @@ export function toDiscoveredHosts(
   const discovered: DiscoveredHost[] = [];
   for (const host of hosts) {
     if (host.id !== serverId)
-      discovered.push({ serverId: host.id, label: host.name, online: host.reachable });
+      discovered.push({
+        serverId: host.id,
+        label: host.name,
+        online: host.reachable,
+        costMs: host.cost_ms ?? null,
+      });
   }
   return discovered;
 }

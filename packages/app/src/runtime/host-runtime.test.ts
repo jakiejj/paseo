@@ -1765,6 +1765,106 @@ describe("HostRuntimeController", () => {
     expect(controller.getSnapshot().client).not.toBeNull();
   });
 
+  describe("routes through other hosts", () => {
+    const viaBakery = { id: "via:bakery", type: "routed", originServerId: "bakery" } as const;
+    const viaM1 = { id: "via:m1", type: "routed", originServerId: "m1" } as const;
+    const direct = { id: "direct:m2:6767", type: "directTcp", endpoint: "m2:6767" } as const;
+
+    // Entry pings from the phone; the daemons report the rest of each route.
+    async function onBakery(entry: Record<string, number | Error>) {
+      const controller = new HostRuntimeController({
+        host: makeHost({ serverId: "m2", connections: [viaBakery, viaM1, direct] }),
+        deps: makeDeps(entry, []),
+      });
+      await controller.start({ autoProbe: false });
+      await controller.activateConnection({ connectionId: viaBakery.id });
+      const client = controller.getSnapshot().client as unknown as FakeDaemonClient;
+      client.heartbeatReportsRtt(entry[viaBakery.id] as number);
+      return controller;
+    }
+
+    async function tick(controller: HostRuntimeController, seconds: number) {
+      for (let elapsed = 0; elapsed < seconds; elapsed += 2) {
+        await vi.advanceTimersByTimeAsync(2_000);
+        await controller.runProbeCycleNow();
+      }
+    }
+
+    const latency = (controller: HostRuntimeController, id: string) =>
+      controller.getSnapshot().probeByConnectionId.get(id)?.latencyMs;
+
+    it("moves to the lowest total within seconds, then falls back when that entry host fails", async () => {
+      useHostRuntimeClock();
+      const entry: Record<string, number | Error> = {
+        [viaBakery.id]: 50,
+        [viaM1.id]: 60,
+        [direct.id]: new Error("unreachable"),
+      };
+      const controller = await onBakery(entry);
+      controller.setRouteCost("bakery", 50);
+      controller.setRouteCost("m1", 10);
+      await tick(controller, 30);
+
+      expect(controller.getSnapshot().activeConnectionId).toBe(viaM1.id);
+      expect(latency(controller, viaM1.id)).toBe(70);
+      expect(latency(controller, viaBakery.id)).toBe(100);
+
+      entry[viaM1.id] = new Error("m1 is down");
+      const client = controller.getSnapshot().client as unknown as FakeDaemonClient;
+      client.setConnectionState({ status: "disconnected", reason: "m1 is down" });
+      await tick(controller, 180);
+      expect(controller.getSnapshot().activeConnectionId).toBe(viaBakery.id);
+      await controller.stop();
+    });
+
+    it("updates the shown total when a daemon reports a new cost", async () => {
+      useHostRuntimeClock();
+      const controller = await onBakery({
+        [viaBakery.id]: 50,
+        [viaM1.id]: 60,
+        [direct.id]: new Error("unreachable"),
+      });
+      controller.setRouteCost("bakery", 10);
+      await tick(controller, 12);
+      expect(latency(controller, viaBakery.id)).toBe(60);
+      controller.setRouteCost("bakery", 25);
+      expect(latency(controller, viaBakery.id)).toBe(75);
+      controller.setRouteCost("bakery", null);
+      expect(latency(controller, viaBakery.id)).toBeNull();
+      await controller.stop();
+    });
+
+    it("stays put when the other route's total is unknown or only slightly lower", async () => {
+      useHostRuntimeClock();
+      const controller = await onBakery({
+        [viaBakery.id]: 50,
+        [viaM1.id]: 20,
+        [direct.id]: new Error("unreachable"),
+      });
+      controller.setRouteCost("bakery", 50);
+      controller.setRouteCost("m1", null);
+      await tick(controller, 300);
+      expect(controller.getSnapshot().activeConnectionId).toBe(viaBakery.id);
+      controller.setRouteCost("m1", 65);
+      await tick(controller, 300);
+      expect(controller.getSnapshot().activeConnectionId).toBe(viaBakery.id);
+      await controller.stop();
+    });
+
+    it("takes a direct connection that beats the whole routed path", async () => {
+      useHostRuntimeClock();
+      const controller = await onBakery({
+        [viaBakery.id]: 50,
+        [viaM1.id]: new Error("unreachable"),
+        [direct.id]: 45,
+      });
+      controller.setRouteCost("bakery", 50);
+      await tick(controller, 600);
+      expect(controller.getSnapshot().activeConnectionId).toBe(direct.id);
+      await controller.stop();
+    });
+  });
+
   it("does not switch on a transient latency spike", async () => {
     useHostRuntimeClock();
     const host = makeHost({ preferredConnectionId: "direct:lan:6767" });

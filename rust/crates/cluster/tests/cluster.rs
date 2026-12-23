@@ -423,6 +423,23 @@ async fn link_remembers_the_verified_local_address_across_restart() -> anyhow::R
 }
 
 #[tokio::test]
+async fn host_list_reports_the_whole_route_cost() -> anyhow::Result<()> {
+    let (a, b, c) = chain().await?;
+    let (a_id, b_id, c_id) = (a.id(), b.id(), c.id());
+    assert_eq!(host_entry(&a, &a_id).await["cost_ms"], json!(0));
+    let cost = |id: String| {
+        let a = &a;
+        async move { host_entry(a, &id).await["cost_ms"].as_u64() }
+    };
+    // Both links need a ping sample first.
+    eventually("A knows what C costs beyond B", || async {
+        matches!((cost(b_id.clone()).await, cost(c_id.clone()).await), (Some(b), Some(c)) if c > b)
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn link_adds_a_direct_path() -> anyhow::Result<()> {
     let (a, _b, c) = chain().await?;
     let c_id = c.id();

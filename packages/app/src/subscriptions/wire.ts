@@ -379,6 +379,8 @@ export const wireHostStatus = z.object({
   address: z.string().optional(),
   reachable: z.boolean(),
   hops: z.number().optional(),
+  /** Ping time from the entry host to this one; absent while unmeasured and from older hosts. */
+  cost_ms: z.number().optional(),
   /** Why a direct link is down (e.g. versions differ). */
   error: z.string().optional(),
   /** Runs an older version than the cluster's newest; it stays linked and needs an update. */

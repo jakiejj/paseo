@@ -6,6 +6,11 @@ export interface DiscoveredHost {
   label: string | null;
   /** The connected host can reach it now. */
   online: boolean;
+  /**
+   * What the way from the connected host adds to a ping of that host: null when unknown, 0 when
+   * pings already travel the whole way.
+   */
+  costMs: number | null;
 }
 
 /**

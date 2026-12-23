@@ -12,6 +12,8 @@ function discovered(serverId: string, directory: HostDirectory): DiscoveredHost[
       serverId: target.serverId,
       label: target.label ?? null,
       online: target.status === "online",
+      // A routed channel's pings are answered by the target itself.
+      costMs: 0,
     });
   }
   return hosts;

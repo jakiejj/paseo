@@ -8,7 +8,8 @@ export interface ConnectionCandidate {
 export type ConnectionProbeState =
   | { status: "pending"; latencyMs: null }
   | { status: "unavailable"; latencyMs: null }
-  | { status: "available"; latencyMs: number };
+  /** `latencyMs` is null when the host answers but part of the route to it is unmeasured. */
+  | { status: "available"; latencyMs: number | null };
 
 export interface SelectBestConnectionInput {
   candidates: ConnectionCandidate[];
@@ -51,7 +52,8 @@ function getAvailableLatency(input: {
   probeByConnectionId: Map<string, ConnectionProbeState>;
 }): number | null {
   const probe = input.probeByConnectionId.get(input.connectionId);
-  return probe?.status === "available" ? probe.latencyMs : null;
+  // A route of unknown cost still works, so it ranks last instead of dropping out.
+  return probe?.status === "available" ? (probe.latencyMs ?? Number.POSITIVE_INFINITY) : null;
 }
 
 /**
