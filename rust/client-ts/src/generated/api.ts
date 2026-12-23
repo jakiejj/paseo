@@ -205,6 +205,11 @@ export interface Methods {
     params: T.SwitchParams;
     result: T.SwitchResult;
   };
+  /** Move all or many of this host's agents from one provider to another, in place, when the user asks. First call it without `apply`: it suggests a map of models, efforts and modes, and lists the agents. Show the user both, count the inactive ones, and end your turn. Edit the map and ids as they say, then call it with `apply`, `map` and `ids`. Agents that work switch when their work ends, or at once with `force`. You cannot move yourself while you answer: you switch when your turn ends */
+  "agent.provider.switch_many": {
+    params: T.SwitchManyParams;
+    result: T.SwitchMany;
+  };
   /** Archive finished provider subagents, skipping running children */
   "agent.provider_subagents.archive": {
     params: T.SubagentArchiveParams;
@@ -498,7 +503,7 @@ export interface Methods {
   /** List a directory in a workspace */
   "file.list": {
     params: T.FileListParams;
-    result: T.Entry[];
+    result: T.FileListEntry[];
   };
   /** Read a file (max 5 MiB; binary files come back as base64) */
   "file.read": {
@@ -568,7 +573,7 @@ export interface Methods {
   /** Create an empty file or a directory; existing paths are `conflict` */
   "fs.entry.create": {
     params: T.FsEntryCreateParams;
-    result: T.Entry;
+    result: T.FileListEntry;
   };
   /** Delete a file, symlink or directory (recursively) */
   "fs.entry.delete": {
@@ -578,12 +583,12 @@ export interface Methods {
   /** Copy a file or directory (symlinks stay links) */
   "fs.entry.duplicate": {
     params: T.DuplicateParams;
-    result: T.Entry;
+    result: T.FileListEntry;
   };
   /** Rename or move a file or directory; an existing `to` is `conflict` */
   "fs.entry.rename": {
     params: T.FsEntryRenameParams;
-    result: T.Entry;
+    result: T.FileListEntry;
   };
   /** Directory autocomplete for adding a project */
   "fs.suggest": {
@@ -1568,6 +1573,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "agent.permissions": { perm: "agent", mcp: true, doc: "Permission requests waiting for an answer, oldest first: of one agent, or of all" },
   "agent.prompt": { perm: "agent", mcp: true, doc: "Send a prompt, queued while a turn runs. Does not change subscriptions. When subscribed, end your turn to receive the finish report. Otherwise use agent_subscription_add for future reports" },
   "agent.provider.switch": { perm: "client", mcp: false, doc: "Move an agent to another provider, keeping its timeline; the new provider's session starts with the conversation so far. Queued behind a running turn with its prompt" },
+  "agent.provider.switch_many": { perm: "agent", mcp: true, doc: "Move all or many of this host's agents from one provider to another, in place, when the user asks. First call it without `apply`: it suggests a map of models, efforts and modes, and lists the agents. Show the user both, count the inactive ones, and end your turn. Edit the map and ids as they say, then call it with `apply`, `map` and `ids`. Agents that work switch when their work ends, or at once with `force`. You cannot move yourself while you answer: you switch when your turn ends" },
   "agent.provider_subagents.archive": { perm: "client", mcp: false, doc: "Archive finished provider subagents, skipping running children" },
   "agent.queue": { perm: "agent", mcp: false, doc: "An agent's queued prompts, next first" },
   "agent.queue.draft": { perm: "client", mcp: false, doc: "Read a queued user prompt in full before withdrawing it for editing" },

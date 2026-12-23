@@ -1051,7 +1051,8 @@ async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result
 
 use paseo_plugin::usage::{Launch, ScopeKind};
 use paseo_plugins::provider_env::{
-    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderSnapshot,
+    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderInstanceRef,
+    ProviderSnapshot, UsageProviders,
 };
 
 type Discover = Box<dyn Fn(&UsageScope) -> anyhow::Result<Vec<UsageAccount>> + Send + Sync>;
@@ -1120,23 +1121,32 @@ impl UsageSource for ScriptedSource {
 }
 
 #[derive(Default)]
-struct FixedProviders(Mutex<Vec<ProviderEnvironment>>);
+struct FixedProviders(Mutex<UsageProviders>);
 
 impl FixedProviders {
     fn set(&self, providers: Vec<ProviderEnvironment>) {
         if let Ok(mut p) = self.0.lock() {
-            *p = providers;
+            p.environments = providers;
+        }
+    }
+
+    fn set_host(&self, providers: &[(&str, &str)]) {
+        if let Ok(mut p) = self.0.lock() {
+            p.host_providers = providers
+                .iter()
+                .map(|(id, label)| instance(id, label))
+                .collect();
         }
     }
 }
 
 #[async_trait::async_trait]
 impl ProviderEnvironments for FixedProviders {
-    async fn provider_environments(
+    async fn usage_providers(
         &self,
         _snapshot: &ProviderSnapshot<'_>,
         _daemon_env: &BTreeMap<String, String>,
-    ) -> Vec<ProviderEnvironment> {
+    ) -> UsageProviders {
         self.0.lock().map(|p| p.clone()).unwrap_or_default()
     }
 }
@@ -1155,6 +1165,13 @@ fn provider_env(provider: &str, label: &str, env: &[(&str, &str)]) -> ProviderEn
         env: vars(env),
         configured_env_keys: None,
         launch: None,
+    }
+}
+
+fn instance(id: &str, label: &str) -> ProviderInstanceRef {
+    ProviderInstanceRef {
+        id: id.into(),
+        label: label.into(),
     }
 }
 
@@ -1678,10 +1695,15 @@ name = "Plain"
 
     let daemon = vars(&[("HOME", "/home/alice"), ("CLAUDE_CONFIG_DIR", "/daemon")]);
     let found = ConfiguredProviders
-        .provider_environments(&ProviderSnapshot::new(&ctx), &daemon)
+        .usage_providers(&ProviderSnapshot::new(&ctx), &daemon)
         .await;
     assert_eq!(
-        found,
+        found.host_providers,
+        [instance("plain", "Plain")],
+        "only an enabled provider with nothing of its own runs on the host's logins"
+    );
+    assert_eq!(
+        found.environments,
         [
             ProviderEnvironment {
                 provider: "claude".into(),
@@ -1707,5 +1729,160 @@ name = "Plain"
         ],
         "disabled (codex) and unconfigured (plain) providers have no scope"
     );
+    Ok(())
+}
+
+// --- providers named on reports (TS usage-sources/index.test.ts, #14531) ------------------------
+
+/// A source with one login on the host and one per configured home, as CLI usage sources behave.
+fn logins_by_home() -> Arc<ScriptedSource> {
+    ScriptedSource::new(
+        "acme",
+        Some("acme"),
+        &["acme", "other"],
+        &["ACME_HOME"],
+        |scope| {
+            let home = session_env(scope).and_then(|(_, env)| env.get("ACME_HOME").cloned());
+            let key = match home.as_deref() {
+                Some("/work") => "work",
+                _ => "personal",
+            };
+            Ok(vec![account(key, json!(key))])
+        },
+        |_| available(),
+    )
+}
+
+fn bound(reports: &[paseo_plugins::ReportEntry]) -> Vec<(&str, Vec<(&str, &str)>)> {
+    reports
+        .iter()
+        .map(|r| {
+            let names = r.provider_instances.iter();
+            (
+                r.id.as_str(),
+                names.map(|i| (i.id.as_str(), i.label.as_str())).collect(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn different_accounts_get_separate_reports_naming_their_own_provider() -> anyhow::Result<()> {
+    let providers = Arc::new(FixedProviders::default());
+    providers.set(vec![provider_env(
+        "acme",
+        "Acme (Work)",
+        &[("ACME_HOME", "/work")],
+    )]);
+    providers.set_host(&[("other", "Other")]);
+    let e = scoped_engine(vec![logins_by_home()], providers);
+    let reports = e.list(&ctx()?, ListOptions::default()).await?;
+    assert_eq!(
+        bound(&reports),
+        [
+            ("acme:personal", vec![]),
+            ("acme:work", vec![("acme", "Acme (Work)")]),
+        ]
+    );
+    let wire = serde_json::to_value(&reports)?;
+    assert!(wire[0].get("provider_instances").is_none());
+    assert_eq!(
+        wire[1]["provider_instances"],
+        json!([{ "id": "acme", "label": "Acme (Work)" }])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn providers_sharing_an_account_collapse_into_one_report_naming_each_once()
+-> anyhow::Result<()> {
+    let providers = Arc::new(FixedProviders::default());
+    let home = [("ACME_HOME", "/personal")];
+    providers.set(vec![provider_env("other", "Other", &home)]);
+    providers.set_host(&[("acme", "Acme")]);
+    let source = logins_by_home();
+    let e = scoped_engine(vec![source.clone()], providers);
+    let reports = e.list(&ctx()?, ListOptions::default()).await?;
+    assert_eq!(
+        bound(&reports),
+        [("acme:personal", vec![("acme", "Acme"), ("other", "Other")])]
+    );
+    assert_eq!(source.fetched.lock().expect("lock").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_host_login_is_named_after_the_provider_whose_store_holds_it() -> anyhow::Result<()> {
+    let providers = Arc::new(FixedProviders::default());
+    providers.set_host(&[("acme", "Acme"), ("other", "Other")]);
+    let source = ScriptedSource::new(
+        "acme",
+        Some("acme"),
+        &[],
+        &[],
+        |_| {
+            let held_by = |key: &str, provider: &str| UsageAccount {
+                provider: Some(provider.into()),
+                ..account(key, json!(key))
+            };
+            Ok(vec![
+                account("own", json!("own")),
+                held_by("borrowed", "other"),
+                held_by("unclaimed", "gone"),
+            ])
+        },
+        |_| available(),
+    );
+    let e = scoped_engine(vec![source], providers);
+    let reports = e.list(&ctx()?, ListOptions::default()).await?;
+    assert_eq!(
+        bound(&reports),
+        [
+            ("acme:own", vec![("acme", "Acme")]),
+            ("acme:borrowed", vec![("other", "Other")]),
+            ("acme:unclaimed", vec![]),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn renaming_a_provider_renames_its_report_without_refetching() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let providers = Arc::new(FixedProviders::default());
+    let named = |label: &str| vec![provider_env("acme", label, &[("ACME_HOME", "/work")])];
+    providers.set(named("Acme (Work)"));
+    let source = logins_by_home();
+    let e = scoped_engine(vec![source.clone()], providers.clone());
+    e.list(&ctx, ListOptions::default()).await?;
+
+    providers.set(named("Acme (Client)"));
+    let renamed = e.list(&ctx, ListOptions::default()).await?;
+    let expected = [
+        ("acme:personal", vec![]),
+        ("acme:work", vec![("acme", "Acme (Client)")]),
+    ];
+    assert_eq!(bound(&renamed), expected);
+    assert_eq!(source.fetched.lock().expect("lock").len(), 2);
+    let (_, snapshot, _) = e.subscribe();
+    assert_eq!(
+        bound(&snapshot),
+        expected,
+        "a new subscriber sees the names"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn usage_an_agent_observes_keeps_the_reports_providers() -> anyhow::Result<()> {
+    let providers = Arc::new(FixedProviders::default());
+    providers.set_host(&[("acme", "Acme")]);
+    let e = scoped_engine(vec![logins_by_home()], providers);
+    e.list(&ctx()?, ListOptions::default()).await?;
+    let (_, _, mut pushed) = e.subscribe();
+    let observed = e.observe("acme", "personal", available()).expect("known");
+    let (_, entry) = pushed.recv().await?;
+    assert_eq!(entry, observed);
+    assert_eq!(bound(&[entry]), [("acme:personal", vec![("acme", "Acme")])]);
     Ok(())
 }

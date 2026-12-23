@@ -122,6 +122,7 @@ export function toModes(modes: Choice[]): AgentMode[] {
     ...(m.description ? { description: m.description } : {}),
     ...(m.icon ? { icon: m.icon } : {}),
     ...(m.color_tier ? { colorTier: m.color_tier } : {}),
+    ...(m.is_unattended ? { isUnattended: true } : {}),
   }));
 }
 

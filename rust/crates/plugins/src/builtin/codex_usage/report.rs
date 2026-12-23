@@ -383,8 +383,12 @@ fn individual_window(limit: &IndividualLimit) -> Result<Option<UsageWindow>, Str
 /// The JSON body (already checked not to be HTML) → available report. `Err` carries the message
 /// the TS plugin would throw.
 pub fn map_usage(body: &str) -> Result<UsageReport, String> {
-    let value: Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    let usage = parse_response(&value)?;
+    map_usage_value(&serde_json::from_str(body).map_err(|e| e.to_string())?)
+}
+
+/// [`map_usage`] for a body already parsed; a keyring login's limits are converted into it.
+pub fn map_usage_value(body: &Value) -> Result<UsageReport, String> {
+    let usage = parse_response(body)?;
     let mut windows = usage_windows(usage.rate_limit.as_ref(), None, true)?;
     for limit in &usage.additional_rate_limits {
         let identity = limit

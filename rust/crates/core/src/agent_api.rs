@@ -132,6 +132,7 @@ pub struct AgentView {
     pub archived: bool,
     pub provider: String,
     pub model: Option<String>,
+    pub mode: Option<String>,
     /// Unix ms.
     pub created_at: i64,
     /// When the user last sent a prompt, unix ms.
@@ -163,6 +164,11 @@ pub struct NewAgent {
     /// A background agent. Omitted, the daemon's default applies (the calling agent's own value).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// Nobody watches it: without `mode` it starts in the provider's unattended mode.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 /// Where an [`EVENTS`] subscription starts.

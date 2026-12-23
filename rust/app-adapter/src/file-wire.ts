@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { FileContent, Chunk, DownloadToken, Entry } from "../../client-ts/src/generated/types";
+import type {
+  FileContent,
+  Chunk,
+  DownloadToken,
+  FileListEntry as Entry,
+} from "../../client-ts/src/generated/types";
 /** `file.read`, and the `fs.file` topic's snapshot and deltas: `text` for UTF-8, else `base64`. */
 export const wireFileContent = z.object({
   revision: z.string().optional(),

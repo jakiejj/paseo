@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
-use paseo_plugin::{ProviderLaunch, ProviderPlugin, ProviderPlugins};
+use paseo_plugin::{
+    ModePermission, ModePrivilege, OfferedMode, ProviderLaunch, ProviderPlugin, ProviderPlugins,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +136,14 @@ pub struct Choice {
     /// without asking).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_tier: Option<String>,
+    /// Modes only: what the mode lets the agent do unasked: `planning`, `safe`, `moderate` or
+    /// `dangerous`, least first. Absent when the provider does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_tier: Option<String>,
+    /// Modes only: the provider's no-prompt mode, which unattended work such as a scheduled run
+    /// starts in unless it names one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_unattended: bool,
 }
 
 impl Choice {
@@ -165,9 +175,10 @@ pub struct ProviderInfo {
     pub diagnostic: Option<String>,
     pub models: Vec<Choice>,
     pub modes: Vec<Choice>,
-    /// The mode new agents start in, when the provider's plugin declares one (its default
-    /// unattended mode, `ProviderPlugin::auto_accept_mode`). The modes' `is_default` only says
-    /// what a session last reported.
+    /// The mode clients preselect for a new agent, when the provider's plugin declares one
+    /// (`ProviderPlugin::default_mode`, or a default `ProviderPlugin::auto_accept_mode`). An
+    /// agent created without a mode starts in the latter only. The modes' `is_default` only
+    /// says what a session last reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_mode: Option<String>,
 }
@@ -736,6 +747,44 @@ impl Providers {
             .unwrap_or_default()
     }
 
+    /// The modes a new agent can pick, with what the provider says about them, and whether that
+    /// is all of them: until the adapter has reported its own, only what the plugin declares.
+    pub(crate) fn offered_modes(&self, id: &str) -> (Vec<OfferedMode>, bool) {
+        let list = self.current();
+        let Some(p) = list.get(id) else {
+            return (vec![], false);
+        };
+        let reported = paseo_core::lock(&self.cache)
+            .get(id)
+            .map(|cat| cat.modes.clone());
+        let (mut modes, all) = match reported {
+            Some(modes) if !modes.is_empty() => (modes, true),
+            _ if !p.fallback.modes.is_empty() => (p.fallback.modes.clone(), true),
+            reported => (vec![], reported.is_some()),
+        };
+        if let Some(auto) = p.plugin.as_ref().and_then(|p| p.auto_accept_mode()) {
+            with_auto_accept(&mut modes, auto);
+        }
+        let offer = |mode: Choice| OfferedMode {
+            permission: mode_permission(p, &mode.id),
+            id: mode.id,
+        };
+        (modes.into_iter().map(offer).collect(), all)
+    }
+
+    /// What an agent of provider `id` in `mode` may do unasked.
+    pub(crate) fn privilege(&self, id: &str, mode: Option<String>) -> ModePrivilege {
+        let list = self.current();
+        let permission = mode
+            .as_ref()
+            .and_then(|mode| mode_permission(list.get(id)?, mode));
+        ModePrivilege {
+            provider: id.into(),
+            mode,
+            permission,
+        }
+    }
+
     /// Remember what an adapter reported. Empty lists keep the previous value
     /// (an adapter that omits models on `session/load` still has them).
     ///
@@ -818,23 +867,23 @@ impl Providers {
         let list = self.current();
         let statuses = futures::future::join_all(list.iter().map(|(id, p)| async move {
             if let Some(message) = invalid_worker(p) {
-                return (id, p, (false, Some(message)));
+                return (id, p, None, (false, Some(message)));
             }
             let installed = p.candidates.iter().find(|l| which(&l.command).is_some());
+            let launch = installed.map(plugin_launch);
             let status = match &p.plugin {
                 Some(plugin) => {
-                    let launch = installed.map(plugin_launch);
                     let s = plugin.status(launch.as_ref()).await;
                     (s.available, s.diagnostic)
                 }
                 None => (installed.is_some(), None),
             };
-            (id, p, status)
+            (id, p, launch, status)
         }))
         .await;
         statuses
             .into_iter()
-            .map(|(id, p, (available, diagnostic))| {
+            .map(|(id, p, launch, (available, diagnostic))| {
                 let mut cat = self.catalog(id);
                 if cat.models.is_empty() {
                     cat.models = p.fallback.models.clone();
@@ -850,12 +899,23 @@ impl Providers {
                         }
                     }
                 }
-                let mut default_mode = None;
+                let ids: Vec<&str> = cat.modes.iter().map(|m| m.id.as_str()).collect();
+                let mut default_mode = p
+                    .plugin
+                    .as_ref()
+                    .zip(launch.as_ref())
+                    .and_then(|(plugin, launch)| plugin.default_mode(launch, &ids))
+                    .filter(|mode| ids.is_empty() || ids.contains(&mode.as_str()));
                 if let Some(auto) = p.plugin.as_ref().and_then(|p| p.auto_accept_mode()) {
                     if auto.mode.is_default {
                         default_mode = Some(auto.mode.id.clone());
                     }
                     with_auto_accept(&mut cat.modes, auto);
+                }
+                for mode in &mut cat.modes {
+                    let permission = mode_permission(p, &mode.id);
+                    mode.permission_tier = permission.map(|p| p.tier.as_str().into());
+                    mode.is_unattended = permission.is_some_and(|p| p.unattended);
                 }
                 ProviderInfo {
                     id: id.clone(),
@@ -920,6 +980,15 @@ impl Fingerprint {
             files,
         }
     }
+}
+
+/// What `p`'s plugin says mode `id` allows; the mode the daemon adds approves unasked.
+fn mode_permission(p: &Provider, id: &str) -> Option<ModePermission> {
+    let plugin = p.plugin.as_ref()?;
+    if plugin.auto_accept_mode().is_some_and(|a| a.mode.id == id) {
+        return Some(ModePermission::UNATTENDED);
+    }
+    plugin.mode_permission(id)
 }
 
 /// The provider's modes with its unattended mode added (TS `autoAcceptMode`): last, and the
@@ -1091,6 +1160,43 @@ mod tests {
                 assert!(e.message.contains("claude-agent-acp"), "{}", e.message);
             }
             (got, _) => anyhow::bail!("expected {expect}, got {got:?}"),
+        }
+        Ok(())
+    }
+
+    /// The advertised default follows the provider's own environment, and is left out when the
+    /// adapter does not list it.
+    #[tokio::test]
+    async fn the_default_mode_is_one_the_provider_lists() -> anyhow::Result<()> {
+        for (env, listed, expected) in [
+            ("0", None, Some("auto")),
+            ("1", None, Some("default")),
+            ("0", Some("auto"), Some("auto")),
+            ("0", Some("plan"), None),
+        ] {
+            let dir = tempfile::tempdir()?;
+            std::fs::write(
+                dir.path().join("config.toml"),
+                format!(
+                    "[agents.providers.claude]\ncommand = '/bin/sh'\nenv = {{ CLAUDE_CODE_USE_BEDROCK = '{env}', CLAUDE_CODE_USE_VERTEX = '' }}\n"
+                ),
+            )?;
+            let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+            let providers = Providers::load(&ctx)?;
+            if let Some(mode) = listed {
+                let modes = vec![Choice::new(mode, mode)];
+                let models = vec![];
+                providers
+                    .remember(&ctx, "claude", Catalog { models, modes })
+                    .await?;
+            }
+            let list = providers.list().await;
+            let claude = list.iter().find(|p| p.id == "claude");
+            assert_eq!(
+                claude.and_then(|p| p.default_mode.as_deref()),
+                expected,
+                "{env} {listed:?}"
+            );
         }
         Ok(())
     }

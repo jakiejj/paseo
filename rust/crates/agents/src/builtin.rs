@@ -11,9 +11,9 @@ use std::sync::Arc;
 use crate::acp::NativeSpawn;
 
 use paseo_plugin::{
-    BackgroundTasks, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
-    ProviderPlugin, SessionArchive, SessionRewind, SideConversations, ToolCall, ToolCallContext,
-    ToolCallPatch, Transcripts, VerifiedVersions,
+    BackgroundTasks, McpToolIdentity, ModePermission, ProviderCatalog, ProviderChoice,
+    ProviderLaunch, ProviderPlugin, SessionArchive, SessionRewind, SideConversations, ToolCall,
+    ToolCallContext, ToolCallPatch, Transcripts, VerifiedVersions,
 };
 
 fn verified(adapter: &str, cli: &str) -> Option<VerifiedVersions> {
@@ -114,6 +114,17 @@ impl ProviderPlugin for Claude {
         }
     }
 
+    /// TS `CLAUDE_MODES` (`provider-manifest.ts`).
+    fn mode_permission(&self, id: &str) -> Option<ModePermission> {
+        match id {
+            "plan" => Some(ModePermission::PLANNING),
+            "default" => Some(ModePermission::SAFE),
+            "acceptEdits" | "auto" => Some(ModePermission::MODERATE),
+            "bypassPermissions" => Some(ModePermission::UNATTENDED),
+            _ => None,
+        }
+    }
+
     /// The model list is what this account's Claude Code offers now; the SDK takes any id.
     fn runs_unlisted_models(&self) -> bool {
         true
@@ -127,6 +138,14 @@ impl ProviderPlugin for Claude {
         std::iter::once(crate::btw::claude::binary(launch))
             .chain(settings)
             .collect()
+    }
+
+    /// TS `claudeDefaultMode`.
+    fn default_mode(&self, launch: &ProviderLaunch, _modes: &[&str]) -> Option<String> {
+        let cloud = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
+            .iter()
+            .any(|key| launch.env.get(*key).is_some_and(|v| truthy(v)));
+        Some(if cloud { "default" } else { "auto" }.into())
     }
 
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
@@ -164,6 +183,14 @@ impl ProviderPlugin for Claude {
     }
 }
 
+/// TS `isTruthyEnvValue`.
+fn truthy(value: &str) -> bool {
+    !matches!(
+        value.trim().to_lowercase().as_str(),
+        "" | "0" | "false" | "no" | "off"
+    )
+}
+
 pub(crate) struct Codex {
     native: bool,
 }
@@ -193,6 +220,37 @@ impl ProviderPlugin for Codex {
         launches
     }
 
+    /// The app-server's modes are fixed, but Auto-review needs a Codex new enough, which is not
+    /// known here. codex-acp reports its own.
+    fn fallback_catalog(&self) -> ProviderCatalog {
+        let modes = crate::codex::items::modes(false).filter(|_| self.native);
+        ProviderCatalog {
+            models: vec![],
+            modes: modes
+                .map(|(id, name, description)| ProviderChoice {
+                    description: Some((*description).into()),
+                    ..ProviderChoice::new(id, name)
+                })
+                .collect(),
+        }
+    }
+
+    /// TS `CODEX_MODES` (`provider-manifest.ts`), and codex-acp's ids for the same policies.
+    /// `read-only` asks before every edit and command.
+    fn mode_permission(&self, id: &str) -> Option<ModePermission> {
+        match id {
+            "read-only" => Some(ModePermission::SAFE),
+            "auto" | "auto-review" | "agent" => Some(ModePermission::MODERATE),
+            "full-access" | "agent-full-access" => Some(ModePermission::UNATTENDED),
+            _ => None,
+        }
+    }
+
+    /// TS `buildTurnStartParams` sends the agent's model whether or not `model/list` worked.
+    fn sets_model_without_list(&self) -> bool {
+        self.native
+    }
+
     /// The `codex` that codex-acp runs; the native adapter launches it directly.
     fn catalog_files(&self, launch: &ProviderLaunch) -> Vec<PathBuf> {
         if self.native {
@@ -200,6 +258,18 @@ impl ProviderPlugin for Codex {
         }
         let codex = launch.env.get("CODEX_PATH").map_or("codex", String::as_str);
         vec![codex.into()]
+    }
+
+    /// The native adapter lists Auto-review when the installed Codex has it (TS
+    /// `resolveDefaultModeId`). codex-acp has modes of its own.
+    fn default_mode(&self, _launch: &ProviderLaunch, modes: &[&str]) -> Option<String> {
+        use crate::codex::items::{AUTO_REVIEW_MODE, DEFAULT_MODE};
+        let mode = if modes.contains(&AUTO_REVIEW_MODE) {
+            AUTO_REVIEW_MODE
+        } else {
+            DEFAULT_MODE
+        };
+        self.native.then(|| mode.into())
     }
 
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
@@ -379,6 +449,33 @@ mod tests {
             server: server.into(),
             tool: tool.into(),
         })
+    }
+
+    // TS `resolveDefaultModeId` of the Claude and Codex clients.
+    #[test]
+    fn the_advertised_mode_follows_the_environment_and_the_listed_modes() {
+        let claude = |key: &str, value: &str| {
+            let mut launch = ProviderLaunch::new("claude", &[]);
+            launch.env.insert(key.into(), value.into());
+            Claude.default_mode(&launch, &[])
+        };
+        for key in ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] {
+            for on in ["1", "true", " YES "] {
+                assert_eq!(claude(key, on).as_deref(), Some("default"), "{key}={on:?}");
+            }
+            for off in ["", " ", "0", "False", "no", " off "] {
+                assert_eq!(claude(key, off).as_deref(), Some("auto"), "{key}={off:?}");
+            }
+        }
+        let codex = |native: bool, modes: &[&str]| {
+            Codex { native }.default_mode(&ProviderLaunch::new("codex", &[]), modes)
+        };
+        let listed = ["read-only", "auto", "auto-review", "full-access"];
+        assert_eq!(codex(true, &listed).as_deref(), Some("auto-review"));
+        // Codex is too old, or no catalog was read yet.
+        assert_eq!(codex(true, &listed[..2]).as_deref(), Some("auto"));
+        assert_eq!(codex(true, &[]).as_deref(), Some("auto"));
+        assert_eq!(codex(false, &["read-only", "agent"]), None);
     }
 
     // TS `tool-call-mapper.test.ts` (Claude): `mcp__<server>__<tool>`.

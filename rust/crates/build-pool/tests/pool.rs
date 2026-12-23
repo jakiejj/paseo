@@ -525,4 +525,17 @@ fn trunk_target_seeds_new_checkouts() {
         .filter(|n| n.starts_with(".paseo-seed"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+
+    // `origin` is the upstream repository here; the snapshot came from the fork.
+    git(
+        p.root(),
+        &["clone", "-q", "-o", "fork", "origin.git", "five"],
+    );
+    let five = p.root().join("five");
+    git(p.root(), &["init", "-q", "--bare", "upstream.git"]);
+    git(&five, &["remote", "add", "origin", "../upstream.git"]);
+    let (ok, text) = build("five");
+    assert!(ok && text.contains("Fresh seed-lib"), "{text}");
+    let (ok, text) = run(cmd(BIN, &five).args(["run", "app", "--seed"]));
+    assert!(ok, "{text}");
 }

@@ -87,13 +87,13 @@ export async function updateDaemonFromSettings(
     const worker = await observeReplacement(previous, deps, target);
     if (!worker.version || worker.version !== expected) {
       throw new Error(
-        `Expected installed version ${expected ?? "unknown"}; observed worker ${worker.version}.`,
+        `Expected installed version ${expected ?? "unknown"}; running daemon reports ${worker.version}.`,
       );
     }
     return { workerVersion: worker.version };
   } catch (error) {
     const result = installed ? "Package installed" : "Installation not acknowledged";
-    throw new Error(`${result}; replacement worker version was not confirmed. ${String(error)}`, {
+    throw new Error(`${result}; new daemon version was not confirmed. ${String(error)}`, {
       cause: error,
     });
   }
@@ -125,7 +125,7 @@ async function observeReplacement(
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  throw new Error("Replacement worker could not be confirmed. Check daemon status and logs.");
+  throw new Error("Daemon restart could not be confirmed. Check daemon status and logs.");
 }
 
 // Older RS builds lack instance IDs and exec preserves the PID. Require a

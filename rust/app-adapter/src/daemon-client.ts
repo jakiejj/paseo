@@ -858,6 +858,7 @@ class AdapterDaemonClient {
   private readonly schedules = createScheduleApi(
     <T>(method: string, params: unknown) => this.call<T>(method, params),
     normalizePath,
+    () => this.hostInfo?.capabilities.includes("schedule_mode") ?? false,
   );
   private routeWaiters: (() => void)[] = [];
   private serverInfo: ServerInfoStatusPayload | null = null;

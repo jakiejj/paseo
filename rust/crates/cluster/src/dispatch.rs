@@ -153,6 +153,7 @@ impl Pending {
                     && p["workspace_id"] == *workspace
                     && (to["provider"].is_null() || p["provider"] == to["provider"])
                     && (to["model"].is_null() || p["model"] == to["model"])
+                    && p["mode"] == to["agent_mode"]
                     && p["prompt"].as_str()
                         == request["prompt"].as_str().filter(|t| !t.trim().is_empty())
                     && p.as_object().is_some_and(|o| {
@@ -164,6 +165,7 @@ impl Pending {
                                     | "title"
                                     | "seed"
                                     | "model"
+                                    | "mode"
                                     | "options"
                                     | "parent"
                                     | "prompt"
@@ -241,11 +243,11 @@ mod tests {
         let handoff = pending.insert(grant(Operation::Handoff {
             source: "source/child".into(),
             workspace: "chosen".into(),
-            request: json!({"to":{"provider":"codex"}}),
+            request: json!({"to":{"provider":"codex","agent_mode":"auto"}}),
         }));
         callback.id = handoff.id.clone();
-        callback.params =
-            json!({"seed":{"agent":"source/child"},"workspace_id":"chosen","provider":"codex"});
+        callback.params = json!({"seed":{"agent":"source/child"},"workspace_id":"chosen",
+            "provider":"codex","mode":"auto"});
         assert!(pending.authorize("source", &callback).is_err());
         callback.method = "agent.create".into();
         callback.target = "wrong".into();
@@ -255,6 +257,8 @@ mod tests {
             ("workspace_id", json!("other")),
             ("seed", json!({"agent":"source/sibling"})),
             ("provider", json!("other")),
+            ("mode", json!("full-access")),
+            ("mode", json!(null)),
             ("caller", json!({"kind":"internal"})),
             ("prompt", json!("added")),
         ] {

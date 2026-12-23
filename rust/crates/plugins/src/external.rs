@@ -173,7 +173,7 @@ impl Conn {
 }
 
 #[cfg(unix)]
-fn signal_group(pgid: Option<u32>, kill: bool) {
+pub(crate) fn signal_group(pgid: Option<u32>, kill: bool) {
     use rustix::process::{Pid, Signal, kill_process_group};
     if let Some(pid) = pgid
         .and_then(|p| i32::try_from(p).ok())
@@ -185,7 +185,7 @@ fn signal_group(pgid: Option<u32>, kill: bool) {
 }
 
 #[cfg(not(unix))]
-fn signal_group(_pgid: Option<u32>, _kill: bool) {}
+pub(crate) fn signal_group(_pgid: Option<u32>, _kill: bool) {}
 
 #[derive(Default)]
 struct State {

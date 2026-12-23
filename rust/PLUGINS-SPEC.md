@@ -68,7 +68,7 @@ Permissions follow `docs/permissions.md`: listing is `client`, changing is `admi
 | `usage.report`                     | event | client | a report entry; also pushed when a turn's rate-limit event updates a cached report                                        |
 
 Report entry, snake_case on the wire, same fields as the TS `UsageReportEntry` so the adapter maps it one to one:
-`{id, source_id, source_label, icon?, account: {label?}, fetched_at, successful_at?, default_enabled?, report: {status: "available", plan_label?, observed_at?, windows, balances?, details?} | {status: "unavailable", problem} | {status: "error", error}, last_successful?, login_errors?}`.
+`{id, source_id, source_label, icon?, account: {label?}, fetched_at, successful_at?, default_enabled?, provider_instances?: [{id, label}], report: {status: "available", plan_label?, observed_at?, windows, balances?, details?} | {status: "unavailable", problem} | {status: "error", error}, last_successful?, login_errors?}`.
 
 Behaviour copied from `packages/server/src/server/plugins/usage-sources/index.ts`:
 
@@ -82,7 +82,7 @@ Behaviour copied from `packages/server/src/server/plugins/usage-sources/index.ts
 In order. Each port lands with its TS tests translated to Rust and a `rust-anything` diff against the TS output on recorded fixtures.
 
 1. **`claude-usage`** from `plugins/claude-usage-source` (1.1k TS lines). Stores: `~/.claude/.credentials.json` and the macOS keychain item. Calls `api.anthropic.com/api/oauth/usage` and `/oauth/profile`. Pi and OMP stores follow in a later pass.
-2. **`codex-usage`** from `plugins/codex-usage-source` (0.7k). Store: `$CODEX_HOME/auth.json`. OpenCode and Pi stores later.
+2. **`codex-usage`** from `plugins/codex-usage-source` (0.7k). Store: `$CODEX_HOME/auth.json`; without that file, the login is read through a short-lived `codex app-server`, since only Codex can read the OS keyring. OpenCode and Pi stores later.
 3. **Rate-limit events.** Claude and Codex turns already report rate limits over ACP; feed them into the cache and push `usage.report` (replaces `status.usage_report_changed`).
 4. **ACP providers** as built-in launch entries, like Antigravity: `fx` (`fx acp`), `hoplite` (`hoplite acp`), `hermes`, `goose`. Each shows up only when its CLI is on `PATH`. Port mode and model mappings only where ACP doesn't report them.
 5. **`worktree-include`** (0.2k): copy ignored files named in `.worktreeinclude` into new worktrees, through the worktree hook.
