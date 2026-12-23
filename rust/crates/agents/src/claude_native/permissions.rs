@@ -476,8 +476,6 @@ struct Pending {
     /// `None` when the worker could not show the request: it is denied, and its answer is
     /// the plain denial.
     prompt: Option<Request>,
-    /// The ACP request id, once sent.
-    acp_id: u64,
 }
 
 /// One session's permission state: the asks awaiting an answer, the commands it granted for
@@ -559,7 +557,6 @@ impl Ledger {
             Pending {
                 request: request.clone(),
                 prompt,
-                acp_id: 0,
             },
         ));
         Ok(match shown {
@@ -576,23 +573,9 @@ impl Ledger {
         })
     }
 
-    /// The ACP request id a prompt went out under, for a withdrawal.
-    pub(crate) fn sent(&mut self, cli_id: &str, acp_id: u64) {
-        if let Some(p) = self.get_mut(cli_id) {
-            p.acp_id = acp_id;
-        }
-    }
-
     fn get(&self, cli_id: &str) -> Option<&Pending> {
         self.pending
             .iter()
-            .find(|(id, _)| id == cli_id)
-            .map(|(_, p)| p)
-    }
-
-    fn get_mut(&mut self, cli_id: &str) -> Option<&mut Pending> {
-        self.pending
-            .iter_mut()
             .find(|(id, _)| id == cli_id)
             .map(|(_, p)| p)
     }
@@ -647,18 +630,14 @@ impl Ledger {
         })
     }
 
-    /// Withdraws an ask: the CLI withdrew it, or the turn was cancelled. Returns the ACP id
-    /// the prompt went out under.
-    pub(crate) fn withdraw(&mut self, cli_id: &str) -> Option<u64> {
-        self.take(cli_id).map(|p| p.acp_id)
+    /// Forgets an ask that is no longer wanted. False when it was already answered.
+    pub(crate) fn withdraw(&mut self, cli_id: &str) -> bool {
+        self.take(cli_id).is_some()
     }
 
-    /// Every ask still pending, withdrawn: their CLI and ACP ids.
-    pub(crate) fn withdraw_all(&mut self) -> Vec<(String, u64)> {
-        self.pending
-            .drain(..)
-            .map(|(cli, p)| (cli, p.acp_id))
-            .collect()
+    /// Forgets every ask still pending, and returns their CLI ids in arrival order.
+    pub(crate) fn withdraw_all(&mut self) -> Vec<String> {
+        self.pending.drain(..).map(|(id, _)| id).collect()
     }
 
     pub(crate) fn is_empty(&self) -> bool {

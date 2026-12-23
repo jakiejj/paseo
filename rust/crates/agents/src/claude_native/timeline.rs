@@ -37,104 +37,57 @@ pub(super) struct Timeline {
     canceled_calls: HashSet<String>,
     /// Calls shown as running (`openCalls`): the next update for them is `tool_call_update`.
     open_calls: HashSet<String>,
-    /// Items withheld behind an assistant message that carried an error (`withheldErrorReply`).
-    withheld: Vec<Item>,
-    /// Whether the turn has shown assistant text (`activeTurnHasAssistantText`).
-    turn_has_text: bool,
     /// User messages already shown, by uuid (`emittedUserMessageIds`).
     emitted_user_ids: HashSet<String>,
-    /// The session's working directory, for the file changes a tool's input names.
-    cwd: String,
-    /// The last assistant message's error (`rate_limit`, `authentication_failed`, ...).
-    pub(super) error_kind: Option<String>,
 }
 
 impl Timeline {
-    /// The updates for one CLI message of the main conversation (`translateMessageToEvents` and
-    /// `ClaudeWorkerEvents.timeline`).
-    pub(super) fn updates(&mut self, msg: &Value, cwd: &str) -> Vec<Value> {
-        // A subagent's messages belong to the child's panel.
-        if msg["parent_tool_use_id"]
-            .as_str()
-            .is_some_and(|p| !p.is_empty())
-        {
-            return vec![];
-        }
+    /// The tool calls and user text of one CLI message of the main conversation
+    /// (`translateMessageToEvents`). Its assistant text is in [`Timeline::text`].
+    pub(super) fn updates(&mut self, msg: &Value) -> Vec<Value> {
         // The replay of a prompt Paseo sent is already on the timeline. A Claude Code plugin's
         // prompt is not, and its replay is the only copy (`routeSdkMessageFromPump`).
         if msg["type"] == "user" && msg["isReplay"] == true && msg["origin"]["kind"] != "plugin" {
             return vec![];
         }
-        self.cwd = cwd.to_string();
-        let mut out = vec![];
-        match msg["type"].as_str().unwrap_or_default() {
-            "stream_event" => {
-                let items = self.stream_event(msg);
-                self.release_and_emit(items, msg, &mut out);
-                self.assembled(msg, &mut out);
-            }
-            "assistant" => {
-                if let Some(e) = msg["error"].as_str() {
-                    self.error_kind = Some(e.into());
-                }
-                let items = self.assistant_content(msg);
-                if msg["error"].is_string() {
-                    self.withhold_assembled(msg);
-                    self.emit(items, &mut out);
-                } else {
-                    self.release_and_emit(items, msg, &mut out);
-                    self.assembled(msg, &mut out);
-                }
-            }
-            "user" => {
-                let items = self.user(msg);
-                self.release_and_emit(items, msg, &mut out);
-            }
-            "system" => {
-                let items = self.system(msg);
-                self.emit(items, &mut out);
-            }
-            "result" => {
-                let mut items = vec![];
-                let success_error = msg["subtype"] == "success" && truthy(&msg["is_error"]);
-                let released = std::mem::take(&mut self.withheld);
-                let released_is_empty = released.is_empty();
-                if !success_error {
-                    items.extend(released);
-                    let text = msg["result"].as_str().map(js_trim).unwrap_or_default();
-                    if msg["subtype"] == "success"
-                        && !text.is_empty()
-                        && msg["usage"]["output_tokens"].as_u64() == Some(0)
-                        && !self.turn_has_text
-                        && released_is_empty
-                    {
-                        items.push(Item::Assistant(text.to_string()));
-                    }
-                }
-                self.emit(items, &mut out);
-                self.flush_assembler("turn", &mut out);
-                self.turn_has_text = false;
-            }
-            _ => {}
-        }
-        out
+        let items = match msg["type"].as_str().unwrap_or_default() {
+            "stream_event" => self.stream_event(msg),
+            "assistant" => self.assistant_content(msg),
+            "user" => self.user(msg),
+            _ => vec![],
+        };
+        self.frames(items)
     }
 
-    /// The updates for a turn that ended without its own result (interrupt, failure): the
-    /// started calls are cancelled, and the assembler's open text is flushed.
+    /// The assistant text and thinking one message adds to the turn `run`
+    /// (`timelineAssembler.consume`).
+    pub(super) fn text(&mut self, msg: &Value, run: Option<&str>) -> Vec<Value> {
+        let items = self.assembler.consume(msg, run, message_id(msg).as_deref());
+        self.frames(items.into_iter().map(assembled_item).collect())
+    }
+
+    /// The text still open when the turn `run` ends (`timelineAssembler.finishRun`).
+    pub(super) fn finish_run(&mut self, run: &str) -> Vec<Value> {
+        let items = self.assembler.finish_run(run);
+        self.frames(items.into_iter().map(assembled_item).collect())
+    }
+
+    /// Port of `flushPendingToolCalls`: a stopped turn's started calls end canceled.
     pub(super) fn flush_turn(&mut self) -> Vec<Value> {
-        let mut out = vec![];
-        let cancelled = tools::flush_pending(&mut self.cache, &[]);
-        self.emit(
-            cancelled
+        let canceled = tools::flush_pending(&mut self.cache, &[]);
+        self.frames(
+            canceled
                 .into_iter()
                 .map(|c| Item::Tool(Box::new(c)))
                 .collect(),
-            &mut out,
-        );
-        self.flush_assembler("turn", &mut out);
-        self.open_calls.clear();
-        out
+        )
+    }
+
+    /// A settled row another module made: its call is no longer open.
+    pub(super) fn settle(&mut self, row: &Value) {
+        if let Some(id) = row["toolCallId"].as_str() {
+            self.open_calls.remove(id);
+        }
     }
 
     /// The card of a call that launched a subagent, named by the child.
@@ -158,39 +111,8 @@ impl Timeline {
         self.open_calls.clear();
     }
 
-    /// The assistant text of a stream event or a complete assistant message, as items.
-    fn assembled(&mut self, msg: &Value, out: &mut Vec<Value>) {
-        let items = self.assembler.consume(msg, Some("turn"), None);
-        let items = items.into_iter().map(assembled_item).collect();
-        self.emit(items, out);
-    }
-
-    /// Withholds an errored assistant message's text until the next message (`withheldErrorReply`).
-    fn withhold_assembled(&mut self, msg: &Value) {
-        let items = self.assembler.consume(msg, Some("turn"), None);
-        self.withheld.extend(items.into_iter().map(assembled_item));
-    }
-
-    /// Flushes the assembler's open message for a turn that is ending.
-    fn flush_assembler(&mut self, run: &str, out: &mut Vec<Value>) {
-        let items = self.assembler.finish_run(run);
-        let items = items.into_iter().map(assembled_item).collect();
-        self.emit(items, out);
-    }
-
-    /// Emits the withheld items first, then the message's own items.
-    fn release_and_emit(&mut self, items: Vec<Item>, _msg: &Value, out: &mut Vec<Value>) {
-        let mut all: Vec<Item> = std::mem::take(&mut self.withheld);
-        all.extend(items);
-        self.emit(all, out);
-    }
-
-    fn emit(&mut self, items: Vec<Item>, out: &mut Vec<Value>) {
-        for item in items {
-            if let Some(update) = self.frame(item) {
-                out.push(update);
-            }
-        }
+    fn frames(&mut self, items: Vec<Item>) -> Vec<Value> {
+        items.into_iter().filter_map(|i| self.frame(i)).collect()
     }
 
     /// `ClaudeWorkerEvents.timeline`: one item as the session update the worker sends.
@@ -200,13 +122,10 @@ impl Timeline {
                 "sessionUpdate": "user_message_chunk",
                 "content": {"type": "text", "text": text},
             })),
-            Item::Assistant(text) => {
-                self.turn_has_text = true;
-                Some(json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": text},
-                }))
-            }
+            Item::Assistant(text) => Some(json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": text},
+            })),
             Item::Reasoning(text) => Some(json!({
                 "sessionUpdate": "agent_thought_chunk",
                 "content": {"type": "text", "text": text},
@@ -438,10 +357,26 @@ impl Timeline {
         }
         items
     }
+}
 
-    fn system(&mut self, _msg: &Value) -> Vec<Item> {
-        vec![]
-    }
+/// The message id of `readEventIdentifiers` (agent.ts), for messages the assembler streams.
+fn message_id(msg: &Value) -> Option<String> {
+    let (event, inner) = (&msg["event"], &msg["message"]);
+    let uuid = match msg["type"].as_str() {
+        Some("assistant") => &msg["uuid"],
+        _ => &Value::Null,
+    };
+    [
+        &msg["message_id"],
+        &event["message_id"],
+        &event["message"]["id"],
+        &event["message"]["message_id"],
+        &inner["id"],
+        &inner["message_id"],
+        uuid,
+    ]
+    .into_iter()
+    .find_map(|v| Some(js_trim(v.as_str()?).to_string()).filter(|s| !s.is_empty()))
 }
 
 /// `isSyntheticUserEntry`: a row Claude Code wrote for itself, not a prompt.

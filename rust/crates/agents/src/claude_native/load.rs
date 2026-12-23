@@ -7,6 +7,7 @@ use paseo_plugin::Transcripts;
 use serde_json::Value;
 
 use super::timeline::Timeline;
+use super::turns::Out;
 use super::{Inner, history, notification, now_ms};
 
 /// Updates read ahead of the runtime. A transcript can hold far more than fits in memory twice.
@@ -17,7 +18,7 @@ impl Inner {
     pub(super) async fn load_history(&self, cwd: &str, id: &str, conversation: bool) {
         let env = self.launch.env.clone();
         let (cwd, id) = (PathBuf::from(cwd), id.to_string());
-        let (tx, mut updates) = tokio::sync::mpsc::channel(READ_AHEAD);
+        let (tx, mut updates) = tokio::sync::mpsc::channel::<Value>(READ_AHEAD);
         let read = tokio::task::spawn_blocking(move || {
             let mut timeline = Timeline::default();
             let var = |name: &str| env.get(name).cloned().or_else(|| std::env::var(name).ok());
@@ -43,8 +44,9 @@ impl Inner {
             (found.replay, timeline)
         });
         while let Some(update) = updates.recv().await {
-            let update: Value = update;
-            self.update(update).await;
+            self.st().send(Out::Update(update));
+            // Wait for it to go out, so the reader stays only `READ_AHEAD` ahead.
+            self.flush().await;
         }
         match read.await {
             Ok((replay, timeline)) => {

@@ -1374,6 +1374,8 @@ impl Children {
     /// A finished task that has no row in the main conversation: it is a
     /// child, or a child started it (`appendTaskNotificationEvents` and
     /// `appendUserTaskNotificationEvent` in agent.ts).
+    // Used by the notification row, which `timeline.rs` does not make yet.
+    #[allow(dead_code)]
     pub(crate) fn owns_task(&self, task: Option<&str>, tool: Option<&str>) -> bool {
         let declared = task
             .and_then(|t| self.state.by_task.get(t))
@@ -1383,12 +1385,11 @@ impl Children {
             || tool.is_some_and(|t| self.state.owner_by_tool.contains_key(t))
     }
 
-    /// The call that started a task launches a subagent (`isClaudeSubagentToolName`
-    /// in agent.ts), for a Claude Code that announces no tasks.
-    pub(crate) fn launches_child(&self, tool: &str) -> bool {
-        self.calls
-            .get(tool)
-            .is_some_and(|c| matches!(c.name.as_str(), "Task" | "Agent" | "Workflow"))
+    /// Port of `resolveTaskOwner` (live-source.ts): a child started the task, so it reports to
+    /// that child and its end starts no turn of the main conversation.
+    pub(crate) fn owner(&self, task: Option<&str>, tool: Option<&str>) -> bool {
+        task.is_some_and(|t| self.state.owner_by_task.contains_key(t))
+            || tool.is_some_and(|t| self.state.owner_by_tool.contains_key(t))
     }
 }
 

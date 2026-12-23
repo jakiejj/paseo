@@ -29,24 +29,6 @@ const ULTRACODE_THINKING: &str = "ultracode";
 /// entrypoint, so the CLI sees none (the SDK's `sdk-ts` default is overridden by that).
 pub(super) const UNSET_ENV: [&str; 1] = ["CLAUDE_CODE_ENTRYPOINT"];
 
-/// `parseSlashCommandInput` (agent.ts), as a test: a trimmed `/name` with no `/` in the name.
-/// JS trim removes U+FEFF and keeps U+0085, which Rust's `trim` does not.
-pub(super) fn is_slash_command(text: &str) -> bool {
-    let trimmed =
-        text.trim_matches(|c: char| c != '\u{85}' && (c.is_whitespace() || c == '\u{feff}'));
-    let Some(without_prefix) = trimmed.strip_prefix('/') else {
-        return false;
-    };
-    if without_prefix.is_empty() {
-        return false;
-    }
-    let name = without_prefix
-        .split(|c: char| c.is_whitespace())
-        .next()
-        .unwrap_or_default();
-    !name.is_empty() && !name.contains('/')
-}
-
 /// `probeClaudeLaunchVersion` (query.ts) with `parseReportedClaudeVersion` (agent.ts): the
 /// CLI's own version, trusted only when its output names itself Claude Code. Five seconds at
 /// most, as the probe's `execCommand` allows.
@@ -115,16 +97,23 @@ pub(super) fn too_old_error(reported: &Value) -> String {
     )
 }
 
-/// `isImageMimeType` (agent.ts).
-pub(super) fn is_image_mime_type(value: &Value) -> bool {
-    matches!(
-        value.as_str(),
-        Some("image/jpeg" | "image/png" | "image/gif" | "image/webp")
-    )
-}
-
 pub(super) fn append_hash() -> String {
     format!("{:x}", Sha256::digest(APPEND_SYSTEM_PROMPT.as_bytes()))
+}
+
+/// Port of `planPromptSnapshot` (agent.ts): the receipt a launch leaves, and whether
+/// Claude Code keeps the system prompt it recorded for the conversation.
+pub(super) fn plan_prompt_snapshot(s: &Session) -> (Value, bool) {
+    if let Some(id) = &s.fresh_id {
+        return (json!({"sessionId": id, "appendHash": append_hash()}), true);
+    }
+    let id = s.claude_id.as_deref().unwrap_or_default();
+    match &s.prompt_snapshot {
+        Some(r) if r["sessionId"] == id && r["appendHash"] == append_hash().as_str() => {
+            (r.clone(), true)
+        }
+        _ => (json!({"sessionId": id, "detached": true}), false),
+    }
 }
 
 /// The environment variables the worker's SDK launch adds for every CLI process
@@ -220,10 +209,10 @@ fn servers_option(servers: &[Server]) -> Value {
 
 /// The SDK options of this launch, as sdk.mjs reads them for the CLI's arguments. The
 /// thinking option maps as `resolveThinkingConfig` does (agent.ts).
-pub(super) fn options(s: &Session, external: &[Server], via_initialize: bool) -> Value {
+pub(super) fn options(s: &Session, mode: &str, external: &[Server], via_initialize: bool) -> Value {
     let mut options = json!({
         "pathToClaudeCodeExecutable": "claude",
-        "permissionMode": s.mode,
+        "permissionMode": mode,
         "allowDangerouslySkipPermissions": true,
         "includePartialMessages": true,
         "settingSources": ["user", "project", "local"],
@@ -247,17 +236,22 @@ pub(super) fn options(s: &Session, external: &[Server], via_initialize: bool) ->
     if let Some(model) = &s.model {
         options["model"] = json!(model);
     }
-    if s.resume {
-        options["resume"] = json!(s.id);
-    } else {
-        options["sessionId"] = json!(s.id);
+    if let Some(id) = &s.fresh_id {
+        options["sessionId"] = json!(id);
+    } else if let Some(id) = &s.claude_id {
+        options["resume"] = json!(id);
     }
     options
 }
 
 /// The CLI's arguments for this session.
-pub(super) fn args(s: &Session, external: &[Server], via_initialize: bool) -> Vec<String> {
-    argv::cli_args(&options(s, external, via_initialize))
+pub(super) fn args(
+    s: &Session,
+    mode: &str,
+    external: &[Server],
+    via_initialize: bool,
+) -> Vec<String> {
+    argv::cli_args(&options(s, mode, external, via_initialize))
 }
 
 /// The control request that opens the CLI's stream-json session. The hook callbacks are

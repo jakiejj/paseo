@@ -1,6 +1,6 @@
 //! The pure helpers of `ClaudeAgentSession` (claude/agent.ts) that turns need: what counts as a
-//! slash command, an interrupt placeholder, an abort or a missing conversation, and how a failed
-//! turn reads. No `crate::` imports, so rust-anything compiles this file against the TypeScript.
+//! slash command, an abort or a missing conversation, and how a failed
+//! turn reads.
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -8,12 +8,6 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::redact::redact;
-
-/// `CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION` (model-manifest.ts).
-const MCP_VIA_INITIALIZE_MIN_VERSION: &str = "2.1.326";
-/// How much stderr the Claude Agent SDK quotes in an exit error, in UTF-16 units.
-const SDK_STDERR_TAIL: usize = 2048;
 pub const REWIND_COMMAND: &str = "rewind";
 /// `CLAUDE_ROOT_ONLY_COMMANDS` (agent.ts).
 const ROOT_ONLY_COMMANDS: [&str; 10] = [
@@ -46,11 +40,6 @@ fn js(pattern: &str) -> Regex {
     Regex::new(&pattern).expect("a constant pattern")
 }
 
-static TOO_OLD_FOR_MCP: LazyLock<Regex> = LazyLock::new(|| {
-    js(
-        r"(?i-u:This Claude Code)(?:\s+(?i-u:\(version)\s+(<any>+?)\))?\s+(?i-u:is too old to read MCP servers (?:from the initialize request|over stdin))",
-    )
-});
 static MISSING_CONVERSATION: LazyLock<Regex> =
     LazyLock::new(|| js(r"(?:^|:\s*|\n)(No conversation found with session ID:\s*([^\r\n;]+))"));
 static MISSING_CONVERSATION_ERROR: LazyLock<Regex> =
@@ -59,38 +48,6 @@ static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| js(r"(?-u:\b)(?i-u:code)\s+
 static ABORTED: LazyLock<Regex> = LazyLock::new(|| js(r"(?i-u:\baborted\b)"));
 static PROMPT_CHECK_STOPPED: LazyLock<Regex> =
     LazyLock::new(|| js(r"(?i-u:the turn was stopped before its prompt was checked)"));
-
-/// Port of `isClaudeInterruptPlaceholderText` (interrupt-placeholder.ts).
-pub fn is_interrupt_placeholder(text: &str) -> bool {
-    trim(text)
-        .strip_prefix("[Request interrupted by user")
-        .and_then(|rest| rest.strip_suffix(']'))
-        .is_some_and(|rest| !rest.contains(']'))
-}
-
-/// Port of `matchClaudeSdkMcpInitializeVersionError` (agent.ts): the version it names, if any.
-pub fn mcp_initialize_version_error(message: &str) -> Option<Option<String>> {
-    let found = TOO_OLD_FOR_MCP.captures(message)?;
-    Some(
-        found
-            .get(1)
-            .map(|v| trim(v.as_str()).to_string())
-            .filter(|v| !v.is_empty()),
-    )
-}
-
-/// Port of `normalizeClaudeSdkErrorMessage` (agent.ts).
-pub fn normalize_sdk_error(message: &str) -> String {
-    match mcp_initialize_version_error(message) {
-        None => message.into(),
-        Some(version) => {
-            let found = version.map_or(String::new(), |v| format!(" (found {v})"));
-            format!(
-                "Update Claude Code to {MCP_VIA_INITIALIZE_MIN_VERSION} or later to use MCP servers with Paseo{found}."
-            )
-        }
-    }
-}
 
 /// `SlashCommandInvocation` (agent.ts).
 #[derive(Debug, PartialEq)]
@@ -217,7 +174,7 @@ pub fn turn_failure(
     session_id: &str,
     config_dir: &str,
 ) -> TurnFailure {
-    let normalized = normalize_sdk_error(message);
+    let normalized = super::launch::warnings::normalize_sdk_error_message(message);
     let normalized = match trim(&normalized) {
         "" => "Claude run failed",
         text => text,
@@ -272,47 +229,19 @@ pub fn content_order(blocks: &[Block<'_>]) -> Vec<usize> {
     content
 }
 
-static EXIT_CAUSE_LINE: LazyLock<Regex> =
-    LazyLock::new(|| js(r"(^|[\n\r\x{2028}\x{2029}])cli_exit_cause=<any>*"));
-/// What the SDK adds when a Claude Code without `--await-initialize` refused the flag.
-const TOO_OLD_FOR_AWAIT: &str = ". This SDK sends MCP servers over stdin by default (--await-initialize), which needs Claude Code 2.1.326 or newer: update the Claude Code you start, or set mcpServersDelivery: 'argv', which puts the servers' env and headers on its command line";
-
-/// Port of the Claude Agent SDK's `shownStderrTail`: the end of stderr, without tokens.
-fn shown_stderr(stderr: &str) -> String {
-    let text = redact(stderr);
-    let text = EXIT_CAUSE_LINE.replace_all(&text, "$1");
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let mut from = units.len().saturating_sub(SDK_STDERR_TAIL);
-    if from > 0 && (0xdc00..0xe000).contains(&units[from]) {
-        from += 1;
-    }
-    trim(&String::from_utf16_lossy(&units[from..])).into()
-}
-
-/// Port of the Claude Agent SDK's `getProcessExitError`. None for a clean exit.
-/// `mcp_in_initialize`: the launch sent MCP servers with `--await-initialize`.
-pub fn process_exit_error(
-    code: Option<i64>,
-    signal: Option<&str>,
-    stderr: &str,
-    mcp_in_initialize: bool,
-) -> Option<String> {
-    let error = match (code, signal) {
+/// Port of the Claude Agent SDK's `getProcessExitError`. None for a clean exit. It quotes no
+/// stderr: agent.ts starts the process itself (`spawnClaudeCodeProcess` in query.ts), and the
+/// SDK reads the stderr of its own processes only.
+pub fn process_exit_error(code: Option<i64>, signal: Option<&str>) -> Option<String> {
+    match (code, signal) {
         (Some(code), _) if code != 0 => {
-            let refused =
-                mcp_in_initialize && stderr.contains("unknown option '--await-initialize'");
-            let advice = if refused { TOO_OLD_FOR_AWAIT } else { "" };
-            format!("Claude Code process exited with code {code}{advice}")
+            Some(format!("Claude Code process exited with code {code}"))
         }
         (_, Some(signal)) if !signal.is_empty() => {
-            format!("Claude Code process terminated by signal {signal}")
+            Some(format!("Claude Code process terminated by signal {signal}"))
         }
-        _ => return None,
-    };
-    Some(match shown_stderr(stderr).as_str() {
-        "" => error,
-        tail => format!("{error}. stderr: {tail}"),
-    })
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -390,53 +319,20 @@ mod tests {
     }
 
     #[test]
-    fn an_old_claude_code_asks_for_an_update() {
-        assert_eq!(
-            normalize_sdk_error(
-                "This Claude Code (version 2.1.300) is too old to read MCP servers over stdin"
-            ),
-            "Update Claude Code to 2.1.326 or later to use MCP servers with Paseo (found 2.1.300)."
-        );
-        assert_eq!(normalize_sdk_error("other"), "other");
-    }
-
-    #[test]
     fn exits_read_as_the_sdk_reports_them() {
-        let exit = |code, signal, stderr| process_exit_error(code, signal, stderr, false);
         assert_eq!(
-            exit(Some(143), None, " bye \ncli_exit_cause=x\n").as_deref(),
-            Some("Claude Code process exited with code 143. stderr: bye")
+            process_exit_error(Some(143), None).as_deref(),
+            Some("Claude Code process exited with code 143")
         );
         assert_eq!(
-            exit(None, Some("SIGKILL"), "").as_deref(),
+            process_exit_error(None, Some("SIGKILL")).as_deref(),
             Some("Claude Code process terminated by signal SIGKILL")
         );
-        assert_eq!(exit(Some(0), None, "bye"), None);
-        let refused = "error: unknown option '--await-initialize'";
-        assert!(
-            process_exit_error(Some(1), None, refused, true)
-                .is_some_and(|e| e.contains("needs Claude Code 2.1.326 or newer"))
-        );
+        assert_eq!(process_exit_error(Some(0), None), None);
     }
 
     #[test]
-    fn an_exit_error_hides_tokens() {
-        let secret = format!("{}abcDEF0123456789abcDEF0123456789", "sk-ant-api03-");
-        let error = process_exit_error(Some(1), None, &format!("bad key {secret}\n"), false);
-        assert_eq!(
-            error.as_deref(),
-            Some("Claude Code process exited with code 1. stderr: bad key <token>")
-        );
-    }
-
-    #[test]
-    fn interrupts_and_aborts_are_recognized_by_text() {
-        assert!(is_interrupt_placeholder(
-            " [Request interrupted by user for tool use]\n"
-        ));
-        assert!(!is_interrupt_placeholder(
-            "[Request interrupted by user] no"
-        ));
+    fn aborts_are_recognized_by_text() {
         assert!(is_abort_error(&strings(&["x", "Request was Aborted."])));
         assert!(!is_abort_error(&strings(&["abortedly"])));
         assert!(is_prompt_check_stopped(&strings(&[

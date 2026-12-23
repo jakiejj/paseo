@@ -643,7 +643,6 @@ impl Conn {
             .or_else(|| paseo_core::lock(&self.linked).as_ref()?.pid)
     }
 
-    #[allow(dead_code)]
     /// Put `process` behind this in-process end, in place of the one before it:
     /// killing this end kills it.
     pub(crate) fn link(&self, process: Option<Arc<Conn>>) {
@@ -675,15 +674,12 @@ impl Conn {
         tail(&self.stderr)
     }
 
-    // Used by the native Claude turn port that follows.
-    #[allow(dead_code)]
     /// All of the stderr kept, for an adapter that looks for a cause in it.
     pub(crate) fn stderr_text(&self) -> String {
         let lines = paseo_core::lock(&self.stderr);
         lines.iter().map(|l| format!("{l}\n")).collect()
     }
 
-    #[allow(dead_code)]
     /// The exit status, once stdout closed. None when the process was killed from
     /// here, or did not exit within two seconds and was killed then.
     pub(crate) async fn exit_status(&self) -> Option<std::process::ExitStatus> {

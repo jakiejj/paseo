@@ -18,15 +18,24 @@ const SAFETY_TOOLS: [&str; 5] = [
 const SAFETY_TYPES: [&str; 3] = ["local_agent", "local_workflow", "local_bash"];
 
 /// Opaque, equality-preserving labels for the private strings in runtime
-/// safety frames. Keyed by digest, so no command text is kept.
+/// safety frames. Keyed by digest, so command text is kept
+/// only until the frame that introduces it is sent.
 #[derive(Default)]
 pub(super) struct Labels {
     ids: HashMap<[u8; 32], String>,
+    /// The real value of each label first used since the last frame.
+    fresh: Map<String, Value>,
 }
 
 impl Labels {
     pub(super) fn clear(&mut self) {
         self.ids.clear();
+        self.fresh.clear();
+    }
+
+    /// The frame's `labels`: what each label it introduced stands for.
+    pub(super) fn take_fresh(&mut self) -> Map<String, Value> {
+        std::mem::take(&mut self.fresh)
     }
 
     pub(super) fn label(&mut self, value: &str) -> String {
@@ -34,11 +43,13 @@ impl Labels {
             return String::new();
         }
         let key: [u8; 32] = Sha256::digest(value.as_bytes()).into();
-        let next = self.ids.len() + 1;
-        self.ids
-            .entry(key)
-            .or_insert_with(|| format!("v{next}"))
-            .clone()
+        if let Some(id) = self.ids.get(&key) {
+            return id.clone();
+        }
+        let id = format!("v{}", self.ids.len() + 1);
+        self.ids.insert(key, id.clone());
+        self.fresh.insert(id.clone(), json!(value));
+        id
     }
 
     fn label_of(&mut self, value: &Value) -> String {
