@@ -25,14 +25,13 @@ fn shell(script: &str) -> (Arc<Conn>, mpsc::UnboundedReceiver<Value>) {
     let launch = Launch {
         command: "/bin/sh".into(),
         args: vec!["-c".into(), script.into()],
-        env: Default::default(),
+        env: std::env::vars().collect(),
         adapter: Adapter::Acp,
     };
-    let conn = Conn::spawn_with_grace(
+    let conn = Conn::spawn_exact(
         &launch,
         &std::env::temp_dir(),
         Arc::new(Lines(tx)),
-        &[],
         Duration::from_millis(500),
     )
     .unwrap();

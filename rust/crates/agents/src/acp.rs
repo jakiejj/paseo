@@ -156,7 +156,7 @@ pub trait Handler: Send + Sync + 'static {
     async fn message(&self, _conn: &Arc<Conn>, _msg: Value) {}
     /// Called inline by the reader before a request's own task runs, so that the
     /// handler can order it against the notifications around it.
-    fn arriving(&self, _method: &str) {}
+    fn arriving(&self, _method: &str, _id: &Value) {}
 }
 
 /// What to run.
@@ -524,7 +524,7 @@ impl Conn {
                 {
                     params[crate::elicitation::ORDER_KEY] = json!(order);
                 }
-                handler.arriving(&method);
+                handler.arriving(&method, &id);
                 let (conn, handler) = (self.clone(), handler.clone());
                 let key = id.to_string();
                 let withdrawn = CancellationToken::new();
@@ -687,6 +687,11 @@ impl Conn {
 
     pub fn is_closed(&self) -> bool {
         *paseo_core::lock(&self.closed)
+    }
+
+    /// The process ended, though its stdout may still be open.
+    pub(crate) fn has_exited(&self) -> bool {
+        self.process_exited.is_cancelled()
     }
 
     fn mark_closed(&self) {

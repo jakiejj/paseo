@@ -8,11 +8,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::launch::warnings;
 use super::worker_events::Event;
@@ -33,7 +34,9 @@ const STDERR_FLUSH: Duration = Duration::from_millis(150);
 const QUERY_CLOSED: &str = "Query closed before response received";
 const SESSION_CLOSED: &str = "Claude session is closed";
 
-type Reply = Result<Value, RpcError>;
+pub(super) type Reply = Result<Value, RpcError>;
+/// A finished launch, with its generation if that query has already ended.
+type Launched = Result<Option<u64>, String>;
 /// The answer to a control request: its response, or the CLI's error.
 pub(super) type Answer = oneshot::Receiver<Result<Value, String>>;
 
@@ -60,9 +63,11 @@ pub(super) struct Query {
     /// Its setup finished, so its messages are read (`startQueryPump`).
     pumping: bool,
     /// It ended before that, with the error the pump will throw.
-    ended: Option<Option<String>>,
+    pub(super) ended: Option<Option<String>>,
     /// `supportedCommands`: known once `initialize` is answered.
     commands: Option<Vec<Value>>,
+    /// Closes with this query, for [`Inner::exit_handled`].
+    gone: watch::Sender<()>,
 }
 
 pub(super) struct Foreground {
@@ -88,11 +93,11 @@ enum Ended {
 pub(super) struct Turns {
     pub(super) query: Option<Query>,
     /// The process whose exit still matters (`childProcess`).
-    child: Option<u64>,
+    pub(super) child: Option<u64>,
     /// The query that owns the current turn (`activeForegroundQuery`).
     active_query: Option<u64>,
     /// The callers waiting for the launch in flight (`queryStart`).
-    launching: Option<Vec<oneshot::Sender<Result<(), String>>>>,
+    launching: Option<Vec<oneshot::Sender<Launched>>>,
     foreground: Option<Foreground>,
     autonomous: Option<String>,
     notification_turn: Option<String>,
@@ -1358,6 +1363,8 @@ impl Inner {
         arrived: Option<Arrived<'_>>,
     ) -> Reply {
         self.request_catalog_refresh();
+        // A turn begun now would fail with a process that ended before it.
+        self.exit_handled().await;
         let (tx, rx) = oneshot::channel();
         let (uuid, message) = self.with(|st| {
             let begun = st.begin_prompt(&params["prompt"])?;
@@ -1371,8 +1378,28 @@ impl Inner {
             .unwrap_or_else(|_| Err(turn_error(SESSION_CLOSED, None)))
     }
 
+    /// Waits until the exit of a Claude that ended was handled, which is a moment later. A
+    /// running turn ends with the output, which another process can hold open for long.
+    async fn exit_handled(&self) {
+        let gone = {
+            let st = self.st();
+            match &st.turns.query {
+                Some(q)
+                    if q.conn.is_closed()
+                        || (st.turns.turn_id().is_none() && q.conn.has_exited()) =>
+                {
+                    Some(q.gone.subscribe())
+                }
+                _ => None,
+            }
+        };
+        if let Some(mut gone) = gone {
+            let _ = gone.changed().await;
+        }
+    }
+
     /// Port of `interrupt` (agent.ts). `wait`: until Claude took it, as the RPC does.
-    pub(super) async fn interrupt(self: &Arc<Self>, wait: bool) {
+    pub(super) async fn interrupt(self: &Arc<Self>, wait: bool, arrived: Option<Arrived<'_>>) {
         let (interrupt, wait) = self.with(|st| {
             let Some(fg) = &st.turns.foreground else {
                 // Withdraw queued steers before announcing that the autonomous turn settled.
@@ -1395,6 +1422,7 @@ impl Inner {
             }
             (interrupt, false)
         });
+        drop(arrived);
         if wait {
             interrupt.await;
         } else {
@@ -1473,6 +1501,11 @@ impl Inner {
     /// `mode` is the mode to launch in when it is not the session's.
     pub(super) async fn ensure_query(self: &Arc<Self>, mode: Option<&str>) -> Result<u64, String> {
         loop {
+            // A turn that already began fails with its process.
+            let idle = self.st().turns.turn_id().is_none();
+            if idle {
+                self.exit_handled().await;
+            }
             let waiting = {
                 let mut st = self.st();
                 if st.closed {
@@ -1499,9 +1532,12 @@ impl Inner {
                 }
             };
             if let Some(waiting) = waiting {
-                waiting
+                let launched = waiting
                     .await
                     .unwrap_or_else(|_| Err(SESSION_CLOSED.into()))?;
+                if let Some(ended) = launched {
+                    return Ok(ended);
+                }
                 continue;
             }
             let launched = self.launch_query(mode).await;
@@ -1509,12 +1545,15 @@ impl Inner {
             for tx in waiters {
                 let _ = tx.send(launched.clone());
             }
-            launched?;
+            if let Some(ended) = launched? {
+                return Ok(ended);
+            }
         }
     }
 
-    /// Port of `launchQuery` (agent.ts).
-    async fn launch_query(self: &Arc<Self>, mode: Option<&str>) -> Result<(), String> {
+    /// Port of `launchQuery` (agent.ts). Returns the query if it ended before its setup did:
+    /// agent.ts hands that one out too, and its pump then fails the turn.
+    async fn launch_query(self: &Arc<Self>, mode: Option<&str>) -> Launched {
         let mut launched = self.launch_once(mode, None).await;
         // A Claude Code too old for MCP servers in `initialize` starts without them.
         if let Err(e) = &launched
@@ -1557,7 +1596,7 @@ impl Inner {
         self: &Arc<Self>,
         mode: Option<&str>,
         skip: Option<Option<String>>,
-    ) -> Result<(), String> {
+    ) -> Launched {
         let restart = self.st().session.as_ref().is_some_and(|s| s.restart_needed);
         if restart {
             self.retire_query().await;
@@ -1638,6 +1677,7 @@ impl Inner {
                 pumping: false,
                 ended: None,
                 commands: None,
+                gone: watch::Sender::new(()),
             });
             let init = launch::initialize(keep_snapshot, paseo.is_some(), manifest, &external);
             Ok((st.request(generation, init), generation, receipt, startup))
@@ -1686,9 +1726,9 @@ impl Inner {
             }
             return Err(e);
         }
-        self.with(|st| {
+        Ok(self.with(|st| {
             if !st.turns.owns(generation) {
-                return;
+                return None;
             }
             // Only a launch whose setup finished changes what Claude Code's record holds.
             if let Some(s) = st.session.as_mut()
@@ -1697,15 +1737,12 @@ impl Inner {
                 s.prompt_snapshot = Some(receipt);
                 s.persisted = None;
             }
-            let Some(q) = st.turns.query.as_mut() else {
-                return;
-            };
+            let q = st.turns.query.as_mut()?;
             q.pumping = true;
-            if let Some(error) = q.ended.take() {
-                st.pump_ended(error.as_deref());
-            }
-        });
-        Ok(())
+            let error = q.ended.take()?;
+            st.pump_ended(error.as_deref());
+            Some(generation)
+        }))
     }
 
     /// Port of `retireQuery` (agent.ts).
@@ -1736,24 +1773,28 @@ impl Inner {
         let _ = tokio::time::timeout(RETIRE_WAIT, query.conn.wait_for_process_exit()).await;
     }
 
-    /// The CLI's stdout closed.
+    /// The CLI exited, whether or not its stdout closed.
+    pub(super) fn process_exited(&self, generation: u64, status: Option<ExitStatus>) {
+        let (code, signal) = exit_facts(status);
+        self.with(|st| {
+            if !st.closed && st.turns.child == Some(generation) {
+                st.runtime_exit(code, signal.as_deref());
+            }
+        });
+    }
+
+    /// The CLI's stdout closed, after [`Inner::process_exited`].
     pub(super) async fn exited(self: &Arc<Self>, conn: &Arc<Conn>, generation: u64) {
-        // A process that lives on without its stdout is killed there.
-        let status = conn.exit_status().await;
-        let (code, signal) = match status {
-            Some(status) => exit_facts(status),
-            None => (None, Some("SIGKILL".to_string())),
-        };
-        if code != Some(0) && conn.stderr_text().trim().is_empty() {
+        let (code, signal) = exit_facts(conn.exit_status().await);
+        let error = turn_text::process_exit_error(code, signal.as_deref());
+        // The pump waits for stderr, which holds the cause of a failed turn.
+        let live = self.st().turns.owns(generation);
+        if live && code != Some(0) && conn.stderr_text().trim().is_empty() {
             tokio::time::sleep(STDERR_FLUSH).await;
         }
         self.with(|st| {
             if st.closed {
                 return;
-            }
-            let error = turn_text::process_exit_error(code, signal.as_deref());
-            if st.turns.child == Some(generation) {
-                st.runtime_exit(code, signal.as_deref());
             }
             st.fail_controls(generation, error.as_deref().unwrap_or(QUERY_CLOSED));
             if !st.turns.owns(generation) {
@@ -1858,7 +1899,10 @@ impl St {
 }
 
 /// An exit code, or the name of the signal that ended the process.
-fn exit_facts(status: std::process::ExitStatus) -> (Option<i64>, Option<String>) {
+fn exit_facts(status: Option<ExitStatus>) -> (Option<i64>, Option<String>) {
+    let Some(status) = status else {
+        return (None, Some("SIGKILL".into()));
+    };
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -1893,13 +1937,30 @@ fn signal_name(signal: i32) -> String {
         .map_or_else(|| signal.to_string(), |(_, name)| (*name).into())
 }
 
-/// A `session/prompt` that arrived and has not begun. A cancel behind it waits, because the
-/// request runs in its own task and the cancel must find its turn.
-pub(super) struct Arrived<'a>(pub(super) &'a Inner);
+/// A prompt, steer or cancel that arrived and has not taken its first step. The worker takes
+/// these steps in the order of the lines. Here each request runs in its own task, so it waits
+/// for those before it.
+pub(super) struct Arrived<'a> {
+    inner: &'a Inner,
+    id: Value,
+}
+
+impl<'a> Arrived<'a> {
+    /// Waits for the turn of the request `id`. None for a request that has no place in the order.
+    pub(super) async fn turn(inner: &'a Inner, id: Option<Value>) -> Option<Self> {
+        let id = id.filter(|id| inner.arriving.borrow().contains(id))?;
+        let arrived = Self { inner, id };
+        let mut queue = inner.arriving.subscribe();
+        let _ = queue.wait_for(|q| q.front() == Some(&arrived.id)).await;
+        Some(arrived)
+    }
+}
 
 impl Drop for Arrived<'_> {
     fn drop(&mut self) {
-        self.0.arriving.send_modify(|n| *n = n.saturating_sub(1));
+        self.inner
+            .arriving
+            .send_modify(|q| q.retain(|id| *id != self.id));
     }
 }
 

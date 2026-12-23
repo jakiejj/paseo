@@ -36,10 +36,13 @@ mod worker_events;
 #[cfg(test)]
 mod ask_tests;
 #[cfg(test)]
+mod order_tests;
+#[cfg(test)]
 mod parity_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use async_trait::async_trait;
@@ -49,7 +52,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD};
 use crate::runtime::tasks::worker::safety::Decisions;
 use permissions::Asked;
-use turns::{Arrived, Out, Turns};
+use turns::{Arrived, Out, Reply, Turns};
 use worker_events::{Event, WorkerEvents};
 
 /// The callback ids in `initialize`, numbered as the SDK numbers them: the hooks
@@ -109,8 +112,8 @@ struct Inner {
     acp: OnceLock<Arc<Conn>>,
     /// The runtime's end, which reports the CLI's pid.
     client: OnceLock<Weak<Conn>>,
-    /// Prompts that arrived and have not begun ([`Arrived`]).
-    arriving: watch::Sender<usize>,
+    /// The ids of the requests that arrived and have not begun, in order ([`Arrived`]).
+    arriving: watch::Sender<VecDeque<Value>>,
     st: Mutex<St>,
 }
 
@@ -264,7 +267,7 @@ impl Inner {
             catalog_refresh_requested: std::sync::atomic::AtomicBool::new(false),
             acp: OnceLock::new(),
             client: OnceLock::new(),
-            arriving: watch::Sender::new(0),
+            arriving: watch::Sender::new(VecDeque::new()),
             st: Mutex::new(St {
                 config_dir: turns::config_dir(&launch.env),
                 ..St::default()
@@ -978,7 +981,7 @@ impl AcpSide {
         match method {
             "session/prompt" => i.prompt(params, arrived).await,
             "session/cancel" => {
-                i.interrupt(true).await;
+                i.interrupt(true, arrived).await;
                 Ok(json!({}))
             }
             STEER_METHOD => i.with(|st| st.steer(&params["prompt"])),
@@ -997,19 +1000,30 @@ impl AcpSide {
     }
 }
 
+impl AcpSide {
+    async fn handle(&self, id: Option<Value>, method: &str, params: Value) -> Reply {
+        let arrived = Arrived::turn(&self.0, id).await;
+        let reply = self.dispatch(method, &params, arrived).await;
+        self.0.with(St::publish_resume_metadata);
+        // What the request sent goes before its reply.
+        self.0.flush().await;
+        reply
+    }
+}
+
 #[async_trait]
 impl Handler for AcpSide {
     async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
         if method == "session/cancel" && params["sessionId"] == self.0.session_id().as_str() {
             let mut arriving = self.0.arriving.subscribe();
-            let _ = arriving.wait_for(|n| *n == 0).await;
-            self.0.interrupt(false).await;
+            let _ = arriving.wait_for(VecDeque::is_empty).await;
+            self.0.interrupt(false, None).await;
         }
     }
 
-    fn arriving(&self, method: &str) {
-        if method == "session/prompt" {
-            self.0.arriving.send_modify(|n| *n += 1);
+    fn arriving(&self, method: &str, id: &Value) {
+        if ["session/prompt", "session/cancel", STEER_METHOD].contains(&method) {
+            self.0.arriving.send_modify(|q| q.push_back(id.clone()));
         }
     }
 
@@ -1019,12 +1033,7 @@ impl Handler for AcpSide {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        let arrived = (method == "session/prompt").then_some(Arrived(&self.0));
-        let reply = self.dispatch(method, &params, arrived).await;
-        self.0.with(St::publish_resume_metadata);
-        // What the request sent goes before its reply.
-        self.0.flush().await;
-        reply
+        self.handle(crate::acp::request_id(), method, params).await
     }
 
     async fn closed(&self, _conn: &Arc<Conn>) {
@@ -1053,6 +1062,10 @@ impl Handler for CliSide {
 
     async fn message(&self, conn: &Arc<Conn>, msg: Value) {
         self.inner.on_message(conn, self.generation, msg).await;
+    }
+
+    async fn process_exited(&self, _conn: &Arc<Conn>, status: Option<ExitStatus>) {
+        self.inner.process_exited(self.generation, status);
     }
 
     async fn closed(&self, conn: &Arc<Conn>) {

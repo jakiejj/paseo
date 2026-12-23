@@ -12,35 +12,43 @@ use tokio::io::{ReadHalf, WriteHalf};
 use super::{AcpSide, Inner};
 use crate::acp::{Adapter, Conn, Launch};
 
-/// Records its input, answers control requests, refuses a mode while `refuse` exists, and
-/// prints `say` for a prompt.
+/// Records its arguments and its input, answers control requests unless `mute` exists, refuses a
+/// mode while `refuse` exists, prints `say` for a prompt, and then exits with the code in `quit`.
 const CLI: &str = r#"
+echo "$*" >> "$DIR/starts"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$DIR/in"
   id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"type":"control_request"'*)
+      [ -e "$DIR/mute" ] && continue
       kind='"subtype":"success","response":{}'
       case "$line" in *set_permission_mode*)
         [ -e "$DIR/refuse" ] && kind='"subtype":"error","error":"no such mode"';;
       esac
       printf '{"type":"control_response","response":{"request_id":"%s",%s}}\n' "$id" "$kind";;
-    *'"type":"user"'*) cat "$DIR/say";;
+    *'"type":"user"'*)
+      cat "$DIR/say"
+      [ -e "$DIR/quit" ] && exit "$(cat "$DIR/quit")";;
   esac
 done
 "#;
 
-struct Session {
-    inner: Arc<Inner>,
+pub(super) struct Session {
+    pub(super) inner: Arc<Inner>,
     dir: tempfile::TempDir,
     lines: Lines<BufReader<ReadHalf<DuplexStream>>>,
     write: WriteHalf<DuplexStream>,
-    id: String,
+    pub(super) id: String,
 }
 
 impl Session {
     /// An open session whose Claude prints `say` for its first prompt.
-    async fn open(say: &[Value]) -> Self {
+    pub(super) async fn open(say: &[Value]) -> Self {
+        Self::open_with(say, json!([])).await
+    }
+
+    pub(super) async fn open_with(say: &[Value], mcp: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let say: String = say.iter().map(|m| format!("{m}\n")).collect();
         std::fs::write(dir.path().join("say"), say).unwrap();
@@ -61,12 +69,13 @@ impl Session {
             dir,
         };
         let cwd = s.dir.path().to_path_buf();
-        let opened = s.call("open", "session/new", json!({"cwd": cwd})).await;
+        let params = json!({"cwd": cwd, "mcpServers": mcp});
+        let opened = s.call("open", "session/new", params).await;
         s.id = opened["result"]["sessionId"].as_str().unwrap().into();
         s
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    pub(super) fn file(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
@@ -83,7 +92,7 @@ impl Session {
             .await;
     }
 
-    async fn call(&mut self, id: &str, method: &str, params: Value) -> Value {
+    pub(super) async fn call(&mut self, id: &str, method: &str, params: Value) -> Value {
         self.request(id, method, params).await;
         self.next(|f| f["id"] == id && f.get("method").is_none())
             .await
@@ -96,12 +105,12 @@ impl Session {
         assert_eq!(set["result"], json!({}), "{set}");
     }
 
-    async fn prompt(&mut self) {
+    pub(super) async fn prompt(&mut self) {
         let prompt = json!({"prompt": [{"type": "text", "text": "go"}]});
         self.request("prompt", "session/prompt", prompt).await;
     }
 
-    async fn next(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+    pub(super) async fn next(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
         let find = async {
             loop {
                 let line = self.lines.next_line().await.unwrap().unwrap();
@@ -138,11 +147,18 @@ impl Session {
         panic!("Claude got no answer to {id}");
     }
 
-    fn answers(&self, id: &str) -> Vec<Value> {
+    /// What Claude read, in order.
+    pub(super) fn input(&self) -> Vec<Value> {
         std::fs::read_to_string(self.file("in"))
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .collect()
+    }
+
+    fn answers(&self, id: &str) -> Vec<Value> {
+        self.input()
+            .into_iter()
             .filter(|m| m["type"] == "control_response" && m["response"]["request_id"] == id)
             .collect()
     }
