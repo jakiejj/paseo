@@ -129,7 +129,9 @@ pub(super) struct PaseoServer {
 impl PaseoServer {
     pub(super) fn new(endpoint: Endpoint) -> anyhow::Result<Self> {
         // rs-worker-mcp.ts sends `redirect: "error"`: a redirect never reaches the daemon.
+        // The bearer token goes only to the daemon: no system proxy may see the request.
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         Ok(Self {
@@ -622,12 +624,73 @@ mod http_tests {
         let _ = sock.shutdown().await;
     }
 
-    fn server(url: String) -> PaseoServer {
-        PaseoServer::new(Endpoint {
+    fn endpoint(url: String) -> Endpoint {
+        Endpoint {
             url,
-            headers: vec![("Authorization".into(), "Bearer token".into())],
-        })
-        .unwrap()
+            headers: vec![("Authorization".into(), "Bearer fake-token".into())],
+        }
+    }
+
+    fn server(url: String) -> PaseoServer {
+        PaseoServer::new(endpoint(url)).unwrap()
+    }
+
+    /// A client reads the system proxy from the environment when it is built. The crate forbids
+    /// unsafe code, which setting a variable in this process would need, so the proxy is named
+    /// in a child process: it builds the server and calls the daemon, and the parent checks the
+    /// call reached the daemon and nothing reached the proxy.
+    #[tokio::test]
+    async fn the_daemon_is_reached_directly_even_with_a_system_proxy() {
+        const CHILD: &str = "PASEO_MCP_PROXY_CHILD";
+        if let Some(url) = std::env::var_os(CHILD) {
+            let server = server(url.into_string().unwrap());
+            let (result, _) = call(&server, "ok").await;
+            assert_eq!(result.unwrap()["content"][0]["text"], "ok");
+            return;
+        }
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        let reached = StdArc::new(Mutex::new(Vec::<String>::new()));
+        let record = reached.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = proxy.accept().await {
+                let mut buf = vec![0u8; 4096];
+                if let Ok(n) = sock.read(&mut buf).await {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).to_string());
+                }
+            }
+        });
+        let (url, auth) = daemon().await;
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "claude_native::mcp::http_tests::the_daemon_is_reached_directly_even_with_a_system_proxy",
+                "--nocapture",
+            ])
+            .env(CHILD, &url)
+            .env("HTTP_PROXY", format!("http://{proxy_addr}"))
+            // A NO_PROXY that covers loopback would send the call direct without the proxy.
+            .env_remove("http_proxy")
+            .env_remove("HTTPS_PROXY")
+            .env_remove("https_proxy")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy")
+            .status()
+            .await
+            .unwrap();
+        assert!(status.success(), "the child call failed: {status}");
+        assert_eq!(
+            auth.lock().unwrap().as_slice(),
+            ["authorization: Bearer fake-token"]
+        );
+        let reached = reached.lock().unwrap();
+        assert!(
+            reached.is_empty(),
+            "the proxy received a request: {reached:?}"
+        );
     }
 
     type Notes = StdArc<Mutex<Vec<Value>>>;
@@ -672,7 +735,7 @@ mod http_tests {
         assert!(notes.is_empty());
         assert_eq!(
             seen.lock().unwrap().as_slice(),
-            ["authorization: Bearer token"]
+            ["authorization: Bearer fake-token"]
         );
     }
 

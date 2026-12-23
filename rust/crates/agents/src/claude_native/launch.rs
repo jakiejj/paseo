@@ -8,6 +8,8 @@ pub(super) mod warnings;
 use std::path::Path;
 use std::time::Duration;
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -25,22 +27,173 @@ const SDK_VERSION: &str = "0.3.354";
 const DISABLED_THINKING: &str = "off";
 const ULTRACODE_THINKING: &str = "ultracode";
 
-/// Inherited variables the worker's environment does not pass on: query.ts clears the
-/// entrypoint, so the CLI sees none (the SDK's `sdk-ts` default is overridden by that).
-pub(super) const UNSET_ENV: [&str; 1] = ["CLAUDE_CODE_ENTRYPOINT"];
+/// The daemon's environment, as a child inherits it (names that are not UTF-8 are lossy).
+pub(super) fn inherited_env() -> BTreeMap<String, String> {
+    std::env::vars_os()
+        .map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        })
+        .collect()
+}
+
+/// Variables of a parent Claude Code session, removed from a child (`PARENT_SESSION_ENV_VARS`,
+/// provider-launch-config.ts). A configured value is removed too: the list applies last.
+const PARENT_SESSION_ENV: [&str; 4] = [
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SSE_PORT",
+    "CLAUDE_AGENT_SDK_VERSION",
+];
+
+/// Electron and esbuild control variables of the daemon's process (`RUNTIME_CONTROL_ENV_KEYS`,
+/// paseo-env.ts), which no child process gets.
+const RUNTIME_CONTROL_ENV: [&str; 6] = [
+    "PASEO_NODE_ENV",
+    "PASEO_DESKTOP_MANAGED",
+    "PASEO_SUPERVISED",
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_NO_ATTACH_CONSOLE",
+    "ESBUILD_BINARY_PATH",
+];
+
+/// `LOOPBACK_NO_PROXY_HOSTS` (provider-launch-config.ts).
+const LOOPBACK_NO_PROXY: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
+
+/// The environment one Claude Code process starts with: the daemon's, then the provider's
+/// configured `env`, minus the parent-session and runtime-control variables, with loopback
+/// hosts in `NO_PROXY`. `sdk` is the SDK launch, which also sets its own variables and deletes
+/// `NODE_OPTIONS` and, unless SDK debugging is on, `DEBUG` (sdk.mjs `initialize`). The CLI
+/// probe gets the environment without those.
+pub(super) fn child_env(
+    inherited: BTreeMap<String, String>,
+    configured: &BTreeMap<String, String>,
+    sdk: bool,
+) -> BTreeMap<String, String> {
+    let mut env = inherited;
+    // The worker never sees the daemon's PASEO_* settings (RS spawns it without them, see
+    // `Conn::spawn_command`), so the CLI, which inherits from the worker, does not either.
+    env.retain(|key, _| !key.starts_with("PASEO_"));
+    env.extend(configured.clone());
+    for key in PARENT_SESSION_ENV {
+        env.remove(key);
+    }
+    apply_loopback_no_proxy(&mut env);
+    if sdk {
+        for (key, value) in self::env() {
+            // The SDK's default: only when no spelling of the name is set.
+            if key == READS_SESSION_STATE
+                && env
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case(READS_SESSION_STATE))
+            {
+                continue;
+            }
+            env.insert(key, value);
+        }
+        env.remove("NODE_OPTIONS");
+        // `xe` in sdk.mjs: `1`, `true`, `yes` or `on`, trimmed and case-insensitive.
+        let debugging = env.get("DEBUG_CLAUDE_AGENT_SDK").is_some_and(|value| {
+            matches!(
+                value.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
+        if debugging {
+            env.insert("DEBUG".into(), "1".into());
+        } else {
+            env.remove("DEBUG");
+        }
+    }
+    for key in RUNTIME_CONTROL_ENV {
+        env.remove(key);
+    }
+    env
+}
+
+const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
+
+/// `applyLoopbackNoProxy` (provider-launch-config.ts), for the platform the daemon runs on.
+fn apply_loopback_no_proxy(env: &mut BTreeMap<String, String>) {
+    if cfg!(windows) {
+        let keys: Vec<String> = env
+            .keys()
+            .filter(|k| k.to_lowercase() == "no_proxy")
+            .cloned()
+            .collect();
+        let Some(active) = keys.last().cloned() else {
+            env.insert("NO_PROXY".into(), merge_loopback_no_proxy(None));
+            return;
+        };
+        for key in &keys[..keys.len() - 1] {
+            env.remove(key);
+        }
+        let merged = merge_loopback_no_proxy(env.get(&active).map(String::as_str));
+        env.insert(active, merged);
+        return;
+    }
+    let upper = env.get("NO_PROXY").cloned();
+    let lower = env.get("no_proxy").cloned();
+    if let Some(value) = &upper {
+        env.insert("NO_PROXY".into(), merge_loopback_no_proxy(Some(value)));
+    }
+    if let Some(value) = &lower {
+        let merged = merge_loopback_no_proxy(Some(value));
+        env.insert("no_proxy".into(), merged.clone());
+        if upper.is_none() {
+            env.insert("NO_PROXY".into(), merged);
+        }
+    }
+    if upper.is_none() && lower.is_none() {
+        env.insert("NO_PROXY".into(), merge_loopback_no_proxy(None));
+    }
+}
+
+/// `mergeLoopbackNoProxyValue` (provider-launch-config.ts): the entries, with each missing
+/// loopback host appended; a `*` entry leaves the list as it is.
+fn merge_loopback_no_proxy(existing: Option<&str>) -> String {
+    let mut entries: Vec<String> = existing
+        .unwrap_or_default()
+        .split(',')
+        .map(|e| e.trim().to_string())
+        .filter(|e| !e.is_empty())
+        .collect();
+    let normalized: std::collections::HashSet<String> = entries
+        .iter()
+        .map(|e| normalize_no_proxy_entry(e))
+        .collect();
+    if normalized.contains("*") {
+        return entries.join(",");
+    }
+    for host in LOOPBACK_NO_PROXY {
+        if !normalized.contains(host) {
+            entries.push(host.into());
+        }
+    }
+    entries.join(",")
+}
+
+fn normalize_no_proxy_entry(entry: &str) -> String {
+    let trimmed = entry.trim().to_lowercase();
+    match trimmed.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+        Some(inner) => inner.to_string(),
+        None => trimmed,
+    }
+}
 
 /// `probeClaudeLaunchVersion` (query.ts) with `parseReportedClaudeVersion` (agent.ts): the
 /// CLI's own version, trusted only when its output names itself Claude Code. Five seconds at
 /// most, as the probe's `execCommand` allows.
 pub(super) async fn probe_version(launch: &crate::acp::Launch, cwd: &Path) -> Option<String> {
+    let env = child_env(inherited_env(), &launch.env, false);
     let mut cmd = tokio::process::Command::new(&launch.command);
     cmd.arg("--version")
         .current_dir(cwd)
-        .envs(&launch.env)
+        .env_clear()
+        .envs(&env)
         .kill_on_drop(true);
-    for name in UNSET_ENV {
-        cmd.env_remove(name);
-    }
     let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
         .await
         .ok()?
@@ -342,5 +495,87 @@ mod tests {
             warnings::match_initialize_version_error(&message),
             Some(Some("2.1.1".to_string()))
         );
+    }
+
+    fn env_of(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn parent_session_and_runtime_control_variables_never_reach_the_cli() {
+        let inherited = env_of(&[
+            ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SSE_PORT", "9"),
+            ("PASEO_HOME", "/x"),
+            ("ELECTRON_RUN_AS_NODE", "1"),
+            ("NODE_OPTIONS", "--x"),
+            ("DEBUG", "1"),
+            ("PATH", "/bin"),
+        ]);
+        let configured = env_of(&[
+            ("CLAUDE_CODE_ENTRYPOINT", "cli"),
+            ("CLAUDE_AGENT_SDK_VERSION", "0.0.1"),
+            ("ANTHROPIC_MODEL", "m"),
+        ]);
+        let env = child_env(inherited, &configured, true);
+        for gone in [
+            "CLAUDECODE",
+            "CLAUDE_CODE_SSE_PORT",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "PASEO_HOME",
+            "ELECTRON_RUN_AS_NODE",
+            "NODE_OPTIONS",
+            "DEBUG",
+        ] {
+            assert!(!env.contains_key(gone), "{gone} reached the CLI");
+        }
+        assert_eq!(env["CLAUDE_AGENT_SDK_VERSION"], "0.3.354");
+        assert_eq!(env["PATH"], "/bin");
+        assert_eq!(env["ANTHROPIC_MODEL"], "m");
+    }
+
+    #[test]
+    fn the_sdk_launch_sets_its_variables_and_the_probe_does_not() {
+        let configured = env_of(&[("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "0")]);
+        let sdk = child_env(BTreeMap::new(), &configured, true);
+        assert_eq!(sdk["CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS"], "1");
+        assert_eq!(sdk["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"], "true");
+        assert_eq!(sdk["CLAUDE_CODE_SDK_READS_SESSION_STATE"], "1");
+        let probe = child_env(BTreeMap::new(), &configured, false);
+        assert!(!probe.contains_key("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"));
+        assert!(!probe.contains_key("CLAUDE_AGENT_SDK_VERSION"));
+    }
+
+    #[test]
+    fn sdk_debugging_keeps_debug_only_when_its_flag_is_truthy() {
+        let on = child_env(
+            env_of(&[("DEBUG_CLAUDE_AGENT_SDK", " Yes ")]),
+            &BTreeMap::new(),
+            true,
+        );
+        assert_eq!(on["DEBUG"], "1");
+        let off = child_env(
+            env_of(&[("DEBUG_CLAUDE_AGENT_SDK", "no")]),
+            &BTreeMap::new(),
+            true,
+        );
+        assert!(!off.contains_key("DEBUG"));
+    }
+
+    #[test]
+    fn loopback_hosts_join_the_no_proxy_lists() {
+        let inherited = env_of(&[("NO_PROXY", "example.com")]);
+        let env = child_env(inherited, &BTreeMap::new(), true);
+        assert_eq!(env["NO_PROXY"], "example.com,127.0.0.1,localhost,::1");
+        let bare = child_env(BTreeMap::new(), &BTreeMap::new(), true);
+        assert_eq!(bare["NO_PROXY"], "127.0.0.1,localhost,::1");
+        let lower = child_env(env_of(&[("no_proxy", "a.com")]), &BTreeMap::new(), true);
+        assert_eq!(lower["no_proxy"], "a.com,127.0.0.1,localhost,::1");
+        assert_eq!(lower["NO_PROXY"], "a.com,127.0.0.1,localhost,::1");
+        let all = child_env(env_of(&[("NO_PROXY", "*")]), &BTreeMap::new(), true);
+        assert_eq!(all["NO_PROXY"], "*");
     }
 }

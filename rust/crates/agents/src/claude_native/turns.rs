@@ -1612,8 +1612,14 @@ impl Inner {
                 inner: self.clone(),
                 generation,
             });
-            let conn = Conn::spawn_with_grace(&launch, &cwd, handler, &launch::UNSET_ENV, GRACE)
-                .map_err(|e| format!("{e:#}"))?;
+            // The CLI gets what a Claude Code child gets (`launch::child_env`), nothing else.
+            let env = launch::child_env(launch::inherited_env(), &launch.env, true);
+            let launch = crate::acp::Launch {
+                env,
+                ..launch.clone()
+            };
+            let conn =
+                Conn::spawn_exact(&launch, &cwd, handler, GRACE).map_err(|e| format!("{e:#}"))?;
             if let Some(client) = self.client.get().and_then(Weak::upgrade) {
                 client.link(Some(conn.clone()));
             }

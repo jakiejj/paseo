@@ -266,42 +266,43 @@ impl Conn {
         cwd: &Path,
         handler: Arc<dyn Handler>,
     ) -> anyhow::Result<Arc<Conn>> {
-        Self::spawn_process_unsetting(launch, cwd, handler, &[])
+        Self::spawn_command(launch, cwd, handler, std::time::Duration::ZERO, false)
     }
 
-    /// [`Conn::spawn_process`], also without the inherited variables named in `unset`.
-    pub fn spawn_process_unsetting(
+    /// [`Conn::spawn_process`] with exactly `launch.env` as the child's environment, for a
+    /// caller that has decided what a child inherits (`launch::child_env`). A process that
+    /// cleans up on SIGTERM gets `grace` before a kill becomes SIGKILL.
+    pub(crate) fn spawn_exact(
         launch: &Launch,
         cwd: &Path,
         handler: Arc<dyn Handler>,
-        unset: &[&str],
-    ) -> anyhow::Result<Arc<Conn>> {
-        Self::spawn_with_grace(launch, cwd, handler, unset, std::time::Duration::ZERO)
-    }
-
-    /// [`Conn::spawn_process_unsetting`] for a process that cleans up on SIGTERM: a kill
-    /// waits `grace` before SIGKILL.
-    pub(crate) fn spawn_with_grace(
-        launch: &Launch,
-        cwd: &Path,
-        handler: Arc<dyn Handler>,
-        unset: &[&str],
         grace: std::time::Duration,
+    ) -> anyhow::Result<Arc<Conn>> {
+        Self::spawn_command(launch, cwd, handler, grace, true)
+    }
+
+    fn spawn_command(
+        launch: &Launch,
+        cwd: &Path,
+        handler: Arc<dyn Handler>,
+        grace: std::time::Duration,
+        exact: bool,
     ) -> anyhow::Result<Arc<Conn>> {
         // A missing folder otherwise fails the spawn with ENOENT against the adapter's binary, which
         // reads as a missing node. Say which folder is gone; the TypeScript daemon says the same.
         ensure_working_dir(cwd)?;
         let mut cmd = Command::new(&launch.command);
-        // The daemon's own settings (PASEO_HOME, PASEO_RS_*, tokens) are not
-        // the adapter's: an agent that runs `paseo` must not inherit them.
-        // Only the provider's configured `env` reaches it.
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("PASEO_") {
-                cmd.env_remove(key);
+        if exact {
+            cmd.env_clear();
+        } else {
+            // The daemon's own settings (PASEO_HOME, PASEO_RS_*, tokens) are not
+            // the adapter's: an agent that runs `paseo` must not inherit them.
+            // Only the provider's configured `env` reaches it.
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("PASEO_") {
+                    cmd.env_remove(key);
+                }
             }
-        }
-        for key in unset {
-            cmd.env_remove(key);
         }
         cmd.args(&launch.args)
             .envs(&launch.env)
