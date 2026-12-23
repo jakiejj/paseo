@@ -54,6 +54,22 @@ pub(crate) fn number(x: f64) -> String {
     }
 }
 
+/// The number `JSON.stringify` writes, as serde reads it: a whole number is an integer, so that
+/// `as_u64` finds it, and what JSON cannot hold is null.
+pub(crate) fn json_number(x: f64) -> Value {
+    // From 2^64 on, serde reads the digits JavaScript writes as a float.
+    if x.fract() == 0.0 && x.abs() < 18_446_744_073_709_551_616.0 {
+        let digits = number(x);
+        if let Ok(n) = digits.parse::<i64>() {
+            return n.into();
+        }
+        if let Ok(n) = digits.parse::<u64>() {
+            return n.into();
+        }
+    }
+    serde_json::Number::from_f64(x).map_or(Value::Null, Value::Number)
+}
+
 /// `Date.parse` of an ISO 8601 date time, in milliseconds. JavaScript reads one without an
 /// offset as local time; this reads it as UTC, since a pure module knows no time zone.
 /// The other formats JavaScript accepts are not read: Claude Code writes `toISOString`.

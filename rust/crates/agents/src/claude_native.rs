@@ -430,7 +430,10 @@ impl Inner {
     }
 
     /// Port of `setMode` (agent.ts), for the mode RPC and a plan approval that enters a mode.
-    /// Like it, this sends no mode update: the runtime knows the mode it asked for.
+    /// Like it, this sends no update for the mode RPC: the runtime knows the mode it asked for.
+    /// It does not know the mode of an approved plan, and is told unless Claude's own report of
+    /// it came first (`system_status`). TypeScript's AgentManager reads the mode again after the
+    /// answer; its worker sends nothing, so there the agent stays shown in plan mode.
     ///
     /// `asked_by` is the process whose plan the user approved. Only it can take the mode: a new
     /// Claude has no such plan, so none is launched for it.
@@ -476,10 +479,13 @@ impl Inner {
                 return Err("Claude exited before the plan was approved".to_string());
             }
             st.permissions.set_mode(Some(&previous_mode), mode);
+            let changed = st.observe_mode(mode);
             if let Some(s) = st.session.as_mut() {
-                s.mode = mode.into();
-                s.set_config("modeId", Some(json!(mode)));
                 s.persisted = None;
+            }
+            if changed && asked_by.is_some() {
+                // Not an event of the turn: the saved metadata follows the plan's row, as ever.
+                st.send(Out::Update(turns::mode_update(mode)));
             }
             Ok(())
         })

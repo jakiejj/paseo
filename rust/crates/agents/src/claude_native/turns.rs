@@ -38,6 +38,10 @@ const SESSION_CLOSED: &str = "Claude session is closed";
 pub(super) type Reply = Result<Value, RpcError>;
 /// A finished launch, with its generation if that query has already ended.
 type Launched = Result<Option<u64>, String>;
+
+pub(super) fn mode_update(mode: &str) -> Value {
+    json!({"sessionUpdate": "current_mode_update", "currentModeId": mode})
+}
 /// The answer to a control request: its response, or the CLI's error.
 pub(super) type Answer = oneshot::Receiver<Result<Value, String>>;
 
@@ -1123,14 +1127,12 @@ impl St {
         if let Some(mode) = msg["permissionMode"].as_str().filter(|m| super::is_mode(m))
             && self.observe_mode(mode)
         {
-            events.push(Event::Update(
-                json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}),
-            ));
+            events.push(Event::Update(mode_update(mode)));
         }
     }
 
     /// Port of `observePermissionMode` (agent.ts).
-    fn observe_mode(&mut self, mode: &str) -> bool {
+    pub(super) fn observe_mode(&mut self, mode: &str) -> bool {
         self.permissions.observe_mode(mode);
         let Some(s) = self.session.as_mut() else {
             return false;

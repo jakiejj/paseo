@@ -205,7 +205,7 @@ fn js_number(n: f64) -> Value {
     } else if n == 0.0 && n.is_sign_negative() {
         json!({"$num": "-0"})
     } else {
-        json!(n)
+        super::js::json_number(n)
     }
 }
 

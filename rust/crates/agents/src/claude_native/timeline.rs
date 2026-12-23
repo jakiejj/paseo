@@ -597,7 +597,7 @@ fn detail_fields(detail: &Detail) -> Vec<(String, Value)> {
                 "rawOutput",
                 Some(obj(vec![
                     ("output", output.as_ref().map(|o| json!(o))),
-                    ("exitCode", exit_code.map(super::tool_detail::js_number)),
+                    ("exitCode", exit_code.map(super::js::json_number)),
                 ])),
             );
         }
@@ -612,8 +612,8 @@ fn detail_fields(detail: &Detail) -> Vec<(String, Value)> {
                 "rawInput",
                 Some(obj(vec![
                     ("filePath", Some(json!(file_path))),
-                    ("offset", offset.map(super::tool_detail::js_number)),
-                    ("limit", limit.map(super::tool_detail::js_number)),
+                    ("offset", offset.map(super::js::json_number)),
+                    ("limit", limit.map(super::js::json_number)),
                 ])),
             );
             put(

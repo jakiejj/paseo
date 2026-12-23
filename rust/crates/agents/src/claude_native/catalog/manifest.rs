@@ -1134,16 +1134,8 @@ pub fn get_claude_manifest_models(
 }
 
 pub fn parse_claude_code_version(value: String) -> Result<Option<Value>, String> {
-    Ok(parse_code_version(&value).map(|parts| Value::Array(parts.map(json_number).to_vec())))
-}
-
-/// A JS number on the wire: whole numbers are written as integers.
-fn json_number(n: f64) -> Value {
-    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
-        json!(n as i64)
-    } else {
-        json!(n)
-    }
+    Ok(parse_code_version(&value)
+        .map(|parts| Value::Array(parts.map(crate::claude_native::js::json_number).to_vec())))
 }
 
 pub fn supports_independent_claude_ultracode(version: Option<String>) -> Result<bool, String> {

@@ -9485,7 +9485,17 @@ async fn claude_worker_resume(e: &Env, native: bool) -> anyhow::Result<()> {
                 e.call("agent.prompt", json!({"id":a.id,"text":"finish"}))
                     .await?;
             }
-            4 => {}
+            // The context size and the cost reach the agent, through the daemon's own reading of
+            // the numbers in the update.
+            4 => assert_eq!(
+                serde_json::to_value(&state.last_usage)?,
+                json!({
+                    "contextWindowUsedTokens": 5,
+                    "contextWindowMaxTokens": 200_000,
+                    "totalCostUsd": 0.0125,
+                }),
+                "{state:?}"
+            ),
             _ => unreachable!(),
         }
     }

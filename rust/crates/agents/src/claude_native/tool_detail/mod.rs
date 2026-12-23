@@ -9,6 +9,7 @@ pub(crate) mod utils;
 
 use serde_json::{Map, Value, json};
 
+use super::js::json_number;
 use primitives::nullable;
 use utils::js_trim;
 
@@ -81,16 +82,6 @@ pub struct SearchFields {
     pub duration_seconds: Option<f64>,
 }
 
-/// A JS number as JSON: integers print without a fraction.
-pub(crate) fn js_number(n: f64) -> Value {
-    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 && !(n == 0.0 && n.is_sign_negative())
-    {
-        Value::from(n as i64)
-    } else {
-        serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
-    }
-}
-
 impl Detail {
     /// The `ToolCallDetail` object the worker's `ToolCallTimelineItem` carries.
     pub fn to_value(&self) -> Value {
@@ -106,7 +97,7 @@ impl Detail {
                 o.insert("command".into(), json!(command));
                 insert_opt(&mut o, "cwd", cwd.as_ref().map(|s| json!(s)));
                 insert_opt(&mut o, "output", output.as_ref().map(|s| json!(s)));
-                insert_opt(&mut o, "exitCode", exit_code.map(js_number));
+                insert_opt(&mut o, "exitCode", exit_code.map(json_number));
                 Value::Object(o)
             }
             Detail::Read {
@@ -119,8 +110,8 @@ impl Detail {
                 o.insert("type".into(), json!("read"));
                 o.insert("filePath".into(), json!(file_path));
                 insert_opt(&mut o, "content", content.as_ref().map(|s| json!(s)));
-                insert_opt(&mut o, "offset", offset.map(js_number));
-                insert_opt(&mut o, "limit", limit.map(js_number));
+                insert_opt(&mut o, "offset", offset.map(json_number));
+                insert_opt(&mut o, "limit", limit.map(json_number));
                 Value::Object(o)
             }
             Detail::Edit {
@@ -163,10 +154,10 @@ impl Detail {
                     "filePaths",
                     fields.file_paths.as_ref().map(|v| json!(v)),
                 );
-                insert_opt(&mut o, "numFiles", fields.num_files.map(js_number));
-                insert_opt(&mut o, "numMatches", fields.num_matches.map(js_number));
+                insert_opt(&mut o, "numFiles", fields.num_files.map(json_number));
+                insert_opt(&mut o, "numMatches", fields.num_matches.map(json_number));
                 insert_opt(&mut o, "mode", fields.mode.as_ref().map(|s| json!(s)));
-                insert_opt(&mut o, "durationMs", fields.duration_ms.map(js_number));
+                insert_opt(&mut o, "durationMs", fields.duration_ms.map(json_number));
                 insert_opt(&mut o, "truncated", fields.truncated.map(|b| json!(b)));
                 insert_opt(
                     &mut o,
@@ -181,7 +172,7 @@ impl Detail {
                 insert_opt(
                     &mut o,
                     "durationSeconds",
-                    fields.duration_seconds.map(js_number),
+                    fields.duration_seconds.map(json_number),
                 );
                 Value::Object(o)
             }
@@ -199,10 +190,10 @@ impl Detail {
                 o.insert("url".into(), json!(url));
                 insert_opt(&mut o, "prompt", prompt.as_ref().map(|s| json!(s)));
                 insert_opt(&mut o, "result", result.as_ref().map(|s| json!(s)));
-                insert_opt(&mut o, "code", code.map(js_number));
+                insert_opt(&mut o, "code", code.map(json_number));
                 insert_opt(&mut o, "codeText", code_text.as_ref().map(|s| json!(s)));
-                insert_opt(&mut o, "bytes", bytes.map(js_number));
-                insert_opt(&mut o, "durationMs", duration_ms.map(js_number));
+                insert_opt(&mut o, "bytes", bytes.map(json_number));
+                insert_opt(&mut o, "durationMs", duration_ms.map(json_number));
                 Value::Object(o)
             }
             Detail::PlainText { label, icon, text } => {

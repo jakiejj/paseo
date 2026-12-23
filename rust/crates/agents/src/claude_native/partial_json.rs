@@ -413,22 +413,12 @@ fn parse_partial_json_value(input: &Units, index: usize) -> Option<Partial<Value
     }
     if character == ch('-') || matches!(character, 0x30..=0x39) {
         return parse_partial_number(input, current).map(|p| Partial {
-            value: number_value(p.value),
+            value: super::js::json_number(p.value),
             next_index: p.next_index,
             complete: p.complete,
         });
     }
     None
-}
-
-/// A JS number as JSON: integers print without a fraction.
-fn number_value(n: f64) -> Value {
-    if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 && !(n == 0.0 && n.is_sign_negative())
-    {
-        Value::from(n as i64)
-    } else {
-        serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number)
-    }
 }
 
 fn lossy(units: &[u16]) -> String {

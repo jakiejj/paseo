@@ -13,7 +13,7 @@ use super::{AcpSide, Inner};
 use crate::acp::{Adapter, Conn, Launch};
 
 /// Records its arguments and its input, answers control requests unless `mute` exists, refuses a
-/// mode while `refuse` exists, prints `say` for a prompt, and then exits with the code in `quit`.
+/// mode while `refuse` exists, prints `before` and `after` around the answer to a mode, prints `say` for a prompt, and then exits with the code in `quit`.
 const CLI: &str = r#"
 echo "$*" >> "$DIR/starts"
 while IFS= read -r line; do
@@ -24,9 +24,11 @@ while IFS= read -r line; do
       [ -e "$DIR/mute" ] && continue
       kind='"subtype":"success","response":{}'
       case "$line" in *set_permission_mode*)
+        cat "$DIR/before" 2>/dev/null
         [ -e "$DIR/refuse" ] && kind='"subtype":"error","error":"no such mode"';;
       esac
-      printf '{"type":"control_response","response":{"request_id":"%s",%s}}\n' "$id" "$kind";;
+      printf '{"type":"control_response","response":{"request_id":"%s",%s}}\n' "$id" "$kind"
+      case "$line" in *set_permission_mode*) cat "$DIR/after" 2>/dev/null;; esac;;
     *'"type":"user"'*)
       cat "$DIR/say"
       [ -e "$DIR/quit" ] && exit "$(cat "$DIR/quit")";;
@@ -194,6 +196,46 @@ async fn a_plan_whose_mode_change_fails_is_asked_again() {
     assert_eq!(answer["response"]["response"]["behavior"], "allow");
     assert_eq!(s.inner.st().session.as_ref().unwrap().mode, "acceptEdits");
     s.inner.close().await;
+}
+
+/// Claude answers the mode change and reports the mode in a status, in either order or not at
+/// all. The runtime learns the mode once, and only when it changed.
+#[tokio::test]
+async fn the_mode_of_an_approved_plan_is_reported_once() {
+    let status = |mode: &str| json!({"type": "system", "subtype": "status", "status": null, "permissionMode": mode});
+    for report in [Some("before"), Some("after"), None] {
+        // The status may be read before the answer is handled, or after.
+        for _ in 0..10 {
+            let mut s = Session::open(&[ask("c1", "ExitPlanMode", json!({"plan": "1. Go"}))]).await;
+            s.mode("plan").await;
+            s.prompt().await;
+            let plan = s.ask().await;
+            if let Some(file) = report {
+                std::fs::write(s.file(file), format!("{}\n", status("acceptEdits"))).unwrap();
+            }
+            s.choose(&plan, "implement").await;
+            s.answer("c1").await;
+            // A request behind it all: every frame before its reply was sent before it.
+            s.request(
+                "stop",
+                "_session/async_task/stop",
+                json!({"asyncTaskId": "none"}),
+            )
+            .await;
+            let mut modes = vec![];
+            let seen = std::cell::RefCell::new(&mut modes);
+            s.next(|f| {
+                let update = &f["params"]["update"];
+                if update["sessionUpdate"] == "current_mode_update" {
+                    seen.borrow_mut().push(update["currentModeId"].clone());
+                }
+                f["id"] == "stop"
+            })
+            .await;
+            assert_eq!(modes, ["acceptEdits"], "{report:?}");
+            s.inner.close().await;
+        }
+    }
 }
 
 /// Asking without end would repeat every second under anything that answers by itself.

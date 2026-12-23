@@ -188,9 +188,20 @@ function finish(text = "worker-smoke-reply") {
     num_turns: 1,
     result: text,
     stop_reason: "end_turn",
-    total_cost_usd: 0,
+    total_cost_usd: 0.0125,
     usage,
-    modelUsage: {},
+    modelUsage: {
+      "claude-sonnet-4-6": {
+        inputTokens: 2,
+        outputTokens: 3,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        webSearchRequests: 0,
+        costUSD: 0.0125,
+        contextWindow: 200000,
+        maxOutputTokens: 64000,
+      },
+    },
     permission_denials: [],
   });
 }

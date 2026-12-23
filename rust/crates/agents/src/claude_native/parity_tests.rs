@@ -14,6 +14,9 @@
 //! A part listed as differing must differ: once it matches, its test fails until
 //! you remove it from the list. `CLAUDE_NATIVE_PARITY_DUMP=<dir>` writes what native
 //! sent to `<dir>/<case>.jsonl`, to diff with the recording.
+//!
+//! Both sides are normalized by one script, which is JavaScript and so reads `1.0` as `1`.
+//! The daemon does not, so every frame is first checked as native wrote it ([`js_form`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -189,10 +192,47 @@ fn every_case_has_a_test() {
     assert_eq!(files, tests);
 }
 
+/// A frame native sends and the worker does not, on purpose.
+struct Extra {
+    name: &'static str,
+    cases: &'static [&'static str],
+    update: &'static str,
+}
+
+/// The worker never tells the daemon which mode an approved plan put Claude in: AgentManager,
+/// in the TypeScript daemon, reads the mode again after the answer, and Rust has no such read.
+/// An agent on the worker so stays shown in plan mode while Claude edits files. Native reports it.
+const EXTRAS: &[Extra] = &[Extra {
+    name: "mode of an approved plan",
+    cases: &["plan_approve"],
+    update: r#"{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}"#,
+}];
+
+/// Takes the [`EXTRAS`] of a case out of what native sent. Each must be there exactly once.
+fn without_extras(case: &str, lines: &mut Vec<Value>, failures: &mut Vec<String>) {
+    for extra in EXTRAS.iter().filter(|e| e.cases.contains(&case)) {
+        let update: Value = serde_json::from_str(extra.update).unwrap();
+        let line = json!({"update": update});
+        let before = lines.len();
+        lines.retain(|l| *l != line);
+        if before - lines.len() != 1 {
+            failures.push(format!(
+                "{}: sent {} times, not once",
+                extra.name,
+                before - lines.len()
+            ));
+        }
+    }
+}
+
 async fn check(case: &str, gaps: &[Part]) {
     let recording = fixtures().join(format!("claude-native/{case}.jsonl"));
     let expected = std::fs::read_to_string(recording).unwrap();
-    let (actual, stalled) = run(case).await;
+    let Played {
+        log: actual,
+        altered,
+        stalled,
+    } = run(case).await;
     if let Some(dir) = std::env::var_os("CLAUDE_NATIVE_PARITY_DUMP") {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(Path::new(&dir).join(format!("{case}.jsonl")), &actual).unwrap();
@@ -202,8 +242,12 @@ async fn check(case: &str, gaps: &[Part]) {
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
     };
-    let (expected, actual) = (parse(&expected), parse(&actual));
-    let mut failures = vec![];
+    let (expected, mut actual) = (parse(&expected), parse(&actual));
+    let mut failures: Vec<String> = altered
+        .iter()
+        .map(|a| format!("the daemon reads another value than the worker's, {a}"))
+        .collect();
+    without_extras(case, &mut actual, &mut failures);
     let mut compare = |part: Part, keep: &dyn Fn(Part) -> bool| {
         let pick = |lines: &[Value]| -> Vec<Value> {
             lines
@@ -261,10 +305,13 @@ fn difference(expected: &[Value], actual: &[Value]) -> Option<String> {
 }
 
 fn short(value: &Value) -> String {
-    let text = value.to_string();
+    cut(&value.to_string())
+}
+
+fn cut(text: &str) -> String {
     match text.char_indices().nth(600) {
         Some((end, _)) => format!("{}... ({} bytes)", &text[..end], text.len()),
-        None => text,
+        None => text.into(),
     }
 }
 
@@ -306,6 +353,8 @@ struct Runtime {
     write: WriteHalf<DuplexStream>,
     inner: Arc<Inner>,
     frames: Vec<Value>,
+    /// The same frames as they were written.
+    raw: Vec<String>,
     seen: usize,
     session: String,
 }
@@ -321,6 +370,7 @@ impl Runtime {
             write,
             inner,
             frames: vec![],
+            raw: vec![],
             seen: 0,
             session: String::new(),
         }
@@ -342,6 +392,7 @@ impl Runtime {
             self.session = id.into();
         }
         self.frames.push(frame);
+        self.raw.push(line);
         true
     }
 
@@ -384,8 +435,17 @@ fn contains(value: &Value, pattern: &Value) -> bool {
     }
 }
 
-/// Play a case. Returns what native sent, normalized, and the step it stalled at.
-async fn run(case: &str) -> (String, Option<String>) {
+/// What native did in a case.
+struct Played {
+    /// What it sent, and what the CLI received, normalized.
+    log: String,
+    /// The frames that normalizing changed ([`js_form`]).
+    altered: Vec<String>,
+    /// The step it stalled at.
+    stalled: Option<String>,
+}
+
+async fn run(case: &str) -> Played {
     let cli = fixtures().join("claude-native-cli.cjs");
     let script =
         std::fs::read_to_string(fixtures().join(format!("claude-native/{case}.case.jsonl")))
@@ -490,7 +550,12 @@ async fn run(case: &str) -> (String, Option<String>) {
     }
     let settled = Instant::now() + SETTLE;
     while rt.read(settled).await {}
-    let log: String = rt.frames.iter().map(|f| format!("{f}\n")).collect();
+    let altered = rt
+        .raw
+        .iter()
+        .filter_map(|line| Some(format!("{}\n      in {}", js_form(line).err()?, cut(line))))
+        .collect();
+    let log: String = rt.raw.iter().map(|f| format!("{f}\n")).collect();
     std::fs::write(dir.join("frames.jsonl"), log).unwrap();
     rt.close().await;
 
@@ -504,5 +569,94 @@ async fn run(case: &str) -> (String, Option<String>) {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    (String::from_utf8(out.stdout).unwrap(), stalled)
+    Played {
+        log: String::from_utf8(out.stdout).unwrap(),
+        altered,
+        stalled,
+    }
+}
+
+/// Whether JavaScript reads `line` and writes it back without changing what serde reads from
+/// it. The normalizing script would hide any such change from the comparison.
+fn js_form(line: &str) -> Result<(), String> {
+    use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+
+    struct Js;
+    impl<'de> Deserialize<'de> for Js {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Js)
+        }
+    }
+    impl<'de> Visitor<'de> for Js {
+        type Value = Js;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("JSON")
+        }
+        fn visit_unit<E: Error>(self) -> Result<Js, E> {
+            Ok(Js)
+        }
+        fn visit_bool<E: Error>(self, _: bool) -> Result<Js, E> {
+            Ok(Js)
+        }
+        // serde_json refuses a lone surrogate before it gets here.
+        fn visit_str<E: Error>(self, _: &str) -> Result<Js, E> {
+            Ok(Js)
+        }
+        fn visit_i64<E: Error>(self, n: i64) -> Result<Js, E> {
+            self.visit_u64(n.unsigned_abs())
+        }
+        fn visit_u64<E: Error>(self, n: u64) -> Result<Js, E> {
+            if super::js::json_number(n as f64).as_u64() == Some(n) {
+                Ok(Js)
+            } else {
+                Err(E::custom(format!("JavaScript cannot hold {n}")))
+            }
+        }
+        // JavaScript writes a whole number without a fraction, and -0 as 0.
+        fn visit_f64<E: Error>(self, n: f64) -> Result<Js, E> {
+            if super::js::json_number(n).is_f64() {
+                Ok(Js)
+            } else {
+                Err(E::custom(format!("JavaScript writes {n:?} as an integer")))
+            }
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Js, A::Error> {
+            while seq.next_element::<Js>()?.is_some() {}
+            Ok(Js)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Js, A::Error> {
+            let mut keys = std::collections::HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                map.next_value::<Js>()
+                    .map_err(|e| A::Error::custom(format!("{key}: {e}")))?;
+                if let Some(key) = keys.replace(key) {
+                    return Err(A::Error::custom(format!("two fields {key:?}")));
+                }
+            }
+            Ok(Js)
+        }
+    }
+    serde_json::from_str::<Js>(line)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn what_javascript_would_change_is_seen() {
+    for same in [
+        r#"{"a":1000000,"b":[0,-1,0.05,1.5e-7,9007199254740992,1e300],"c":{"a":null},"d":"\ud83d\ude00"}"#,
+    ] {
+        assert_eq!(js_form(same), Ok(()), "{same}");
+    }
+    for changed in [
+        r#"{"a":1000000.0}"#,
+        r#"[{"a":-0.0}]"#,
+        r#"[1e16]"#,
+        r#"{"a":9007199254740993}"#,
+        r#"{"a":-9007199254740993}"#,
+        r#"{"a":1,"b":2,"a":1}"#,
+        r#"["\ud83d"]"#,
+    ] {
+        assert!(js_form(changed).is_err(), "{changed}");
+    }
 }
