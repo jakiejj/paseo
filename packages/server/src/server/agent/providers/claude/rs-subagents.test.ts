@@ -335,6 +335,8 @@ test("a missing Rust answer keeps the SDK decision and records fallback", async 
   );
   recorder.flush();
   expect(frames[0]?.routedBy).toBe("fallback");
+  // TEMP(subagent-fallback-reason): remove once the cause of bakery's fallbacks is known.
+  expect(frames[0]?.fallback).toEqual({ reason: "empty", waitMs: expect.any(Number) });
 });
 
 test("the Rust history route keeps the real text while the reference records the SDK owner", async () => {

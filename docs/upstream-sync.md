@@ -61,8 +61,14 @@ Set `UPSTREAM_REMOTE` and `FORK_REMOTE` if the remote names differ.
 Use upstream TypeScript as the executable reference for day-to-day work and every sync.
 Check the [daemon ground rules](../rust/DAEMON-SPEC.md#ground-rules) and any recorded feature
 decision before porting a change. Revisit the reason for a difference when upstream changes.
-Run `bash scripts/ci/provider-parity.sh sync` from the candidate root after `npm ci`.
-Run it on the final candidate after conflict resolution and again after a push race.
+Run `bash scripts/ci/provider-parity.sh sync` from the candidate root after `npm ci`:
+
+- For an upstream sync, on the final candidate after conflict resolution and again after a
+  push race.
+- For a change to provider or lifecycle behavior, once on the final version.
+
+Skip it for logging, comments, docs and other edits that leave behavior alone. Run the tests
+for the files you changed instead. CI and deploys run their own parity step.
 
 The check compares TS recordings with Rust replays, exercises the packaged Claude worker
 and runs [shared scenarios](parity-scenarios.md) on isolated TS and RS daemons built from
