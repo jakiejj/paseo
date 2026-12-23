@@ -1,0 +1,18 @@
+{"about": "A tool the user denies, and one a tool policy refuses with its own words."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "npm test", "description": "Test"}}
+{"cli": "ask", "id": "toolu_1", "tool": "Bash", "input": {"command": "npm test", "description": "Test"}, "request": {"permission_suggestions": []}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "reject_once"}}}
+{"cli": "done", "id": "toolu_1", "content": "Denied", "error": true, "result": "Error: Denied"}
+{"cli": "tool", "id": "toolu_2", "name": "Bash", "input": {"command": "npm test", "description": "Test"}}
+{"cli": "ask", "id": "toolu_2", "tool": "Bash", "input": {"command": "npm test", "description": "Test"}, "request": {"permission_suggestions": []}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "reject_once"}, "_meta": {"paseo": {"denyMessage": "Not in this session."}}}}
+{"cli": "done", "id": "toolu_2", "content": "Not in this session.", "error": true, "result": "Error: Not in this session."}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

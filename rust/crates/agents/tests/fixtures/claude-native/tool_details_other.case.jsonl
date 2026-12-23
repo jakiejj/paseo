@@ -1,0 +1,20 @@
+{"about": "An MCP tool, a skill, an image result, a notebook edit and a tool nobody knows."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_mcp", "name": "mcp__github__get_issue", "input": {"number": 7}}
+{"cli": "done", "id": "toolu_mcp", "content": [{"type": "text", "text": "{\"title\":\"Bug\"}"}], "result": [{"type": "text", "text": "{\"title\":\"Bug\"}"}]}
+{"cli": "tool", "id": "toolu_mcpfail", "name": "mcp__github__get_issue", "input": {"number": 8}}
+{"cli": "done", "id": "toolu_mcpfail", "content": "No such issue", "result": "Error: No such issue", "error": true}
+{"cli": "tool", "id": "toolu_skill", "name": "Skill", "input": {"skill": "check-docs", "args": "docs"}}
+{"cli": "done", "id": "toolu_skill", "content": "Launching skill: check-docs", "result": {"success": true, "commandName": "check-docs"}}
+{"cli": "tool", "id": "toolu_png", "name": "Read", "input": {"file_path": "$CWD/a.png"}}
+{"cli": "done", "id": "toolu_png", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}}], "result": {"type": "image", "file": {"base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "type": "image/png", "originalSize": 70}}}
+{"cli": "tool", "id": "toolu_nb", "name": "NotebookEdit", "input": {"notebook_path": "$CWD/a.ipynb", "cell_id": "c1", "new_source": "x = 1"}}
+{"cli": "done", "id": "toolu_nb", "content": "Updated cell c1 with x = 1", "result": {"new_source": "x = 1", "cell_id": "c1", "notebook_path": "$CWD/a.ipynb"}}
+{"cli": "tool", "id": "toolu_new", "name": "FutureTool", "input": {"a": 1, "b": {"c": null}}}
+{"cli": "done", "id": "toolu_new", "content": "ok", "result": {"any": true}}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

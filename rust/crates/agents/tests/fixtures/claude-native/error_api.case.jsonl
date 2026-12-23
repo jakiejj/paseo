@@ -1,0 +1,14 @@
+{"about": "An API error with no account cause."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "say", "model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 529 Overloaded"}], "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, "fields": {"error": "server_error"}}
+{"cli": "result", "result": "API Error: 529 Overloaded", "is_error": true, "stop_reason": "stop_sequence", "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, "modelUsage": {}, "total_cost_usd": 0, "api_error_status": 529}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}

@@ -1,5 +1,5 @@
-//! The native Claude transport (`[agents] claude_transport = "native"`): drives
-//! the `claude` CLI over its stream-json protocol, the one the Claude Agent SDK
+//! The native Claude transport (the default for Claude): drives the
+//! `claude` CLI over its stream-json protocol, the one the Claude Agent SDK
 //! speaks (`--input-format stream-json --output-format stream-json`, control
 //! requests for initialize, `can_use_tool`, hooks, interrupt and settings), and
 //! presents it to the runtime as the TypeScript SDK worker (`rs-worker.ts`): the
@@ -7,32 +7,62 @@
 //! `paseo_background_tasks` inventories. The runtime drives both the same way.
 //!
 //! Frames carry no TypeScript decision, so Rust decides runtime safety alone.
-//! As the worker does, the CLI starts with the session's first prompt, so a
-//! catalog probe starts no Claude process. A setting that needs a new process
-//! (thinking effort) relaunches it with `--resume` before the next prompt.
+//! As the worker does, the CLI starts with the session's first prompt or setting, so a
+//! catalog probe starts no Claude process. This file opens the session, serves the
+//! runtime's requests and changes settings; `turns.rs` runs the turns and the process.
 
+mod catalog;
+pub(crate) mod children;
 mod events;
+pub(crate) mod history;
+pub(crate) mod js;
+mod launch;
+mod load;
+mod mcp;
+mod metrics;
+pub(crate) mod notification;
+mod partial_json;
+pub(crate) mod permissions;
+mod presentation;
+mod rewind;
+mod timeline;
+#[allow(dead_code)]
+mod tool_detail;
+mod tool_mapper;
+mod turn_text;
+mod turns;
+mod worker_events;
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+#[cfg(test)]
+mod ask_tests;
+#[cfg(test)]
+mod order_tests;
+#[cfg(test)]
+mod parity_tests;
+
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+use std::process::ExitStatus;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tokio::sync::oneshot;
+use serde_json::{Map, Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError, STEER_METHOD};
+use crate::runtime::tasks::worker::safety::Decisions;
+use permissions::Asked;
+use turns::{Arrived, Out, Reply, Turns};
+use worker_events::{Event, WorkerEvents};
 
-/// How long a control request may take before the transport gives up on it.
-const CONTROL_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long a cancel waits for the CLI to acknowledge the interrupt.
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(5);
-/// The Stop hook's callback id in `initialize`.
-const STOP_HOOK: &str = "hook_0";
-/// The append the worker launches with: RS sends the system prompt itself.
-const APPEND_SYSTEM_PROMPT: &str = "";
+/// The callback ids in `initialize`, numbered as the SDK numbers them: the hooks
+/// that name a subagent's effort (`buildSubagentEffortHooks`), then Stop.
+const EFFORT_HOOKS: [&str; 3] = ["hook_0", "hook_1", "hook_2"];
+const STOP_HOOK: &str = "hook_3";
+
+/// The pause before a plan whose mode change failed is shown again. A tool policy can approve
+/// it at once each time, so this keeps the two from spinning.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `DEFAULT_MODES` in claude/agent.ts.
 const MODES: [(&str, &str, &str); 5] = [
@@ -62,86 +92,141 @@ const MODES: [(&str, &str, &str); 5] = [
         "Skip all permission prompts (use with caution)",
     ),
 ];
-/// `getClaudeCustomModelThinkingOptions`: the standard effort levels.
-const EFFORTS: [(&str, &str); 4] = [
-    ("low", "Low"),
-    ("medium", "Medium"),
-    ("high", "High"),
-    ("max", "Max"),
-];
 
 /// Start the transport and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, _cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
-    let inner = Arc::new(Inner {
-        launch: launch.clone(),
-        acp: OnceLock::new(),
-        cli: tokio::sync::Mutex::new(None),
-        st: Mutex::new(St::default()),
-    });
+    let inner = Inner::new(launch);
     let (ours, agent) = Conn::in_process_as(client, Arc::new(AcpSide(inner.clone())), None, true);
+    let _ = inner.client.set(Arc::downgrade(&ours));
     let _ = inner.acp.set(agent);
     Ok(ours)
 }
 
 struct Inner {
     launch: Launch,
+    /// Claude's model catalog for this transport (`catalog.rs`).
+    catalog: catalog::Catalog,
+    /// The first turn asks once for an outdated catalog (`refreshCatalog` in rs-worker.ts).
+    catalog_refresh_requested: std::sync::atomic::AtomicBool,
     /// The agent end of the ACP pair: to the runtime.
     acp: OnceLock<Arc<Conn>>,
-    /// The running CLI. Held while one launches, so prompts share a launch.
-    cli: tokio::sync::Mutex<Option<Arc<Conn>>>,
+    /// The runtime's end, which reports the CLI's pid.
+    client: OnceLock<Weak<Conn>>,
+    /// The ids of the requests that arrived and have not begun, in order ([`Arrived`]).
+    arriving: watch::Sender<VecDeque<Value>>,
     st: Mutex<St>,
 }
 
+/// The session's state. Each area owns its field; `turns` holds the rest of
+/// `ClaudeAgentSession`. Change it in one step at a time, through [`Inner::with`].
 #[derive(Default)]
 struct St {
+    /// The runtime's queue. None before the session opens and after it closed.
+    out: Option<mpsc::UnboundedSender<Out>>,
     session: Option<Session>,
+    turns: Turns,
+    events: WorkerEvents,
+    /// What may be stopped (runtime-safety.ts).
+    decisions: Decisions,
     labels: events::Labels,
-    timeline: events::Timeline,
+    timeline: timeline::Timeline,
+    /// Context usage and session metrics (`usage_update`, `paseo_session_metrics`).
+    metrics: metrics::Usage,
+    /// What Claude asks the user, and what it may do without asking.
+    permissions: permissions::Ledger,
+    /// Where each pending ask came from, by its Paseo request id.
+    asks: HashMap<String, AskSource>,
+    children: children::Children,
     /// Numbers CLI processes; a late exit of a replaced one is ignored.
     generation: u64,
-    /// The `session/prompt` being answered.
-    prompt: Option<oneshot::Sender<Result<Value, RpcError>>>,
-    cancelled: bool,
-    /// Between the CLI's `system/init` and its `result`.
-    in_turn: bool,
-    /// An interrupted turn's late `result`, to drop. The next turn's init clears it.
-    drain: bool,
-    /// A turn Claude started on its own, as the worker's async task.
-    autonomous: Option<String>,
-    turn_seq: u64,
-    /// `can_use_tool` requests awaiting the runtime, by CLI request id.
-    permissions: HashMap<String, (u64, Arc<events::Permission>)>,
-    /// Our control requests awaiting the CLI.
-    controls: HashMap<String, oneshot::Sender<Result<Value, String>>>,
+    /// Our control requests awaiting the CLI, with the process they went to.
+    controls: HashMap<String, (u64, oneshot::Sender<Result<Value, String>>)>,
     control_seq: u64,
-    /// Background tasks with their real fields, by task id, in CLI order.
-    tasks: Vec<Value>,
-    task_tools: HashMap<String, String>,
-    tool_commands: HashMap<String, (String, String)>,
-    published: Option<Value>,
-    resume_metadata: Option<Value>,
-    commands_published: bool,
-    commands: Vec<Value>,
+    config_dir: String,
     closed: bool,
 }
 
-struct Session {
-    id: String,
-    cwd: String,
-    mcp: Value,
-    /// Launch with `--resume`: the conversation exists.
-    resume: bool,
-    mode: String,
-    model: Option<String>,
-    effort: String,
-    /// The next prompt starts a new process.
-    relaunch: bool,
-    /// Keep Claude Code's recorded system prompt (`planPromptSnapshot`).
-    keep_snapshot: bool,
+/// The control request a pending ask answers. An ask ends with the process that sent it
+/// ([`St::withdraw_asks`]).
+struct AskSource {
+    generation: u64,
+    cli_id: String,
+    tool_use_id: Option<Value>,
+    /// Claude refused the mode of an approval before, and the user was asked again.
+    mode_refused: bool,
 }
 
-fn append_hash() -> String {
-    format!("{:x}", Sha256::digest(APPEND_SYSTEM_PROMPT.as_bytes()))
+struct Session {
+    /// The runtime's id for the session.
+    id: String,
+    /// `claudeSessionId`: the conversation, once Claude reported it.
+    claude_id: Option<String>,
+    /// `pendingFreshSessionId`: the id the next launch starts a conversation with.
+    fresh_id: Option<String>,
+    cwd: String,
+    /// The external MCP servers, in request order.
+    mcp: Vec<launch::Server>,
+    /// The builtin Paseo server, served in process (`mcp.rs`).
+    paseo: Option<Arc<mcp::PaseoServer>>,
+    mode: String,
+    /// A stored mode Claude does not have fails the launch, not the resume.
+    invalid_mode: Option<String>,
+    /// The model, thinking level and fast mode (`catalog::OptionState`).
+    opts: catalog::OptionState,
+    /// `queryRestartNeeded`: the next launch replaces the running process.
+    restart_needed: bool,
+    /// The receipt of Claude Code's recorded system prompt (`promptSnapshot`).
+    prompt_snapshot: Option<Value>,
+    /// The session config the handle's metadata keeps.
+    config: Map<String, Value>,
+    /// `persistence`: the metadata as last built. None after a change.
+    persisted: Option<Value>,
+}
+
+impl Session {
+    /// Sets one config key. `None` is JavaScript's `undefined`.
+    fn set_config(&mut self, key: &str, value: Option<Value>) {
+        match value {
+            Some(value) => self.config.insert(key.into(), value),
+            None => self.config.remove(key),
+        };
+    }
+
+    /// The config keeps the model and thinking level the options hold.
+    fn sync_model_config(&mut self) {
+        self.set_config("model", self.opts.model.as_ref().map(|m| json!(m)));
+        self.set_config(
+            "thinkingOptionId",
+            self.opts.thinking.as_ref().map(|t| json!(t)),
+        );
+    }
+
+    /// Port of `currentResumeMetadata` (rs-worker.ts) and `describePersistence` (agent.ts).
+    ///
+    /// TypeScript compares the metadata as text. Here it is compared as a value, because the
+    /// runtime does not keep the key order.
+    fn resume_metadata(&mut self) -> Value {
+        let Some(claude_id) = self.claude_id.as_deref().filter(|id| *id == self.id) else {
+            return json!({});
+        };
+        if let Some(metadata) = &self.persisted {
+            return metadata.clone();
+        }
+        let mut fields = self.config.clone();
+        if let Some(r) = self
+            .prompt_snapshot
+            .as_ref()
+            .filter(|r| r["sessionId"] == claude_id)
+        {
+            let mut receipt = json!({"sessionId": r["sessionId"]});
+            match r.get("appendHash") {
+                Some(hash) => receipt["appendHash"] = hash.clone(),
+                None => receipt["detached"] = json!(true),
+            }
+            fields.insert("claudePromptSnapshot".into(), receipt);
+        }
+        self.persisted.insert(Value::Object(fields)).clone()
+    }
 }
 
 fn random_uuid() -> String {
@@ -164,6 +249,17 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+fn is_mode(mode: &str) -> bool {
+    MODES.iter().any(|(id, ..)| *id == mode)
+}
+
+/// `assertValidClaudeMode`'s error (agent.ts).
+fn invalid_mode(mode: &str) -> String {
+    let valid = MODES.map(|(id, ..)| id).join(", ");
+    format!("Invalid mode '{mode}' for Claude provider. Valid modes: {valid}")
+}
+
+/// An error as the worker answers it.
 fn turn_error(message: impl Into<String>, kind: Option<String>) -> RpcError {
     RpcError {
         code: -32000,
@@ -172,44 +268,28 @@ fn turn_error(message: impl Into<String>, kind: Option<String>) -> RpcError {
     }
 }
 
-/// The worker's `pairs`: `[{name, value}]` to an object.
-fn pairs(v: &Value) -> Value {
-    let mut out = serde_json::Map::new();
-    for p in v.as_array().into_iter().flatten() {
-        if let (Some(n), Some(val)) = (p["name"].as_str(), p["value"].as_str()) {
-            out.insert(n.into(), json!(val));
-        }
-    }
-    Value::Object(out)
-}
-
-/// The session's MCP servers as `--mcp-config` names them. The Paseo server
-/// goes as plain HTTP: an in-process SDK server needs the TypeScript SDK.
-fn mcp_config(servers: &Value) -> Value {
-    let mut out = serde_json::Map::new();
-    for s in servers.as_array().into_iter().flatten() {
-        let Some(name) = s["name"].as_str() else {
-            continue;
-        };
-        let server = if s["type"] == "http" {
-            json!({"type": "http", "url": s["url"], "headers": pairs(&s["headers"])})
-        } else {
-            json!({"type": "stdio", "command": s["command"], "args": s.get("args").cloned().unwrap_or(json!([])), "env": pairs(&s["env"])})
-        };
-        out.insert(name.into(), server);
-    }
-    Value::Object(out)
-}
-
 impl Inner {
+    fn new(launch: &Launch) -> Arc<Self> {
+        Arc::new(Self {
+            launch: launch.clone(),
+            catalog: catalog::Catalog::new(launch),
+            catalog_refresh_requested: std::sync::atomic::AtomicBool::new(false),
+            acp: OnceLock::new(),
+            client: OnceLock::new(),
+            arriving: watch::Sender::new(VecDeque::new()),
+            st: Mutex::new({
+                let mut st = St {
+                    config_dir: turns::config_dir(&launch.env),
+                    ..St::default()
+                };
+                st.timeline.set_home_from_env(&launch.env);
+                st
+            }),
+        })
+    }
+
     fn st(&self) -> std::sync::MutexGuard<'_, St> {
         paseo_core::lock(&self.st)
-    }
-
-    fn acp(&self) -> Result<&Arc<Conn>, RpcError> {
-        self.acp
-            .get()
-            .ok_or_else(|| RpcError::internal("not connected"))
     }
 
     fn session_id(&self) -> String {
@@ -220,891 +300,693 @@ impl Inner {
             .unwrap_or_default()
     }
 
-    async fn update(&self, update: Value) {
-        let sid = self.session_id();
-        if let Ok(acp) = self.acp() {
-            let _ = acp
-                .notify(
-                    "session/update",
-                    json!({"sessionId": sid, "update": update}),
-                )
-                .await;
+    async fn open(self: &Arc<Self>, params: &Value, resuming: bool) -> Result<Value, RpcError> {
+        let invalid = || turn_error("Invalid Claude worker parameters", None);
+        let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(String::from);
+        if self.st().session.is_some() {
+            return Err(turn_error("Claude session already open", None));
         }
-    }
-
-    async fn frame(&self, input: Value) {
-        self.update(json!({"sessionUpdate": "paseo_claude_runtime_safety", "input": input}))
-            .await;
-    }
-
-    fn inventory(st: &St) -> Value {
-        let idle = st.prompt.is_none()
-            && st.autonomous.is_none()
-            && st.permissions.is_empty()
-            && !st.in_turn;
-        json!({
-            "sessionUpdate": "paseo_background_tasks",
-            "tasks": st.tasks,
-            "subagents": [],
-            "canStopRuntime": idle && st.tasks.is_empty(),
-            "idle": idle,
-        })
-    }
-
-    /// Send the inventory when it changed.
-    async fn publish(&self) {
-        let update = {
-            let mut st = self.st();
-            let inventory = Self::inventory(&st);
-            if st.published.as_ref() == Some(&inventory) {
-                return;
-            }
-            st.published = Some(inventory.clone());
-            inventory
-        };
-        self.update(update).await;
-    }
-
-    /// What TypeScript persists in the session's handle metadata.
-    async fn publish_resume_metadata(&self) {
-        let update = {
-            let mut st = self.st();
-            let Some(s) = &st.session else { return };
-            let receipt = if s.keep_snapshot {
-                json!({"sessionId": s.id, "appendHash": append_hash()})
-            } else {
-                json!({"sessionId": s.id, "detached": true})
-            };
-            let mut metadata = json!({"claudePromptSnapshot": receipt, "modeId": s.mode});
-            if let Some(m) = &s.model {
-                metadata["model"] = json!(m);
-            }
-            if s.effort != "default" {
-                metadata["thinkingOptionId"] = json!(s.effort);
-            }
-            if st.resume_metadata.as_ref() == Some(&metadata) {
-                return;
-            }
-            st.resume_metadata = Some(metadata.clone());
-            json!({"sessionUpdate": "paseo_resume_metadata", "metadata": metadata})
-        };
-        self.update(update).await;
-    }
-
-    fn options(st: &St) -> Value {
-        let effort = st.session.as_ref().map_or("default", |s| s.effort.as_str());
-        let mut levels = vec![json!({"value": "default", "name": "Default"})];
-        levels.extend(EFFORTS.iter().map(|(v, n)| json!({"value": v, "name": n})));
-        json!([
-            {"id": "effort", "category": "thought_level", "name": "Thinking", "type": "select",
-             "currentValue": effort, "options": levels},
-            {"id": "fast-mode", "name": "Fast mode", "type": "select", "currentValue": "off",
-             "options": [{"value": "off", "name": "Off"}]},
-        ])
-    }
-
-    async fn open(&self, params: &Value, resuming: bool) -> Result<Value, RpcError> {
-        let cwd = params["cwd"]
-            .as_str()
-            .filter(|c| !c.is_empty())
-            .ok_or_else(|| RpcError::internal("Invalid Claude worker parameters"))?;
-        let meta = &params["_meta"]["paseo"]["resumeMetadata"];
+        let cwd = text(&params["cwd"]).ok_or_else(invalid)?;
         let id = if resuming {
-            params["sessionId"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| RpcError::internal("Invalid Claude worker parameters"))?
-                .to_string()
+            text(&params["sessionId"]).ok_or_else(invalid)?
         } else {
             random_uuid()
         };
-        let receipt = &meta["claudePromptSnapshot"];
-        // A resume keeps the recorded prompt only while its receipt shows the same append.
-        let keep_snapshot = !resuming
-            || (receipt["sessionId"] == id.as_str()
-                && receipt["appendHash"] == append_hash().as_str());
-        let session = Session {
-            id: id.clone(),
-            cwd: cwd.into(),
-            mcp: mcp_config(&params["mcpServers"]),
-            resume: resuming,
-            mode: meta["modeId"]
-                .as_str()
-                .filter(|m| MODES.iter().any(|(id, ..)| id == m))
-                .unwrap_or("default")
-                .into(),
-            model: meta["model"].as_str().map(String::from),
-            effort: meta["thinkingOptionId"]
-                .as_str()
-                .unwrap_or("default")
-                .into(),
-            relaunch: false,
-            keep_snapshot,
+        let empty = json!({});
+        let meta = match &params["_meta"]["paseo"]["resumeMetadata"] {
+            meta @ Value::Object(_) if resuming => meta,
+            _ => &empty,
         };
-        let response = {
-            let mut st = self.st();
-            if st.session.is_some() {
-                return Err(RpcError::internal("Claude session already open"));
-            }
-            let modes: Vec<_> = MODES
-                .iter()
-                .map(|(id, name, description)| json!({"id": id, "name": name, "description": description}))
-                .collect();
-            let models: Vec<_> = ["default", "opus", "sonnet", "haiku"]
-                .iter()
-                .map(|m| json!({"modelId": m, "name": m}))
-                .collect();
-            let current_model = session.model.clone().unwrap_or_else(|| "default".into());
-            let current_mode = session.mode.clone();
-            st.session = Some(session);
-            let inventory = Self::inventory(&st);
-            st.published = Some(inventory.clone());
-            json!({
-                "sessionId": id,
-                "_meta": {"paseo": {"inventory": inventory}},
-                "modes": {"currentModeId": current_mode, "availableModes": modes},
-                "models": {"currentModelId": current_model, "availableModels": models},
-                "configOptions": Self::options(&st),
+        // The runtime sends these on every open, so they stay out of what it stores.
+        let stored: Map<_, _> = meta
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| !["provider", "cwd", "mcpServers"].contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let mut config = stored.clone();
+        for key in [
+            "claudePromptSnapshot",
+            "providerOptions",
+            "pluginAppendSystemPrompt",
+        ] {
+            config.remove(key);
+        }
+        let receipt = Some(&meta["claudePromptSnapshot"])
+            .filter(|r| {
+                r["sessionId"] == id.as_str()
+                    && (r["appendHash"].is_string() || r["detached"] == true)
             })
+            .cloned();
+        let mode = meta["modeId"].as_str().filter(|m| !m.is_empty());
+        // Only a catalog probe (`session/new` without `_meta.paseo`) discovers models. A session
+        // opens with the saved catalog (`isCatalogProbe` in rs-worker.ts).
+        let probe = !resuming && params["_meta"]["paseo"].is_null();
+        self.catalog
+            .open(probe)
+            .await
+            .map_err(|e| turn_error(e, None))?;
+        let independent = self.catalog.supports_independent_ultracode().await;
+        let mut session = Session {
+            id: id.clone(),
+            claude_id: resuming.then(|| id.clone()),
+            fresh_id: (!resuming).then(|| id.clone()),
+            cwd: cwd.clone(),
+            mcp: launch::external_servers(&params["mcpServers"]),
+            paseo: mcp::builtin_endpoint(&params["mcpServers"])
+                .map(mcp::PaseoServer::new)
+                .transpose()
+                .map_err(|e| turn_error(format!("{e:#}"), None))?
+                .map(Arc::new),
+            mode: mode.filter(|m| is_mode(m)).unwrap_or("default").into(),
+            invalid_mode: mode.filter(|m| !is_mode(m)).map(String::from),
+            opts: catalog::OptionState::open(
+                text(&meta["model"]),
+                text(&meta["thinkingOptionId"]),
+                independent,
+            ),
+            restart_needed: false,
+            prompt_snapshot: receipt,
+            config,
+            persisted: None,
         };
-        // Sent once Claude runs: before the reply the runtime has no session id to file it under.
-        Ok(response)
-    }
-
-    /// The CLI's arguments for this session, after the launch's own.
-    fn args(s: &Session) -> Vec<String> {
-        let mut args: Vec<String> = [
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--input-format",
-            "stream-json",
-        ]
-        .map(String::from)
-        .into();
-        match s.effort.as_str() {
-            "default" => {}
-            "off" => args.push("--thinking=disabled".into()),
-            effort => args.extend([
-                "--thinking=adaptive".into(),
-                "--thinking-display=summarized".into(),
-                format!("--effort={effort}"),
-            ]),
+        if resuming {
+            // The handle as it was stored, until something changes it.
+            session.persisted = Some(Value::Object(stored));
         }
-        if let Some(m) = &s.model {
-            args.push(format!("--model={m}"));
-        }
-        args.push("--permission-prompt-tool=stdio".into());
-        if s.resume {
-            args.push(format!("--resume={}", s.id));
-        }
-        if s.mcp.as_object().is_some_and(|m| !m.is_empty()) {
-            args.push("--mcp-config".into());
-            args.push(json!({"mcpServers": s.mcp}).to_string());
-        }
-        args.push("--setting-sources=user,project,local".into());
-        args.push(format!("--permission-mode={}", s.mode));
-        args.push("--allow-dangerously-skip-permissions".into());
-        args.push("--include-partial-messages".into());
-        if !s.resume {
-            args.push(format!("--session-id={}", s.id));
-        }
-        args
-    }
-
-    /// The running CLI, launching it (again) when needed.
-    async fn cli(self: &Arc<Self>) -> Result<Arc<Conn>, RpcError> {
-        let mut slot = self.cli.lock().await;
-        let relaunch = self.st().session.as_ref().is_some_and(|s| s.relaunch);
-        if let Some(cli) = slot.take() {
-            if !cli.is_closed() && !relaunch {
-                *slot = Some(cli.clone());
-                return Ok(cli);
-            }
-            if !cli.is_closed() {
-                // Replaced, not crashed: retire it here, its exit is ignored.
-                self.st().generation += 1;
-                cli.kill().await;
-                self.exited().await;
-            }
-        }
-        let (launch, cwd, generation, keep_snapshot) = {
-            let mut st = self.st();
-            let s = st
-                .session
-                .as_mut()
-                .ok_or_else(|| RpcError::internal("No open Claude session"))?;
-            s.relaunch = false;
-            let mut launch = self.launch.clone();
-            launch.args.extend(Self::args(s));
-            launch.env.extend(
-                [
-                    ("CLAUDE_CODE_ENTRYPOINT", "sdk-ts"),
-                    // Its "idle" closes an autonomous turn, as in TypeScript.
-                    ("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1"),
-                    ("CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING", "true"),
-                ]
-                .map(|(k, v)| (k.to_string(), v.to_string())),
-            );
-            let cwd = PathBuf::from(&s.cwd);
-            let keep = s.keep_snapshot;
-            st.generation += 1;
-            (launch, cwd, st.generation, keep)
-        };
-        let handler = Arc::new(CliSide {
-            inner: self.clone(),
-            generation,
-        });
-        let cli = Conn::spawn_process(&launch, &cwd, handler)
-            .map_err(|e| RpcError::internal(format!("{e:#}")))?;
         {
             let mut st = self.st();
-            st.labels.clear();
-            st.tasks.clear();
-            st.task_tools.clear();
-            st.tool_commands.clear();
-            if let Some(s) = st.session.as_mut() {
-                // Every later launch continues this conversation.
-                s.resume = true;
+            if st.session.is_some() {
+                return Err(turn_error("Claude session already open", None));
+            }
+            st.permissions.observe_mode(&session.mode);
+            st.metrics
+                .configure_model(self.catalog.context_window(session.opts.model.as_deref()));
+            st.session = Some(session);
+        }
+        self.start_writer();
+        if resuming {
+            // The runtime keeps its own copy of the conversation, except for one it imports.
+            let conversation = params["_meta"]["paseo"]["replay"] != false;
+            if let Err(e) = self.load_history(&cwd, &id, conversation).await {
+                tracing::warn!("reading Claude history: {e}");
+                // The next `session/load` tries again.
+                self.st().session = None;
+                return Err(turn_error(e.to_string(), None));
             }
         }
-        self.frame(json!({"type": "reset"})).await;
-        self.publish().await;
-        let mut init = json!({
-            "subtype": "initialize",
-            "hooks": {"Stop": [{"hookCallbackIds": [STOP_HOOK]}]},
-            "appendSystemPrompt": APPEND_SYSTEM_PROMPT,
-            "forwardSubagentText": true,
-            "perTaskStopAffordance": true,
-        });
-        if !keep_snapshot {
-            init["systemPromptSnapshot"] = json!(false);
-        }
-        let response = match self.control(&cli, init, CONTROL_TIMEOUT).await {
-            Ok(r) => r,
-            Err(e) => {
-                cli.kill().await;
-                return Err(e);
-            }
-        };
-        self.st().commands = response["commands"].as_array().cloned().unwrap_or_default();
-        self.publish_resume_metadata().await;
-        *slot = Some(cli.clone());
-        Ok(cli)
-    }
-
-    async fn control(&self, cli: &Conn, request: Value, wait: Duration) -> Result<Value, RpcError> {
-        let (tx, rx) = oneshot::channel();
-        let id = {
-            let mut st = self.st();
-            st.control_seq += 1;
-            let id = format!("paseo_{}", st.control_seq);
-            st.controls.insert(id.clone(), tx);
-            id
-        };
-        let msg = json!({"type": "control_request", "request_id": id, "request": request});
-        if let Err(e) = cli.send_raw(&msg).await {
-            self.st().controls.remove(&id);
-            return Err(e);
-        }
-        match tokio::time::timeout(wait, rx).await {
-            Ok(Ok(Ok(v))) => Ok(v),
-            Ok(Ok(Err(e))) => Err(RpcError::internal(e)),
-            Ok(Err(_)) => Err(RpcError::internal("Claude exited")),
-            Err(_) => {
-                self.st().controls.remove(&id);
-                Err(RpcError::internal(format!(
-                    "Claude did not answer {}",
-                    msg["request"]["subtype"]
-                )))
-            }
-        }
-    }
-
-    /// A control request to the running CLI, if one runs.
-    async fn live_control(self: &Arc<Self>, request: Value) -> Result<bool, RpcError> {
-        let cli = self.cli.lock().await.clone().filter(|c| !c.is_closed());
-        match cli {
-            Some(cli) => self
-                .control(&cli, request, CONTROL_TIMEOUT)
-                .await
-                .map(|_| true),
-            None => Ok(false),
-        }
-    }
-
-    async fn publish_commands(&self) {
-        let commands = {
-            let mut st = self.st();
-            if st.commands_published {
-                return;
-            }
-            st.commands_published = true;
-            st.commands.clone()
-        };
-        let commands: Vec<_> = commands
+        let catalog_models = self.catalog.available_models();
+        let config_options = self.config_options().await;
+        let mut st = self.st();
+        let modes: Vec<_> = MODES
             .iter()
-            .map(|c| {
-                json!({
-                    "name": c["name"],
-                    "description": c["description"].as_str().unwrap_or_default(),
-                    "input": {"hint": c["argumentHint"]},
-                    "_meta": {"kind": c.get("kind")},
-                })
-            })
+            .map(|(id, name, description)| json!({"id": id, "name": name, "description": description}))
             .collect();
-        self.update(
-            json!({"sessionUpdate": "available_commands_update", "availableCommands": commands}),
-        )
-        .await;
-    }
-
-    fn user_message(prompt: &Value) -> Result<Value, RpcError> {
-        let invalid = || RpcError::internal("Invalid Claude worker parameters");
-        let blocks = prompt
-            .as_array()
-            .filter(|b| !b.is_empty())
-            .ok_or_else(invalid)?;
-        let mut content = vec![];
-        for b in blocks {
-            match b["type"].as_str() {
-                Some("text") => content
-                    .push(json!({"type": "text", "text": b["text"].as_str().ok_or_else(invalid)?})),
-                Some("image") => content.push(json!({"type": "image", "source": {
-                    "type": "base64", "media_type": b["mimeType"], "data": b["data"]}})),
-                _ => return Err(invalid()),
-            }
-        }
+        let session = st.session.as_ref();
+        let current_model = session
+            .and_then(|s| s.opts.model.clone())
+            .unwrap_or_else(|| "default".into());
+        let current_mode = session.map(|s| s.mode.clone());
+        st.opened();
         Ok(json!({
-            "type": "user",
-            "session_id": "",
-            "message": {"role": "user", "content": content},
-            "parent_tool_use_id": null,
-            "uuid": random_uuid(),
+            "sessionId": id,
+            "_meta": {"paseo": {"inventory": st.events.inventory()}},
+            "modes": {"currentModeId": current_mode, "availableModes": modes},
+            "models": {"currentModelId": current_model, "availableModels": catalog_models},
+            "configOptions": config_options,
         }))
     }
 
-    async fn prompt(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
-        let message = Self::user_message(&params["prompt"])?;
-        if self.st().prompt.is_some() {
-            return Err(RpcError::internal("Claude prompt already active"));
-        }
-        let cli = self.cli().await?;
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut st = self.st();
-            if st.prompt.is_some() {
-                return Err(RpcError::internal("Claude prompt already active"));
-            }
-            st.prompt = Some(tx);
-            st.cancelled = false;
-            st.timeline.error_kind = None;
-        }
-        self.publish().await;
-        self.frame(json!({"type": "prompt_sent"})).await;
-        self.publish_commands().await;
-        if let Err(e) = cli.send_raw(&message).await {
-            self.st().prompt = None;
-            self.publish().await;
-            return Err(e);
-        }
-        rx.await
-            .unwrap_or_else(|_| Err(RpcError::internal("Claude session closed")))
-    }
-
-    async fn cancel(self: &Arc<Self>) {
-        let (prompt, permissions, autonomous) = {
-            let mut st = self.st();
-            st.cancelled = true;
-            if st.in_turn || st.prompt.is_some() || st.autonomous.is_some() {
-                st.drain = true;
-            }
-            st.in_turn = false;
-            let permissions: Vec<_> = st.permissions.drain().collect();
-            (st.prompt.take(), permissions, st.autonomous.take())
-        };
-        let cli = self.cli.lock().await.clone().filter(|c| !c.is_closed());
-        if let Some(cli) = &cli {
-            for (request_id, (_, p)) in &permissions {
-                let _ = cli
-                    .send_raw(&control_success(request_id, p.cancelled()))
-                    .await;
-            }
-        }
-        if let Ok(acp) = self.acp() {
-            for (_, (acp_id, _)) in &permissions {
-                let _ = acp
-                    .notify("$/cancel_request", json!({"requestId": acp_id}))
-                    .await;
-            }
-        }
-        if let Some(cli) = &cli
-            && (prompt.is_some() || autonomous.is_some())
-            && let Err(e) = self
-                .control(cli, json!({"subtype": "interrupt"}), INTERRUPT_TIMEOUT)
-                .await
-        {
-            tracing::debug!("claude interrupt: {e}");
-        }
-        if let Some(id) = autonomous {
-            self.update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": id, "state": "stopped"}))
-                .await;
-        }
-        self.publish().await;
-        if let Some(tx) = prompt {
-            let _ = tx.send(Ok(json!({"stopReason": "cancelled"})));
-        }
-    }
-
-    async fn steer(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
-        let message = Self::user_message(&params["prompt"]);
-        let active = {
-            let st = self.st();
-            st.prompt.is_some() || st.autonomous.is_some()
-        };
-        let cli = self.cli.lock().await.clone().filter(|c| !c.is_closed());
-        match (active, cli, message) {
-            (true, Some(cli), Ok(mut message)) => {
-                // Claude Code holds a `next` message until the current step ends.
-                message["priority"] = json!("next");
-                cli.send_raw(&message).await?;
-                Ok(json!({"outcome": "injected"}))
-            }
-            // RS owns fallback delivery.
-            _ => Ok(json!({"outcome": "promptRequired"})),
-        }
-    }
-
     async fn set_mode(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
-        let mode = params["modeId"]
-            .as_str()
-            .filter(|m| MODES.iter().any(|(id, ..)| id == m))
-            .ok_or_else(|| RpcError::internal("Invalid Claude mode"))?
-            .to_string();
-        self.live_control(json!({"subtype": "set_permission_mode", "mode": mode}))
-            .await?;
-        if let Some(s) = self.st().session.as_mut() {
-            s.mode = mode.clone();
+        let mode = required(&params["modeId"])?;
+        if !is_mode(mode) {
+            return Err(turn_error(invalid_mode(mode), None));
         }
-        self.update(json!({"sessionUpdate": "current_mode_update", "currentModeId": mode}))
-            .await;
-        self.publish_resume_metadata().await;
+        self.apply_mode(mode, None)
+            .await
+            .map_err(|e| turn_error(e, None))?;
         Ok(json!({}))
     }
 
+    /// Port of `setMode` (agent.ts), for the mode RPC and a plan approval that enters a mode.
+    /// Like it, this sends no update for the mode RPC: the runtime knows the mode it asked for.
+    /// It does not know the mode of an approved plan, and is told unless Claude's own report of
+    /// it came first (`system_status`). TypeScript's AgentManager reads the mode again after the
+    /// answer; its worker sends nothing, so there the agent stays shown in plan mode.
+    ///
+    /// `asked_by` is the process whose plan the user approved. Only it can take the mode: a new
+    /// Claude has no such plan, so none is launched for it.
+    async fn apply_mode(self: &Arc<Self>, mode: &str, asked_by: Option<u64>) -> Result<(), String> {
+        let (previous, previous_mode, previous_invalid) = {
+            let mut st = self.st();
+            let query = st.turns.query.as_ref().map(|q| q.generation);
+            let s = st.session.as_mut().ok_or("No open Claude session")?;
+            (query, s.mode.clone(), s.invalid_mode.take())
+        };
+        let restore = |restart: bool| {
+            self.with(|st| {
+                if let Some(s) = st.session.as_mut() {
+                    s.invalid_mode = previous_invalid.clone();
+                    s.restart_needed |= restart;
+                }
+            });
+        };
+        let launched = match asked_by {
+            Some(generation) => Ok(generation),
+            None => self.ensure_query(Some(mode)).await,
+        };
+        let live = match launched {
+            Ok(live) => live,
+            Err(e) => {
+                restore(false);
+                return Err(e);
+            }
+        };
+        if let Err(e) = self
+            .control(
+                live,
+                json!({"subtype": "set_permission_mode", "mode": mode}),
+            )
+            .await
+        {
+            // The query was launched in the rejected mode; relaunch in the current one next time.
+            restore(asked_by.is_none() && previous != Some(live));
+            return Err(launch::warnings::normalize_sdk_error_message(&e));
+        }
+        self.with(|st| {
+            if asked_by.is_some_and(|generation| !st.turns.owns(generation)) {
+                return Err("Claude exited before the plan was approved".to_string());
+            }
+            st.permissions.set_mode(Some(&previous_mode), mode);
+            let changed = st.observe_mode(mode);
+            if let Some(s) = st.session.as_mut() {
+                s.persisted = None;
+            }
+            if changed && asked_by.is_some() {
+                // Not an event of the turn: the saved metadata follows the plan's row, as ever.
+                st.send(Out::Update(turns::mode_update(mode)));
+            }
+            Ok(())
+        })
+    }
+
+    /// A control request to the query `generation`.
+    async fn control(&self, generation: u64, request: Value) -> Result<Value, String> {
+        let answer = self.st().request(generation, request);
+        answer
+            .await
+            .unwrap_or_else(|_| Err("Query closed before response received".into()))
+    }
+
+    /// `applyFlagSettings` of the SDK's query.
+    async fn apply_flag_settings(&self, generation: u64, settings: Value) -> Result<(), String> {
+        let request = json!({"subtype": "apply_flag_settings", "settings": settings});
+        self.control(generation, request).await.map(|_| ())
+    }
+
+    /// Port of `setModel` (agent.ts).
     async fn set_model(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
         let model = match params["modelId"].as_str() {
             Some("default") => None,
-            Some(m) if !m.is_empty() => Some(m.to_string()),
-            _ => return Err(RpcError::internal("Invalid Claude worker parameters")),
-        };
-        let mut request = json!({"subtype": "set_model"});
-        if let Some(m) = &model {
-            request["model"] = json!(m);
-        }
-        self.live_control(request).await?;
-        if let Some(s) = self.st().session.as_mut() {
-            s.model = model;
-        }
-        self.publish_resume_metadata().await;
-        Ok(json!({"configOptions": Self::options(&self.st())}))
-    }
-
-    async fn set_option(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
-        let value = params["value"].as_str().unwrap_or_default();
-        match params["configId"].as_str() {
-            Some("effort" | "thought_level")
-                if value == "default"
-                    || value == "off"
-                    || EFFORTS.iter().any(|(v, _)| *v == value) =>
-            {
-                if let Some(s) = self.st().session.as_mut()
-                    && s.effort != value
-                {
-                    s.effort = value.into();
-                    // A launch flag: the next prompt starts a new process.
-                    s.relaunch = true;
-                }
-                self.publish_resume_metadata().await;
+            _ => {
+                Some(js::trim(required(&params["modelId"])?).to_string()).filter(|m| !m.is_empty())
             }
-            Some("fast-mode") if value == "off" => {}
-            _ => return Err(RpcError::internal("Unknown Claude option")),
-        }
-        Ok(json!({"configOptions": Self::options(&self.st())}))
-    }
-
-    async fn stop_task(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
-        let id = params["asyncTaskId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| RpcError::internal("Invalid Claude worker parameters"))?;
-        if !self
-            .live_control(json!({"subtype": "stop_task", "task_id": id}))
-            .await?
-        {
-            return Err(RpcError::internal("Stopping tasks unavailable"));
-        }
-        Ok(json!({}))
-    }
-
-    /// The CLI exited (or was replaced): what TypeScript does when its query ends.
-    async fn exited(&self) {
-        let (prompt, cancelled, autonomous) = {
+        };
+        let no_session = || turn_error("No open Claude session", None);
+        let (previous_query, previous_restart, change) = {
             let mut st = self.st();
-            for (_, tx) in st.controls.drain() {
-                let _ = tx.send(Err("Claude exited".into()));
-            }
-            st.permissions.clear();
-            st.tasks.clear();
-            st.in_turn = false;
-            st.drain = false;
-            (st.prompt.take(), st.cancelled, st.autonomous.take())
+            let query = st.turns.query.as_ref().map(|q| q.generation);
+            let s = st.session.as_mut().ok_or_else(no_session)?;
+            let restart = s.restart_needed;
+            let change = s
+                .opts
+                .begin_model_change(model.clone(), |m| self.catalog.capabilities(m));
+            s.sync_model_config();
+            s.restart_needed |= change.reconciled.is_some();
+            (query, restart, change)
         };
-        self.frame(json!({"type": "retire"})).await;
-        if let Some(id) = autonomous {
-            self.update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": id, "state": "failed"}))
-                .await;
+        let applied = match self.ensure_query(None).await {
+            // A new process was launched with the model.
+            Ok(live) if previous_query != Some(live) => Ok(live),
+            Ok(live) => {
+                let mut request = json!({"subtype": "set_model"});
+                if let Some(m) = &model {
+                    request["model"] = json!(m);
+                }
+                self.control(live, request).await.map(|_| live)
+            }
+            Err(e) => Err(e),
+        };
+        let live = match applied {
+            Ok(live) => live,
+            Err(e) => {
+                if let Some(s) = self.st().session.as_mut() {
+                    s.opts.undo_model_change(change);
+                    s.sync_model_config();
+                    s.restart_needed = previous_restart;
+                }
+                let message = launch::warnings::normalize_sdk_error_message(&e);
+                return Err(turn_error(message, None));
+            }
+        };
+        // Claude has the model from here, so a failure below leaves it in place.
+        let ultracode = {
+            let mut st = self.st();
+            let s = st.session.as_mut().ok_or_else(no_session)?;
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            s.opts.model_changed(&change, &caps)
+        };
+        if let Some(settings) = ultracode {
+            self.apply_flag_settings(live, settings)
+                .await
+                .map_err(|e| turn_error(e, None))?;
         }
-        self.publish().await;
-        if let Some(tx) = prompt {
-            let _ = tx.send(if cancelled {
-                Ok(json!({"stopReason": "cancelled"}))
-            } else {
-                // The exit status is not known here: Claude Code stops its background
-                // work when it exits on its own, not when a signal kills it.
-                Err(RpcError::internal(
-                    "Claude stopped unexpectedly. If it was killed, background shells, monitors or other work it had running may still be running.",
-                ))
-            });
+        let fast = {
+            let st = self.st();
+            let s = st.session.as_ref().ok_or_else(no_session)?;
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            s.opts
+                .fast_mode_after_model_change(&caps)
+                .map(|settings| (settings, caps.supports_fast_mode))
+        };
+        if let Some((settings, supported)) = fast {
+            self.apply_flag_settings(live, settings)
+                .await
+                .map_err(|e| turn_error(e, None))?;
+            if !supported && let Some(s) = self.st().session.as_mut() {
+                s.opts.fast_mode = false;
+            }
         }
+        {
+            let mut st = self.st();
+            st.metrics
+                .configure_model(self.catalog.context_window(model.as_deref()));
+            if let Some(s) = st.session.as_mut() {
+                s.opts.last_model = model;
+                s.persisted = None;
+            }
+        }
+        Ok(json!({"configOptions": self.config_options().await}))
     }
 
-    async fn on_control_request(self: &Arc<Self>, cli: &Arc<Conn>, msg: Value) {
+    /// Port of `setOption` (rs-worker.ts): thinking levels and fast mode.
+    async fn set_option(self: &Arc<Self>, params: &Value) -> Result<Value, RpcError> {
+        match params["configId"].as_str() {
+            Some("effort" | "thought_level") => {
+                let value = required(&params["value"])?;
+                self.set_thinking(value)
+                    .await
+                    .map_err(|e| turn_error(e, None))?;
+            }
+            Some("fast-mode") => {
+                let enabled = match params["value"].as_str() {
+                    Some("on") => true,
+                    Some("off") => false,
+                    _ => return Err(turn_error("Invalid Claude worker parameters", None)),
+                };
+                let (query, live) = {
+                    let mut st = self.st();
+                    let query = st.turns.query.as_ref().map(|q| q.generation);
+                    let s = st
+                        .session
+                        .as_mut()
+                        .ok_or_else(|| turn_error("No open Claude session", None))?;
+                    let caps = self.catalog.capabilities(s.opts.model.as_deref());
+                    let live = s
+                        .opts
+                        .plan_fast_mode(enabled, &caps)
+                        .map_err(|e| turn_error(e, None))?;
+                    (query, live)
+                };
+                if let (Some(query), Some(settings)) = (query, live) {
+                    // Also to a process the next prompt replaces, as TypeScript does.
+                    self.apply_flag_settings(query, settings)
+                        .await
+                        .map_err(|e| turn_error(e, None))?;
+                }
+                if let Some(s) = self.st().session.as_mut() {
+                    s.opts.fast_mode = enabled;
+                }
+            }
+            _ => return Err(turn_error("Unknown Claude option", None)),
+        }
+        Ok(json!({"configOptions": self.config_options().await}))
+    }
+
+    /// Port of `setThinkingOption` (agent.ts) and the worker's `effort` option. A change the
+    /// running CLI takes as flag settings keeps its process; any other restarts it at the next
+    /// prompt.
+    async fn set_thinking(self: &Arc<Self>, value: &str) -> Result<(), String> {
+        let (live, query) = {
+            let mut st = self.st();
+            let query = st.turns.query.as_ref().map(|q| q.generation);
+            let restart = st.session.as_ref().is_some_and(|s| s.restart_needed);
+            let s = st.session.as_mut().ok_or("No open Claude session")?;
+            let caps = self.catalog.capabilities(s.opts.model.as_deref());
+            let live = s.opts.set_thinking(&caps, value)?;
+            s.opts.effort_seen = value.to_string();
+            s.set_config(
+                "thinkingOptionId",
+                s.opts.thinking.as_ref().map(|t| json!(t)),
+            );
+            s.persisted = None;
+            (live, query.filter(|_| !restart))
+        };
+        let applied = match (live, query) {
+            (Some(settings), Some(query)) => {
+                match self.apply_flag_settings(query, settings).await {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!("claude did not take a live effort change: {e}");
+                        false
+                    }
+                }
+            }
+            _ => false,
+        };
+        if !applied && let Some(s) = self.st().session.as_mut() {
+            s.restart_needed = true;
+        }
+        Ok(())
+    }
+
+    /// The first turn refreshes an outdated catalog beside it. The runtime hears of it only when
+    /// the options changed (`refreshCatalog` in rs-worker.ts).
+    fn request_catalog_refresh(self: &Arc<Self>) {
+        use std::sync::atomic::Ordering;
+        if !self.catalog.outdated() || self.catalog_refresh_requested.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let inner = self.clone();
+        tokio::spawn(async move {
+            let before = inner.config_options().await;
+            if !matches!(inner.catalog.refresh().await, Ok(true)) {
+                return;
+            }
+            let after = inner.config_options().await;
+            if before != after {
+                inner.with(|st| {
+                    st.emit(Event::Update(json!({
+                        "sessionUpdate": "config_option_update",
+                        "configOptions": after,
+                    })))
+                });
+            }
+        });
+    }
+
+    /// The session's options, reported as the worker reports them.
+    async fn config_options(&self) -> Value {
+        let opts = match self.st().session.as_ref() {
+            Some(session) => session.opts.clone(),
+            None => catalog::OptionState::open(None, None, false),
+        };
+        let caps = self.catalog.capabilities(opts.model.as_deref());
+        let levels = self.catalog.thinking_options(opts.shown_model());
+        opts.config_options(&levels, &caps)
+    }
+
+    /// One control request from the CLI. The SDK answers what Paseo sets no callback for
+    /// itself, as `processControlRequest` does: `elicitation` declines, and a dialog nothing
+    /// answers is left silent for the CLI to settle.
+    async fn on_control_request(self: &Arc<Self>, cli: &Arc<Conn>, generation: u64, msg: Value) {
+        // The SDK skips what a process still sends after its query closed.
+        if !self.st().turns.owns(generation) {
+            return;
+        }
         let request_id = msg["request_id"].as_str().unwrap_or_default().to_string();
         let request = &msg["request"];
         match request["subtype"].as_str().unwrap_or_default() {
-            "can_use_tool" => {
-                let permission = events::Permission::new(&self.session_id(), request);
-                let permission = match permission {
-                    Ok(p) => Arc::new(p),
-                    Err(e) => {
-                        let _ = cli
-                            .send_raw(&control_success(&request_id, json!({"behavior": "deny", "message": e, "toolUseID": request["tool_use_id"]})))
-                            .await;
-                        return;
-                    }
-                };
-                let Ok(acp) = self.acp() else { return };
-                let Ok((acp_id, reply)) = acp
-                    .send_request_with_id(permission.method, permission.params.clone())
-                    .await
-                else {
-                    return;
-                };
-                self.st()
-                    .permissions
-                    .insert(request_id.clone(), (acp_id, permission.clone()));
-                self.publish().await;
-                let (inner, cli) = (self.clone(), cli.clone());
-                tokio::spawn(async move {
-                    let result = reply.await;
-                    let pending = inner.st().permissions.remove(&request_id);
-                    if pending.is_none() {
-                        return;
-                    }
-                    inner.publish().await;
-                    let _ = cli
-                        .send_raw(&control_success(&request_id, permission.answer(&result)))
-                        .await;
-                });
-            }
+            "can_use_tool" => self.can_use_tool(generation, &request_id, request),
+            "mcp_message" => self.mcp_message(cli, generation, request_id, request).await,
             "hook_callback" => {
-                if request["callback_id"] == STOP_HOOK
-                    && request["input"]["hook_event_name"] == "Stop"
-                {
-                    let input = self.st().labels.stop(&request["input"]);
-                    self.frame(input).await;
-                }
+                self.with(|st| {
+                    if EFFORT_HOOKS.contains(&request["callback_id"].as_str().unwrap_or_default()) {
+                        st.children.observe_hook(&request["input"], now_ms());
+                        st.emit_children();
+                    }
+                    if request["callback_id"] == STOP_HOOK
+                        && request["input"]["hook_event_name"] == "Stop"
+                    {
+                        st.stop_hook(generation, &request["input"]);
+                    }
+                });
                 let _ = cli.send_raw(&control_success(&request_id, json!({}))).await;
             }
+            "elicitation" => {
+                let _ = cli
+                    .send_raw(&control_success(&request_id, json!({"action": "decline"})))
+                    .await;
+            }
+            "request_user_dialog"
+            | "remote_tool_call"
+            | "remote_plumbing_call"
+            | "remote_tools_probe"
+            | "remote_tools_reannounce" => {}
+            "oauth_token_refresh" => {
+                let _ = cli
+                    .send_raw(&control_error(
+                        &request_id,
+                        "getOAuthToken callback is not provided.",
+                    ))
+                    .await;
+            }
+            "host_auth_token_refresh" => {
+                let _ = cli
+                    .send_raw(&control_error(
+                        &request_id,
+                        "getHostAuthToken callback is not provided.",
+                    ))
+                    .await;
+            }
             other => {
-                let error = json!({"type": "control_response", "response": {
-                    "subtype": "error", "request_id": request_id,
-                    "error": format!("Paseo does not handle {other}"),
-                }});
-                let _ = cli.send_raw(&error).await;
+                let _ = cli
+                    .send_raw(&control_error(
+                        &request_id,
+                        &format!("Unsupported control request subtype: {other}"),
+                    ))
+                    .await;
             }
         }
+    }
+
+    /// A `can_use_tool` ask (`canUseTool` in agent.ts): Bypass approves it, the user decides
+    /// it over ACP, or it is denied.
+    fn can_use_tool(&self, generation: u64, cli_id: &str, request: &Value) {
+        let paseo_id = format!("permission-{}", random_uuid());
+        let options = permissions::sdk_options(request);
+        let tool_use_id = options.get("toolUseID").cloned();
+        let tool = request["tool_name"].as_str().unwrap_or_default();
+        let input = if request["input"].is_object() {
+            request["input"].clone()
+        } else {
+            json!({})
+        };
+        self.with(|st| {
+            // A retired process gets no answer, and one ask is shown once however often it is
+            // delivered (the SDK's `handleControlRequest`).
+            if st.closed || !st.turns.owns(generation) || st.ask_from(generation, cli_id).is_some()
+            {
+                return;
+            }
+            let (session_id, mode, cwd, servers) = match &st.session {
+                Some(s) => (
+                    s.id.clone(),
+                    Some(s.mode.clone()),
+                    s.cwd.clone(),
+                    mcp_server_names(s),
+                ),
+                None => (String::new(), None, String::new(), vec![]),
+            };
+            let asked = st.permissions.ask(
+                permissions::Asking {
+                    id: &paseo_id,
+                    tool,
+                    input: &input,
+                    options: &options,
+                    mode: mode.as_deref(),
+                },
+                permissions::Scope {
+                    session_id: &session_id,
+                    servers: &servers,
+                    cwd: &cwd,
+                },
+            );
+            match asked {
+                Err(error) => {
+                    st.to_cli(control_error(cli_id, &error));
+                }
+                Ok(Asked::Approved(result)) => {
+                    let result = permissions::sdk_result(result, tool_use_id.as_ref());
+                    st.to_cli(control_success(cli_id, result));
+                }
+                Ok(Asked::Denied {
+                    result, timeline, ..
+                }) => {
+                    // Denied at once: nothing awaits it, so it is withdrawn here.
+                    st.permissions.withdraw(&paseo_id);
+                    st.emit_answer(timeline);
+                    let result = permissions::sdk_result(result, tool_use_id.as_ref());
+                    st.to_cli(control_success(cli_id, result));
+                }
+                Ok(Asked::Prompt { method, params, .. }) => {
+                    st.asks.insert(
+                        paseo_id.clone(),
+                        AskSource {
+                            generation,
+                            cli_id: cli_id.into(),
+                            tool_use_id,
+                            mode_refused: false,
+                        },
+                    );
+                    st.send(Out::Ask {
+                        id: paseo_id.clone(),
+                        method,
+                        params,
+                    });
+                    st.emit(Event::Unseen);
+                }
+            }
+        });
+    }
+
+    /// The runtime's reply to an ask (`respondToPermission` in agent.ts). A reply that cannot be
+    /// delivered shows the ask again, and the ask stays pending until one can be.
+    async fn answered(self: &Arc<Self>, id: String, reply: Option<Value>) {
+        let answer = self.with(|st| {
+            // None: withdrawn while it was shown, or its Claude is gone.
+            let answer = st.permissions.decide(&id, reply.as_ref(), &st.cwd())?;
+            if answer.outcome.get("error").is_some() {
+                st.show_again(&id);
+                return None;
+            }
+            Some((st.asks.get(&id)?.generation, answer))
+        });
+        let Some((generation, mut answer)) = answer else {
+            return;
+        };
+        if let Some(mode) = answer.outcome["mode"].as_str()
+            && let Err(e) = self.apply_mode(mode, Some(generation)).await
+        {
+            // TypeScript forgets the ask here and leaves Claude waiting. The plan must not run in
+            // a mode the user did not choose, so the user decides again, once. A tool policy
+            // would answer the same without end.
+            tracing::warn!("claude refused the mode of an approved plan: {e}");
+            let automatic = reply
+                .as_ref()
+                .is_some_and(|r| r["_meta"]["paseo"]["automatic"] == true);
+            let again = self.with(|st| {
+                let ask = st.asks.get_mut(&id)?;
+                Some(!std::mem::replace(&mut ask.mode_refused, true) && !automatic)
+            });
+            match again {
+                None => return,
+                Some(true) => {
+                    tokio::time::sleep(ASK_AGAIN).await;
+                    self.with(|st| st.show_again(&id));
+                    return;
+                }
+                Some(false) => {}
+            }
+            let message = format!(
+                "The plan was not approved, because the permission mode could not change to {mode}: {e}"
+            );
+            let denial = json!({
+                "outcome": {"outcome": "cancelled"},
+                "_meta": {"paseo": {"denyMessage": message}},
+            });
+            let denied = self.with(|st| st.permissions.decide(&id, Some(&denial), &st.cwd()));
+            let Some(denied) = denied else { return };
+            answer = denied;
+        }
+        self.with(|st| {
+            // The turn was canceled or Claude exited while the mode changed.
+            if !st.permissions.settle(&id, &answer) {
+                return;
+            }
+            let Some(ask) = st.asks.remove(&id) else {
+                return;
+            };
+            let result =
+                permissions::sdk_result(answer.outcome["result"].clone(), ask.tool_use_id.as_ref());
+            st.to_cli(control_success(&ask.cli_id, result));
+            st.emit_answer(answer.timeline);
+        });
     }
 
     /// One stream-json line from the CLI, in order.
-    async fn on_message(self: &Arc<Self>, cli: &Arc<Conn>, msg: Value) {
+    async fn on_message(self: &Arc<Self>, cli: &Arc<Conn>, generation: u64, msg: Value) {
         match msg["type"].as_str().unwrap_or_default() {
             "control_response" => {
                 let r = &msg["response"];
+                let answer = if r["subtype"] == "success" {
+                    Ok(r["response"].clone())
+                } else {
+                    Err(r["error"].as_str().unwrap_or_default().to_string())
+                };
                 let tx = r["request_id"]
                     .as_str()
                     .and_then(|id| self.st().controls.remove(id));
-                if let Some(tx) = tx {
-                    let _ = tx.send(if r["subtype"] == "success" {
-                        Ok(r["response"].clone())
-                    } else {
-                        Err(r["error"]
-                            .as_str()
-                            .unwrap_or("Claude refused the request")
-                            .into())
-                    });
+                if let Some((_, tx)) = tx {
+                    let _ = tx.send(answer);
                 }
-                return;
             }
-            "control_request" => return self.on_control_request(cli, msg).await,
+            "control_request" => self.on_control_request(cli, generation, msg).await,
             "control_cancel_request" => {
-                let withdrawn = msg["request_id"]
-                    .as_str()
-                    .and_then(|id| self.st().permissions.remove(id));
-                if let Some((acp_id, _)) = withdrawn {
-                    if let Ok(acp) = self.acp() {
-                        let _ = acp
-                            .notify("$/cancel_request", json!({"requestId": acp_id}))
-                            .await;
-                    }
-                    self.publish().await;
-                }
-                return;
-            }
-            _ => {}
-        }
-        let (system, subtype) = (
-            msg["type"] == "system",
-            msg["subtype"].as_str().unwrap_or_default(),
-        );
-        if system && subtype == "session_state_changed" {
-            if msg["state"] == "idle" {
-                let prompt = {
-                    let mut st = self.st();
-                    st.in_turn = false;
-                    st.drain = false;
-                    // The safety net for a prompt whose turn Claude merged into another.
-                    let outcome = if st.cancelled {
-                        "cancelled"
-                    } else {
-                        "end_turn"
-                    };
-                    st.prompt.take().map(|tx| (tx, outcome))
-                };
-                self.end_autonomous("completed").await;
-                self.publish().await;
-                if let Some((tx, outcome)) = prompt {
-                    let _ = tx.send(Ok(json!({"stopReason": outcome})));
-                }
-            }
-            return;
-        }
-        let started = (system && subtype == "init")
-            || msg["type"] == "assistant"
-            || msg["type"] == "stream_event";
-        let autonomous = {
-            let mut st = self.st();
-            if system && subtype == "init" {
-                st.drain = false;
-            }
-            let mut spawned = None;
-            if started && !st.drain {
-                st.in_turn = true;
-                if st.prompt.is_none() && st.autonomous.is_none() {
-                    st.turn_seq += 1;
-                    let id = format!("autonomous-{}", st.turn_seq);
-                    st.autonomous = Some(id.clone());
-                    spawned = Some(id);
-                }
-            }
-            spawned
-        };
-        if let Some(id) = autonomous {
-            self.update(
-                json!({"sessionUpdate": "async_task_spawned", "asyncTaskId": id,
-                "name": "Claude is working", "taskType": "turn", "showInTranscript": false}),
-            )
-            .await;
-            self.publish().await;
-        }
-        // Runtime safety first, then the inventory it describes, then the timeline.
-        let (input, updates, tasks_changed) = {
-            let mut st = self.st();
-            let input = st.labels.input(&msg);
-            let cwd = st
-                .session
-                .as_ref()
-                .map(|s| s.cwd.clone())
-                .unwrap_or_default();
-            if msg["type"] == "assistant" && msg["parent_tool_use_id"].is_null() {
-                for b in msg["message"]["content"].as_array().into_iter().flatten() {
-                    if b["type"] == "tool_use"
-                        && let Some(id) = b["id"].as_str()
+                let cli_id = msg["request_id"].as_str().unwrap_or_default();
+                self.with(|st| {
+                    if st.turns.owns(generation)
+                        && let Some(id) = st.ask_from(generation, cli_id)
                     {
-                        let name = b["name"].as_str().unwrap_or_default().to_string();
-                        let command = b["input"]["command"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_string();
-                        st.tool_commands.insert(id.into(), (name, command));
+                        st.permissions.withdraw(&id);
+                        st.asks.remove(&id);
+                        st.to_cli(control_error(cli_id, permissions::ABORTED));
+                        st.send(Out::Withdraw(id));
+                        st.emit(Event::Unseen);
                     }
-                }
+                });
             }
-            if system
-                && subtype == "task_started"
-                && let (Some(task), Some(tool)) =
-                    (msg["task_id"].as_str(), msg["tool_use_id"].as_str())
-            {
-                st.task_tools.insert(task.into(), tool.into());
-            }
-            let tasks_changed = system && subtype == "background_tasks_changed";
-            if tasks_changed {
-                let mut next = vec![];
-                for t in msg["tasks"].as_array().into_iter().flatten() {
-                    let kind = t["task_type"].as_str().unwrap_or_default();
-                    let Some(id) = t["task_id"].as_str() else {
-                        continue;
-                    };
-                    if kind == "local_agent" || kind == "local_workflow" {
-                        continue;
-                    }
-                    let tool = st
-                        .task_tools
-                        .get(id)
-                        .and_then(|tool| st.tool_commands.get(tool))
-                        .cloned();
-                    let started_at = st
-                        .tasks
-                        .iter()
-                        .find(|p| p["id"] == id)
-                        .and_then(|p| p["startedAt"].as_i64())
-                        .unwrap_or_else(now_ms);
-                    let monitor = tool.as_ref().is_some_and(|(name, _)| name == "Monitor");
-                    let mut task = json!({
-                        "id": id,
-                        "kind": if monitor { "monitor" } else if kind == "local_bash" { "shell" } else { "other" },
-                        "startedAt": started_at,
-                        "canStop": kind == "local_bash",
-                        "safetyId": st.labels.label(id),
-                    });
-                    if let Some(d) = t["description"].as_str() {
-                        task["description"] = json!(d);
-                    }
-                    if let Some((_, c)) = tool.filter(|(_, c)| !c.is_empty()) {
-                        task["command"] = json!(c);
-                    }
-                    next.push(task);
-                }
-                st.tasks = next;
-            }
-            // An interrupted turn's late output stays out of the timeline.
-            let updates = if st.drain {
-                vec![]
-            } else {
-                st.timeline.updates(&msg, &cwd)
-            };
-            (input, updates, tasks_changed)
-        };
-        if let Some(input) = input {
-            self.frame(input).await;
-        }
-        if tasks_changed {
-            self.publish().await;
-        }
-        for update in updates {
-            self.update(update).await;
-        }
-        if msg["type"] == "result" {
-            self.on_result(&msg).await;
+            _ => self.with(|st| st.pumped(self, generation, &msg)),
         }
     }
+}
 
-    async fn end_autonomous(&self, state: &str) {
-        let id = self.st().autonomous.take();
-        if let Some(id) = id {
-            self.publish().await;
-            self.update(json!({"sessionUpdate": "async_task_state_update", "asyncTaskId": id, "state": state}))
-                .await;
-        }
-    }
-
-    async fn on_result(&self, msg: &Value) {
-        let failed =
-            msg["is_error"] == true || msg["subtype"].as_str().is_some_and(|s| s != "success");
-        let (prompt, outcome) = {
-            let mut st = self.st();
-            st.in_turn = false;
-            if std::mem::take(&mut st.drain) {
-                (None, None)
-            } else if st.autonomous.is_some() {
-                // A prompt sent during Claude's own turn runs after it.
-                (None, Some(Ok(Value::Null)))
-            } else {
-                let kind = st.timeline.error_kind.take();
-                let outcome = if st.cancelled {
-                    Ok(json!({"stopReason": "cancelled"}))
-                } else if failed {
-                    let message = msg["result"]
-                        .as_str()
-                        .filter(|r| !r.is_empty())
-                        .map(String::from)
-                        .or_else(|| {
-                            msg["errors"].as_array().map(|e| {
-                                e.iter()
-                                    .filter_map(Value::as_str)
-                                    .collect::<Vec<_>>()
-                                    .join("\n")
-                            })
-                        })
-                        .unwrap_or_else(|| "Claude turn failed".into());
-                    Err(turn_error(message, kind))
-                } else {
-                    Ok(json!({"stopReason": "end_turn"}))
-                };
-                (st.prompt.take(), Some(outcome))
-            }
-        };
-        if prompt.is_none() && outcome.is_some() {
-            self.end_autonomous(if failed { "failed" } else { "completed" })
-                .await;
-        }
-        // Send the complete inventory before Rust is free to release the runtime.
-        self.publish().await;
-        if let (Some(tx), Some(outcome)) = (prompt, outcome) {
-            let _ = tx.send(outcome);
-        }
-    }
-
-    async fn close(&self) {
-        self.st().closed = true;
-        let cli = self.cli.lock().await.take();
-        if let Some(cli) = cli {
-            cli.kill().await;
-        }
-    }
+/// `value` in rs-worker.ts: a string that is not empty.
+fn required(value: &Value) -> Result<&str, RpcError> {
+    value
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| turn_error("Invalid Claude worker parameters", None))
 }
 
 fn control_success(request_id: &str, response: Value) -> Value {
     json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id, "response": response}})
 }
 
+/// `mcpServerNames` in agent.ts: the configured servers, and the built-in Paseo server.
+fn mcp_server_names(s: &Session) -> Vec<String> {
+    let mut names: Vec<String> = s.mcp.iter().map(|(name, _)| name.clone()).collect();
+    if s.paseo.is_some() {
+        names.push("paseo".into());
+    }
+    names
+}
+
+fn control_error(request_id: &str, error: &str) -> Value {
+    json!({"type": "control_response", "response": {"subtype": "error", "request_id": request_id, "error": error}})
+}
+
 /// The runtime's requests.
 struct AcpSide(Arc<Inner>);
 
-#[async_trait]
-impl Handler for AcpSide {
-    async fn notification(&self, _conn: &Arc<Conn>, method: &str, _params: Value) {
-        if method == "session/cancel" {
-            self.0.cancel().await;
-        }
-    }
-
-    async fn request(
+impl AcpSide {
+    /// `ClaudeWorker.request` and `WorkerSession.dispatch` (rs-worker.ts).
+    async fn dispatch(
         &self,
-        _conn: &Arc<Conn>,
         method: &str,
-        params: Value,
+        params: &Value,
+        arrived: Option<Arrived<'_>>,
     ) -> Result<Value, RpcError> {
         let i = &self.0;
         match method {
@@ -1119,26 +1001,75 @@ impl Handler for AcpSide {
                     "_meta": {"paseo": {"claudeSdkWorker": 1, "claudeNative": 1}, "steering": {"supported": true}},
                 }));
             }
-            "session/new" => return i.open(&params, false).await,
-            "session/load" => return i.open(&params, true).await,
+            "session/new" => return i.open(params, false).await,
+            "session/load" => return i.open(params, true).await,
             _ => {}
         }
-        if i.st().closed || params["sessionId"] != i.session_id().as_str() {
-            return Err(RpcError::internal("Unknown Claude session"));
+        {
+            let st = i.st();
+            let Some(session) = &st.session else {
+                return Err(turn_error("No open Claude session", None));
+            };
+            if st.closed || params["sessionId"] != session.id.as_str() {
+                return Err(turn_error("Unknown Claude session", None));
+            }
         }
         match method {
-            "session/prompt" => i.prompt(&params).await,
+            "session/prompt" => i.prompt(params, arrived).await,
             "session/cancel" => {
-                i.cancel().await;
+                i.interrupt(true, arrived).await;
                 Ok(json!({}))
             }
-            STEER_METHOD => i.steer(&params).await,
-            "_session/async_task/stop" => i.stop_task(&params).await,
-            "session/set_mode" => i.set_mode(&params).await,
-            "session/set_model" => i.set_model(&params).await,
-            "session/set_config_option" => i.set_option(&params).await,
-            _ => Err(RpcError::internal("Unsupported Claude worker method")),
+            STEER_METHOD => i.with(|st| st.steer(&params["prompt"])),
+            "_session/async_task/stop" => {
+                let id = required(&params["asyncTaskId"])?;
+                i.stop_background_work(id)
+                    .await
+                    .map_err(|e| turn_error(e, None))?;
+                Ok(json!({}))
+            }
+            "session/set_mode" => i.set_mode(params).await,
+            "session/set_model" => i.set_model(params).await,
+            "session/set_config_option" => i.set_option(params).await,
+            _ => Err(turn_error("Unsupported Claude worker method", None)),
         }
+    }
+}
+
+impl AcpSide {
+    async fn handle(&self, id: Option<Value>, method: &str, params: Value) -> Reply {
+        let arrived = Arrived::turn(&self.0, id).await;
+        let reply = self.dispatch(method, &params, arrived).await;
+        self.0.with(St::publish_resume_metadata);
+        // What the request sent goes before its reply.
+        self.0.flush().await;
+        reply
+    }
+}
+
+#[async_trait]
+impl Handler for AcpSide {
+    async fn notification(&self, _conn: &Arc<Conn>, method: &str, params: Value) {
+        if method == "session/cancel" && params["sessionId"] == self.0.session_id().as_str() {
+            let mut arriving = self.0.arriving.subscribe();
+            let _ = arriving.wait_for(VecDeque::is_empty).await;
+            self.0.interrupt(false, None).await;
+        }
+    }
+
+    fn arriving(&self, method: &str, id: &Value) {
+        if ["session/prompt", "session/cancel", STEER_METHOD].contains(&method) {
+            self.0.arriving.send_modify(|q| q.push_back(id.clone()));
+        }
+    }
+
+    async fn request(
+        &self,
+        _conn: &Arc<Conn>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        self.handle(crate::acp::request_id(), method, params).await
     }
 
     async fn closed(&self, _conn: &Arc<Conn>) {
@@ -1150,12 +1081,6 @@ impl Handler for AcpSide {
 struct CliSide {
     inner: Arc<Inner>,
     generation: u64,
-}
-
-impl CliSide {
-    fn current(&self) -> bool {
-        self.inner.st().generation == self.generation
-    }
 }
 
 #[async_trait]
@@ -1172,14 +1097,14 @@ impl Handler for CliSide {
     }
 
     async fn message(&self, conn: &Arc<Conn>, msg: Value) {
-        if self.current() {
-            self.inner.on_message(conn, msg).await;
-        }
+        self.inner.on_message(conn, self.generation, msg).await;
     }
 
-    async fn closed(&self, _conn: &Arc<Conn>) {
-        if self.current() {
-            self.inner.exited().await;
-        }
+    async fn process_exited(&self, _conn: &Arc<Conn>, status: Option<ExitStatus>) {
+        self.inner.process_exited(self.generation, status);
+    }
+
+    async fn closed(&self, conn: &Arc<Conn>) {
+        self.inner.exited(conn, self.generation).await;
     }
 }

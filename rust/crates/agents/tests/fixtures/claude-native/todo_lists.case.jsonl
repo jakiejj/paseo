@@ -1,0 +1,22 @@
+{"about": "TodoWrite, and the task tools that replaced it."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_todo", "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": "in_progress", "activeForm": "Doing one"}, {"content": "Two", "status": "pending", "activeForm": "Doing two"}]}}
+{"cli": "done", "id": "toolu_todo", "content": "Todos have been modified successfully.", "result": {"oldTodos": [], "newTodos": []}}
+{"cli": "tool", "id": "toolu_todo2", "name": "TodoWrite", "input": {"todos": [{"content": "One", "status": "completed", "activeForm": "Doing one"}, {"content": "Two", "status": "in_progress", "activeForm": "Doing two"}]}}
+{"cli": "done", "id": "toolu_todo2", "content": "Todos have been modified successfully.", "result": {"oldTodos": [], "newTodos": []}}
+{"cli": "result", "result": "", "idle": true}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "tasks"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_create", "name": "TaskCreate", "input": {"subject": "Search", "description": "Search once.", "activeForm": "Searching"}}
+{"cli": "done", "id": "toolu_create", "content": "Task #1 created successfully: Search", "result": {"task": {"id": "1", "subject": "Search", "description": "Search once."}}}
+{"cli": "tool", "id": "toolu_start", "name": "TaskUpdate", "input": {"taskId": "1", "status": "in_progress"}}
+{"cli": "done", "id": "toolu_start", "content": "Updated task #1 status", "result": {"success": true, "taskId": "1", "updatedFields": ["status"], "statusChange": {"from": "pending", "to": "in_progress"}}}
+{"cli": "tool", "id": "toolu_finish", "name": "TaskUpdate", "input": {"taskId": "1", "status": "completed"}}
+{"cli": "done", "id": "toolu_finish", "content": "Updated task #1 status", "result": {"success": true, "taskId": "1", "updatedFields": ["status"], "statusChange": {"from": "in_progress", "to": "completed"}}}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "next"}}

@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 /// ACP protocol version we speak.
@@ -23,7 +23,9 @@ const AUTH_REQUIRED: i64 = -32000;
 /// [`RpcError::closed`]: the agent process is gone. Ours, not the agent's,
 /// and apart from [`AUTH_REQUIRED`].
 const PROCESS_EXITED: i64 = -32099;
-const STDERR_TAIL: usize = 30;
+/// Stderr lines kept: enough for the 4000 characters TypeScript searches for a cause.
+const STDERR_TAIL: usize = 200;
+const IN_PROCESS_BUF: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -145,10 +147,16 @@ pub trait Handler: Send + Sync + 'static {
     ) -> Result<Value, RpcError>;
     /// The process exited or its stdout closed.
     async fn closed(&self, conn: &Arc<Conn>);
+    /// The process exited, for one spawned with a grace period: once, before
+    /// [`Handler::closed`], and also while something else holds its stdout open.
+    async fn process_exited(&self, _conn: &Arc<Conn>, _status: Option<std::process::ExitStatus>) {}
     /// A JSON object that is neither a request, a response nor a notification: a
     /// provider's own line protocol on the same stdio (Claude Code's stream-json).
     /// Called inline by the reader, in order. Ignored unless the handler wants it.
     async fn message(&self, _conn: &Arc<Conn>, _msg: Value) {}
+    /// Called inline by the reader before a request's own task runs, so that the
+    /// handler can order it against the notifications around it.
+    fn arriving(&self, _method: &str, _id: &Value) {}
 }
 
 /// What to run.
@@ -235,7 +243,10 @@ pub struct Conn {
     stderr: Arc<Mutex<VecDeque<String>>>,
     closed: Mutex<bool>,
     /// The process behind an in-process adapter: killed with this one.
-    linked: Option<Arc<Conn>>,
+    linked: Mutex<Option<Arc<Conn>>>,
+    linked_pid: tokio::sync::watch::Sender<Option<u32>>,
+    /// Set for a process that gets time to clean up; it owns the child and stdin.
+    supervised: Option<supervised::Supervised>,
 }
 
 impl Conn {
@@ -258,16 +269,42 @@ impl Conn {
         cwd: &Path,
         handler: Arc<dyn Handler>,
     ) -> anyhow::Result<Arc<Conn>> {
+        Self::spawn_command(launch, cwd, handler, std::time::Duration::ZERO, false)
+    }
+
+    /// [`Conn::spawn_process`] with exactly `launch.env` as the child's environment, for a
+    /// caller that has decided what a child inherits (`launch::child_env`). A process that
+    /// cleans up on SIGTERM gets `grace` before a kill becomes SIGKILL.
+    pub(crate) fn spawn_exact(
+        launch: &Launch,
+        cwd: &Path,
+        handler: Arc<dyn Handler>,
+        grace: std::time::Duration,
+    ) -> anyhow::Result<Arc<Conn>> {
+        Self::spawn_command(launch, cwd, handler, grace, true)
+    }
+
+    fn spawn_command(
+        launch: &Launch,
+        cwd: &Path,
+        handler: Arc<dyn Handler>,
+        grace: std::time::Duration,
+        exact: bool,
+    ) -> anyhow::Result<Arc<Conn>> {
         // A missing folder otherwise fails the spawn with ENOENT against the adapter's binary, which
         // reads as a missing node. Say which folder is gone; the TypeScript daemon says the same.
         ensure_working_dir(cwd)?;
         let mut cmd = Command::new(&launch.command);
-        // The daemon's own settings (PASEO_HOME, PASEO_RS_*, tokens) are not
-        // the adapter's: an agent that runs `paseo` must not inherit them.
-        // Only the provider's configured `env` reaches it.
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("PASEO_") {
-                cmd.env_remove(key);
+        if exact {
+            cmd.env_clear();
+        } else {
+            // The daemon's own settings (PASEO_HOME, PASEO_RS_*, tokens) are not
+            // the adapter's: an agent that runs `paseo` must not inherit them.
+            // Only the provider's configured `env` reaches it.
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("PASEO_") {
+                    cmd.env_remove(key);
+                }
             }
         }
         cmd.args(&launch.args)
@@ -280,10 +317,18 @@ impl Conn {
         // Own process group, so killing it also takes down the adapter's children.
         #[cfg(unix)]
         cmd.process_group(0);
+        let (supervised, lines) = (!grace.is_zero())
+            .then(|| supervised::Supervised::new(grace))
+            .unzip();
         let mut child = cmd
             .spawn()
             .map_err(|e| anyhow::anyhow!("failed to start {}: {e}", launch.command))?;
-        let stdin = child.stdin.take().map(|s| Box::new(s) as Writer);
+        let mut stdin = child.stdin.take().map(|s| Box::new(s) as Writer);
+        if let (Some(supervised), Some(lines)) = (&supervised, lines)
+            && let Some(stdin) = stdin.take()
+        {
+            supervised.start_writer(lines, stdin);
+        }
         let stdout = child
             .stdout
             .take()
@@ -295,13 +340,20 @@ impl Conn {
             incoming: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             pid: child.id(),
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(None),
             process_exited: CancellationToken::new(),
             stderr: Arc::new(Mutex::new(VecDeque::new())),
             closed: Mutex::new(false),
             sdk_worker: launch.adapter == Adapter::ClaudeSdkWorker,
-            linked: None,
+            linked: Mutex::new(None),
+            linked_pid: Default::default(),
+            supervised,
         });
+        if conn.supervised.is_some() {
+            supervised::watch(conn.clone(), child, handler.clone());
+        } else {
+            *paseo_core::lock(&conn.child) = Some(child);
+        }
         if let Some(err) = stderr {
             let tail = conn.stderr.clone();
             tokio::spawn(async move {
@@ -340,42 +392,54 @@ impl Conn {
         linked: Option<Arc<Conn>>,
         sdk_worker: bool,
     ) -> (Arc<Conn>, Arc<Conn>) {
-        const BUF: usize = 1 << 20;
-        let (a, b) = tokio::io::duplex(BUF);
-        let end = |io: tokio::io::DuplexStream,
-                   handler: Arc<dyn Handler>,
-                   linked: Option<Arc<Conn>>,
-                   sdk_worker: bool| {
-            let (r, w) = tokio::io::split(io);
-            let conn = Arc::new(Conn {
-                stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
-                pending: Mutex::new(HashMap::new()),
-                incoming: Mutex::new(HashMap::new()),
-                next_id: AtomicU64::new(1),
-                pid: linked.as_ref().and_then(|l| l.pid),
-                child: Mutex::new(None),
-                process_exited: linked.as_ref().map_or_else(
-                    || {
-                        let exited = CancellationToken::new();
-                        exited.cancel();
-                        exited
-                    },
-                    |conn| conn.process_exited.clone(),
-                ),
-                stderr: linked
-                    .as_ref()
-                    .map_or_else(Default::default, |l| l.stderr.clone()),
-                closed: Mutex::new(false),
-                sdk_worker,
-                linked,
-            });
-            conn.clone().read(r, handler);
-            conn
-        };
+        let (a, b) = tokio::io::duplex(IN_PROCESS_BUF);
         (
-            end(a, client, linked, sdk_worker),
-            end(b, agent, None, false),
+            Self::in_process_end(a, client, linked, sdk_worker),
+            Self::in_process_end(b, agent, None, false),
         )
+    }
+
+    /// [`Conn::in_process`] with the client end left as a raw stream, for a test
+    /// that reads the agent's frames in the order it wrote them.
+    #[cfg(test)]
+    pub(crate) fn in_process_raw(agent: Arc<dyn Handler>) -> (tokio::io::DuplexStream, Arc<Conn>) {
+        let (a, b) = tokio::io::duplex(IN_PROCESS_BUF);
+        (a, Self::in_process_end(b, agent, None, false))
+    }
+
+    fn in_process_end(
+        io: tokio::io::DuplexStream,
+        handler: Arc<dyn Handler>,
+        linked: Option<Arc<Conn>>,
+        sdk_worker: bool,
+    ) -> Arc<Conn> {
+        let (r, w) = tokio::io::split(io);
+        let conn = Arc::new(Conn {
+            stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
+            pending: Mutex::new(HashMap::new()),
+            incoming: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            pid: linked.as_ref().and_then(|l| l.pid),
+            child: Mutex::new(None),
+            process_exited: linked.as_ref().map_or_else(
+                || {
+                    let exited = CancellationToken::new();
+                    exited.cancel();
+                    exited
+                },
+                |conn| conn.process_exited.clone(),
+            ),
+            stderr: linked
+                .as_ref()
+                .map_or_else(Default::default, |l| l.stderr.clone()),
+            closed: Mutex::new(false),
+            sdk_worker,
+            linked: Mutex::new(linked),
+            linked_pid: Default::default(),
+            supervised: None,
+        });
+        conn.clone().read(r, handler);
+        conn
     }
 
     /// Read messages until the other end closes, or until a line is too large to keep: that ends
@@ -424,6 +488,9 @@ impl Conn {
             for (_, tx) in pending {
                 let _ = tx.send(Err(err.clone()));
             }
+            if let Some(supervised) = &reader_conn.supervised {
+                supervised.stdout_closed(&reader_conn).await;
+            }
             handler.closed(&reader_conn).await;
             reader_conn.reap();
         });
@@ -457,6 +524,7 @@ impl Conn {
                 {
                     params[crate::elicitation::ORDER_KEY] = json!(order);
                 }
+                handler.arriving(&method, &id);
                 let (conn, handler) = (self.clone(), handler.clone());
                 let key = id.to_string();
                 let withdrawn = CancellationToken::new();
@@ -523,6 +591,9 @@ impl Conn {
     async fn write(&self, msg: &Value) -> Result<(), RpcError> {
         let mut line = msg.to_string();
         line.push('\n');
+        if let Some(supervised) = &self.supervised {
+            return supervised.send(line);
+        }
         let mut guard = self.stdin.lock().await;
         let Some(stdin) = guard.as_mut() else {
             return Err(RpcError::closed(""));
@@ -592,6 +663,20 @@ impl Conn {
     /// The adapter's pid, which is also its process group id.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+            .or_else(|| paseo_core::lock(&self.linked).as_ref()?.pid)
+    }
+
+    /// Put `process` behind this in-process end, in place of the one before it:
+    /// killing this end kills it.
+    pub(crate) fn link(&self, process: Option<Arc<Conn>>) {
+        let pid = process.as_ref().and_then(|p| p.pid);
+        *paseo_core::lock(&self.linked) = process;
+        self.linked_pid.send_replace(pid);
+    }
+
+    /// The pid of each process [`Conn::link`] puts behind this end.
+    pub(crate) fn linked_pids(&self) -> tokio::sync::watch::Receiver<Option<u32>> {
+        self.linked_pid.subscribe()
     }
 
     pub(crate) fn has_pending_requests(&self) -> bool {
@@ -604,6 +689,11 @@ impl Conn {
         *paseo_core::lock(&self.closed)
     }
 
+    /// The process ended, though its stdout may still be open.
+    pub(crate) fn has_exited(&self) -> bool {
+        self.process_exited.is_cancelled()
+    }
+
     fn mark_closed(&self) {
         *paseo_core::lock(&self.closed) = true;
     }
@@ -612,15 +702,50 @@ impl Conn {
         tail(&self.stderr)
     }
 
-    /// Wait for the child to exit, including when the stdout reader took it for reaping.
+    /// All of the stderr kept, for an adapter that looks for a cause in it.
+    pub(crate) fn stderr_text(&self) -> String {
+        let lines = paseo_core::lock(&self.stderr);
+        lines.iter().map(|l| format!("{l}\n")).collect()
+    }
+
+    /// The exit status, once stdout closed. None when the process was killed from
+    /// here, or did not exit within two seconds and was killed then.
+    pub(crate) async fn exit_status(&self) -> Option<std::process::ExitStatus> {
+        if let Some(supervised) = &self.supervised {
+            return supervised.status();
+        }
+        let mut child = paseo_core::lock(&self.child).take()?;
+        let status =
+            match tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await {
+                Ok(status) => status.ok(),
+                Err(_) => {
+                    let _ = child.kill().await;
+                    None
+                }
+            };
+        self.process_exited.cancel();
+        status
+    }
+
+    /// Wait for the child to exit, including when the stdout reader took it for reaping. An
+    /// in-process end waits for the process linked to it now.
     pub async fn wait_for_process_exit(&self) {
+        let linked = paseo_core::lock(&self.linked).clone();
+        if let Some(process) = linked {
+            return process.process_exited.cancelled().await;
+        }
         self.process_exited.cancelled().await;
     }
 
     /// Stop the adapter and everything it started. Signals first: a write
     /// blocked on a full stdin pipe holds the stdin lock until the process dies.
-    pub async fn kill(&self) {
-        if let Some(l) = &self.linked {
+    pub async fn kill(self: &Arc<Self>) {
+        if let Some(supervised) = &self.supervised {
+            self.mark_closed();
+            return supervised.terminate(self).await;
+        }
+        let linked = paseo_core::lock(&self.linked).clone();
+        if let Some(l) = &linked {
             Box::pin(l.kill()).await;
         }
         #[cfg(unix)]
@@ -635,8 +760,8 @@ impl Conn {
         }
         let child = paseo_core::lock(&self.child).take();
         if let Some(mut child) = child {
-            let _ = child.start_kill();
             let exited = self.process_exited.clone();
+            let _ = child.start_kill();
             tokio::spawn(async move {
                 if child.wait().await.is_ok() {
                     exited.cancel();
@@ -648,6 +773,13 @@ impl Conn {
         let writer = self.stdin.lock().await.take();
         if let Some(mut w) = writer {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), w.shutdown()).await;
+        }
+        // A process with a grace period is not gone yet, and a daemon that is shutting down
+        // would leave what it started behind.
+        if let Some(process) = linked
+            && let Some(supervised) = &process.supervised
+        {
+            supervised.ended(&process).await;
         }
     }
 
@@ -868,6 +1000,10 @@ fn ensure_working_dir(cwd: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+mod supervised;
+
+#[cfg(all(test, unix))]
+mod process_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

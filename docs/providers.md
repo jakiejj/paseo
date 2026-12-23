@@ -73,23 +73,23 @@ Permission decisions have a shadow of their own (see the inventory below). Switc
 subagent, permission and recovery decisions once live sessions agree. Test recovery with work
 still pending across a turn boundary.
 
-The worker stays the default transport. `[agents] claude_transport = "native"` replaces it with
-a Rust client for the `claude` CLI ([`claude_native.rs`](../rust/crates/agents/src/claude_native.rs)),
+The native transport is the default. `[agents] claude_transport = "sdk-worker"` selects the
+worker described above. Native is a Rust client for the `claude` CLI ([`claude_native.rs`](../rust/crates/agents/src/claude_native.rs)),
 which speaks the CLI's stream-json protocol as the SDK does and sends the worker's events, so
 the runtime drives both the same way. Its runtime safety frames carry no TypeScript decision or labels:
 Rust decides, `compared` stays 0, task fields come from its inventory, and `claude_runtime_safety = "typescript"` has no effect.
-A configured `[agents.providers.claude]` command or adapter wins over the switch. The native
-client does not yet do what the worker does for these, so keep the worker until it does:
+A configured `[agents.providers.claude]` command or adapter wins over the switch. `cases!`
+in [`parity_tests.rs`](../rust/crates/agents/src/claude_native/parity_tests.rs) lists where the
+native client still differs from the worker.
 
-- the in-process Paseo MCP server (the native client passes the Paseo server as HTTP MCP);
-- child subagents: their panels, inventory entries and forwarded text;
-- the model manifest (it lists only the aliases), per-model thinking levels, `ultracode`,
-  fast mode and model discovery;
-- history replay on `session/load` (an import reads the transcript instead);
-- plan approval actions, MCP elicitation and user dialogs, rewind and file checkpoints,
-  session metrics, steer withdrawal, and the daemon's or a plugin's appended system prompt;
-- the worker's exact tool details (exit codes, edit diffs, web results) and turn-failure codes
-  other than the CLI's assistant `error`.
+Subagents and workflows of a session opened again come from its transcripts, read by the same
+code as the list of a session that no process runs. The runtime asks for the conversation itself only
+on import (`_meta.paseo.replay`), because it keeps its own copy of every other session.
+
+One difference from the worker is deliberate. When Claude refuses the mode of a plan the user
+approved, the native client shows the plan again, once. It denies the plan with the reason if Claude
+refuses a second time, or if a tool policy or the unattended mode gave the approval. The worker drops
+the ask, and Claude waits for an answer that never comes.
 
 `claude_provider_parity_native_projection` replays the runtime safety recording through the
 native projection, and the `claude_native_transport` lifecycle test runs the `claude-resume.jsonl`

@@ -1,0 +1,16 @@
+{"about": "Cancel once Claude has the first prompt but has not started on it. Then prompt again."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"cli": "on", "match": {"subtype": "cancel_async_message"}, "response": {"cancelled": true}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"sessionUpdate": "available_commands_update"}}}}
+{"rs": "sleep", "ms": 300}
+{"rs": "notify", "method": "session/cancel", "params": {"sessionId": "$SESSION"}}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 500}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "turn", "match": {"message": {"content": [{"text": "again"}]}}}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}
+{"rs": "sleep", "ms": 200}

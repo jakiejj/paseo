@@ -1,0 +1,13 @@
+{"about": "A tool the user allows once."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "run it"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "npm test > out", "description": "Test"}}
+{"cli": "ask", "id": "toolu_1", "tool": "Bash", "input": {"command": "npm test > out", "description": "Test"}, "request": {"description": "Test", "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test *"}], "behavior": "allow", "destination": "localSettings"}], "decision_reason_type": "subcommandResults"}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}
+{"cli": "done", "id": "toolu_1", "content": "ok", "error": false, "result": {"stdout": "ok", "stderr": "", "interrupted": false, "isImage": false}}
+{"cli": "stream", "text": ["Passed."]}
+{"cli": "result", "result": "Passed."}
+{"rs": "wait", "for": {"id": "prompt"}}

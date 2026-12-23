@@ -1,0 +1,8 @@
+{"about": "The session's MCP servers and an image prompt reach Claude."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [{"name": "web", "type": "http", "url": "http://127.0.0.1:9/mcp", "headers": [{"name": "X-Test", "value": "example"}]}, {"name": "local", "command": "fake", "args": ["arg"], "env": [{"name": "A", "value": "B"}]}], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "/check-docs"}, {"type": "image", "mimeType": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

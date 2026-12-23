@@ -1,0 +1,8 @@
+{"about": "A result with errors and no text."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Working."]}
+{"cli": "result", "result": "", "is_error": true, "stop_reason": "stop_sequence", "usage": {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, "modelUsage": {}, "total_cost_usd": 0, "subtype": "error_max_turns", "errors": ["Reached maximum number of turns (1)"]}
+{"rs": "wait", "for": {"id": "prompt"}}

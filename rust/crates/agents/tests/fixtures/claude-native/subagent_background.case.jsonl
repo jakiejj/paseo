@@ -1,0 +1,22 @@
+{"about": "A background subagent that ends after the turn and wakes Claude."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_a", "name": "Agent", "input": {"description": "Check it", "prompt": "Reply pong", "subagent_type": "general-purpose", "run_in_background": true}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "agenta", "run_id": "run-agenta", "task_type": "local_agent", "subagent_type": "general-purpose", "description": "Check it", "start_time": 1798006993466}]}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "agenta", "run_id": "run-agenta", "tool_use_id": "toolu_a", "description": "Check it", "subagent_type": "general-purpose", "is_backgrounded": true, "spawn_depth": 1, "task_type": "local_agent", "prompt": "Reply pong"}}
+{"cli": "done", "id": "toolu_a", "content": [{"type": "text", "text": "Async agent launched successfully.\nagentId: agenta"}], "result": {"isAsync": true, "status": "async_launched", "agentId": "agenta", "description": "Check it", "prompt": "Reply pong"}}
+{"cli": "stream", "text": ["Launched."]}
+{"cli": "result", "result": "Launched."}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"cli": "sleep", "ms": 300}
+{"cli": "say", "content": [{"type": "text", "text": "pong"}], "parent": "toolu_a", "fields": {"agent_id": "agenta", "subagent_type": "general-purpose", "task_description": "Check it"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_updated", "task_id": "agenta", "patch": {"status": "completed", "end_time": 1798006207125}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_notification", "task_id": "agenta", "tool_use_id": "toolu_a", "status": "completed", "output_file": "/tasks/agenta.output", "summary": "pong", "usage": {"total_tokens": 12513, "tool_uses": 1, "duration_ms": 1989}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": []}}
+{"cli": "emit", "message": {"type": "system", "subtype": "session_state_changed", "state": "running"}}
+{"cli": "init"}
+{"cli": "stream", "text": ["It said pong."]}
+{"cli": "result", "result": "It said pong.", "origin": {"kind": "task-notification"}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"sessionUpdate": "async_task_state_update"}}}}

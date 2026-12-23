@@ -1,0 +1,15 @@
+{"about": "A rejected plan. The session stays in plan mode."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "mode", "method": "session/set_mode", "params": {"sessionId": "$SESSION", "modeId": "plan"}}
+{"rs": "wait", "for": {"id": "mode"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "plan it"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_plan", "name": "ExitPlanMode", "input": {"plan": "# Rename\n\n1. Move the file.\n", "planFilePath": "/plans/rename.md"}}
+{"cli": "ask", "id": "toolu_plan", "tool": "ExitPlanMode", "input": {"plan": "# Rename\n\n1. Move the file.\n", "planFilePath": "/plans/rename.md"}, "request": {}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}}
+{"cli": "done", "id": "toolu_plan", "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.", "error": true, "result": "User rejected tool use"}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

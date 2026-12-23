@@ -1,0 +1,15 @@
+{"about": "Claude Code exits in a turn. The next prompt starts it again and resumes."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "sleep 6 && echo one"}}
+{"cli": "exit", "code": 1, "stderr": "Fatal: out of cheese\n"}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "launch"}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}

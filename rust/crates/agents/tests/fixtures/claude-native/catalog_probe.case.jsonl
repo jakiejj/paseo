@@ -1,0 +1,4 @@
+{"about": "The daemon's catalog probe: a session without `_meta.paseo`, discovered live."}
+{"rs": "cold"}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": []}}
+{"rs": "wait", "for": {"id": "open"}}

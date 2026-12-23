@@ -1,0 +1,39 @@
+{"about": "A steer during a turn Claude began on its own."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_bg", "name": "Bash", "input": {"command": "sleep 4; echo bgdone", "description": "Wait", "run_in_background": true}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "bz1", "run_id": "run1", "task_type": "local_bash", "description": "Wait", "start_time": 1798006993798}]}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_started", "task_id": "bz1", "tool_use_id": "toolu_bg", "description": "Wait", "is_backgrounded": true, "task_type": "local_bash"}}
+{"cli": "done", "id": "toolu_bg", "content": "Command running in background with ID: bz1. Output is being written to: /tasks/bz1.output.", "error": false, "result": {"stdout": "", "stderr": "", "interrupted": false, "isImage": false, "backgroundTaskId": "bz1"}}
+{"cli": "stream", "text": ["Started."]}
+{"cli": "result", "result": "Started."}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"cli": "sleep", "ms": 300}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_updated", "task_id": "bz1", "patch": {"status": "completed", "end_time": 1798006997851}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "task_notification", "task_id": "bz1", "tool_use_id": "toolu_bg", "status": "completed", "output_file": "/tasks/bz1.output", "summary": "Background command \"Wait\" completed (exit code 0)"}}
+{"cli": "emit", "message": {"type": "system", "subtype": "background_tasks_changed", "tasks": []}}
+{"cli": "emit", "message": {"type": "system", "subtype": "session_state_changed", "state": "running"}}
+{"cli": "init"}
+{"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "sleep 6 && echo one"}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"rawInput": {"command": "sleep 6 && echo one"}}}}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "steer", "method": "_session/steering", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "Also say banana."}]}}
+{"rs": "wait", "for": {"id": "steer"}}
+{"cli": "expect", "match": {"type": "user", "priority": "next"}}
+{"cli": "emit", "message": {"type": "command_lifecycle", "command_uuid": "$SEEN", "state": "queued"}}
+{"cli": "done", "id": "toolu_1", "content": "one", "error": false, "result": {"stdout": "one", "stderr": "", "interrupted": false, "isImage": false}}
+{"cli": "emit", "message": {"type": "user", "uuid": "$SEEN", "message": {"role": "user", "content": [{"type": "text", "text": "Also say banana."}]}, "parent_tool_use_id": null, "isReplay": true}}
+{"cli": "emit", "message": {"type": "command_lifecycle", "command_uuid": "$SEEN", "state": "started"}}
+{"cli": "stream", "text": ["One. Banana."]}
+{"cli": "emit", "message": {"type": "command_lifecycle", "command_uuid": "$SEEN", "state": "completed"}}
+{"cli": "result", "result": "One. Banana.", "origin": {"kind": "task-notification"}}
+{"rs": "wait", "for": {"method": "session/update", "params": {"update": {"sessionUpdate": "async_task_state_update"}}}}
+{"rs": "sleep", "ms": 200}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}
+{"rs": "sleep", "ms": 200}

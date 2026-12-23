@@ -1,0 +1,21 @@
+{"about": "Cancel while a permission waits. The runtime's request is withdrawn."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_1", "name": "Bash", "input": {"command": "npm test", "description": "Test"}}
+{"cli": "ask", "id": "toolu_1", "tool": "Bash", "input": {"command": "npm test", "description": "Test"}, "request": {"permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "npm test"}], "behavior": "allow", "destination": "localSettings"}]}, "wait": false}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "notify", "method": "session/cancel", "params": {"sessionId": "$SESSION"}}
+{"cli": "expect", "match": {"type": "control_request", "request": {"subtype": "interrupt"}}}
+{"cli": "done", "id": "toolu_1", "content": "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.", "error": true, "result": "User rejected tool use"}
+{"cli": "emit", "message": {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}, "parent_tool_use_id": null}}
+{"cli": "result", "result": "", "subtype": "error_during_execution", "is_error": true, "stop_reason": "tool_use", "terminal_reason": "aborted_tools", "errors": ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"]}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "again"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Back."]}
+{"cli": "result", "result": "Back."}
+{"rs": "wait", "for": {"id": "next"}}

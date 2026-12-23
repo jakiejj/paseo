@@ -1,0 +1,28 @@
+{"about": "Model, effort, fast mode and mode changed on a running session."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "go"}]}}
+{"cli": "turn"}
+{"cli": "stream", "text": ["One."]}
+{"cli": "result", "result": "One."}
+{"rs": "wait", "for": {"id": "prompt"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "mode", "method": "session/set_mode", "params": {"sessionId": "$SESSION", "modeId": "acceptEdits"}}
+{"rs": "wait", "for": {"id": "mode"}}
+{"rs": "send", "id": "model", "method": "session/set_model", "params": {"sessionId": "$SESSION", "modelId": "claude-fable-5-2"}}
+{"rs": "wait", "for": {"id": "model"}}
+{"rs": "send", "id": "fast", "method": "session/set_config_option", "params": {"sessionId": "$SESSION", "configId": "fast-mode", "value": "on"}}
+{"rs": "wait", "for": {"id": "fast"}}
+{"rs": "send", "id": "effort", "method": "session/set_config_option", "params": {"sessionId": "$SESSION", "configId": "effort", "value": "high"}}
+{"rs": "wait", "for": {"id": "effort"}}
+{"rs": "send", "id": "bad", "method": "session/set_config_option", "params": {"sessionId": "$SESSION", "configId": "effort", "value": "sideways"}}
+{"rs": "wait", "for": {"id": "bad"}}
+{"rs": "send", "id": "default", "method": "session/set_model", "params": {"sessionId": "$SESSION", "modelId": "default"}}
+{"rs": "wait", "for": {"id": "default"}}
+{"rs": "sleep", "ms": 250}
+{"rs": "send", "id": "next", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "more"}]}}
+{"cli": "launch"}
+{"cli": "turn"}
+{"cli": "stream", "text": ["Two."]}
+{"cli": "result", "result": "Two."}
+{"rs": "wait", "for": {"id": "next"}}

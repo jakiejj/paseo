@@ -1,0 +1,16 @@
+{"about": "A plan approved with the first action it offers."}
+{"rs": "send", "id": "open", "method": "session/new", "params": {"cwd": "$CWD", "mcpServers": [], "_meta": {"paseo": {}}}}
+{"rs": "wait", "for": {"id": "open"}}
+{"rs": "send", "id": "mode", "method": "session/set_mode", "params": {"sessionId": "$SESSION", "modeId": "plan"}}
+{"rs": "wait", "for": {"id": "mode"}}
+{"rs": "send", "id": "prompt", "method": "session/prompt", "params": {"sessionId": "$SESSION", "prompt": [{"type": "text", "text": "plan it"}]}}
+{"cli": "turn"}
+{"cli": "tool", "id": "toolu_plan", "name": "ExitPlanMode", "input": {"plan": "# Rename\n\n1. Move the file.\n", "planFilePath": "/plans/rename.md"}}
+{"cli": "ask", "id": "toolu_plan", "tool": "ExitPlanMode", "input": {"plan": "# Rename\n\n1. Move the file.\n", "planFilePath": "/plans/rename.md"}, "request": {}}
+{"rs": "wait", "for": {"method": "session/request_permission"}}
+{"rs": "reply", "result": {"outcome": {"outcome": "selected", "optionId": "implement"}}}
+{"cli": "emit", "message": {"type": "system", "subtype": "status", "status": null, "permissionMode": "default"}}
+{"cli": "done", "id": "toolu_plan", "content": "User has approved your plan. You can now start coding.", "result": {"plan": "# Rename\n\n1. Move the file.\n", "isAgent": false, "filePath": "/plans/rename.md"}}
+{"cli": "stream", "text": ["Done."]}
+{"cli": "result", "result": "Done."}
+{"rs": "wait", "for": {"id": "prompt"}}

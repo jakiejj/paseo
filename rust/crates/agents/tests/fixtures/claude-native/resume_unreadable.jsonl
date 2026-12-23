@@ -1,0 +1,2 @@
+{"error":{"code":-32000,"message":"EISDIR: illegal operation on a directory, read '<config>/projects/<project>/<uuid-1>.jsonl'"},"response":"open"}
+{"error":{"code":-32000,"message":"EISDIR: illegal operation on a directory, read '<config>/projects/<project>/<uuid-1>.jsonl'"},"response":"again"}
