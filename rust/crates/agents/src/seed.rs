@@ -705,6 +705,10 @@ struct ForkParams {
     worktree: Option<bool>,
     #[serde(default)]
     mode: Option<SeedMode>,
+    /// The new agent's permission mode, by the rules of `agent.create`'s `mode`. Default the
+    /// source's (when the provider stays the same).
+    #[serde(default)]
+    agent_mode: Option<String>,
     /// Sent after the transcript as the first prompt.
     #[serde(default)]
     prompt: Option<String>,
@@ -718,6 +722,10 @@ struct HandoffTo {
     provider: Option<String>,
     #[serde(default)]
     model: Option<String>,
+    /// The new agent's permission mode, by the rules of `agent.create`'s `mode`. Default the
+    /// source's (when the provider stays the same).
+    #[serde(default)]
+    agent_mode: Option<String>,
     /// Cluster host to start the new agent on; default this host.
     #[serde(default)]
     host: Option<String>,
@@ -821,6 +829,7 @@ struct NewFrom<'a> {
     model: Option<String>,
     up_to_rev: Option<u64>,
     mode: Option<SeedMode>,
+    agent_mode: Option<String>,
     prompt: Option<String>,
     title: String,
 }
@@ -859,11 +868,9 @@ async fn create_from(
             p["options"] = json!(options);
         }
     }
-    // Agents' children get the caller's mode from `agent.create` itself.
-    if !caller.is_agent()
-        && same
-        && let Some(mode) = &src.mode
-    {
+    // Without one, agents' children get the caller's mode from `agent.create` itself.
+    let source_mode = || src.mode.clone().filter(|_| same && !caller.is_agent());
+    if let Some(mode) = n.agent_mode.or_else(source_mode) {
         p["mode"] = json!(mode);
     }
     if let Some(parent) = &src.parent {
@@ -935,6 +942,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         model: p.model,
                         up_to_rev: p.at_rev,
                         mode: p.mode,
+                        agent_mode: p.agent_mode,
                         prompt: p.prompt,
                         title,
                     },
@@ -984,6 +992,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         model: p.to.model,
                         up_to_rev: None,
                         mode: p.mode,
+                        agent_mode: p.to.agent_mode,
                         prompt: p.prompt,
                         title: src.title.clone(),
                     },

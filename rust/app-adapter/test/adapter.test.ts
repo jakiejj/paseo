@@ -159,6 +159,7 @@ describe("modes", () => {
           is_default: true,
           icon: "ShieldOff",
           color_tier: "dangerous",
+          is_unattended: true,
         },
       ]),
     ).toEqual([
@@ -169,6 +170,7 @@ describe("modes", () => {
         description: "Approve tool requests without asking.",
         icon: "ShieldOff",
         colorTier: "dangerous",
+        isUnattended: true,
       },
     ]);
   });
@@ -4662,6 +4664,7 @@ describe("plugins and usage", () => {
     fetched_at: "2026-12-03T10:00:00.000Z",
     successful_at: "2026-12-03T10:00:00.000Z",
     default_enabled: true,
+    provider_instances: [{ id: "claude", label: "Claude (Work)" }],
     report: {
       status: "available",
       plan_label: "Max",
@@ -4688,6 +4691,7 @@ describe("plugins and usage", () => {
     fetchedAt: "2026-12-03T10:00:00.000Z",
     successfulAt: "2026-12-03T10:00:00.000Z",
     defaultEnabled: true,
+    providerInstances: [{ id: "claude", label: "Claude (Work)" }],
     report: {
       status: "available",
       planLabel: "Max",
@@ -5451,6 +5455,59 @@ describe("schedules on the Rust daemon", () => {
     });
     const [run] = updated.schedule?.runs ?? [];
     expect(run).toMatchObject({ workspaceId: "wks_run", agentId: "agt_run", error: null });
+  });
+
+  it("stores a schedule's mode where the daemon does, and refuses it elsewhere", async () => {
+    daemon.methods.set("schedule.create", (p) =>
+      rsSchedule({ definition: { ...(p as Json), target: p.target } }),
+    );
+    daemon.methods.set("schedule.update", () => rsSchedule());
+    const create = (c: ReturnType<typeof client>) =>
+      c.scheduleCreate({
+        prompt: "p",
+        cadence: { type: "cron", expression: "0 9 * * *" },
+        target: {
+          type: "new-agent",
+          config: { provider: "codex", cwd: "/repo", modeId: "auto" },
+        },
+      });
+    // An older daemon would drop the mode and still run the schedule.
+    const old = client();
+    await old.connect();
+    expect((await create(old)).error).toBe("not supported by this host: schedule modeId");
+    expect(calls("schedule.create")).toEqual([]);
+
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.1.0",
+      protocol: 1,
+      capabilities: ["schedule_mode"],
+    }));
+    const c = client();
+    await c.connect();
+    const created = await create(c);
+    expect(created.error).toBeNull();
+    expect(calls("schedule.create")[0].params).toMatchObject({ target: { mode: "auto" } });
+    expect(created.schedule?.target).toMatchObject({ config: { modeId: "auto" } });
+
+    schedules = [
+      rsSchedule({
+        definition: {
+          ...(rsSchedule().definition as Json),
+          target: { kind: "workspace", workspace_id: "w1", provider: "codex", mode: "auto" },
+        },
+      }),
+    ];
+    for (const [modeId, mode] of [
+      ["full-access", "full-access"],
+      [null, null],
+    ]) {
+      expect(
+        (await c.scheduleUpdate({ id: "sch_1", newAgentConfig: { modeId } })).error,
+      ).toBeNull();
+      expect(calls("schedule.update").at(-1)?.params).toEqual({ id: "sch_1", mode });
+    }
   });
 
   it("pauses, resumes and deletes by id", async () => {

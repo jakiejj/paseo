@@ -186,6 +186,7 @@ struct St {
     effort: Option<String>,
     service_tier: Option<String>,
     supports_flex: bool,
+    supports_auto_review: bool,
     modes: plans::Modes,
     compactions: compaction::Compactions,
     /// `model/list`, for the config options.
@@ -350,6 +351,7 @@ impl Inner {
         let st = self.st();
         let mut options = items::config_options(
             &st.models,
+            st.supports_auto_review,
             &st.mode,
             st.model.as_deref(),
             st.effort.as_deref(),
@@ -599,10 +601,14 @@ impl Inner {
     async fn initialize(&self) -> Result<Value, RpcError> {
         let app = self.app()?;
         let init = initialize_app(app).await?;
-        self.st().supports_flex = init["userAgent"]
+        let version = init["userAgent"]
             .as_str()
-            .and_then(paseo_plugin::version::parse_semver_triplet)
-            .is_some_and(|v| v >= [0, 156, 0]);
+            .and_then(paseo_plugin::version::parse_semver_triplet);
+        {
+            let mut st = self.st();
+            st.supports_flex = version.is_some_and(|v| v >= [0, 156, 0]);
+            st.supports_auto_review = version.is_some_and(|v| v >= [0, 115, 0]);
+        }
         Ok(json!({
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
@@ -631,7 +637,9 @@ impl Inner {
         }
     }
 
-    /// Thread params shared by `thread/start` and `thread/resume`.
+    /// Thread params shared by `thread/start` and `thread/resume`. No `approvalsReviewer`: the
+    /// runtime sets the agent's mode after the session opens, and every `turn/start` names the
+    /// reviewer.
     fn thread_params(&self, params: &Value) -> Value {
         let mut st = self.st();
         st.cwd = params["cwd"].as_str().map(String::from);
@@ -692,6 +700,15 @@ impl Inner {
             ));
         }
         self.adopt(&resp);
+        {
+            // The user's Codex config can choose the reviewer, so report the mode the thread
+            // runs in (TS `shouldPromoteThreadResponseToAutoReview`). The thread was started
+            // with the policy the two modes share.
+            let mut st = self.st();
+            if st.supports_auto_review && items::is_auto_reviewer(&resp["approvalsReviewer"]) {
+                st.mode = items::AUTO_REVIEW_MODE.to_string();
+            }
+        }
         Ok(json!({"sessionId": self.thread()?, "configOptions": self.config_options()}))
     }
 
@@ -746,6 +763,7 @@ impl Inner {
                 "threadId": thread, "input": input,
                 "serviceTier": st.service_tier.as_deref().unwrap_or("default"),
                 "approvalPolicy": approval, "sandboxPolicy": sandbox,
+                "approvalsReviewer": items::mode_reviewer(&st.mode),
             });
             if let Some(profile) = st.collaboration() {
                 req["collaborationMode"] = profile;
@@ -1037,7 +1055,7 @@ impl Inner {
             let mut st = self.st();
             match id {
                 "mode" => {
-                    if !items::MODES.iter().any(|(m, _, _)| *m == value) {
+                    if !items::modes(st.supports_auto_review).any(|(m, _, _)| *m == value) {
                         return Err(invalid(format!("unknown mode {value}")));
                     }
                     st.mode = value.to_string();

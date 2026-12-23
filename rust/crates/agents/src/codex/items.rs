@@ -618,12 +618,42 @@ pub const MODES: &[(&str, &str, &str)] = &[
         "Edit files and run commands in the workspace; ask for anything else",
     ),
     (
+        AUTO_REVIEW_MODE,
+        "Auto-review",
+        "Same workspace-write permissions as Default, but eligible on-request approvals are routed through the auto-reviewer subagent",
+    ),
+    (
         "full-access",
         "Full access",
         "Edit files, run commands and use the network without asking",
     ),
 ];
 pub const DEFAULT_MODE: &str = "auto";
+/// [`DEFAULT_MODE`]'s policy with a reviewer subagent answering approvals. Codex 0.115.0+.
+pub const AUTO_REVIEW_MODE: &str = "auto-review";
+
+/// [`MODES`], without Auto-review when the running Codex does not have it.
+pub fn modes(
+    auto_review: bool,
+) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    MODES
+        .iter()
+        .filter(move |(id, _, _)| auto_review || *id != AUTO_REVIEW_MODE)
+}
+
+/// A mode's `approvalsReviewer`: who answers approval requests.
+pub fn mode_reviewer(mode: &str) -> &'static str {
+    if mode == AUTO_REVIEW_MODE {
+        "auto_review"
+    } else {
+        "user"
+    }
+}
+
+/// Whether a thread's `approvalsReviewer` is the reviewer subagent, under either of its names.
+pub fn is_auto_reviewer(reviewer: &Value) -> bool {
+    matches!(reviewer.as_str(), Some("auto_review" | "guardian_subagent"))
+}
 
 /// `(approvalPolicy, sandbox mode, turn sandboxPolicy)` of a mode.
 pub fn mode_policy(mode: &str) -> (&'static str, &'static str, Value) {
@@ -736,6 +766,7 @@ pub fn effort_valid(models: &[Value], model: &str, effort: &str) -> bool {
 /// `_meta.reasoningEfforts`) and the current model's reasoning effort.
 pub fn config_options(
     models: &[Value],
+    auto_review: bool,
     mode: &str,
     model: Option<&str>,
     effort: Option<&str>,
@@ -743,7 +774,7 @@ pub fn config_options(
     let mut opts = vec![json!({
         "id": "mode", "name": "Mode", "category": "mode", "type": "select",
         "currentValue": mode,
-        "options": MODES.iter().map(|(id, name, d)| json!({"value": id, "name": name, "description": d})).collect::<Vec<_>>(),
+        "options": modes(auto_review).map(|(id, name, d)| json!({"value": id, "name": name, "description": d})).collect::<Vec<_>>(),
     })];
     if !models.is_empty() {
         let choices: Vec<Value> = models
@@ -1004,7 +1035,7 @@ mod tests {
             json!({"id": "gpt-b", "displayName": "B", "description": "b", "defaultReasoningEffort": "high",
                    "supportedReasoningEfforts": [{"reasoningEffort": "high", "description": ""}]}),
         ];
-        let o = config_options(&models, "auto", Some("gpt-a"), Some("low"));
+        let o = config_options(&models, true, "auto", Some("gpt-a"), Some("low"));
         assert_eq!(o[0]["currentValue"], "auto");
         assert!(
             o[1]["options"]

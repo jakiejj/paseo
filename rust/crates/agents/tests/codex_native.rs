@@ -265,32 +265,115 @@ async fn codex_speed_uses_the_advertised_tier_and_resets_on_model_change() -> an
 #[tokio::test]
 async fn codex_saved_modes_preserve_their_sandbox_and_unknown_modes_never_prompt()
 -> anyhow::Result<()> {
-    for (mode, expected) in [
-        ("agent", Some("workspaceWrite")),
-        ("agent-full-access", Some("dangerFullAccess")),
-        ("read-only", Some("readOnly")),
-        ("unknown-policy", None),
+    let create =
+        |mode: &str| json!({"workspace_id":WS,"provider":"codex","mode":mode,"prompt":"hello"});
+    for (mode, sandbox) in [
+        ("agent", "workspaceWrite"),
+        ("agent-full-access", "dangerFullAccess"),
+        ("read-only", "readOnly"),
     ] {
         let e = env().await?;
-        let agent: Agent = serde_json::from_value(
-            e.call(
-                "agent.create",
-                json!({
-                    "workspace_id":WS,"provider":"codex","mode":mode,"prompt":"hello"
-                }),
-            )
-            .await?,
-        )?;
+        let agent: Agent = serde_json::from_value(e.call("agent.create", create(mode)).await?)?;
         let done = e.wait(&agent.id).await?;
         let log = e.log();
         let turns = sent(&log, "turn/start");
-        if let Some(sandbox) = expected {
-            assert_eq!(done.status, AgentStatus::Idle);
-            assert_eq!(turns[0]["params"]["sandboxPolicy"]["type"], sandbox);
-        } else {
-            assert_eq!(done.status, AgentStatus::Error);
-            assert!(turns.is_empty());
-        }
+        assert_eq!(done.status, AgentStatus::Idle);
+        assert_eq!(turns[0]["params"]["sandboxPolicy"]["type"], sandbox);
+    }
+    let e = env().await?;
+    let refused = e.call("agent.create", create("unknown-policy")).await;
+    assert_eq!(refused.err().map(|e| e.code), Some("bad_request".into()));
+    assert!(sent(&e.log(), "turn/start").is_empty());
+    Ok(())
+}
+
+/// What `provider.list` advertises for Codex: the default mode and the mode ids.
+async fn advertised(e: &Env) -> anyhow::Result<(Value, Vec<String>)> {
+    let list = e.call("provider.list", json!({"probe": false})).await?;
+    let codex = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|p| p["id"] == "codex")
+        .cloned()
+        .unwrap_or_default();
+    let modes = codex["modes"].as_array().into_iter().flatten();
+    let ids = modes.filter_map(|m| m["id"].as_str().map(String::from));
+    Ok((codex["default_mode"].clone(), ids.collect()))
+}
+
+// TS codex-app-server-agent.test.ts: the version gate, `approvalsReviewer` on `turn/start`,
+// and the return to Default.
+#[tokio::test]
+async fn auto_review_is_advertised_and_routes_approvals_to_the_reviewer() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::write(e.dir.path().join("repo/codex-version"), "0.115.0")?;
+    // Nothing is known about the installed Codex yet.
+    assert_eq!(advertised(&e).await?.0, "auto");
+    let a = e.create("hello").await?;
+    // Advertised is what a client preselects; an agent without a mode still starts in Default.
+    assert_eq!(e.wait(&a.id).await?.mode.as_deref(), Some("auto"));
+    let (default, modes) = advertised(&e).await?;
+    assert_eq!(default, "auto-review");
+    assert_eq!(modes, ["read-only", "auto", "auto-review", "full-access"]);
+
+    for mode in ["auto-review", "auto"] {
+        e.call("agent.set_mode", json!({"id": a.id, "mode": mode}))
+            .await?;
+        e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+            .await?;
+        assert_eq!(e.wait(&a.id).await?.mode.as_deref(), Some(mode));
+    }
+    let log = e.log();
+    let turns = sent(&log, "turn/start");
+    let reviewers: Vec<&Value> = turns
+        .iter()
+        .map(|t| &t["params"]["approvalsReviewer"])
+        .collect();
+    assert_eq!(reviewers, ["user", "auto_review", "user"]);
+    assert_eq!(turns[1]["params"]["approvalPolicy"], "on-request");
+    assert_eq!(
+        turns[1]["params"]["sandboxPolicy"]["type"],
+        "workspaceWrite"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn auto_review_is_hidden_when_codex_is_too_old() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::write(e.dir.path().join("repo/codex-version"), "0.114.9")?;
+    let a = e.create("hello").await?;
+    e.wait(&a.id).await?;
+    let (default, modes) = advertised(&e).await?;
+    assert_eq!(default, "auto");
+    assert_eq!(modes, ["read-only", "auto", "full-access"]);
+    let set = json!({"id": a.id, "mode": "auto-review"});
+    assert!(e.call("agent.set_mode", set).await.is_err());
+    Ok(())
+}
+
+// TS "parses %s thread/start response as auto-review mode". An agent that asks for Default
+// gets the user as its reviewer whatever the Codex config says.
+#[tokio::test]
+async fn the_reviewer_a_thread_starts_with_is_read_back() -> anyhow::Result<()> {
+    for (reviewer, asked, mode, sent_reviewer) in [
+        ("auto_review", None, "auto-review", "auto_review"),
+        ("guardian_subagent", None, "auto-review", "auto_review"),
+        ("user", None, "auto", "user"),
+        ("auto_review", Some("auto"), "auto", "user"),
+    ] {
+        let e = env().await?;
+        let repo = e.dir.path().join("repo");
+        std::fs::write(repo.join("codex-version"), "0.177.4")?;
+        std::fs::write(repo.join("approvals-reviewer"), reviewer)?;
+        let p = json!({"workspace_id": WS, "provider": "codex", "prompt": "hello", "mode": asked});
+        let a: Agent = serde_json::from_value(e.call("agent.create", p).await?)?;
+        let done = e.wait(&a.id).await?;
+        assert_eq!(done.mode.as_deref(), Some(mode), "{reviewer} {asked:?}");
+        let log = e.log();
+        let turns = sent(&log, "turn/start");
+        assert_eq!(turns[0]["params"]["approvalsReviewer"], sent_reviewer);
     }
     Ok(())
 }
@@ -410,6 +493,59 @@ async fn creating_with_an_unoffered_codex_model_does_not_run_the_prompt() -> any
         }),
         "{items:#?}"
     );
+    Ok(())
+}
+
+/// Without a model list there is nothing to check a model against. TS sends Codex the agent's
+/// model on every turn, so it must not run on the default: at create, on resume and after
+/// `agent.set_model`.
+#[tokio::test]
+async fn a_codex_model_runs_when_codex_cannot_list_its_models() -> anyhow::Result<()> {
+    let e = env().await?;
+    std::fs::write(e.dir.path().join("repo/no-models"), "")?;
+    let last_turn_model = || {
+        let turn = e
+            .log()
+            .into_iter()
+            .rfind(|m| m["method"] == "turn/start")
+            .expect("a turn");
+        turn["params"]["model"].clone()
+    };
+    let a: Agent = serde_json::from_value(
+        e.call(
+            "agent.create",
+            json!({"workspace_id": WS, "provider": "codex", "model": "gpt-custom", "prompt": "hello"}),
+        )
+        .await?,
+    )?;
+    let done = e.wait(&a.id).await?;
+    assert_eq!(
+        done.status,
+        AgentStatus::Idle,
+        "{:#?}",
+        e.items(&a.id).await?
+    );
+    assert_eq!(done.model.as_deref(), Some("gpt-custom"));
+    assert_eq!(last_turn_model(), "gpt-custom");
+
+    e.call("agent.session.reload", json!({"id": a.id})).await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "again"}))
+        .await?;
+    let resumed = e.wait(&a.id).await?;
+    assert_eq!(resumed.status, AgentStatus::Idle);
+    assert_eq!(resumed.model.as_deref(), Some("gpt-custom"));
+    assert_eq!(last_turn_model(), "gpt-custom");
+
+    e.call(
+        "agent.set_model",
+        json!({"id": a.id, "model": "gpt-custom-2"}),
+    )
+    .await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "once more"}))
+        .await?;
+    let switched = e.wait(&a.id).await?;
+    assert_eq!(switched.model.as_deref(), Some("gpt-custom-2"));
+    assert_eq!(last_turn_model(), "gpt-custom-2");
     Ok(())
 }
 

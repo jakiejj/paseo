@@ -13,6 +13,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::modes::ModePermission;
+
 /// A command line that starts an ACP adapter on stdio.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderLaunch {
@@ -280,6 +282,12 @@ pub trait ProviderPlugin: Send + Sync {
         false
     }
 
+    /// The adapter sets a model even when neither it nor the saved catalog has a model list. By
+    /// default no model is set then, and the session keeps the adapter's own.
+    fn sets_model_without_list(&self) -> bool {
+        false
+    }
+
     /// The kind of an advertised slash command; `None` leaves it to the daemon.
     fn command_kind(&self, name: &str) -> Option<CommandKind> {
         let _ = name;
@@ -330,9 +338,28 @@ pub trait ProviderPlugin: Send + Sync {
         None
     }
 
+    /// What an ACP mode lets the agent do unasked, for every id the provider has or had. The
+    /// daemon picks the mode of unattended work with it, and stops an agent from starting another
+    /// one in a more permissive mode ([`crate::modes`]). `None`, the default, leaves a mode
+    /// unclassified. The [`ProviderPlugin::auto_accept_mode`] is unattended without it.
+    fn mode_permission(&self, id: &str) -> Option<ModePermission> {
+        let _ = id;
+        None
+    }
+
     /// An unattended mode that approves `allow_once` permission requests (TS `autoAcceptMode`);
     /// none by default.
     fn auto_accept_mode(&self) -> Option<AutoAcceptMode> {
+        None
+    }
+
+    /// The mode clients preselect for a new agent (TS `resolveDefaultModeId`); none by default.
+    /// An agent created without a mode does not start in it: the adapter's own default applies
+    /// there. `launch` is what [`ProviderPlugin::status`] gets, and `modes` the ids listed now,
+    /// empty before the adapter reported any. An id missing from a non-empty list is not used,
+    /// and a default [`ProviderPlugin::auto_accept_mode`] comes first.
+    fn default_mode(&self, launch: &ProviderLaunch, modes: &[&str]) -> Option<String> {
+        let _ = (launch, modes);
         None
     }
 

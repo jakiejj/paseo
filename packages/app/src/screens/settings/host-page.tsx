@@ -888,7 +888,7 @@ export function UpdateDaemonCard({ host }: { host: HostProfile }) {
         <InlineAlert
           size="sm"
           variant="success"
-          title={t("desktop.daemon.lifecycle.workerUpdated", {
+          title={t("desktop.daemon.lifecycle.daemonUpdated", {
             version: updateState.workerVersion,
           })}
           description={

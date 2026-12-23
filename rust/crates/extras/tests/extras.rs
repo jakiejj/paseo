@@ -3418,12 +3418,110 @@ async fn unattended_runs_are_background_unless_the_schedule_says_otherwise() -> 
     assert_eq!(unattended[0].1["background"], true);
     assert_eq!(unattended[1].0, "agent.create");
     assert_eq!(unattended[1].1["background"], true);
+    // TS `unattended: true`: the provider's unattended mode, as the schedule names none.
+    assert_eq!(unattended[1].1["unattended"], true);
+    assert_eq!(unattended[1].1.get("mode"), None);
+
+    // A named mode wins until it is cleared.
+    let mut named = def("Named", None);
+    named["target"]["mode"] = json!("plan");
+    let named = call("schedule.create", named).await?;
+    assert_eq!(named["definition"]["target"]["mode"], "plan");
+    let id = named["id"].clone();
+    call("schedule.run_once", json!({ "id": id })).await?;
+    assert_eq!(take()[1].1["mode"], "plan");
+    call("schedule.update", json!({"id": id, "mode": null})).await?;
+    call("schedule.run_once", json!({ "id": id })).await?;
+    assert_eq!(take()[1].1.get("mode"), None);
 
     let visible = call("schedule.create", def("Visible", Some(false))).await?;
     call("schedule.run_once", json!({ "id": visible["id"].clone() })).await?;
     let explicit = take();
     assert_eq!(explicit[0].1["background"], false, "explicit override");
     assert_eq!(explicit[1].1["background"], false, "explicit override");
+    ctx.cancel.cancel();
+    Ok(())
+}
+
+/// TS `buildCallerAgentScheduleConfig`, and "leaves schedules a constrained caller creates or
+/// updates to its harness": an agent's schedule for its own provider keeps its mode, one for
+/// another provider names none and so runs unattended, and any mode it names is stored.
+#[tokio::test]
+async fn an_agents_schedule_takes_its_mode_on_its_own_provider_only() -> anyhow::Result<()> {
+    let (_dir, ctx) = daemon(NO_KEYS, |reg| {
+        // Agent ids are `<provider>:<mode>`.
+        reg.method(
+            "agent.get",
+            MethodOpts::agent("Fake agent").permission(Permission::WorkspaceRead),
+            |_, p: WatchParams| async move {
+                let (provider, mode) = p.id.split_once(':').unwrap_or((&p.id, ""));
+                Ok(json!({
+                    "id": p.id, "workspace_id": "wks_1", "provider": provider, "title": "A",
+                    "status": "idle", "mode": mode, "archived": false,
+                }))
+            },
+        );
+    })
+    .await?;
+    let ws: Arc<dyn paseo_core::services::WorkspaceService> = Arc::new(FakeWorkspaces);
+    ctx.services.put(ws);
+    let call = |caller: Caller, method: &'static str, params: Value| {
+        let ctx = ctx.clone();
+        async move { ctx.call_local(caller, method, params, None, None).await }
+    };
+    let agent = |id: &str| Caller::Agent {
+        host: ctx.host_id.clone(),
+        agent_id: id.into(),
+        workspace_id: "wks_1".into(),
+        name: id.into(),
+        account_id: None,
+        grants: None,
+    };
+    let def = |provider: &str, mode: Option<&str>| {
+        json!({
+            "name": format!("{provider} {mode:?}"), "prompt": "Tidy up",
+            "cadence": {"type": "every", "every_ms": 3_600_000},
+            "target": {"kind": "workspace", "workspace_id": "wks_1", "provider": provider, "mode": mode},
+        })
+    };
+    let stored = |made: &Value| {
+        let mode = made["definition"]["target"].get("mode");
+        mode.and_then(Value::as_str).map(String::from)
+    };
+    for (caller, provider, mode, expected) in [
+        ("claude:plan", "claude", None, Some("plan")),
+        ("claude:plan", "", None, Some("plan")),
+        ("claude:plan", "claude", Some(" "), Some("plan")),
+        ("claude:", "claude", None, None),
+        ("claude:plan", "codex", None, None),
+        (
+            "claude:plan",
+            "codex",
+            Some("full-access"),
+            Some("full-access"),
+        ),
+        (
+            "claude:plan",
+            "claude",
+            Some("bypassPermissions"),
+            Some("bypassPermissions"),
+        ),
+    ] {
+        let made = call(agent(caller), "schedule.create", def(provider, mode)).await?;
+        let got = stored(&made);
+        assert_eq!(got.as_deref(), expected, "{caller} {provider} {mode:?}");
+    }
+
+    let plan = call(agent("claude:plan"), "schedule.create", def("claude", None)).await?;
+    for mode in [Some("bypassPermissions"), None] {
+        let changed = call(
+            agent("claude:plan"),
+            "schedule.update",
+            json!({"id": plan["id"], "mode": mode, "prompt": "Do this"}),
+        )
+        .await?;
+        assert_eq!(stored(&changed).as_deref(), mode);
+    }
     ctx.cancel.cancel();
     Ok(())
 }

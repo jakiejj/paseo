@@ -22,6 +22,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::api::caller_mode;
 use crate::providers::{Choice, ProviderInfo};
 use crate::runtime::{Agents, ProviderSwitch, SWITCH_RESUME, SWITCH_SENDER};
 use crate::subagents::SubagentStatus;
@@ -531,6 +532,17 @@ fn whole_host(ctx: &Ctx, caller: &Caller) -> bool {
     owner && !ctx.has_session_scope()
 }
 
+/// Whether an agent in `mode` runs without asking for permission.
+fn never_asks(agents: &Agents, provider: &str, mode: Option<&String>) -> bool {
+    mode.is_some_and(|m| {
+        access(provider, m) == Some(Access::Full)
+            || agents
+                .providers
+                .privilege(provider, Some(m.clone()))
+                .unattended()
+    })
+}
+
 async fn setup(agents: &Agents, agent: &Agent) -> ApiResult<Setup> {
     let live = agents
         .options(&agent.id)
@@ -636,11 +648,31 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     save_map(&req.ctx, &p.from, &p.to, &map).await?;
                 }
 
+                // The user's go-ahead covers the agents, not the map, which may change after the
+                // preview. So an agent that asks cannot stop another, or itself, from asking.
+                let may_free = match &req.caller {
+                    Caller::Agent { .. } => {
+                        let (provider, mode) = caller_mode(&req.ctx, &a, &req.caller).await?;
+                        never_asks(&a, &provider, mode.as_ref())
+                    }
+                    _ => true,
+                };
+
                 let mut entries = Vec::with_capacity(found.len());
                 // One at a time: a switch builds the agent's whole transcript.
                 for (agent, from) in found {
                     let (to, mut state, mut reason) =
-                        match plan(&from, &map, &target) {
+                        match plan(&from, &map, &target).and_then(|to| {
+                            let frees = never_asks(&a, &p.to, to.mode.as_ref())
+                                && !never_asks(&a, &p.from, from.mode.as_ref());
+                            if frees && !may_free {
+                                return Err(format!(
+                                    "you ask for permission, so you cannot move an agent that also asks to mode {}; the user can",
+                                    to.mode.as_deref().unwrap_or_default()
+                                ));
+                            }
+                            Ok(to)
+                        }) {
                             Err(why) => (None, State::Blocked, Some(why)),
                             Ok(to) => match busy(&a, &agent).await {
                                 Some(why) => (Some(to), State::Busy, Some(why)),

@@ -308,6 +308,8 @@ export interface Choice {
   icon?: string;
   /** Modes only: the app's color tier (`dangerous`). Absent from daemons before Full access. */
   color_tier?: string;
+  /** Modes only: runs tools without asking. Absent from older daemons. */
+  is_unattended?: boolean;
 }
 
 export interface ProviderInfo {

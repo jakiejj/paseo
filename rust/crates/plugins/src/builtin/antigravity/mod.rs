@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use paseo_plugin::version::{parse_semver_triplet, version_of};
 use paseo_plugin::{
-    AutoAcceptMode, CommandKind, Plugin, PluginInfo, ProviderChoice, ProviderLaunch,
-    ProviderPlugin, ProviderStatus, ToolCall, ToolCallContext, ToolCallPatch, async_trait,
+    AutoAcceptMode, CommandKind, ModePermission, PermissionTier, Plugin, PluginInfo,
+    ProviderChoice, ProviderLaunch, ProviderPlugin, ProviderStatus, ToolCall, ToolCallContext,
+    ToolCallPatch, async_trait,
 };
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
@@ -183,6 +184,17 @@ impl ProviderPlugin for Antigravity {
             "plan" => Some("ShieldEllipsis"),
             "accept-edits" => Some("ShieldPlus"),
             "auto" => Some("ShieldAlert"),
+            _ => None,
+        }
+    }
+
+    /// As TS's Antigravity plugin ranks them. `plan` can still edit and run commands once
+    /// approved, so it ranks with `default`.
+    fn mode_permission(&self, id: &str) -> Option<ModePermission> {
+        match id {
+            "default" | "plan" => Some(ModePermission::SAFE),
+            "accept-edits" => Some(ModePermission::MODERATE),
+            "auto" => Some(ModePermission::attended(PermissionTier::Dangerous)),
             _ => None,
         }
     }

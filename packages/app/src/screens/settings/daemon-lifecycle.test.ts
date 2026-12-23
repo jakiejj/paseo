@@ -128,7 +128,7 @@ test("installation and worker version confirmation are separate outcomes", async
         return { success: true, error: null, newVersion: "2.0.0" };
       },
     }),
-  ).rejects.toThrow("Package installed; replacement worker version was not confirmed");
+  ).rejects.toThrow("Package installed; new daemon version was not confirmed");
 });
 
 test("an installed version is confirmed only in its replacement worker", async () => {
@@ -282,7 +282,7 @@ test.each([
 
 test.each([
   [{ ...newWorker, serverId: "other" }, "identity changed"],
-  [{ ...newWorker, version: "0.1.1" }, "observed worker 0.1.1"],
+  [{ ...newWorker, version: "0.1.1" }, "running daemon reports 0.1.1"],
 ] as const)(
   "a lost release acknowledgment rejects a mismatched replacement %o",
   async (worker, reason) => {

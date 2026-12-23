@@ -1798,9 +1798,9 @@ export const ko: TranslationResources = {
         stopFailed: "데몬을 중지할 수 없습니다",
         pauseAttached: "자동 데몬 관리를 일시 중지할까요? 연결된 데몬은 계속 실행됩니다.",
         pause: "관리 일시 중지",
-        workerUpdated: "워커가 {{version}} 버전으로 업데이트됨",
+        daemonUpdated: "데몬이 {{version}} 버전으로 업데이트됨",
         supervisorRefresh:
-          "실행 중인 슈퍼바이저는 기존 코드를 유지합니다. 슈퍼바이저를 갱신하려면 런처에서 중지한 후 다시 시작해야 합니다.",
+          "업데이트를 완료하려면 이 호스트에서 Paseo를 완전히 종료한 후 다시 시작하세요.",
       },
       title: "데몬",
       status: {

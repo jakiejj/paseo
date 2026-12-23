@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+pub mod modes;
 pub mod provider;
 mod serve;
 pub mod side;
@@ -17,6 +18,7 @@ pub mod usage;
 pub mod version;
 
 pub use async_trait::async_trait;
+pub use modes::{ModePermission, ModePrivilege, OfferedMode, PermissionTier};
 pub use provider::{
     AutoAcceptMode, CommandKind, McpToolIdentity, ProviderCatalog, ProviderChoice, ProviderLaunch,
     ProviderPlugin, ProviderPluginSource, ProviderPlugins, ProviderStatus, RewindFork,

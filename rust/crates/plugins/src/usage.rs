@@ -17,6 +17,8 @@
 //! - A [`Refresh::Manual`] source is fetched only with `force`. Until then its report is
 //!   `not_fetched`; after that the last result stands, with no TTL or error retry, and its cache
 //!   belongs to the report id, not the login inputs.
+//! - A report lists the providers that run on its account. The list is kept beside the cached
+//!   reports, not inside them, so renaming a provider changes it without another fetch.
 //! - Sources run in parallel and each streams its reports as soon as they are fetched, so a slow
 //!   source never delays another.
 
@@ -41,8 +43,8 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use crate::provider_env::{
-    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderSnapshot,
-    select_provider_usage_env,
+    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderInstanceRef,
+    ProviderSnapshot, UsageProviders, select_provider_usage_env,
 };
 
 /// Where the engine gets its sources: the plugin registry in the daemon, a fixed list in tests.
@@ -80,6 +82,9 @@ pub struct ReportEntry {
     /// `false` when none of the providers this report belongs to is installed: hide it by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_enabled: Option<bool>,
+    /// The providers running on this account; empty when no provider owns its logins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provider_instances: Vec<ProviderInstanceRef>,
     /// `manual` when the source fetches only on the user's Refresh; absent means `automatic`.
     #[serde(default, skip_serializing_if = "Refresh::is_automatic")]
     #[schemars(with = "Option<String>")]
@@ -171,6 +176,8 @@ struct Known {
     meta: UsageSourceMeta,
     label: Option<String>,
     logins: Vec<Login>,
+    /// The providers running on this account, as the last host listing saw them.
+    provider_instances: Vec<ProviderInstanceRef>,
 }
 
 /// Reports in discovery order.
@@ -180,6 +187,11 @@ fn merge_into(into: &mut Reports, reports: &Reports) {
     for (id, r) in reports {
         match into.iter_mut().find(|(i, _)| i == id) {
             Some((_, known)) => {
+                for instance in &r.provider_instances {
+                    if !known.provider_instances.iter().any(|i| i.id == instance.id) {
+                        known.provider_instances.push(instance.clone());
+                    }
+                }
                 for login in &r.logins {
                     let canon = canonical(&login.input);
                     if !known.logins.iter().any(|l| canonical(&l.input) == canon) {
@@ -189,6 +201,31 @@ fn merge_into(into: &mut Reports, reports: &Reports) {
             }
             None => into.push((id.clone(), r.clone())),
         }
+    }
+}
+
+/// Names the providers behind one scope's reports: a configured scope's logins run its provider,
+/// the host's own logins run the unconfigured providers whose store holds them. Replaces what an
+/// earlier listing left on a reused report, so a rename takes effect.
+fn name_providers(
+    reports: &mut Reports,
+    configured: Option<&ProviderInstanceRef>,
+    host_providers: &[ProviderInstanceRef],
+) {
+    for (_, known) in reports {
+        known.provider_instances = match configured {
+            Some(instance) => vec![instance.clone()],
+            None => host_providers
+                .iter()
+                .filter(|host| {
+                    known.logins.iter().any(|login| {
+                        let owner = login.provider.as_ref().or(known.meta.provider.as_ref());
+                        owner == Some(&host.id)
+                    })
+                })
+                .cloned()
+                .collect(),
+        };
     }
 }
 
@@ -224,7 +261,10 @@ struct Session {
 /// Which scope a host listing discovered in, and where its result is kept.
 enum Slot {
     Global,
-    Configured { key: String, harness: String },
+    Configured {
+        key: String,
+        instance: ProviderInstanceRef,
+    },
     Agent(String),
 }
 
@@ -248,6 +288,18 @@ struct State {
     by_agent: BTreeMap<String, Session>,
     /// Every report from the last discoveries, for `ids` and `observe`.
     known: BTreeMap<String, Known>,
+}
+
+impl State {
+    /// `entry` naming the providers now running on its account. Cached entries carry no names.
+    fn attribute(&self, mut entry: ReportEntry) -> ReportEntry {
+        entry.provider_instances = self
+            .known
+            .get(&entry.id)
+            .map(|known| known.provider_instances.clone())
+            .unwrap_or_default();
+        entry
+    }
 }
 
 pub struct UsageEngine {
@@ -305,7 +357,11 @@ impl UsageEngine {
     ) {
         let rx = self.tx.subscribe();
         let st = lock(&self.state);
-        let mut cached: Vec<ReportEntry> = st.cache.values().map(|c| c.entry.clone()).collect();
+        let mut cached: Vec<ReportEntry> = st
+            .cache
+            .values()
+            .map(|c| st.attribute(c.entry.clone()))
+            .collect();
         cached.sort_by(|a, b| a.id.cmp(&b.id));
         cached.dedup_by(|a, b| a.id == b.id);
         (self.seq.load(Ordering::SeqCst), cached, rx)
@@ -336,7 +392,7 @@ impl UsageEngine {
         }
     }
 
-    /// The configured-provider scopes `meta`'s source discovers, as `(state key, harness, scope)`.
+    /// The configured-provider scopes `meta`'s source discovers, as `(state key, provider, scope)`.
     /// A scope goes only to a source that owns the provider or lists it in `providers`, and its
     /// `env` holds only the base locator keys and the source's `locator_env_keys`. The owner also
     /// gets the provider's launch with its whole environment (TypeScript's `resolveHostScopes`).
@@ -344,8 +400,8 @@ impl UsageEngine {
         &self,
         meta: &UsageSourceMeta,
         provider_envs: &[ProviderEnvironment],
-    ) -> Vec<(String, String, UsageScope)> {
-        let mut out: Vec<(String, String, UsageScope)> = Vec::new();
+    ) -> Vec<(String, ProviderInstanceRef, UsageScope)> {
+        let mut out: Vec<(String, ProviderInstanceRef, UsageScope)> = Vec::new();
         for pe in provider_envs {
             let owner = meta.provider.as_deref() == Some(pe.provider.as_str());
             if !owner && !meta.providers.contains(&pe.provider) {
@@ -383,7 +439,11 @@ impl UsageEngine {
                 canonical(&serde_json::to_value(&scope).unwrap_or(Value::Null))
             );
             if !out.iter().any(|(k, _, _)| *k == key) {
-                out.push((key, pe.label.clone(), scope));
+                let instance = ProviderInstanceRef {
+                    id: pe.provider.clone(),
+                    label: pe.label.clone(),
+                };
+                out.push((key, instance, scope));
             }
         }
         out
@@ -507,24 +567,25 @@ impl UsageEngine {
             }
         }
         let hints = ProviderSnapshot::new(ctx);
-        let provider_envs = self
-            .providers
-            .provider_environments(&hints, &self.env)
-            .await;
+        let UsageProviders {
+            environments,
+            host_providers,
+        } = self.providers.usage_providers(&hints, &self.env).await;
         let mut active_configured = HashSet::new();
         let per_source =
             sources.iter().map(|source| {
                 // Global first, then the configured providers this source handles, then agents.
                 let meta = source.meta();
                 let mut slots: Vec<(Slot, UsageScope)> = vec![(Slot::Global, self.global_scope())];
-                for (key, harness, scope) in self.configured_scopes(&meta, &provider_envs) {
+                for (key, instance, scope) in self.configured_scopes(&meta, &environments) {
                     active_configured.insert(key.clone());
-                    slots.push((Slot::Configured { key, harness }, scope));
+                    slots.push((Slot::Configured { key, instance }, scope));
                 }
                 slots.extend(scopes[1..].iter().filter_map(|(agent, scope)| {
                     Some((Slot::Agent(agent.clone()?), scope.clone()))
                 }));
                 let hints = &hints;
+                let host_providers = &host_providers;
                 async move {
                     let id = meta.id;
                     let found = {
@@ -534,16 +595,26 @@ impl UsageEngine {
                             .map(|(slot, scope)| {
                                 let (previous, harness) = match slot {
                                     Slot::Global => (st.global.get(&id).cloned(), None),
-                                    Slot::Configured { key, harness } => {
-                                        (st.configured.get(key).cloned(), Some(harness.clone()))
-                                    }
+                                    Slot::Configured { key, instance } => (
+                                        st.configured.get(key).cloned(),
+                                        Some(instance.label.clone()),
+                                    ),
                                     Slot::Agent(_) => (None, None),
                                 };
                                 self.discover(source.clone(), scope.clone(), previous, harness)
                             })
                             .collect::<Vec<_>>()
                     };
-                    let found = futures::future::join_all(found).await;
+                    let mut found = futures::future::join_all(found).await;
+                    for ((slot, _), reports) in slots.iter().zip(&mut found) {
+                        match slot {
+                            Slot::Global => name_providers(reports, None, host_providers),
+                            Slot::Configured { instance, .. } => {
+                                name_providers(reports, Some(instance), host_providers);
+                            }
+                            Slot::Agent(_) => {}
+                        }
+                    }
                     let mut merged = Reports::new();
                     {
                         let mut st = lock(&self.state);
@@ -563,6 +634,8 @@ impl UsageEngine {
                                 }
                             }
                         }
+                        // The fetches below read their names from here.
+                        st.known.extend(merged.iter().cloned());
                     }
                     let entries = self
                         .fetch_all(merged.clone(), force, Some(hints), sink)
@@ -648,6 +721,7 @@ impl UsageEngine {
                         meta: meta.clone(),
                         label,
                         logins: vec![login],
+                        provider_instances: Vec::new(),
                     };
                     merge_into(&mut reports, &vec![(id, known)]);
                 }
@@ -682,6 +756,7 @@ impl UsageEngine {
                 error.harness = login.harness;
             }
             entry.default_enabled = default_enabled;
+            let entry = lock(&self.state).attribute(entry);
             self.emit(&entry);
             if let Some(tx) = sink {
                 let _ = tx.send(entry.clone());
@@ -965,7 +1040,9 @@ impl UsageEngine {
                 st.grace_timers.remove(&k);
                 let promoted = engine.promote_if_grace_elapsed(&mut st, &k);
                 // Another login set of the same account that is healthy speaks for it.
-                promoted.filter(|entry| !healthy_elsewhere(&st, &entry.id, &k))
+                promoted
+                    .filter(|entry| !healthy_elsewhere(&st, &entry.id, &k))
+                    .map(|entry| st.attribute(entry))
             };
             if let Some(entry) = promoted {
                 engine.emit(&entry);
@@ -1069,6 +1146,7 @@ impl UsageEngine {
                     entry.last_successful = Some(last.clone());
                 }
                 let entry = entry.clone();
+                let entry = st.attribute(entry);
                 st.successful.insert(k.clone(), last);
                 if !matches!(entry.report, UsageReport::Error { .. })
                     || !healthy_elsewhere(&st, &id, &k)
@@ -1107,6 +1185,7 @@ impl UsageEngine {
             entry.last_successful = st.successful.get(&key).cloned();
         }
         self.write_cache(&mut st, key, &entry, self.ttl(&known.meta));
+        let entry = st.attribute(entry);
         drop(st);
         self.emit(&entry);
         Some(entry)
@@ -1223,6 +1302,7 @@ fn base_entry(id: &str, known: &Known, fetched_at: String) -> ReportEntry {
         fetched_at,
         successful_at: None,
         default_enabled: None,
+        provider_instances: Vec::new(),
         refresh: known.meta.refresh,
         report: UsageReport::Error {
             error: "not fetched".into(),
@@ -1486,6 +1566,7 @@ mod compact_tests {
             fetched_at: "2026-12-06T00:00:00.000Z".into(),
             successful_at: Some("2026-12-06T00:00:01.000Z".into()),
             default_enabled: None,
+            provider_instances: vec![],
             refresh: Refresh::Automatic,
             report: UsageReport::Error {
                 error: "rate limited".into(),
@@ -1514,6 +1595,7 @@ mod compact_tests {
             fetched_at: "2026-12-06T00:00:00.000Z".into(),
             successful_at: Some("2026-12-06T00:00:00.000Z".into()),
             default_enabled: None,
+            provider_instances: vec![],
             refresh: Refresh::Automatic,
             report: UsageReport::Available(AvailableReport {
                 windows: vec![UsageWindow {

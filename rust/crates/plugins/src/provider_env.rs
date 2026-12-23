@@ -1,6 +1,6 @@
 //! Configured providers for host usage discovery. A port of
 //! `packages/server/src/server/plugins/usage-sources/provider-env.ts` and the
-//! `listProviderEnvironments` half of `provider-snapshot-manager.ts`.
+//! `listUsageProviders` half of `provider-snapshot-manager.ts`.
 //!
 //! A provider configured with its own environment (`[agents.providers.claude] env =
 //! { CLAUDE_CONFIG_DIR = "/work" }`) can name a login the daemon's default environment does not.
@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use paseo_core::{ApiResult, Ctx};
 use paseo_plugin::ProviderPlugin;
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// OS and XDG directory variables every configured-provider scope may carry. A source adds its
@@ -39,6 +40,23 @@ pub struct ProviderEnvironment {
     pub configured_env_keys: Option<Vec<String>>,
     /// How the provider's CLI is launched, for the source that owns the provider.
     pub launch: Option<(String, Vec<String>)>,
+}
+
+/// A provider as usage reports name the logins it runs on.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct ProviderInstanceRef {
+    /// Provider id.
+    pub id: String,
+    pub label: String,
+}
+
+/// The enabled providers of one configuration, as host usage discovery needs them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UsageProviders {
+    /// Providers configured with their own environment or command.
+    pub environments: Vec<ProviderEnvironment>,
+    /// Providers that launch with nothing of their own, so they run on the host's logins.
+    pub host_providers: Vec<ProviderInstanceRef>,
 }
 
 /// The locator variables of `env` a source may see: the base keys plus the source's own. `None`
@@ -73,13 +91,13 @@ pub fn select_provider_usage_env(
 /// in tests.
 #[async_trait::async_trait]
 pub trait ProviderEnvironments: Send + Sync {
-    /// Enabled providers with their own configuration, in provider order. `daemon_env` is the
-    /// environment their own is laid over.
-    async fn provider_environments(
+    /// The enabled providers, in provider order. `daemon_env` is the environment a provider's own
+    /// is laid over.
+    async fn usage_providers(
         &self,
         snapshot: &ProviderSnapshot<'_>,
         daemon_env: &BTreeMap<String, String>,
-    ) -> Vec<ProviderEnvironment>;
+    ) -> UsageProviders;
 }
 
 /// The `[agents.providers]` fields usage discovery reads; the agents crate owns the rest.
@@ -166,43 +184,49 @@ fn resolve_launch(
     Some((launch.command, launch.args))
 }
 
-/// `[agents.providers]` entries that set an `env` or a `command`, for providers `provider.list`
-/// reports enabled. The launch is the configured command; without one, the provider plugin's
-/// own launch, else the provider id as the binary (TypeScript's `buildProviderUsageLaunch`).
+/// The providers `provider.list` reports enabled. Those whose `[agents.providers]` entry sets an
+/// `env` or a `command` have an environment of their own; the rest run on the host's logins. An
+/// environment's launch is the configured command; without one, the provider plugin's own launch,
+/// else the provider id as the binary (TypeScript's `buildProviderUsageLaunch`).
 pub struct ConfiguredProviders;
 
 #[async_trait::async_trait]
 impl ProviderEnvironments for ConfiguredProviders {
-    async fn provider_environments(
+    async fn usage_providers(
         &self,
         snapshot: &ProviderSnapshot<'_>,
         daemon_env: &BTreeMap<String, String>,
-    ) -> Vec<ProviderEnvironment> {
+    ) -> UsageProviders {
         let ctx = snapshot.ctx;
         let section: AgentsSection = match ctx.config.section("agents") {
             Ok(section) => section,
             Err(e) => {
                 tracing::warn!("usage discovery skips configured providers: {e:#}");
-                return Vec::new();
+                return UsageProviders::default();
             }
         };
-        let configured: Vec<(String, ConfiguredProvider)> = section
+        let configured: BTreeMap<String, ConfiguredProvider> = section
             .providers
             .into_iter()
             .filter(|(_, p)| !p.env.is_empty() || p.command.is_some())
             .collect();
-        if configured.is_empty() {
-            return Vec::new();
-        }
         let Some(listed) = snapshot.listed().await else {
-            return Vec::new();
+            return UsageProviders::default();
         };
+        let host_providers = listed
+            .values()
+            .filter(|p| p.enabled != Some(false) && !configured.contains_key(&p.id))
+            .map(|p| ProviderInstanceRef {
+                id: p.id.clone(),
+                label: p.name.clone(),
+            })
+            .collect();
         let plugins = ctx
             .services
             .get::<crate::Plugins>()
             .map(|p| p.enabled_providers())
             .unwrap_or_default();
-        configured
+        let environments = configured
             .into_iter()
             .filter_map(|(id, p)| {
                 let listed = listed.get(&id)?;
@@ -221,7 +245,11 @@ impl ProviderEnvironments for ConfiguredProviders {
                     launch,
                 })
             })
-            .collect()
+            .collect();
+        UsageProviders {
+            environments,
+            host_providers,
+        }
     }
 }
 

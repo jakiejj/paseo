@@ -1802,9 +1802,8 @@ export const en = {
         stopFailed: "Unable to stop daemon",
         pauseAttached: "Pause automatic daemon management? The attached daemon will keep running.",
         pause: "Pause management",
-        workerUpdated: "Worker updated to {{version}}",
-        supervisorRefresh:
-          "The running supervisor retains its original code. Its launcher must stop and start it to refresh the supervisor.",
+        daemonUpdated: "Daemon updated to {{version}}",
+        supervisorRefresh: "To finish updating, fully stop Paseo on this host and start it again.",
       },
       status: {
         title: "Status",
