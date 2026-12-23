@@ -3128,9 +3128,10 @@ export interface ProviderEnabledParams {
 export interface ProviderInfo {
   available: boolean;
   /**
-   * The mode new agents start in, when the provider's plugin declares one (its default
-   * unattended mode, `ProviderPlugin::auto_accept_mode`). The modes' `is_default` only says
-   * what a session last reported.
+   * The mode clients preselect for a new agent, when the provider's plugin declares one
+   * (`ProviderPlugin::default_mode`, or a default `ProviderPlugin::auto_accept_mode`). An
+   * agent created without a mode starts in the latter only. The modes' `is_default` only
+   * says what a session last reported.
    */
   default_mode?: string;
   /**

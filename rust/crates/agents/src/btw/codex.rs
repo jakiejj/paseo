@@ -50,6 +50,8 @@ pub fn fork_params(o: &SideOpen) -> Value {
         "cwd": o.cwd,
         "approvalPolicy": approval,
         "sandbox": sandbox,
+        // Approvals are declined here, also when a reviewer subagent answers the agent's own.
+        "approvalsReviewer": "user",
         "config": {"mcp_servers": items::mcp_config(&Value::from(o.mcp_servers.clone()))},
     });
     if let Some((model, effort)) = o.model.as_deref().map(model_effort) {
@@ -331,6 +333,7 @@ mod tests {
             ..o
         });
         assert_eq!(full["sandbox"], "danger-full-access");
+        assert_eq!(full["approvalsReviewer"], "user");
         assert_eq!(p["sandbox"], "read-only");
         assert!(
             p["developerInstructions"]

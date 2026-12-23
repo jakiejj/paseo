@@ -140,6 +140,14 @@ impl ProviderPlugin for Claude {
             .collect()
     }
 
+    /// TS `claudeDefaultMode`.
+    fn default_mode(&self, launch: &ProviderLaunch, _modes: &[&str]) -> Option<String> {
+        let cloud = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"]
+            .iter()
+            .any(|key| launch.env.get(*key).is_some_and(|v| truthy(v)));
+        Some(if cloud { "default" } else { "auto" }.into())
+    }
+
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
         Some(Arc::new(crate::btw::claude::Claude))
     }
@@ -175,6 +183,14 @@ impl ProviderPlugin for Claude {
     }
 }
 
+/// TS `isTruthyEnvValue`.
+fn truthy(value: &str) -> bool {
+    !matches!(
+        value.trim().to_lowercase().as_str(),
+        "" | "0" | "false" | "no" | "off"
+    )
+}
+
 pub(crate) struct Codex {
     native: bool,
 }
@@ -204,9 +220,10 @@ impl ProviderPlugin for Codex {
         launches
     }
 
-    /// The app-server's modes are fixed; codex-acp reports its own.
+    /// The app-server's modes are fixed, but Auto-review needs a Codex new enough, which is not
+    /// known here. codex-acp reports its own.
     fn fallback_catalog(&self) -> ProviderCatalog {
-        let modes = crate::codex::items::MODES.iter().filter(|_| self.native);
+        let modes = crate::codex::items::modes(false).filter(|_| self.native);
         ProviderCatalog {
             models: vec![],
             modes: modes
@@ -236,6 +253,18 @@ impl ProviderPlugin for Codex {
         }
         let codex = launch.env.get("CODEX_PATH").map_or("codex", String::as_str);
         vec![codex.into()]
+    }
+
+    /// The native adapter lists Auto-review when the installed Codex has it (TS
+    /// `resolveDefaultModeId`). codex-acp has modes of its own.
+    fn default_mode(&self, _launch: &ProviderLaunch, modes: &[&str]) -> Option<String> {
+        use crate::codex::items::{AUTO_REVIEW_MODE, DEFAULT_MODE};
+        let mode = if modes.contains(&AUTO_REVIEW_MODE) {
+            AUTO_REVIEW_MODE
+        } else {
+            DEFAULT_MODE
+        };
+        self.native.then(|| mode.into())
     }
 
     fn side_conversations(&self) -> Option<Arc<dyn SideConversations>> {
@@ -415,6 +444,33 @@ mod tests {
             server: server.into(),
             tool: tool.into(),
         })
+    }
+
+    // TS `resolveDefaultModeId` of the Claude and Codex clients.
+    #[test]
+    fn the_advertised_mode_follows_the_environment_and_the_listed_modes() {
+        let claude = |key: &str, value: &str| {
+            let mut launch = ProviderLaunch::new("claude", &[]);
+            launch.env.insert(key.into(), value.into());
+            Claude.default_mode(&launch, &[])
+        };
+        for key in ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] {
+            for on in ["1", "true", " YES "] {
+                assert_eq!(claude(key, on).as_deref(), Some("default"), "{key}={on:?}");
+            }
+            for off in ["", " ", "0", "False", "no", " off "] {
+                assert_eq!(claude(key, off).as_deref(), Some("auto"), "{key}={off:?}");
+            }
+        }
+        let codex = |native: bool, modes: &[&str]| {
+            Codex { native }.default_mode(&ProviderLaunch::new("codex", &[]), modes)
+        };
+        let listed = ["read-only", "auto", "auto-review", "full-access"];
+        assert_eq!(codex(true, &listed).as_deref(), Some("auto-review"));
+        // Codex is too old, or no catalog was read yet.
+        assert_eq!(codex(true, &listed[..2]).as_deref(), Some("auto"));
+        assert_eq!(codex(true, &[]).as_deref(), Some("auto"));
+        assert_eq!(codex(false, &["read-only", "agent"]), None);
     }
 
     // TS `tool-call-mapper.test.ts` (Claude): `mcp__<server>__<tool>`.

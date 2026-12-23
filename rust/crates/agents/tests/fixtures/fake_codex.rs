@@ -474,7 +474,12 @@ impl Fake {
         let id = m["id"].clone();
         let p = &m["params"];
         match m["method"].as_str() {
-            Some("initialize") => reply(&id, json!({"userAgent": "fake-codex/0.0.0"})),
+            Some("initialize") => {
+                // The release this app-server reports, for the version gates.
+                let version = std::fs::read_to_string("codex-version");
+                let version = version.as_deref().unwrap_or("0.0.0");
+                reply(&id, json!({"userAgent": format!("fake-codex/{version}")}));
+            }
             Some("collaborationMode/list") => reply(
                 &id,
                 json!({"data":[
@@ -508,10 +513,13 @@ impl Fake {
             Some("thread/start") => {
                 self.thread = Some("thread-1".into());
                 let model = p["model"].as_str().unwrap_or("gpt-fake");
+                // The reviewer: the request's, else the user's Codex config.
+                let configured = std::fs::read_to_string("approvals-reviewer").ok();
+                let reviewer = p["approvalsReviewer"].as_str().or(configured.as_deref());
                 reply(
                     &id,
                     json!({"thread": {"id": "thread-1", "turns": []}, "model": model,
-                    "reasoningEffort": "medium", "cwd": p["cwd"]}),
+                    "reasoningEffort": "medium", "cwd": p["cwd"], "approvalsReviewer": reviewer}),
                 );
             }
             Some("thread/fork") => {

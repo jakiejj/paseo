@@ -347,6 +347,16 @@ pub trait ProviderPlugin: Send + Sync {
         None
     }
 
+    /// The mode clients preselect for a new agent (TS `resolveDefaultModeId`); none by default.
+    /// An agent created without a mode does not start in it: the adapter's own default applies
+    /// there. `launch` is what [`ProviderPlugin::status`] gets, and `modes` the ids listed now,
+    /// empty before the adapter reported any. An id missing from a non-empty list is not used,
+    /// and a default [`ProviderPlugin::auto_accept_mode`] comes first.
+    fn default_mode(&self, launch: &ProviderLaunch, modes: &[&str]) -> Option<String> {
+        let _ = (launch, modes);
+        None
+    }
+
     /// Side conversations (`/btw`) on this provider's sessions; none by default.
     fn side_conversations(&self) -> Option<Arc<dyn crate::SideConversations>> {
         None
