@@ -21,6 +21,7 @@ mod mcp;
 mod metrics;
 pub(crate) mod notification;
 pub(crate) mod permissions;
+mod partial_json;
 mod presentation;
 // Used by the turn port that follows.
 #[allow(dead_code)]
@@ -28,6 +29,8 @@ mod redact;
 mod rewind;
 mod timeline;
 #[allow(dead_code)]
+mod tool_detail;
+mod tool_mapper;
 mod turn_text;
 
 #[cfg(test)]
@@ -582,6 +585,7 @@ impl Inner {
                 return Err(RpcError::internal("Claude prompt already active"));
             }
             st.prompt = Some(tx);
+            st.timeline.begin_turn();
             st.cancelled = false;
             st.timeline.error_kind = None;
             st.metrics.begin_turn();
@@ -599,19 +603,24 @@ impl Inner {
     }
 
     async fn cancel(self: &Arc<Self>) {
-        let (prompt, permissions, autonomous) = {
+        let (prompt, permissions, autonomous, flushed) = {
             let mut st = self.st();
             st.cancelled = true;
             if st.in_turn || st.prompt.is_some() || st.autonomous.is_some() {
                 st.drain = true;
             }
             st.in_turn = false;
+            // The calls still running are cancelled before the turn's terminal update.
+            let flushed = if st.drain { st.timeline.flush_turn() } else { vec![] };
             let permissions = st.permissions.withdraw_all();
             if st.prompt.is_some() || st.autonomous.is_some() {
                 st.children.cancel_foreground(now_ms());
             }
-            (st.prompt.take(), permissions, st.autonomous.take())
+            (st.prompt.take(), permissions, st.autonomous.take(), flushed)
         };
+        for update in flushed {
+            self.update(update).await;
+        }
         let cli = self.cli.lock().await.clone().filter(|c| !c.is_closed());
         if let Some(cli) = &cli {
             for (request_id, _) in &permissions {
@@ -1061,6 +1070,7 @@ impl Inner {
             let mut spawned = None;
             if started && !st.drain {
                 st.in_turn = true;
+                st.timeline.begin_turn();
                 if st.prompt.is_none() && st.autonomous.is_none() {
                     st.turn_seq += 1;
                     let id = format!("autonomous-{}", st.turn_seq);
@@ -1209,6 +1219,7 @@ impl Inner {
         let (prompt, outcome) = {
             let mut st = self.st();
             st.in_turn = false;
+            st.timeline.end_turn();
             let status = if failed { "failed" } else { "completed" };
             st.children.finish_all(status, now_ms());
             if failed && st.prompt.is_some() && st.autonomous.is_none() && !st.drain {
