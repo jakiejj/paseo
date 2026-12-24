@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use paseo_core::agent_api::PROVIDER_ACCOUNTS;
 use paseo_core::{ApiResult, Ctx};
 use paseo_plugin::ProviderPlugin;
 use schemars::JsonSchema;
@@ -30,7 +31,8 @@ pub const BASE_USAGE_DISCOVERY_LOCATOR_ENV_KEYS: &[&str] = &[
 /// One enabled provider configured with its own environment or command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderEnvironment {
-    /// The provider id sources list in `providers`.
+    pub id: String,
+    /// The provider id sources list in `providers`: what an account extends, else `id`.
     pub provider: String,
     /// The provider's display name; names the logins discovered through it.
     pub label: String,
@@ -56,7 +58,18 @@ pub struct UsageProviders {
     /// Providers configured with their own environment or command.
     pub environments: Vec<ProviderEnvironment>,
     /// Providers that launch with nothing of their own, so they run on the host's logins.
-    pub host_providers: Vec<ProviderInstanceRef>,
+    pub host_providers: Vec<HostProvider>,
+    /// Accounts that cannot start now. Their sessions are on no known login, so they must not be
+    /// looked up on the host's.
+    pub unresolved: BTreeSet<String>,
+}
+
+/// An enabled provider on the host's logins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostProvider {
+    pub instance: ProviderInstanceRef,
+    /// What an account extends, else the provider itself.
+    pub provider: String,
 }
 
 /// The locator variables of `env` a source may see: the base keys plus the source's own. `None`
@@ -107,7 +120,7 @@ struct AgentsSection {
     providers: BTreeMap<String, ConfiguredProvider>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 struct ConfiguredProvider {
     #[serde(default)]
     command: Option<String>,
@@ -126,6 +139,30 @@ pub(crate) struct ListedProvider {
     name: String,
     #[serde(default)]
     enabled: Option<bool>,
+    #[serde(default)]
+    extends: Option<String>,
+}
+
+impl ListedProvider {
+    /// What sources know the provider by.
+    pub(crate) fn base(&self) -> &str {
+        self.extends.as_deref().unwrap_or(&self.id)
+    }
+}
+
+/// How an account launches ([`PROVIDER_ACCOUNTS`]): what the agents crate resolved from its
+/// settings, with a placeholder for anything that may be a secret.
+#[derive(Deserialize)]
+struct AccountLaunch {
+    id: String,
+    /// `false` when it cannot start, as when its API key is missing.
+    ready: bool,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+    #[serde(default)]
+    unset_env: Vec<String>,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 /// Discovery and report visibility share one provider listing, including when agents
@@ -160,6 +197,19 @@ impl<'a> ProviderSnapshot<'a> {
             })
             .await
             .as_ref()
+    }
+}
+
+/// The accounts, by id. An older agent holder has none.
+async fn accounts(ctx: &Ctx) -> BTreeMap<String, AccountLaunch> {
+    let accounts: ApiResult<Vec<AccountLaunch>> =
+        ctx.call_internal(PROVIDER_ACCOUNTS, json!({})).await;
+    match accounts {
+        Ok(list) => list.into_iter().map(|a| (a.id.clone(), a)).collect(),
+        Err(e) => {
+            tracing::debug!("usage account list unavailable: {}", e.message);
+            BTreeMap::new()
+        }
     }
 }
 
@@ -205,51 +255,81 @@ impl ProviderEnvironments for ConfiguredProviders {
                 return UsageProviders::default();
             }
         };
-        let configured: BTreeMap<String, ConfiguredProvider> = section
-            .providers
-            .into_iter()
-            .filter(|(_, p)| !p.env.is_empty() || p.command.is_some())
-            .collect();
         let Some(listed) = snapshot.listed().await else {
             return UsageProviders::default();
         };
-        let host_providers = listed
-            .values()
-            .filter(|p| p.enabled != Some(false) && !configured.contains_key(&p.id))
-            .map(|p| ProviderInstanceRef {
-                id: p.id.clone(),
-                label: p.name.clone(),
-            })
-            .collect();
+        let accounts = accounts(ctx).await;
         let plugins = ctx
             .services
             .get::<crate::Plugins>()
             .map(|p| p.enabled_providers())
             .unwrap_or_default();
-        let environments = configured
-            .into_iter()
-            .filter_map(|(id, p)| {
-                let listed = listed.get(&id)?;
-                if listed.enabled == Some(false) {
-                    return None;
+        let mut out = UsageProviders::default();
+        for (id, listed) in listed {
+            let base = listed.base();
+            let account = accounts.get(id);
+            // Never discovered under the host's environment: that names another login.
+            if account.map_or(listed.extends.is_some(), |a| !a.ready) {
+                out.unresolved.insert(id.clone());
+                continue;
+            }
+            if listed.enabled == Some(false) {
+                continue;
+            }
+            let own = section.providers.get(id).cloned().unwrap_or_default();
+            let mut p = own.clone();
+            if let Some(base) = listed
+                .extends
+                .as_ref()
+                .and_then(|base| section.providers.get(base))
+            {
+                if own.command.is_none() {
+                    p.command = base.command.clone();
+                    p.args = [base.args.clone(), own.args].concat();
                 }
-                let mut env = daemon_env.clone();
-                let plugin = plugins.iter().find(|plugin| plugin.id() == id);
-                let launch = resolve_launch(&id, &p, plugin.map(|p| p.as_ref()), &mut env);
-                env.extend(p.env.clone());
-                Some(ProviderEnvironment {
-                    provider: id,
-                    label: listed.name.clone(),
-                    env,
-                    configured_env_keys: Some(p.env.into_keys().collect()),
-                    launch,
-                })
-            })
-            .collect();
-        UsageProviders {
-            environments,
-            host_providers,
+                p.env = base.env.clone();
+            }
+            let account_env = account.map(|a| a.env.clone()).unwrap_or_default();
+            if p.command.is_none()
+                && p.env.is_empty()
+                && own.env.is_empty()
+                && account_env.is_empty()
+            {
+                out.host_providers.push(HostProvider {
+                    instance: ProviderInstanceRef {
+                        id: id.clone(),
+                        label: listed.name.clone(),
+                    },
+                    provider: base.to_owned(),
+                });
+                continue;
+            }
+            let mut env = daemon_env.clone();
+            let plugin = plugins.iter().find(|plugin| plugin.id() == base);
+            let mut launch = resolve_launch(base, &p, plugin.map(|p| p.as_ref()), &mut env);
+            env.extend(p.env.clone());
+            if let Some(account) = account {
+                for name in &account.unset_env {
+                    env.remove(name);
+                    p.env.remove(name);
+                }
+                if let Some((_, args)) = &mut launch {
+                    args.extend(account.args.clone());
+                }
+            }
+            p.env.extend(account_env);
+            p.env.extend(own.env);
+            env.extend(p.env.clone());
+            out.environments.push(ProviderEnvironment {
+                id: id.clone(),
+                provider: base.to_owned(),
+                label: listed.name.clone(),
+                env,
+                configured_env_keys: Some(p.env.into_keys().collect()),
+                launch,
+            });
         }
+        out
     }
 }
 
