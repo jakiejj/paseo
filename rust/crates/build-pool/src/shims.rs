@@ -188,10 +188,10 @@ pub fn dispatch() -> Option<Result<i32>> {
             .build()?
             // TEMP(build-metrics): remove after 2027-01-06
             .block_on(super::metrics::scope(async {
-                let queued = std::time::Instant::now();
-                let leases = pool.acquire(false, true).await?;
-                let wait = queued.elapsed();
                 let project = root().and_then(|r| project_key(&r)).unwrap_or_default();
+                let queued = std::time::Instant::now();
+                let leases = pool.acquire(false, true, &project).await?;
+                let wait = queued.elapsed();
                 run_job(&pool, &project, cmd, &leases, wait, true).await
             })) // TEMP(build-metrics): remove after 2027-01-06
     })())

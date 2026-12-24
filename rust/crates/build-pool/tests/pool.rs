@@ -258,6 +258,68 @@ fn deploy_priority_waiters_pass_normal_waiters_in_arrival_order() {
 }
 
 #[test]
+fn a_second_project_goes_next_when_the_first_fills_the_pool() {
+    let p = Fixture::new();
+    fs::write(
+        p.root().join("limits.json"),
+        r#"{"slots":2,"heavy":2,"freeDiskGib":0,"freeMemoryMib":0}"#,
+    )
+    .expect("write limits");
+    for name in ["one", "one-copy", "two"] {
+        let dir = p.root().join(name);
+        fs::create_dir(&dir).expect("project");
+        let git = |args: &[&str]| {
+            let done = p.command("git").current_dir(&dir).args(args).status();
+            assert!(done.expect("run git").success());
+        };
+        git(&["init", "-q"]);
+        let project = name.trim_end_matches("-copy");
+        let url = format!("https://example.invalid/{project}.git");
+        git(&["remote", "add", "origin", &url]);
+    }
+    let start = |dir: &str, name: &str, script: &str| {
+        Job::start(
+            p.command(BIN)
+                .current_dir(p.root().join(dir))
+                .args(["exec", "--", "sh", "-ec", script])
+                .stderr(p.log(&format!("{name}.log"))),
+        )
+    };
+    let hold = |name: &str| {
+        let script = format!(
+            "touch $HOME/{name}.started; \
+             while [ -d \"$HOME\" ] && [ ! -e $HOME/{name}.release ]; do sleep 0.05; done"
+        );
+        let job = start("one", name, &script);
+        until(|| p.root().join(format!("{name}.started")).exists());
+        job
+    };
+    // One project may fill the pool.
+    let mut first = hold("first");
+    let mut second = hold("second");
+    let wait = |dir: &str, name: &str| {
+        let job = start(dir, name, &format!("echo {name} >> $HOME/order"));
+        p.wait_log(&format!("{name}.log"), "waiting");
+        job
+    };
+    // Checkouts of one repository share its turn.
+    let mut jobs = [
+        wait("one", "early"),
+        wait("one-copy", "copy"),
+        wait("two", "other"),
+    ];
+    fs::write(p.root().join("first.release"), "").expect("release");
+    assert!(first.wait().success());
+    for job in &mut jobs {
+        assert!(job.wait().success());
+    }
+    let order = fs::read_to_string(p.root().join("order")).expect("order");
+    assert_eq!(order, "other\nearly\ncopy\n");
+    fs::write(p.root().join("second.release"), "").expect("release");
+    assert!(second.wait().success());
+}
+
+#[test]
 fn unknown_build_priority_is_rejected() {
     let p = Fixture::new();
     let out = p

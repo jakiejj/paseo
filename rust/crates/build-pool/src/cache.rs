@@ -539,7 +539,12 @@ mod tests {
         drop(first);
         assert!(crate::pool::lock(&path)?.is_none());
         drop(second);
-        assert!(crate::pool::lock(&path)?.is_some());
+        // A child that another test is starting can hold a copy of the lock until its exec.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::pool::lock_wait(&path),
+        )
+        .await??;
         Ok(())
     }
 
