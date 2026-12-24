@@ -19,6 +19,7 @@ import type {
   SubmitQuoteReply,
 } from "./quote";
 import { createAssistantSelectionClipboardContent } from "./content.web";
+import { createPromptSelectionText } from "./prompt-selection.web";
 import { ANCHOR_GAP, lastLine, lineBoxes, occurrenceOfSelection } from "./reaction-anchor.web";
 import {
   DICTATE_BUTTON_HALF_WIDTH,
@@ -187,7 +188,15 @@ export function AssistantSelectionCopySurface({
   const [highlightName] = useState(() => `paseo-quote-span-${++nextQuoteHighlightId}`);
 
   const handleCopy = useCallback((event: ClipboardEvent<HTMLDivElement>) => {
-    const content = createAssistantSelectionClipboardContent(window.getSelection());
+    const selection = window.getSelection();
+    const promptText = createPromptSelectionText(selection);
+    if (promptText !== null) {
+      event.preventDefault();
+      event.clipboardData.setData("text/plain", promptText);
+      return;
+    }
+
+    const content = createAssistantSelectionClipboardContent(selection);
     if (!content) {
       return;
     }

@@ -30,6 +30,7 @@ function mountShimmer(): HTMLElement {
           label="Ran 3 commands"
           labelStyle={undefined}
           secondaryLabelStyle={undefined}
+          qualifierStyle={undefined}
           measurements={MEASUREMENTS}
         />
       </View>,

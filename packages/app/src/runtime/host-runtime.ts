@@ -162,6 +162,7 @@ import {
 } from "@/composer/provider-switch";
 import { clusterTokenStorage } from "@/clusters/token-storage";
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
+import { createAccountsReplica, type AccountsReplica } from "@/accounts/replica";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
 import { createReplicaRowStore } from "@/runtime/replica-cache/row-store-factory";
@@ -2825,6 +2826,8 @@ export class HostRuntimeStore {
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
+  /** Who is on each host, kept across connections and reloads. */
+  readonly accounts: AccountsReplica;
   private readonly revokePushNotifications: typeof revokePushNotifications;
   private readonly onHostTrustReset: (serverId: string) => void;
   private readonly agentArchiveReconciler: AgentArchiveReconciler;
@@ -2854,6 +2857,7 @@ export class HostRuntimeStore {
       });
     this.storage = input?.storage ?? AsyncStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
+    this.accounts = createAccountsReplica(this.replicaCache);
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
       input?.onHostTrustReset ?? ((serverId) => pluginExecutionApprovals.clearHost(serverId));
@@ -3156,7 +3160,14 @@ export class HostRuntimeStore {
       createTimelineReplica({
         serverId,
         storage: this.replicaCache,
-        prepareAgent: (agentId) => directory.prepareAgentRoute(agentId),
+        // The host's accounts decide whether prompts name their authors, so they come back with
+        // the cached messages and not after them.
+        prepareAgent: async (agentId) => {
+          await Promise.all([
+            directory.prepareAgentRoute(agentId),
+            this.accounts.restore(serverId),
+          ]);
+        },
       }),
     );
     void directory.restoreCachedDirectory().catch(() => undefined);

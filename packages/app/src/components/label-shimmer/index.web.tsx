@@ -53,6 +53,8 @@ const textStyle: ViewStyle = {
   flexDirection: "row",
   alignItems: "center",
 };
+// Also keeps the copy from being read out a second time.
+const UNSEEN = { visibility: "hidden" } as ViewStyle;
 const spacerStyle: ViewStyle = { flex: 1 };
 
 // `steps(n)` holds each of the pass's positions for a step; the compositor draws a frame when the
@@ -127,6 +129,8 @@ export const LabelShimmer = memo(function LabelShimmer({
   secondaryLabel,
   labelStyle,
   secondaryLabelStyle,
+  qualifier,
+  qualifierStyle,
   measurements,
 }: LabelShimmerProps) {
   const { labelSpan, secondarySpan } = measurements;
@@ -141,6 +145,7 @@ export const LabelShimmer = memo(function LabelShimmer({
   const { fromX, toX, peakWidth } = rawSweep;
   const sweep = useMemo(() => ({ fromX, toX, peakWidth }), [fromX, peakWidth, toX]);
 
+  const unseenQualifierStyle = useMemo(() => [qualifierStyle, UNSEEN], [qualifierStyle]);
   const labelTextStyle = useMemo(() => [labelStyle, WHITE_TEXT], [labelStyle]);
   const secondaryTextStyle = useMemo(
     () => [secondaryLabelStyle, WHITE_TEXT],
@@ -156,6 +161,7 @@ export const LabelShimmer = memo(function LabelShimmer({
       <Text style={labelTextStyle} numberOfLines={1}>
         {label}
       </Text>
+      {qualifier ? <View style={unseenQualifierStyle}>{qualifier}</View> : null}
       {secondaryLabel ? (
         <Text style={secondaryTextStyle} numberOfLines={1}>
           {secondaryLabel}
