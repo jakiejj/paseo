@@ -167,14 +167,21 @@ when the pool is idle. Omitted fields use the host's defaults:
 The default `heavy` is one permit per three CPUs and per 12 GiB of memory, from
 1 to 16, and `slots` is twice that. A 12-core, 64 GiB Mac gets 4 heavy and 8
 slots. A heavy job defaults to two compiler threads, so fewer permits leave
-cores idle while agents queue. If you set only one of `heavy` and `slots`, the
+cores idle while agents queue. More permits than the CPUs can serve finish less
+work: on M2 (12 CPUs, Dec 2026) the same command took 1.3 times as long with
+5 to 7 jobs running as with fewer than 5, 2.1 times with 7 to 9 and 3.6 times with
+11 or 12, so 6 permits did more than 12. If you set only one of `heavy` and `slots`, the
 other adjusts to stay valid. `status` prints the limits in effect.
 Use one slot on M1. Each host schedules independently. The slot limit covers
 temporary build trees. It leaves agent editing workspaces and iOS installation
 slots alone. A free permit goes to the project with the fewest running
-jobs, and to the earliest arrival when projects tie or within one project. All
-checkouts of a repository count as one project. One project alone can use every
-permit. `PASEO_BUILD_PRIORITY=deploy` queues a job ahead of normal waiters. It never
+jobs, and to the earliest arrival when projects tie. All checkouts of a
+repository count as one project. Inside it, the checkout with the fewest running
+jobs goes next, then the one that has waited longest since its last turn, so a
+checkout that queues a dozen jobs cannot hold back the others. One project or
+checkout alone can use every permit. While a job from an older `paseo-build`
+waits, the whole queue follows that version's rule, so update the standalone
+binary and the daemon together. `PASEO_BUILD_PRIORITY=deploy` queues a job ahead of normal waiters. It never
 preempts a running build. The deploy wrappers and `rs-ci.sh` set it on each
 `paseo-build exec` call only, so the daemon they start and its agents keep
 normal priority. Don't set it for agent work. Low disk space pauses

@@ -1,6 +1,6 @@
 //! Host tools inherited by RS provider processes. These are cooperative PATH
 //! shims, not a sandbox. Keep interactive tools on their original stdio.
-use super::{Args, Pool, inherited, project_key, root, run_job};
+use super::{Args, Pool, inherited, run_job};
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::{
@@ -188,9 +188,9 @@ pub fn dispatch() -> Option<Result<i32>> {
             .build()?
             // TEMP(build-metrics): remove after 2027-01-06
             .block_on(super::metrics::scope(async {
-                let project = root().and_then(|r| project_key(&r)).unwrap_or_default();
+                let (project, repo) = super::caller();
                 let queued = std::time::Instant::now();
-                let leases = pool.acquire(false, true, &project).await?;
+                let leases = pool.acquire(false, true, &project, repo.as_deref()).await?;
                 let wait = queued.elapsed();
                 run_job(&pool, &project, cmd, &leases, wait, true).await
             })) // TEMP(build-metrics): remove after 2027-01-06

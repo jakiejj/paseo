@@ -267,6 +267,12 @@ fn root() -> Result<PathBuf> {
     }
     anyhow::bail!("run inside a jj or Git checkout")
 }
+/// The project and checkout a command runs in, as far as they are known.
+fn caller() -> (String, Option<PathBuf>) {
+    let repo = root().ok();
+    let project = repo.as_deref().and_then(|r| project_key(r).ok());
+    (project.unwrap_or_default(), repo)
+}
 fn git(repo: &Path) -> Result<Command> {
     // Git archive is not in the interactive jj shim's allowlist. All
     // internal calls use fixed read-only verbs and a resolved revision.
@@ -722,7 +728,9 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
         None
     };
     let queued = std::time::Instant::now();
-    let leases = pool.acquire(true, !recipe.light, &project).await?;
+    let leases = pool
+        .acquire(true, !recipe.light, &project, Some(&repo))
+        .await?;
     let mut wait = queued.elapsed();
     let slot = &leases.last().context("missing slot")?.path;
     let path = slot.join("job");
@@ -919,9 +927,9 @@ async fn run_inner(args: &Args) -> Result<i32> {
                 use std::os::unix::process::CommandExt;
                 return Err(command(cmd)?.exec().into());
             }
-            let project = root().and_then(|r| project_key(&r)).unwrap_or_default();
+            let (project, repo) = caller();
             let queued = std::time::Instant::now();
-            let leases = pool.acquire(false, true, &project).await?;
+            let leases = pool.acquire(false, true, &project, repo.as_deref()).await?;
             let wait = queued.elapsed();
             let child = if let Some(project) = local_project(&pool) {
                 let mut c =
