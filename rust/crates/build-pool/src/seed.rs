@@ -594,7 +594,7 @@ fn reconcile(workspace: &Path, mut record: Record, t: SystemTime) -> Result<()> 
     Ok(())
 }
 
-fn probe(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn probe(src: &Path, dst: &Path) -> Result<()> {
     let file = File::open(src)?;
     #[cfg(target_os = "macos")]
     rustix::fs::fclonefileat(file, CWD, dst, rustix::fs::CloneFlags::empty())?;

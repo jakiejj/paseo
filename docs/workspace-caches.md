@@ -6,7 +6,7 @@ Populate ([jj.md](jj.md#workspace-creation)) runs first. This doc owns the rules
 
 ## What populate already does
 
-On a copy-on-write filesystem, populate clones every top-level entry of the source except `.jj` and `.git`, ignored files included. After jj restores the requested revision, those ignored directories may belong to a different lockfile. The cache step checks the configured keys and reports mismatches even for existing directories. It leaves those directories untouched because they can contain work inherited from the source workspace. Run a frozen install in the affected project before using stale dependencies.
+On a copy-on-write filesystem, populate clones every top-level entry of the source except `.jj` and `.git`, ignored files included. After jj restores the requested revision, those ignored directories may belong to a different lockfile. The cache step checks the configured keys and reports mismatches even for existing directories. It preserves them except for the [npm replacement during creation](#npm-installs). Run a frozen install in the affected project if the report says the dependencies are stale.
 
 The cache step can fill missing directories in two cases:
 
@@ -54,11 +54,27 @@ Both the user and project layers take the same shape:
 
 A layer sets only the fields it names. A rule new to the merge needs `when` and `path`; one that fails validation is logged and dropped. `enabled` and `budgetMs` at the top are the whole feature's switch and time budget, and the last layer that sets them wins.
 
-The project layer uses `paseo.json` because a repo keeps one Paseo config file, and the TypeScript daemon already reads that file. RS reads only the `workspaceCaches` key and ignores the rest. The project layer runs no commands, so `project.trust` does not gate it. The user layer is TOML because `config.toml` is the daemon's config file.
+The project layer uses `paseo.json` because a repo keeps one Paseo config file, and the TypeScript daemon already reads that file. Rules come from `workspaceCaches`. The npm lookup also reads `buildPool` and checks host tool versions. Neither step runs project scripts, so `project.trust` does not gate them. The user layer is TOML because `config.toml` is the daemon's config file.
+
+## npm installs
+
+The default npm rule compares the destination’s package lock with the installed
+`node_modules/.package-lock.json`. Equal source and destination lockfiles can
+both be newer than the installed packages. Missing optional or platform-specific packages alone do not indicate a stale install. The check needs a v2
+or newer package lock. It checks recorded versions and links, and cannot
+detect edits inside an installed package.
+
+During creation only, a stale or absent root install can use a matching
+[build pool install](rs-ci.md#concurrent-builds). The pool stages the root
+and workspace directories together so that relative links resolve in the new
+checkout. A busy writer, missing snapshot or failed clone leaves an inherited
+tree in place. A report of `stale npm install` means you need to run
+`paseo-build exec -- npm ci` before using it. Restoring an archived workspace
+never replaces existing directories.
 
 ## Safety
 
-For an existing directory, `already present` means that the configured keys matched or the rule had no keys. A mismatch reports `already present, keys differ: <file>`. Neither result validates the installed contents, toolchain or platform. Treat these copies as a starting point for development. Build jobs need their own verified dependency snapshots.
+For an existing directory, `already present` means that the configured keys matched or the rule had no keys. A mismatch reports `already present, keys differ: <file>`. Outside the npm check above, neither result validates the installed contents, toolchain or platform. Treat these copies as a starting point for development. Build jobs need their own verified dependency snapshots.
 
 For a missing directory, the first failure determines the skip reason.
 
@@ -71,7 +87,7 @@ For a missing directory, the first failure determines the skip reason.
 
 A skip never fails the create. Detection walks the main checkout once, without `.gitignore` filtering. It skips `.jj`, `.git`, and any directory named as a rule's cache, so a cache is never searched for triggers. It stops at depth 8 and 100,000 entries. Two rules that name the same folder clone it once, with the earlier rule winning.
 
-The main checkout is the only donor. A sibling workspace as donor is not used: its caches can be half-written, and the key check covers only key files.
+The main checkout and verified npm snapshots are the only donors. A sibling workspace as donor is not used: its caches can be half-written, and the key check covers only key files.
 
 ## Create result
 

@@ -101,7 +101,8 @@ parallel work in plain language.
 On Linux and macOS the daemon prepends wrappers for installed tools to each
 new agent provider's PATH. Common Cargo, npm, Bun, pnpm, Yarn, Turbo, TypeScript,
 Vitest and Xcode build commands take a heavy permit in their current directory.
-The wrappers keep the ordinary working directory and exit status. They do not
+The wrappers keep the ordinary working directory and exit status. Plain
+root `npm ci` shares recipe installs as described below. Other commands do not
 infer a recipe, copy the checkout or combine runs. Use an explicit recipe for
 those benefits. A provider that resets PATH, a command with an absolute path,
 or a custom script the wrappers don't recognize can bypass admission. Use
@@ -192,7 +193,14 @@ always runs again.
   `node_modules` or depend on machine state the cache cannot identify.
   A writer publishes a completed install atomically. Other jobs receive private
   copy-on-write clones. If cloning fails, the job installs privately.
-  See [workspace caches](workspace-caches.md) for interactive checkouts.
+  The npm shim and `paseo-build exec -- npm ci` share this cache at the
+  checkout root when the root npm recipes agree on their inputs and allow
+  sharing. Include patch scripts in `inputs`. A hit restores patched files
+  and runs the root prepare script for checkout-specific setup. The first
+  miss installs under the same writer lock as recipes. Flags, subdirectories,
+  deploys and revision-labelled commands use ordinary npm. Use
+  `PASEO_BUILD_SEED=0` to force a private install. See
+  [workspace caches](workspace-caches.md#npm-installs) for the create step.
 - Keep Cargo targets private to the slot and project. New checkouts start from a
   [target snapshot](build-cache.md). Turbo uses its own cache
   keys within a project and step directory. Tests that must run every time

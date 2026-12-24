@@ -548,3 +548,129 @@ fn trunk_target_seeds_new_checkouts() {
     let (ok, text) = run(cmd(BIN, &five).args(["run", "app", "--seed"]));
     assert!(ok, "{text}");
 }
+
+#[test]
+fn npm_ci_shares_one_install_and_falls_back_without_damaging_the_snapshot() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Fixture::new();
+    fs::write(
+        p.root().join("limits.json"),
+        r#"{"slots":2,"heavy":2,"freeDiskGib":0,"freeMemoryMib":0}"#,
+    )?;
+    let bin = p.root().join("tools");
+    fs::create_dir(&bin)?;
+    let tool = |name: &str, script: &str| -> std::io::Result<()> {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n"))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    };
+    tool("node", "echo node-version")?;
+    tool(
+        "npm",
+        r#"
+case "$1" in
+  --version) echo npm-version;;
+  run) echo prepared >> "$HOME/hooks";;
+  ci)
+    echo install >> "$HOME/count"
+    while [ ! -f "$HOME/release" ]; do sleep .02; done
+    mkdir -p node_modules app/node_modules
+    ln -sfn ../app node_modules/app
+    cat patch.js > app/node_modules/result
+    ;;
+esac"#,
+    )?;
+    let path = std::env::join_paths([bin.clone(), "/usr/bin".into(), "/bin".into()])?;
+    let checkout = |name: &str| -> anyhow::Result<_> {
+        let dir = p.root().join(name);
+        for folder in [
+            ".git/objects",
+            ".git/refs",
+            "app/node_modules",
+            "node_modules",
+            "dist",
+        ] {
+            fs::create_dir_all(dir.join(folder))?;
+        }
+        fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+        fs::write(
+            dir.join(".git/config"),
+            "[remote \"origin\"]\nurl = fixture\n",
+        )?;
+        fs::write(dir.join(".gitignore"), "node_modules/\ndist/\n")?;
+        fs::write(dir.join("dist/package.json"), name)?;
+        fs::write(dir.join("package.json"), r#"{"workspaces":["app"]}"#)?;
+        fs::write(dir.join("app/package.json"), "{}")?;
+        fs::write(
+            dir.join("package-lock.json"),
+            r#"{"packages":{"node_modules/app":{"link":true,"resolved":"app"}}}"#,
+        )?;
+        fs::write(dir.join("patch.js"), "patched")?;
+        fs::write(dir.join("app/node_modules/result"), "stale")?;
+        fs::write(
+            dir.join("paseo.json"),
+            r#"{"buildPool":{"recipes":{"check":{"installs":[{"dir":".","manager":"npm","inputs":["patch.js"]}],"steps":[]}}}}"#,
+        )?;
+        Ok(dir)
+    };
+    let a = checkout("a")?;
+    let b = checkout("b")?;
+    let start = |root: &Path| {
+        Job::start(
+            p.command(BIN)
+                .current_dir(root)
+                .env("PATH", &path)
+                .env_remove("PASEO_BUILD_REVISION")
+                .env_remove("PASEO_BUILD_SEED")
+                .args(["exec", "--", "npm", "ci"]),
+        )
+    };
+    let count = || fs::read_to_string(p.root().join("count")).map(|s| s.lines().count());
+    let mut first = start(&a);
+    p.wait_log("count", "install");
+    let mut second = start(&b);
+    until(|| p.root().join("heavy-1/owner").exists());
+    fs::write(p.root().join("release"), "")?;
+    assert!(first.wait().success() && second.wait().success());
+    if count()? == 2 {
+        // A filesystem without reflinks can only install privately.
+        let probe = p.root().join("probe");
+        let file = fs::File::open(p.root().join("count"))?;
+        #[cfg(target_os = "linux")]
+        assert!(rustix::fs::ioctl_ficlone(fs::File::create(probe)?, file).is_err());
+        #[cfg(target_os = "macos")]
+        assert!(
+            rustix::fs::fclonefileat(
+                file,
+                rustix::fs::CWD,
+                probe,
+                rustix::fs::CloneFlags::empty()
+            )
+            .is_err()
+        );
+        return Ok(());
+    }
+    assert_eq!(count()?, 1);
+    assert_eq!(
+        fs::read_to_string(b.join("node_modules/app/node_modules/result"))?,
+        "patched"
+    );
+    assert_eq!(fs::read_to_string(p.root().join("hooks"))?, "prepared\n");
+    fs::write(b.join("app/node_modules/result"), "local")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(
+        fs::read_to_string(b.join("app/node_modules/result"))?,
+        "patched"
+    );
+    assert_eq!(count()?, 1);
+    tool("cp", "exit 1")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(count()?, 2);
+    tool("cp", "exec /bin/cp \"$@\"")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(count()?, 2);
+    fs::write(b.join("patch.js"), "changed")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(count()?, 3);
+    Ok(())
+}

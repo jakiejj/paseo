@@ -1,6 +1,9 @@
 //! Only installed dependency directories are published, never a job's source or test state.
+mod npm;
 use crate::{Lease, Pool, checked, digest, output, run_child};
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use npm::interactive;
+pub use npm::restore_new_workspace;
 use serde::Deserialize;
 use std::{
     ffi::{OsStr, OsString},
@@ -21,6 +24,24 @@ pub struct Install {
     pub private: bool,
 }
 
+fn dependency_input(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(OsStr::to_str),
+        Some(
+            "package.json"
+                | "bun.lock"
+                | "bun.lockb"
+                | "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "pnpm-lock.yaml"
+                | "pnpm-workspace.yaml"
+                | ".npmrc"
+                | "bunfig.toml"
+                | ".pnpmfile.cjs"
+        )
+    ) || path.components().any(|p| p.as_os_str() == "patches")
+}
+
 fn files(dir: &Path, dirs: &mut Vec<PathBuf>, inputs: &mut Vec<PathBuf>) -> Result<()> {
     for entry in fs::read_dir(dir)? {
         let e = entry?;
@@ -34,22 +55,7 @@ fn files(dir: &Path, dirs: &mut Vec<PathBuf>, inputs: &mut Vec<PathBuf>) -> Resu
         }
         if ty.is_dir() {
             files(&e.path(), dirs, inputs)?
-        } else if matches!(
-            name.to_str(),
-            Some(
-                "package.json"
-                    | "bun.lock"
-                    | "bun.lockb"
-                    | "package-lock.json"
-                    | "npm-shrinkwrap.json"
-                    | "pnpm-lock.yaml"
-                    | "pnpm-workspace.yaml"
-                    | ".npmrc"
-                    | "bunfig.toml"
-                    | ".pnpmfile.cjs"
-            )
-        ) || e.path().components().any(|p| p.as_os_str() == "patches")
-        {
+        } else if dependency_input(&e.path()) {
             ensure!(ty.is_file(), "unsupported dependency input link");
             inputs.push(e.path());
         }
@@ -57,7 +63,7 @@ fn files(dir: &Path, dirs: &mut Vec<PathBuf>, inputs: &mut Vec<PathBuf>) -> Resu
     Ok(())
 }
 
-pub(crate) async fn clone_tree(src: &Path, dst: &Path, leases: &[Lease]) -> Result<()> {
+fn clone_command(src: &Path, dst: &Path) -> Result<Command> {
     ensure!(
         !dst.symlink_metadata().is_ok(),
         "{} already exists",
@@ -72,7 +78,11 @@ pub(crate) async fn clone_tree(src: &Path, dst: &Path, leases: &[Lease]) -> Resu
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     anyhow::bail!("no copy-on-write support");
     cp.arg(src).arg(dst);
-    match run_child(cp, leases).await? {
+    Ok(cp)
+}
+
+pub(crate) async fn clone_tree(src: &Path, dst: &Path, leases: &[Lease]) -> Result<()> {
+    match run_child(clone_command(src, dst)?, leases).await? {
         0 => Ok(()),
         130 => Err(io::Error::from(io::ErrorKind::Interrupted).into()),
         _ => bail!("copy-on-write unavailable"),
@@ -150,6 +160,13 @@ async fn publish(
     let tmp = tempfile::Builder::new()
         .prefix(".pending-")
         .tempdir_in(base)?;
+    // macOS cp -c can silently byte-copy across filesystems.
+    #[cfg(target_os = "macos")]
+    {
+        let probe = tmp.path().join("probe");
+        crate::seed::probe(&paths[0].with_file_name("package.json"), &probe)?;
+        fs::remove_file(probe)?;
+    }
     let mut relative = vec![];
     for path in paths {
         check_links(path, root)?;
@@ -272,6 +289,70 @@ async fn install_snapshot(
 }
 
 impl Install {
+    fn entry(
+        &self,
+        pool: &Pool,
+        project: &str,
+        root: &Path,
+        dir: &Path,
+        mut inputs: Vec<PathBuf>,
+    ) -> Result<PathBuf> {
+        for extra in &self.inputs {
+            let path = checked(root, extra)?;
+            ensure!(path.is_file(), "input must be a file: {extra}");
+            inputs.push(path);
+        }
+        inputs.sort();
+        let mut parts = vec![
+            b"v2".to_vec(),
+            std::env::consts::OS.as_bytes().to_vec(),
+            std::env::consts::ARCH.as_bytes().to_vec(),
+            output(
+                crate::project_command(pool, project, &self.manager)?
+                    .arg("--version")
+                    .current_dir(dir),
+            )?
+            .into_bytes(),
+        ];
+        if self.manager != "bun"
+            || dir.join("package.json").exists()
+                && pool
+                    .root
+                    .join("toolchains")
+                    .join(project)
+                    .join("bin/node")
+                    .exists()
+        {
+            parts.push(output(crate::project_command(pool,project,"node")?.args(["-p","JSON.stringify([process.version,process.versions.modules,process.report.getReport().header.glibcVersionRuntime])"]))?.into_bytes());
+        }
+        for (k, v) in dependency_env(std::env::vars_os()) {
+            parts.push(k.as_encoded_bytes().to_vec());
+            parts.push(v.as_encoded_bytes().to_vec());
+        }
+        for config in user_configs(dir) {
+            if config.is_file() {
+                parts.push(config.as_os_str().as_encoded_bytes().to_vec());
+                parts.push(fs::read(config)?);
+            }
+        }
+        for file in inputs {
+            parts.push(
+                file.strip_prefix(root)?
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .to_vec(),
+            );
+            parts.push(fs::read(file)?);
+        }
+        let namespace = digest([
+            project.as_bytes(),
+            self.dir.as_bytes(),
+            self.manager.as_bytes(),
+        ]);
+        let key = digest(parts);
+        Ok(pool.root.join("cache").join(namespace).join(key))
+    }
+
     pub async fn apply(
         &self,
         pool: &Pool,
@@ -314,63 +395,15 @@ impl Install {
         let mut inputs = vec![];
         let mut before = vec![];
         files(&dir, &mut before, &mut inputs)?;
-        for extra in &self.inputs {
-            let path = checked(root, extra)?;
-            ensure!(path.is_file(), "input must be a file: {extra}");
-            inputs.push(path);
-        }
-        inputs.sort();
-        let mut parts = vec![
-            b"v2".to_vec(),
-            std::env::consts::OS.as_bytes().to_vec(),
-            std::env::consts::ARCH.as_bytes().to_vec(),
-            output(
-                crate::project_command(pool, project, &self.manager)?
-                    .arg("--version")
-                    .current_dir(&dir),
-            )?
-            .into_bytes(),
-        ];
-        if self.manager != "bun"
-            || dir.join("package.json").exists()
-                && pool
-                    .root
-                    .join("toolchains")
-                    .join(project)
-                    .join("bin/node")
-                    .exists()
-        {
-            parts.push(output(crate::project_command(pool,project,"node")?.args(["-p","JSON.stringify([process.version,process.versions.modules,process.report.getReport().header.glibcVersionRuntime])"]))?.into_bytes());
-        }
-        for (k, v) in dependency_env(std::env::vars_os()) {
-            parts.push(k.as_encoded_bytes().to_vec());
-            parts.push(v.as_encoded_bytes().to_vec());
-        }
-        for config in user_configs(&dir) {
-            if config.is_file() {
-                parts.push(config.as_os_str().as_encoded_bytes().to_vec());
-                parts.push(fs::read(config)?);
-            }
-        }
-        for file in inputs {
-            parts.push(
-                file.strip_prefix(root)?
-                    .as_os_str()
-                    .as_encoded_bytes()
-                    .to_vec(),
-            );
-            parts.push(fs::read(file)?);
-        }
-        let namespace = digest([
-            project.as_bytes(),
-            self.dir.as_bytes(),
-            self.manager.as_bytes(),
-        ]);
-        let key = digest(parts);
-        let base = pool.root.join("cache").join(namespace);
-        fs::create_dir_all(&base)?;
+        let entry = self.entry(pool, project, root, &dir, inputs)?;
+        let key = entry
+            .file_name()
+            .and_then(OsStr::to_str)
+            .context("invalid key")?;
+        let base = entry.parent().context("cache parent")?;
+        fs::create_dir_all(base)?;
         let lock = base.join("writer");
-        let entry = base.join(&key);
+
         // Readers may clone in parallel. Drop the read lock before waiting for
         // the writer, then check again in case another installer won the race.
         let mut guard = reader(&lock).await?;
@@ -378,7 +411,7 @@ impl Install {
             if exclusive {
                 drop(guard);
                 guard = crate::pool::lock_wait(&lock).await?;
-                clean_pending(&base)?;
+                clean_pending(base)?;
             }
             if entry.exists() {
                 match restore(&entry, root, leases).await {

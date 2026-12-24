@@ -2,6 +2,7 @@
 #![cfg(unix)]
 mod builds;
 mod cache;
+pub use cache::restore_new_workspace;
 mod cargo;
 mod pool;
 mod seed;
@@ -424,7 +425,11 @@ async fn run_job(
     let command = describe(&cmd);
     let since = std::time::SystemTime::now();
     let started = std::time::Instant::now();
-    let code = run_child(cmd, leases).await?;
+    let code = if checkout && tool == "npm" && cmd.get_args().eq(["ci"]) && may_adopt() {
+        cache::interactive(pool, project, cmd, leases).await?
+    } else {
+        run_child(cmd, leases).await?
+    };
     builds::record(
         pool,
         &builds::Job {
