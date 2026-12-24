@@ -72,6 +72,11 @@ tree in place. A report of `stale npm install` means you need to run
 `paseo-build exec -- npm ci` before using it. Restoring an archived workspace
 never replaces existing directories.
 
+The snapshot key covers every dependency file in the repo except nested projects
+that have their own `package-lock.json` and are absent from the root lockfile,
+such as `packages/app/gpui`. If a root install script reads one of those, list
+the file in the recipe's `inputs`.
+
 ## Safety
 
 For an existing directory, `already present` means that the configured keys matched or the rule had no keys. A mismatch reports `already present, keys differ: <file>`. Outside the npm check above, neither result validates the installed contents, toolchain or platform. Treat these copies as a starting point for development. Build jobs need their own verified dependency snapshots.
