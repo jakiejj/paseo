@@ -524,6 +524,57 @@ impl Drop for JobDir {
     }
 }
 fn inherited(pool: &Pool) -> Result<bool> {
+    Ok(named_permit(pool)? || inside_permit(pool)?)
+}
+
+/// Whether an ancestor of this process is the job of a held heavy permit. Turbo's strict mode
+/// drops the variables [`named_permit`] reads. Without this, its tasks queued for a second permit
+/// while their own job held one, until every permit was held by a job waiting for another.
+#[cfg(unix)]
+fn inside_permit(pool: &Pool) -> Result<bool> {
+    let mut jobs = Vec::new();
+    for i in 0..pool.limits.heavy {
+        let path = pool.root.join(format!("heavy-{i}"));
+        if let Ok(pid) = fs::read_to_string(path.join("pgid"))
+            && pool::lock(&path.join("lock"))?.is_none()
+        {
+            jobs.push(pid.trim().to_owned());
+        }
+    }
+    if jobs.is_empty() {
+        return Ok(false);
+    }
+    let out = Command::new("ps").args(["-axo", "pid=,ppid="]).output()?;
+    let table = String::from_utf8_lossy(&out.stdout);
+    let parents: std::collections::HashMap<&str, &str> = table
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?, words.next()?))
+        })
+        .collect();
+    let own = std::process::id().to_string();
+    let mut pid = own.as_str();
+    // Bounded: the table is not one instant, so reused ids could form a loop.
+    for _ in 0..parents.len() {
+        if jobs.iter().any(|job| job == pid) {
+            return Ok(true);
+        }
+        let Some(parent) = parents.get(pid) else {
+            break;
+        };
+        pid = parent;
+    }
+    Ok(false)
+}
+
+#[cfg(not(unix))]
+fn inside_permit(_: &Pool) -> Result<bool> {
+    Ok(false)
+}
+
+/// Whether the environment names a heavy permit that is still held by the same owner.
+fn named_permit(pool: &Pool) -> Result<bool> {
     let Some(path) = std::env::var_os("PASEO_BUILD_PERMIT").map(PathBuf::from) else {
         return Ok(false);
     };

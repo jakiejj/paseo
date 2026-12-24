@@ -145,6 +145,36 @@ fn nested_exec_uses_one_permit_while_other_builds_queue() {
     );
 }
 
+/// Turbo's strict mode starts tasks without the variables that name the permit.
+#[test]
+fn nested_exec_without_the_environment_uses_its_ancestors_permit() {
+    let p = Fixture::new();
+    let mut job = Job::start(p.command(BIN).args([
+        "exec",
+        "--",
+        "sh",
+        "-ec",
+        r#"
+        env -u PASEO_BUILD_PERMIT -u PASEO_BUILD_OWNER -u PASEO_BUILD_ACTIVE \
+            sh -c '"$POOL_BIN" exec -- touch "$HOME/nested"; true'
+        while [ -d "$HOME" ] && [ ! -e release ]; do sleep 0.05; done
+    "#,
+    ]));
+    until(|| p.root().join("nested").exists());
+    // A process outside the job still waits.
+    let mut next = Job::start(
+        p.command(BIN)
+            .args(["exec", "--", "touch", "second"])
+            .stderr(p.log("second.log")),
+    );
+    p.wait_log("second.log", "waiting");
+    assert!(!p.root().join("second").exists());
+    fs::write(p.root().join("release"), "").expect("release");
+    assert!(job.wait().success());
+    assert!(next.wait().success());
+    assert!(p.root().join("second").exists());
+}
+
 // TEMP(build-metrics): remove after 2027-01-06
 fn metrics(p: &Fixture) -> Vec<serde_json::Value> {
     fs::read_to_string(p.root().join("builds.jsonl"))

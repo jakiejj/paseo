@@ -145,7 +145,9 @@ paseo-build status
 - Run inexpensive reads and small independent tests directly. For a lightweight
   snapshot check set `light: true` and omit installs. Each light job takes one
   slot. A regular recipe takes one slot and one heavy permit. Nested `exec`
-  calls inherit the heavy permit. Keep daemons, services, signing sessions and
+  calls and shimmed tools inherit the heavy permit, also when a tool such as Turbo
+  drops the environment: the pool then looks for the job among their parent processes.
+  Keep daemons, services, signing sessions and
   detached work outside the pool. Children share a process group that is stopped
   when the build ends.
 
