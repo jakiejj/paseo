@@ -85,7 +85,7 @@ pub fn register(reg: &mut Registry, plugins: Arc<Plugins>, engine: Arc<UsageEngi
     reg.method(
         "plugin.list",
         MethodOpts::client("Built-in and external plugins with their state and contributions")
-            .permission(Permission::DaemonManage),
+            .permission(Permission::DaemonRead),
         move |_req, _: Empty| {
             let p = p.clone();
             async move {

@@ -2019,3 +2019,24 @@ async fn usage_an_agent_observes_keeps_the_reports_providers() -> anyhow::Result
     assert_eq!(bound(&[entry]), [("acme:personal", vec![("acme", "Acme")])]);
     Ok(())
 }
+
+/// As in the TypeScript daemon, an account that may only read the host sees its plugins.
+#[tokio::test]
+async fn an_operator_sees_the_plugins_but_cannot_change_them() -> anyhow::Result<()> {
+    let toml = format!("[plugins.fake]\ncommand = {FAKE:?}\n");
+    let (ctx, _client, _dir) = daemon(&toml).await?;
+    let operator = paseo_core::Caller::Client {
+        name: "phone".into(),
+        account_id: paseo_core::auth::OWNER_ACCOUNT.into(),
+        grants: paseo_core::permissions::preset("operator"),
+    };
+    let call =
+        |method: &'static str, params| ctx.call_local(operator.clone(), method, params, None, None);
+    let list = call("plugin.list", json!({})).await?;
+    assert_eq!(list["plugins"][0]["id"], "fake");
+    for method in ["plugin.enable", "plugin.disable"] {
+        let refused = call(method, json!({"id": "fake"})).await;
+        assert_eq!(refused.err().map(|e| e.code), Some("forbidden".into()));
+    }
+    Ok(())
+}
