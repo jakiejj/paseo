@@ -37,10 +37,10 @@ M1 owns the build counter and installation records. Check `paseo-rs-ios-sign sta
 `scripts/rs-ci.sh <host> run` runs every five minutes (launchd `StartInterval` on the Macs, the `paseo-rs-ci.timer` user timer on bakery). Each run:
 
 1. Takes a lock. A run that finds a build or trial still going exits.
-2. Fetches `main` from `RS_CI_REMOTE`. The M2 uses `origin` in `~/github/paseo`. The M1 and Bakery default to `fork`. If it has not moved since the last run, it exits.
+2. Fetches `main` from `RS_CI_REMOTE`. The M2 uses `origin` in `~/github/paseo`. The M1 and Bakery default to `fork`. If it has not moved since the last run, or the move [changes nothing this host ships](#what-triggers-a-build), it exits.
 3. Builds only the newest commit. Commits that landed while a build was running are skipped; the next run picks up the newest. A run that has not started building gives way to a newer main (see the rules).
 4. On M1, before checking for a daemon bundle, the loop kickstarts the separate iOS LaunchAgent. That agent owns the build and M2 handoff, so it remains alive after the daemon loop exits. Launchd sends `SIGTERM` to background children when the daemon job exits, so the iOS build must run as its own job. Its five-minute interval retries builds, LAN copies, or installs that have not completed.
-5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`.
+5. Deploys through the host's wrapper (`paseo-rs-deploy-mac` or `paseo-rs-deploy`), then waits for the verdict with `paseo daemon upgrades --wait`. A web-only deploy has no trial and no verdict to wait for.
 6. Records the verdict. The serving daemon posts it when ntfy is enabled. Set `RS_CI_NTFY` to a separate ntfy.sh topic for operator reports. CI skips its copy when the daemon posts to that URL. A rollback to an older daemon restores the previous CI delivery to the configured operator topic or the cluster topic.
 
 The target's revision comes from jj (`main@fork`, nine characters). Every CI and packaging build runs with it in `PASEO_BUILD_REVISION`; a hand-run `cargo build` without it shows the plain version. In a labelled build, the stamp is that commit's committer time: `YYMMDDHHMM` in Pacific time (America/Los_Angeles, set explicitly because Bakery and the Macs run in different zones). The label people see is `<stamp>-<first 8 of revision>`, e.g. `2612140733-c8c76e54` for `c8c76e54f`, committed 2026-12-14 07:33 Pacific. The same commit gets the same label on every host and every rebuild. It shows in `paseo --version`, `host.info` and `daemon.status` (`version_label`), upgrade records (`to.label`), the desktop and web apps, and the iOS About screen as `<label> (A|B)`. `rust/crates/protocol/build.rs` and `scripts/build-revision.mjs` read the time from jj, then git, for the same revision the hash names (for a local build with changes, @'s committer time). An explicit `PASEO_BUILD_STAMP` wins; the Linux wrapper sets it because it also passes it to the web export. Builds without a revision (releases) show the plain version.
@@ -62,6 +62,27 @@ Rules:
 - An inconclusive trial, where no canary provider could run a turn ([provider outages](rs-deploy.md#provider-outages)), is not a failure either. CI records the verdict `inconclusive`, alerts once per commit and tries the same commit again after the 30-minute gap. The commit is not skipped and the trial does not count toward the pause. The deploy wrapper's follower logs it as `inconclusive, not a build failure`.
 - Three consecutive failures on one host pause its deploys (`~/.paseo-rs/ci/paused`) and send an alert. Builds continue. Clear the pause by deleting the file.
 - M1 needs the signing identity in its login keychain. M2 has the signed-in Xcode account. Its daily Aqua job checks both development profiles at 09:17 using Xcode 16.2, which has the platform for iFirst. When fewer than 48 hours remain, it builds a throwaway project to refresh the profile. Check `~/.ios-xfer/profile-renew.log` on M2. M1 fetches the selected slot’s replacement over the LAN when needed and checks the team, bundle ID, signing certificate, device and expiry. If M2 has no fresh profile, the install waits for a later tick. Private keys stay on their Macs.
+
+## What triggers a build
+
+CI compares the build a host runs with the new `main` and builds only when something that host ships differs. A skipped commit logs `changes nothing <host> ships since <revision>` in `rs-ci.log`, and the host stays on its older label. Hosts can therefore show different labels while running equivalent code.
+
+| Change                                                       | bakery       | Mac bundle | iOS |
+| ------------------------------------------------------------ | ------------ | ---------- | --- |
+| Tests, docs, website, CI scripts                             | –            | –          | –   |
+| Daemon (`rust/crates`)                                       | daemon + web | yes        | –   |
+| Daemon code under `#[cfg(target_os = "linux")]`              | daemon + web | –          | –   |
+| Shared app code (`packages/app`, `client`, `protocol`, …)    | web only     | yes        | yes |
+| `.native`/`.ios` app files                                   | –            | –          | yes |
+| `.electron` app files, `packages/desktop`, `packages/server` | –            | yes        | –   |
+
+- The rules are the `RULES` table in `affected` (`scripts/rs-ci.sh`). A path that matches no rule builds everywhere, so add a rule when you add a top-level directory that ships nowhere. Add the path to the right rule when a build starts reading a file from an ignored directory.
+- Rust unit tests and per-OS items live inside source files. CI drops `#[cfg(test)]` blocks and the other OS's blocks before comparing. It recognizes only plain `test`, `all(test, …)`, `target_os` and `not(target_os)` attributes on a block item. Any other shape counts as a change.
+- The comparison starts at the installed build, not at the previous `main`. A docs commit on top of a failed or deferred daemon change still builds.
+- A web-only deploy on bakery (`paseo-rs-deploy --web`) swaps the web app in place. The daemon, its agents and the trial are not involved.
+- The Mac app and daemon ship in one bundle, so an app change still upgrades the daemon there.
+- M1 iOS compares with the archive it last built and the known-good slot. It keeps retrying an install the phone missed.
+- To force a build, run the host's deploy wrapper by hand. Check a range with `scripts/rs-ci.sh <host> affected <linux|web|mac|ios> <from> <to>`: exit status 10 means nothing changed.
 
 ## Concurrent builds
 

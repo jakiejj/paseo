@@ -173,14 +173,106 @@ pull_bundle() {
   echo "$dir/x/Paseo RS.app"
 }
 
+# The commit a build label (`<stamp>-<8 or 9 digits>`) names, in full. Fails when it names none here.
+label_commit() {
+  [[ "$1" =~ -([a-f0-9]{8,9})$ ]] || return 1
+  git -C "$REPO" rev-parse --verify -q "${BASH_REMATCH[1]}^{commit}"
+}
+installed_commit() { label_commit "$("$PASEO" --version 2>/dev/null | awk 'NR==1 {print $2}')"; }
+# The commit of the web app bakery serves (packages/app/build-env.cjs stamps it).
+web_commit() {
+  label_commit "-$(sed -n 's/.*"snapshotRevision":"\([a-f0-9]*\)".*/\1/p' "${PASEO_RS_HOME:-$HOME/.paseo-rs}/web/build-label.js" 2>/dev/null)"
+}
+
+# Whether what one surface ships differs between two commits. Surfaces: linux (the bakery daemon),
+# web (the web app bakery serves), mac (the desktop bundle: daemon, renderer, main process), ios.
+# Prints the first paths that matter. Returns 10 only when nothing does: a path no rule knows, or
+# any error, counts as a change, so a gap in these rules costs a build and never drops one.
+affected() { # surface from to
+  python3 -I - "$REPO" "$@" <<'PY'
+import re, subprocess, sys
+
+repo, surface, old, new = sys.argv[1:]
+
+def git(*args):
+    return subprocess.run(["git", "-C", repo, *args], stdout=subprocess.PIPE, check=True).stdout.decode("utf-8", "replace")
+
+DAEMON = {"linux", "mac"}
+APP = {"web", "mac", "ios"}
+# The first match decides. Paths are relative to the repo root.
+RULES = [(re.compile(pattern), surfaces) for pattern, surfaces in [
+    # Tests and their fixtures.
+    (r".*\.(test|spec|e2e)\.[cm]?[jt]sx?$", set()),
+    (r"rust/crates/[^/]+/(tests|benches)/", set()),
+    (r"rust/crates/[^/]+/src/(.*/)?tests(\.rs$|/)", set()),
+    (r"rust/app-adapter/test/", set()),
+    (r"packages/[^/]+/(tests?|e2e|maestro|perf|test-stubs|\.vitest-attachments)/", set()),
+    (r"packages/.*/(__tests__|__snapshots__|test-utils)/", set()),
+    (r"packages/server/src/server/parity/", set()),
+    # Docs, assets for stores and the site, and tooling that runs outside a build.
+    (r"[^/]*\.md$|rust/[^/]*\.md$|packages/([^/]+/)+(README|CHANGELOG)\.md$", set()),
+    (r"(docs|public-docs|assets|fastlane|docker|nix|plugin-examples|skills|\.github|\.claude|\.agents)/", set()),
+    (r"(flake\.(nix|lock)|knip\.json|lefthook\.yml|paseo\.json|\.ox[a-z]+rc\.json|vitest\.config\.ts|\.gitignore|\.dockerignore|LICENSE)$", set()),
+    (r"packages/(website|cli)/|packages/app/(gpui|fastlane|\.eas)/", set()),
+    # Installed by hand (scripts/ci/install.sh), so a build does not carry them.
+    (r"scripts/(ci/|rs-ci\.sh$|upstream-)|rust/scripts/", set()),
+    (r"scripts/(oxlint|test-support)/", set()),
+    # The daemon.
+    (r"rust/(app-adapter|client-ts)/", APP),
+    (r"rust/crates/(bench|codegen)/|rust/compat-gateway/", set()),
+    (r"rust/crates/lan/", DAEMON | {"ios"}),
+    (r"plugins/claude-usage-source/icon\.svg$", DAEMON),
+    # The iOS app links only paseo-lan, so it takes a dependency bump with its next build.
+    (r"rust/", DAEMON),
+    (r"plugins/", set()),
+    # The apps.
+    (r"scripts/build-desktop-rs\.mjs$|packages/(desktop|server)/", {"mac"}),
+    (r"scripts/build-ios-device\.mjs$", {"ios"}),
+    (r"scripts/build-(apk|ios-simulator)\.mjs$", set()),
+    (r"packages/(app/modules/[^/]+|expo-two-way-audio|react-native-enriched-markdown)/android/", set()),
+    (r"packages/(app/modules/[^/]+|expo-two-way-audio|react-native-enriched-markdown)/ios/", {"ios"}),
+    (r"packages/app/.*\.android\.[jt]sx?$", set()),
+    (r"packages/app/.*\.(ios|native)\.[jt]sx?$", {"ios"}),
+    (r"packages/app/.*\.electron\.[jt]sx?$", {"mac"}),
+    (r"packages/app/.*\.web\.[jt]sx?$", {"web", "mac"}),
+    (r"packages/|patches/|package(-lock)?\.json$|scripts/(apply-rs-web-icons|generate-rs-icons)\.mjs$", APP),
+]]
+
+def ships(path):
+    return next((surface in surfaces for rule, surfaces in RULES if rule.match(path)), True)
+
+# Rust keeps unit tests and per-OS code inside the source file. Drop the items this surface never
+# compiles before comparing. Only an item that opens a block and closes it at its own indentation
+# (as rustfmt writes it) is dropped; anything else stays and counts.
+OTHER_OS = {"linux": r'target_os = "macos"|not\(target_os = "linux"\)',
+            "mac": r'target_os = "linux"|not\(target_os = "macos"\)'}.get(surface, r"test")
+ITEM = re.compile(
+    r"^(?P<i> *)#\[cfg\((?:test|all\(test, [^\]\n]*\)|" + OTHER_OS + r")\)\]\n"
+    r"(?P=i)(?:pub(?:\([^)\n]*\))? )?(?:(?:async|unsafe|const) )*(?:fn|mod|impl|struct|enum)\b[^\n]*\{\n"
+    r".*?^(?P=i)\}\n", re.M | re.S)
+
+def same_rust(path):
+    before, after = (ITEM.sub("", git("show", f"{rev}:{path}")) for rev in (old, new))
+    return before == after
+
+hits = []
+fields = git("diff", "--name-status", "--no-renames", "-z", old, new).split("\0")
+for status, path in zip(fields[::2], fields[1::2]):
+    if ships(path) and not (status == "M" and path.endswith(".rs") and same_rust(path)):
+        hits.append(path)
+if not hits:
+    sys.exit(10)
+print(" ".join(hits[:3]) + (f" and {len(hits) - 3} more" if len(hits) > 3 else ""))
+PY
+}
+unaffected() { affected "$@" >/dev/null 2>&1; [ $? = 10 ]; }
+
 # M2 deploys at most every 30 minutes, so it rarely has a bundle for main's tip. When it has none,
 # M1 takes the newest one M2 still publishes that lies between M1's installed build and the tip.
 # Prints those revisions newest first; prints nothing when the installed revision is unknown.
 older_bundles() { # tip
   local tip=$1 installed listing rev
-  installed=$("$PASEO" --version 2>/dev/null | awk 'NR==1 {print $2}')
-  [[ "$installed" =~ -([a-f0-9]{8,9})$ ]] || return 0
-  installed=$(git -C "$REPO" rev-parse --verify -q "${BASH_REMATCH[1]}^{commit}") || return 0
+  installed=$(installed_commit) || return 0
   listing=$(peer_ssh "ls -1 \$HOME/$BUNDLES" 2>/dev/null) || return 0
   while IFS= read -r rev; do
     [[ "$rev" =~ ^[a-f0-9]{9}$ ]] || continue
@@ -628,6 +720,10 @@ record() { # commit verdict detail
   put "verdict.$1" "$2 ${LABEL:--} $(date +%s) $3"
 }
 
+# `affected <linux|web|mac|ios> <from> <to>`: 0 and the paths that matter, or 10 when none do.
+# rs-ios-m1.sh asks this too.
+if [ "$CMD" = affected ]; then affected "${3:?surface}" "${4:?from}" "${5:?to}"; exit $?; fi
+
 case "$CMD" in
   ios-profile|ios-store|ios-install)
     [[ "$ROLE" = m1 ]] || exit 2
@@ -740,6 +836,22 @@ if [ "$TARGET" = "$SEEN" ]; then exit 0; fi
 put seen "$TARGET"   # newest only: a commit that moved on before its build starts is skipped
 if [ "$(get skipped | grep -c "^$TARGET\$")" -gt 0 ]; then log "$TARGET was skipped before"; exit 0; fi
 
+# Build only when main changed something this host ships since the build it runs. The comparison
+# starts at the installed build, so changes behind a skipped, failed or deferred commit still count.
+WEB_ONLY=0
+if BASE=$(installed_commit) && [ -n "$BASE" ]; then
+  SURFACE=mac
+  [ "$ROLE" != bakery ] || SURFACE=linux
+  if unaffected "$SURFACE" "$BASE" "$TARGET"; then
+    if [ "$ROLE" = bakery ] && ! { WEB_BASE=$(web_commit) && unaffected web "$WEB_BASE" "$TARGET"; }; then
+      WEB_ONLY=1
+    else
+      log "$TARGET changes nothing $ROLE ships since ${BASE:0:9}; not building"
+      exit 0
+    fi
+  fi
+fi
+
 # At most one deploy per 30 min: a newer commit waits for the gap to pass.
 LAST_DEPLOY=$(get last_deploy_at || echo 0)
 if [ $(( $(date +%s) - ${LAST_DEPLOY:-0} )) -lt "$MIN_GAP" ]; then
@@ -840,9 +952,9 @@ if [ "$ROLE" != bakery ]; then
   put seen "$TARGET"
 fi
 
-update_providers "$TARGET"
+if [ "$WEB_ONLY" = 0 ]; then update_providers "$TARGET"; fi
 restart_if_cancelled
-if ! WHY=$(holder_upgrade_test "$TARGET"); then
+if [ "$WEB_ONLY" = 0 ] && ! WHY=$(holder_upgrade_test "$TARGET"); then
   restart_if_cancelled
   # The commit cannot take over this home's holder: skipped and counted like a failed trial, with
   # the live daemon untouched.
@@ -858,7 +970,9 @@ fi
 if [ "$ROLE" != bakery ] && [ "$INPUT" = "$TARGET" ] && [ -L "${PASEO_RS_HOME:-$HOME/.paseo-rs}/agent-store.owner" ]; then
   if bundle=$(pull_bundle "$TARGET"); then INPUT=$bundle; fi
 fi
-if [ "$INPUT" = "$TARGET" ]; then
+if [ "$WEB_ONLY" = 1 ]; then
+  log "building the web app only for $TARGET: the daemon is unchanged since ${BASE:0:9}"
+elif [ "$INPUT" = "$TARGET" ]; then
   log "building $TARGET"
 else
   log "deploying bundle $TARGET from the other Mac over LAN"
@@ -869,7 +983,11 @@ if [ -n "${RS_CI_PHASE:-}" ] && ! grep -q RS_CI_PHASE "$DEPLOY" 2>/dev/null; the
 fi
 restart_if_cancelled
 DEPLOY_LOG_AT=$(deploy_log_size)
-OUT=$("$DEPLOY" "$INPUT" 2>>"$LOG"); rc=$?
+if [ "$WEB_ONLY" = 1 ]; then
+  OUT=$("$DEPLOY" --web "$TARGET" 2>>"$LOG"); rc=$?
+else
+  OUT=$("$DEPLOY" "$INPUT" 2>>"$LOG"); rc=$?
+fi
 restart_if_cancelled
 # The wrapper stages its own APFS clone for the trial.
 if [ "$ROLE" != bakery ]; then rm -rf "$STATE/pull-$TARGET"; fi
@@ -901,6 +1019,15 @@ if [ $rc != 0 ]; then
   record "$TARGET" build-failed "$ENDS"
   notify_failure build "Build failed" "build failed $TARGET on $ROLE: $ENDS"
   exit 1
+fi
+
+if [ "$WEB_ONLY" = 1 ]; then
+  # No daemon upgrade, so no trial to wait for.
+  date +%s > "$STATE/last_deploy_at"
+  put fails 0
+  record "$TARGET" pass "web app only"
+  log "$TARGET: web app deployed; the daemon keeps running ${BASE:0:9}"
+  exit 0
 fi
 
 ATTEMPT=$(marker_attempt "$OUT") || { log "no ATTEMPT line from the deploy; not waiting"; mac_alert "Missing upgrade ID ($TARGET)"; ntfy "no upgrade id from $ROLE deploy of $TARGET"; exit 1; }

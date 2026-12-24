@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -21,6 +24,8 @@ import { runInNewContext } from "node:vm";
 import { PUBLISH_WORKSPACES } from "./publish-release-packages.mjs";
 
 const repoRoot = new URL("../", import.meta.url);
+// rs-ci.sh leaves its main watcher in a sleep that holds the test's output open until it ends.
+process.env.RS_CI_WATCH_SECS ??= "1";
 // Ruby parses the workflow YAML and runs the Fastlane tests; hosts without it skip those checks.
 const hasRuby = spawnSync("ruby", ["--version"]).status === 0;
 const ciWorkflowPath = new URL(".github/workflows/ci.yml", repoRoot);
@@ -3205,6 +3210,240 @@ bash "$1" bakery rollback
       posts.map((line) => line.split("/").at(-1)),
       ["operator", "operator", "legacy", "phone"],
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// A repository with one commit per change, for CI's "does this host need it" checks.
+function changeRepo(root) {
+  const repo = join(root, "repo");
+  const git = (...args) =>
+    execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+      encoding: "utf8",
+    }).trim();
+  mkdirSync(repo, { recursive: true });
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "fork", repo);
+  const commit = (files) => {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(repo, path, ".."), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+    git("add", "-A");
+    git("commit", "-q", "-m", "change");
+    return git("rev-parse", "--short=9", "HEAD");
+  };
+  return { repo, commit };
+}
+
+test("rs-ci maps each change to the builds that ship it", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ci-affected-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot).pathname;
+  const rust = (linux, unit, shared = "1") => `pub fn shared() -> u8 {
+    ${shared}
+}
+
+#[cfg(target_os = "linux")]
+fn only_linux() -> u8 {
+    ${linux}
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unit() {
+        ${unit}
+    }
+}
+`;
+  const source = "rust/crates/daemon/src/lib.rs";
+  try {
+    const { repo, commit } = changeRepo(root);
+    const affected = (surface, from, to) =>
+      spawnSync("bash", [ci, "m2", "affected", surface, from, to], {
+        encoding: "utf8",
+        env: { ...process.env, HOME: root, RS_CI_REPO: repo, RS_CI_STATE: join(root, "state") },
+      }).status;
+    let from = commit({ [source]: rust("1", "assert!(true);") });
+    for (const [files, expected] of [
+      [{ [source]: rust("1", "assert!(1 == 1);") }, []],
+      [{ [source]: rust("2", "assert!(1 == 1);") }, ["linux"]],
+      [{ [source]: rust("2", "assert!(1 == 1);", "2") }, ["linux", "mac"]],
+      [{ "rust/crates/daemon/tests/cli.rs": "x" }, []],
+      [{ "docs/a.md": "x", "packages/app/src/a.test.ts": "x", "scripts/rs-ci.sh": "x" }, []],
+      [{ "packages/app/src/a.tsx": "x" }, ["web", "mac", "ios"]],
+      [{ "packages/app/src/a.native.tsx": "x" }, ["ios"]],
+      [{ "packages/app/src/a.electron.tsx": "x" }, ["mac"]],
+      [{ "packages/desktop/src/main.ts": "x" }, ["mac"]],
+      [{ "rust/crates/lan/src/lib.rs": "x" }, ["linux", "mac", "ios"]],
+      [{ "something-new/file": "x" }, ["linux", "web", "mac", "ios"]],
+    ]) {
+      const to = commit(files);
+      const got = ["linux", "web", "mac", "ios"].filter((surface) => {
+        const status = affected(surface, from, to);
+        assert.ok(status === 0 || status === 10, `${surface}: ${status}`);
+        return status === 0;
+      });
+      assert.deepEqual(got, expected, Object.keys(files).join(" "));
+      from = to;
+    }
+    assert.notEqual(affected("linux", "deadbeef0", from), 10);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rs-ci skips a main that changes nothing the host ships, and deploys app changes alone on Linux", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ci-relevant-"));
+  const ci = new URL("scripts/rs-ci.sh", repoRoot).pathname;
+  try {
+    const { repo, commit } = changeRepo(root);
+    const base = commit({ "rust/crates/daemon/src/lib.rs": "a", "packages/app/src/a.ts": "a" });
+    const testsOnly = commit({ "rust/crates/daemon/tests/cli.rs": "b" });
+    const app = commit({ "packages/app/src/a.ts": "b" });
+    const daemon = commit({ "rust/crates/daemon/src/lib.rs": "b" });
+    const afterDaemon = commit({ "docs/a.md": "b" });
+    const cli = join(root, "cli");
+    const deploy = join(root, "deploy");
+    writeFileSync(
+      cli,
+      `#!/bin/bash\n[ "$1" != --version ] || echo "paseo 2612171010-$INSTALLED"\n`,
+      {
+        mode: 0o755,
+      },
+    );
+    // Uses RS_CI_PHASE like the real wrapper. A full deploy stops at the build.
+    writeFileSync(
+      deploy,
+      '#!/bin/bash\n: "$RS_CI_PHASE"\necho "$*" >> "$CALLS"\n[ "$1" = --web ]\n',
+      {
+        mode: 0o755,
+      },
+    );
+    let runs = 0;
+    const deployed = (role, target, { installed = base, web = base } = {}) => {
+      const home = join(root, `home-${(runs += 1)}`);
+      const calls = join(home, "calls");
+      mkdirSync(join(home, "web"), { recursive: true });
+      mkdirSync(join(home, "Applications/Paseo CI.app"), { recursive: true });
+      writeFileSync(
+        join(home, "web/build-label.js"),
+        `window.__PASEO_BUILD__={"snapshotRevision":"${web}","snapshotStamp":"2612171010","iosSlot":""};\n`,
+      );
+      spawnSync(
+        "bash",
+        [
+          "-c",
+          `jj() { echo "$REV"; }
+dscacheutil() { return 1; }
+osascript() { echo "Update now"; }
+open() { :; }
+curl() { :; }
+export -f jj dscacheutil osascript open curl
+bash "$1" "$2" run`,
+          "test",
+          ci,
+          role,
+        ],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: home,
+            PASEO_RS_HOME: home,
+            RS_CI_STATE: join(home, "state"),
+            RS_CI_REPO: repo,
+            RS_CI_REMOTE: "fork",
+            RS_CI_PASEO: cli,
+            RS_CI_DEPLOY: deploy,
+            RS_CI_NTFY: "",
+            CALLS: calls,
+            INSTALLED: installed.slice(0, 8),
+            REV: target,
+          },
+        },
+      );
+      assert.equal(readFileSync(join(home, "state/seen"), "utf8").trim(), target);
+      return existsSync(calls) ? readFileSync(calls, "utf8").trim() : "";
+    };
+    assert.equal(deployed("bakery", testsOnly), "");
+    assert.equal(deployed("m2", testsOnly), "");
+    assert.equal(deployed("bakery", app), `--web ${app}`);
+    assert.equal(deployed("m2", app), app);
+    // The daemon stays on the base build after a web-only deploy, so compare the web app's own label.
+    assert.equal(deployed("bakery", app, { web: app }), "");
+    // A docs commit on top of an undeployed daemon change still brings that change in.
+    assert.equal(deployed("bakery", afterDaemon), afterDaemon);
+    assert.equal(deployed("bakery", afterDaemon, { installed: daemon, web: daemon }), "");
+    // An installed build this repository does not know is no reason to skip.
+    assert.equal(deployed("bakery", testsOnly, { installed: "deadbeef0" }), testsOnly);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("M1 keeps the iOS build it has when main changes nothing in the app", () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-ios-relevant-"));
+  const bin = join(root, ".local/bin");
+  const xfer = join(root, ".ios-xfer");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(xfer);
+  // The script puts ~/.cargo/bin first on PATH, so its plain `jj` calls find this one too.
+  mkdirSync(join(root, ".cargo/bin"), { recursive: true });
+  const jj = join(root, ".cargo/bin/jj");
+  try {
+    const { repo, commit } = changeRepo(root);
+    const built = commit({ "packages/app/src/a.ts": "a" });
+    const daemon = commit({ "rust/crates/daemon/src/lib.rs": "b" });
+    const app = commit({ "packages/app/src/a.ts": "b" });
+    copyFileSync(new URL("scripts/rs-ci.sh", repoRoot), join(bin, "rs-ci.sh"));
+    chmodSync(join(bin, "rs-ci.sh"), 0o755);
+    writeFileSync(
+      join(bin, "paseo-rs-ios-sign"),
+      `#!/bin/bash
+case "$1" in
+  candidate-slot) echo B ;;
+  status) printf 'known-good: A\\nslot A (sh.paseo.rs): %s (build 1)\\nslot B (sh.paseo.rs.b): empty (build unknown)\\n' "$GOOD" ;;
+  *) echo "signed $*" ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      jj,
+      `#!/bin/bash\nif [ "$1 $2" = "git clone" ]; then exit 9; fi\nif [[ $* == *' log '* ]]; then echo "$REV"; fi\n`,
+      { mode: 0o755 },
+    );
+    const archive = join(xfer, "PaseoRS-B.app.tgz");
+    writeFileSync(archive, "archive");
+    const sha = createHash("sha256").update("archive").digest("hex");
+    const tick = (revision, archived, good) => {
+      writeFileSync(
+        join(xfer, "PaseoRS-B.app.meta"),
+        `slot=B\nrevision=${archived}\nbuild_number=19003000\nsha256=${sha}\n`,
+      );
+      return spawnSync(
+        "bash",
+        [new URL("scripts/ci/rs-ios-m1.sh", repoRoot).pathname, repo, join(root, "state")],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: root,
+            RS_CI_DEVELOPER_DIR: "/x",
+            RS_CI_IOS_MODE: "ab",
+            RS_CI_JJ: jj,
+            GOOD: good,
+            REV: revision,
+          },
+        },
+      ).stdout;
+    };
+    // The archive on hand still goes to the signer, which retries an install the phone missed.
+    assert.match(tick(daemon, built, "123456789"), new RegExp(`signed candidate ${built}`));
+    assert.match(tick(daemon, "123456789", built), /known-good .*; not building/);
+    assert.match(tick(app, built, "123456789"), new RegExp(`building unsigned .* ${app}`));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
