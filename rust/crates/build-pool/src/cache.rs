@@ -196,13 +196,19 @@ fn interrupted(error: &anyhow::Error) -> bool {
         .is_some_and(|e| e.kind() == io::ErrorKind::Interrupted)
 }
 
-fn dependency_env(vars: impl Iterator<Item = (OsString, OsString)>) -> Vec<(OsString, OsString)> {
+/// Environment the manager reads. Leave out what it ignores: shell profiles export
+/// `BUN_INSTALL` and `PNPM_HOME` but the daemon has neither, and a key that includes them
+/// keeps the daemon and agents from sharing an npm install.
+fn dependency_env(
+    manager: &str,
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, OsString)> {
     let mut env: Vec<_> = vars
         .filter(|(k, _)| {
             let key = k.to_string_lossy().to_ascii_lowercase();
             key.starts_with("npm_config_")
-                || key.starts_with("bun_install")
-                || key.starts_with("pnpm_")
+                || manager == "bun" && key.starts_with("bun_install")
+                || manager == "pnpm" && key.starts_with("pnpm_")
                 || key == "node_env"
                 || key == "ci"
         })
@@ -325,7 +331,7 @@ impl Install {
         {
             parts.push(output(crate::project_command(pool,project,"node")?.args(["-p","JSON.stringify([process.version,process.versions.modules,process.report.getReport().header.glibcVersionRuntime])"]))?.into_bytes());
         }
-        for (k, v) in dependency_env(std::env::vars_os()) {
+        for (k, v) in dependency_env(&self.manager, std::env::vars_os()) {
             parts.push(k.as_encoded_bytes().to_vec());
             parts.push(v.as_encoded_bytes().to_vec());
         }
@@ -484,9 +490,26 @@ mod tests {
             ("PWD".into(), "ignored".into()),
             ("CI".into(), "1".into()),
         ];
-        let env = dependency_env(vars.clone().into_iter());
+        let env = dependency_env("npm", vars.clone().into_iter());
         assert_eq!(env.len(), 3);
-        assert_eq!(env, dependency_env(vars.into_iter().rev()));
+        assert_eq!(env, dependency_env("npm", vars.into_iter().rev()));
+    }
+
+    #[test]
+    fn dependency_environment_ignores_other_managers() {
+        let vars = [
+            ("BUN_INSTALL".into(), "/home/me/.bun".into()),
+            ("PNPM_HOME".into(), "/home/me/.pnpm".into()),
+        ];
+        let keys = |manager| {
+            dependency_env(manager, vars.clone().into_iter())
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        assert!(keys("npm").is_empty());
+        assert_eq!(keys("bun"), ["BUN_INSTALL"]);
+        assert_eq!(keys("pnpm"), ["PNPM_HOME"]);
     }
 
     #[test]

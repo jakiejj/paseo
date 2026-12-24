@@ -510,7 +510,7 @@ fn attempt(step: &Step, rule: &Rule, dir: &Path, cache: &Path) -> Result<(), Str
         {
             match paseo_build::restore_new_workspace(step.dest) {
                 Ok(()) => return Ok(()),
-                Err(e) => tracing::debug!("npm snapshot unavailable: {e:#}"),
+                Err(e) => tracing::info!("npm snapshot unavailable: {e:#}"),
             }
         }
         if stale {
