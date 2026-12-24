@@ -7,7 +7,7 @@ use std::{
     fs::{self, File},
     io::ErrorKind,
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Serialize, Debug)]
@@ -287,33 +287,55 @@ impl Pool {
         }
         Ok(None)
     }
-    /// Running jobs per `project` or `checkout`, the record's file name. Reads files and
-    /// never probes the locks: even taking a free permit for a moment changes admission.
+    /// The nonce a permit's last owner left, and its pid while that process lives. Reads files
+    /// and never probes the locks: even taking a free permit for a moment changes admission.
+    fn owner(&self, permit: &Path) -> Option<(String, Option<i32>)> {
+        let nonce = fs::read_to_string(permit.join("owner")).ok()?;
+        let pid = nonce
+            .split_once('-')
+            .and_then(|(pid, _)| pid.parse::<i32>().ok())
+            .filter(|&pid| pid > 1)
+            .filter(|&pid| Pid::from_raw(pid).is_some_and(|p| test_kill_process(p).is_ok()));
+        Some((nonce, pid))
+    }
+    /// Whether another live process was the last to take each permit. It may have released one
+    /// since, so this can be wrong for as long as that process lives.
+    fn all_taken(&self, kind: &str, n: usize) -> bool {
+        (0..n).all(|i| {
+            let owner = self.owner(&self.root.join(format!("{kind}-{i}")));
+            owner
+                .and_then(|(_, pid)| pid)
+                .is_some_and(|pid| pid.unsigned_abs() != std::process::id())
+        })
+    }
+    /// Running jobs per `project` or `checkout`, the record's file name.
     fn running(&self, kind: &str, n: usize, by: &str) -> HashMap<String, usize> {
         let mut out = HashMap::new();
         for i in 0..n {
             let path = self.root.join(format!("{kind}-{i}"));
-            let Ok(owner) = fs::read_to_string(path.join("owner")) else {
+            let Some((owner, pid)) = self.owner(&path) else {
                 continue;
             };
             let Ok(record) = fs::read_to_string(path.join(by)) else {
                 continue;
             };
             // Both files survive the release, so the owner must also be alive.
-            let alive = owner
-                .split_once('-')
-                .and_then(|(pid, _)| pid.parse::<i32>().ok())
-                .filter(|&pid| pid > 1)
-                .and_then(Pid::from_raw)
-                .is_some_and(|pid| test_kill_process(pid).is_ok());
             if let Some((nonce, name)) = record.split_once(' ')
                 && nonce == owner
-                && alive
+                && pid.is_some()
             {
                 *out.entry(name.to_owned()).or_default() += 1;
             }
         }
         out
+    }
+    /// The permits a job of this kind waits for first.
+    fn permits(&self, kind: &str) -> (&'static str, usize) {
+        if kind == "heavy" {
+            ("heavy", self.limits.heavy)
+        } else {
+            ("slot", self.limits.slots)
+        }
     }
     /// Whether another waiter of this kind goes before `own`.
     fn yields(&self, own: &Path, kind: &str) -> Result<bool> {
@@ -329,11 +351,7 @@ impl Pool {
                 Some((name, project))
             })
             .collect();
-        let (lease, n) = if kind == "heavy" {
-            ("heavy", self.limits.heavy)
-        } else {
-            ("slot", self.limits.slots)
-        };
+        let (lease, n) = self.permits(kind);
         let served = tickets
             .iter()
             .filter_map(|(name, _)| checkout(name))
@@ -399,9 +417,19 @@ impl Pool {
         // TEMP(build-metrics): remove after 2027-01-06
         crate::metrics::queued(self);
         let mut reason = String::new();
+        let (permit, permits) = self.permits(kind);
+        let mut looked: Option<Instant> = None;
         loop {
-            // The turn first: measuring memory starts a process on macOS, and 40 waiting jobs
-            // doing that several times a second used half a CPU.
+            // Looking opens every ticket, so waiters that all look at every poll cost the square
+            // of the queue: 40 of them used half a CPU on a Mac.
+            if looked.is_some_and(|at| at.elapsed() < LOOK_ANYWAY)
+                && self.all_taken(permit, permits)
+            {
+                tokio::time::sleep(POLL).await;
+                continue;
+            }
+            looked = Some(Instant::now());
+            // The turn first: measuring memory starts a process on macOS.
             let capacity = if self.yields(&path, kind)? {
                 None
             } else {
@@ -464,7 +492,7 @@ impl Pool {
                 }
                 reason = why.to_owned();
             }
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(POLL).await;
         }
     }
 }
@@ -519,6 +547,12 @@ fn checkout(ticket: &str) -> Option<&str> {
     let ticket = ticket.strip_prefix(DEPLOY_LANE).unwrap_or(ticket);
     ticket.split('-').nth(3)
 }
+
+/// How often a waiter checks for a free permit.
+const POLL: Duration = Duration::from_millis(400);
+
+/// How long a waiter trusts `all_taken`, which misses a permit whose owner lives on.
+const LOOK_ANYWAY: Duration = Duration::from_secs(2);
 
 /// How long a checkout's last turn counts. Longer than any wait.
 const TURN_MEMORY: Duration = Duration::from_secs(24 * 60 * 60);
