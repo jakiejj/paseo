@@ -154,11 +154,11 @@ pub fn args(o: &SideOpen) -> Vec<String> {
 }
 
 /// The side process's environment: the adapter's, as the SDK sets it for the CLI.
-fn env(launch_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+fn env(launch: &paseo_plugin::ProviderLaunch) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = std::env::vars()
-        .filter(|(k, _)| !k.starts_with("PASEO_"))
+        .filter(|(k, _)| !k.starts_with("PASEO_") && !launch.unset_env.contains(k))
         .collect();
-    env.extend(launch_env.clone());
+    env.extend(launch.env.clone());
     env.insert("CLAUDE_CODE_ENTRYPOINT".into(), "sdk-ts".into());
     env
 }
@@ -172,7 +172,7 @@ impl SideConversations for Claude {
         let mut child = tokio::process::Command::new(&bin)
             .args(args(&o))
             .env_clear()
-            .envs(env(&o.launch.env))
+            .envs(env(&o.launch))
             .current_dir(&o.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -160,13 +160,28 @@ pub trait Handler: Send + Sync + 'static {
 }
 
 /// What to run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Launch {
     pub command: String,
     pub args: Vec<String>,
+    /// Removed from the environment the command inherits, before `env` applies.
+    pub unset_env: Vec<String>,
     pub env: BTreeMap<String, String>,
     /// How the daemon talks to the command.
     pub adapter: Adapter,
+}
+
+/// An ACP adapter, unless the caller says otherwise.
+impl From<paseo_plugin::ProviderLaunch> for Launch {
+    fn from(launch: paseo_plugin::ProviderLaunch) -> Self {
+        Self {
+            command: launch.command,
+            args: launch.args,
+            unset_env: launch.unset_env,
+            env: launch.env,
+            adapter: Adapter::Acp,
+        }
+    }
 }
 
 /// Starts a native adapter in-process: drives `launch` in `cwd` and returns
@@ -304,6 +319,9 @@ impl Conn {
                 if key.to_string_lossy().starts_with("PASEO_") {
                     cmd.env_remove(key);
                 }
+            }
+            for key in &launch.unset_env {
+                cmd.env_remove(key);
             }
         }
         cmd.args(&launch.args)

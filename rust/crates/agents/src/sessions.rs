@@ -1185,17 +1185,18 @@ pub(crate) fn recent(
 ) -> paseo_core::agent_api::RecentSessions {
     use paseo_core::agent_api::{RecentSession, RecentSessions, SessionProviderError};
     let mut found = RecentSessions::default();
+    let stores = providers.stores();
     let mut selected = p.providers.unwrap_or_else(|| providers.ids());
+    selected.retain(|id| providers.enabled(id));
     selected.sort();
-    selected.dedup();
+    let mut read = std::collections::HashSet::new();
+    selected.retain(|id| read.insert(stores.get(id).cloned().unwrap_or_else(|| id.clone())));
     for provider in selected {
-        if !providers.enabled(&provider) {
-            continue;
-        }
+        let base = providers.base(&provider);
         let Some((_, dir)) = providers.transcripts(&provider) else {
             continue;
         };
-        let (root, depth) = match provider.as_str() {
+        let (root, depth) = match base.as_str() {
             "claude" => (dir.join("projects"), 1),
             "codex" => (dir.join("sessions"), 3),
             _ => continue,
@@ -1218,7 +1219,7 @@ pub(crate) fn recent(
             .collect();
         files.sort_by_key(|f| std::cmp::Reverse(f.0));
         for (last_activity_at, path) in files.into_iter().take(SCAN_LIMIT) {
-            let session = if provider == "claude" {
+            let session = if base == "claude" {
                 claude_session(&path, true)
             } else {
                 codex_session(&path, None)

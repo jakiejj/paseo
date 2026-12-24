@@ -115,6 +115,7 @@ impl Fake {
             command: path_str(&self.exe),
             args: vec!["acp".into()],
             env,
+            ..Default::default()
         }
     }
 

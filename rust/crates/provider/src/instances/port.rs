@@ -88,6 +88,30 @@ impl InstancePort {
         })))
     }
 
+    /// Whether this port was built from the same base and saved configuration.
+    pub fn is_for(
+        &self,
+        base: &str,
+        settings: &Map<String, Value>,
+        env: &BTreeMap<String, String>,
+    ) -> bool {
+        self.0.base == base && self.0.settings == *settings && self.0.env == *env
+    }
+
+    pub fn base(&self) -> &str {
+        &self.0.base
+    }
+
+    /// Whether the user saved any of its settings.
+    pub fn is_configured(&self) -> bool {
+        !self.0.settings.is_empty()
+    }
+
+    /// The instance's own configured `env`.
+    pub fn env(&self) -> &BTreeMap<String, String> {
+        &self.0.env
+    }
+
     /// The directories the saved settings choose. One that is not valid is left out, so it can
     /// be repaired in Settings.
     pub fn directories(&self) -> BTreeMap<String, ResolvedDirectory> {

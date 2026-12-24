@@ -29,6 +29,8 @@ use paseo_provider::acp::{
     STEER_METHOD, TASK_NOT_FOUND, TASK_STOP_METHOD, TASKS_CHANGED_METHOD, TASKS_METHOD,
 };
 
+use paseo_provider::instances::codex::API_KEY_PROVIDER_NAME;
+
 /// Private to the in-process pair. The normal task list is a presentation
 /// of commands in the root thread, not proof all loaded threads are idle.
 pub const CAN_STOP: &str = "_paseo/codex/canStopRuntime";
@@ -61,6 +63,7 @@ pub fn launch_app_server(l: &paseo_plugin::ProviderLaunch) -> Launch {
         } else {
             vec!["app-server".into()]
         },
+        unset_env: l.unset_env.clone(),
         env: l.env.clone(),
         adapter: paseo_provider::acp::Adapter::Native(spawn),
     }
@@ -155,8 +158,11 @@ impl Handler for Quiet {
 
 /// Start `codex app-server` and return the runtime's end of the ACP pair.
 pub fn spawn(launch: &Launch, cwd: &Path, client: Arc<dyn Handler>) -> anyhow::Result<Arc<Conn>> {
-    let inner = Arc::new(Inner::default());
     let launch = app_server_launch(launch);
+    let inner = Arc::new(Inner {
+        custom_provider: CustomProvider::of(&launch.args),
+        ..Inner::default()
+    });
     let app = Conn::spawn_process(&launch, cwd, Arc::new(AppSide(inner.clone())))?;
     let (ours, agent) =
         Conn::in_process(client, Arc::new(AcpSide(inner.clone())), Some(app.clone()));
@@ -182,8 +188,43 @@ fn app_server_launch(launch: &Launch) -> Launch {
     launch
 }
 
+/// The model provider of an instance with its own endpoint (`customCodexConfig`).
+struct CustomProvider {
+    selected: String,
+    /// Every key the launch defines, the selected one included.
+    keys: Vec<String>,
+}
+
+impl CustomProvider {
+    /// Read back from the arguments the launch was given.
+    fn of(args: &[String]) -> Option<Self> {
+        let string = |value: &str| serde_json::from_str::<String>(value).ok();
+        let mut selected = None;
+        let mut names = HashMap::new();
+        for setting in args.iter().filter_map(|arg| arg.split_once('=')) {
+            if setting.0 == "model_provider" {
+                selected = string(setting.1);
+            } else if let Some(key) = setting
+                .0
+                .strip_prefix("model_providers.")
+                .and_then(|rest| rest.strip_suffix(".name"))
+            {
+                names.insert(key.to_owned(), string(setting.1));
+            }
+        }
+        let selected = selected?;
+        // An API key alone selects a provider too, but leaves a thread the one it was saved with.
+        let name = names.get(&selected)?.as_deref()?;
+        (name != API_KEY_PROVIDER_NAME).then(|| Self {
+            selected,
+            keys: names.into_keys().collect(),
+        })
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    custom_provider: Option<CustomProvider>,
     /// To `codex app-server`.
     app: OnceLock<Arc<Conn>>,
     /// The agent end of the ACP pair: to the runtime.
@@ -747,6 +788,16 @@ impl Inner {
         self.load_models().await;
         let mut p = self.thread_params(params);
         p["threadId"] = json!(sid);
+        if let Some(custom) = &self.custom_provider {
+            let read = json!({"threadId": sid, "includeTurns": false});
+            let saved = self.app()?.request("thread/read", read).await?;
+            // The thread's provider when it is one of ours. Any other thread gets the explicit
+            // selection, so Codex can refuse the mismatch.
+            p["modelProvider"] = match saved["thread"]["modelProvider"].as_str() {
+                Some(saved) if custom.keys.iter().any(|key| key == saved) => json!(saved),
+                _ => json!(custom.selected),
+            };
+        }
         let resp = self.app()?.request("thread/resume", p).await?;
         self.adopt(&resp);
         self.restore(&resp);
@@ -1657,7 +1708,7 @@ impl Inner {
 mod tests {
     use super::{app_server_launch, failed_turn, may_change_tasks, paged};
     use async_trait::async_trait;
-    use paseo_provider::acp::{Adapter, Conn, Handler, Launch, RpcError};
+    use paseo_provider::acp::{Conn, Handler, Launch, RpcError};
     use serde_json::{Value, json};
     use std::sync::Arc;
 
@@ -1670,7 +1721,7 @@ mod tests {
             command: "codex".into(),
             args: vec!["app-server".into()],
             env: [("PASEO_AGENT_ID".to_string(), id.to_string())].into(),
-            adapter: Adapter::Acp,
+            ..Default::default()
         };
         assert_eq!(
             app_server_launch(&launch).args,

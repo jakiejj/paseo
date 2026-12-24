@@ -530,6 +530,7 @@ async fn run(case: &str) -> Played {
         .chain([("ANTHROPIC_BASE_URL".to_string(), String::new())])
         .collect(),
         adapter: Adapter::Native(super::spawn),
+        ..Default::default()
     };
     let steps: Vec<Value> = script
         .lines()

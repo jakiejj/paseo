@@ -46,6 +46,8 @@ const READS: &[&str] = &[
     "agent.wait",
     "provider.controls.list",
     "provider.installation.check_updates.request",
+    paseo_core::agent_api::PROVIDER_ACCOUNTS,
+    "provider.instances.list",
     "provider.list",
 ];
 

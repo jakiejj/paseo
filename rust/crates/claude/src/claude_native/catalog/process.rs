@@ -53,7 +53,7 @@ pub(crate) fn resolve_binary(launch: &Launch, env: &BTreeMap<String, String>) ->
 /// The environment a `claude` process of this catalog runs in, and the one its settings are read
 /// from: what any Claude Code child gets.
 pub(crate) fn process_env(launch: &Launch) -> BTreeMap<String, String> {
-    launch::child_env(launch::inherited_env(), &launch.env, false)
+    launch::launch_env(launch, false)
 }
 
 /// `discoverClaudeModels`: runs `claude` in a private directory and returns the result of its
@@ -345,8 +345,7 @@ touch '{}'"#,
         Launch {
             command: "/bin/sh".into(),
             args: vec!["-c".into(), script.into(), "claude".into()],
-            env: BTreeMap::new(),
-            adapter: Default::default(),
+            ..Default::default()
         }
     }
 

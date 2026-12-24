@@ -271,14 +271,16 @@ impl Agents {
         provider: &str,
         refresh: bool,
     ) -> ProviderInstallationInfo {
+        // An account runs the CLI of the provider it extends, which is where it is updated.
+        let base = self.providers.base(provider);
         if refresh {
-            self.installations.clear_failed_update(provider);
+            self.installations.clear_failed_update(&base);
         }
         let verified = self.providers.verified(provider).map(|v| Verified {
             adapter: v.adapter,
             cli: v.cli,
         });
-        let Some((command, can_update)) = provider_cli(provider) else {
+        let Some((command, can_update)) = provider_cli(&base) else {
             return ProviderInstallationInfo {
                 inspection: None,
                 can_update: false,
@@ -286,10 +288,10 @@ impl Agents {
             };
         };
         let executable = paseo_provider::acp::which(command);
-        let inspection = self.installations.read(provider, executable, refresh).await;
+        let inspection = self.installations.read(&base, executable, refresh).await;
         ProviderInstallationInfo {
             inspection: Some(inspection),
-            can_update,
+            can_update: can_update && provider == base,
             verified,
         }
     }

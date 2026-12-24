@@ -290,9 +290,10 @@ fn access(provider: &str, mode: &str) -> Option<Access> {
 /// user picks then.
 fn suggest_mode(from: &str, mode: &str, target: &ProviderInfo) -> Option<String> {
     let want = access(from, mode)?;
+    let base = target.extends.as_deref().unwrap_or(&target.id);
     let mut best: Option<(Access, &str)> = None;
     for m in &target.modes {
-        let Some(has) = access(&target.id, &m.id) else {
+        let Some(has) = access(base, &m.id) else {
             continue;
         };
         let fits = has == want || (has < want && has != Access::Plan);
@@ -633,7 +634,7 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
 .filter(|(a, _)| !inactive(a))
 .map(|(_, s)| s.clone())
 .collect();
-                        suggest(&p.from, &target, &used, &saved)
+                        suggest(&a.providers.base(&p.from), &target, &used, &saved)
                     }
                 };
                 let preview_key = req
@@ -790,6 +791,8 @@ mod tests {
                 .map(|m| choice(m, &[]))
                 .into(),
             default_mode: None,
+            extends: None,
+            config_error: None,
         }
     }
 

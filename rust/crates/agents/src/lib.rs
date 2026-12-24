@@ -13,6 +13,7 @@ mod commands;
 mod external_sessions;
 mod fleet;
 mod idle_cleanup;
+mod instances;
 mod jj;
 mod lineage;
 mod origin;

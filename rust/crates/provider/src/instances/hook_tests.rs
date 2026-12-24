@@ -490,3 +490,33 @@ async fn a_codex_api_key_instance_points_codex_at_its_key_and_endpoint() {
         );
     }
 }
+
+// codex-app-server-agent.test.ts "custom provider config": Codex reads no `OPENAI_BASE_URL`.
+#[test]
+fn a_codex_endpoint_in_the_environment_becomes_a_model_provider() {
+    let args = |env: &[(&str, &str)]| {
+        let env = env.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+        codex::custom_provider_args("work", "Work", &env.collect())
+    };
+    assert!(args(&[]).is_empty());
+    assert!(args(&[("OPENAI_BASE_URL", " "), ("OPENAI_API_KEY", "sk")]).is_empty());
+
+    let own = overrides(&args(&[("OPENAI_BASE_URL", "https://relay.test/")]));
+    assert_eq!(own["model_provider"], json!("paseo:work"));
+    // The bare id too, which older threads were saved with.
+    for key in ["paseo:work", "work"] {
+        let field = |name: &str| own.get(&format!("model_providers.{key}.{name}")).cloned();
+        assert_eq!(field("name"), Some(json!("Work")));
+        assert_eq!(field("base_url"), Some(json!("https://relay.test/v1")));
+        assert_eq!(field("env_key"), None);
+    }
+    let keyed = args(&[
+        ("OPENAI_BASE_URL", "https://relay.test"),
+        ("OPENAI_API_KEY", "sk-1"),
+    ]);
+    assert_eq!(
+        overrides(&keyed)["model_providers.work.env_key"],
+        json!("OPENAI_API_KEY")
+    );
+    assert!(!keyed.concat().contains("sk-1"));
+}

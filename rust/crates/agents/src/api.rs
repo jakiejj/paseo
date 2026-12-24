@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::instances::{AccountSecretsParams, AccountsPatch};
 use crate::lineage::Lineage;
 use crate::providers::ProviderInfo;
 use crate::runtime::{
@@ -84,6 +85,11 @@ pub const PROVIDER_CLI_INSPECT: &str = "provider_cli_inspect";
 const DRAFT_CONTROLS: &str = "provider.controls.list";
 const PROVIDER_CONTROLS: &str = "provider_controls";
 pub const PROVIDER_SETTINGS: &str = "provider_settings";
+/// Several accounts of one provider ([`crate::instances`]).
+pub const PROVIDER_INSTANCES: &str = "provider_instances";
+pub const LIST_INSTANCES: &str = "provider.instances.list";
+pub const PATCH_INSTANCES: &str = "provider.instances.patch";
+pub const SET_INSTANCE_SECRETS: &str = "provider.instances.secrets.set";
 const PROVIDER_SWITCHING: &str = "provider_switching";
 /// `agent.create` takes `tool_policy` (TS `server_info.features.toolPolicyEvaluation`).
 const TOOL_POLICY: &str = "tool_policy";
@@ -109,6 +115,10 @@ pub const METHOD_CAPABILITIES: &[(&str, &[&str])] = &[
     (
         PROVIDER_SETTINGS,
         &[SET_PROVIDER_ENABLED, REFRESH_PROVIDER_CATALOG],
+    ),
+    (
+        PROVIDER_INSTANCES,
+        &[LIST_INSTANCES, PATCH_INSTANCES, SET_INSTANCE_SECRETS],
     ),
     ("project_suggestions", &["agent.sessions.recent"]),
     (PROVIDER_CONTROLS, &[DRAFT_CONTROLS]),
@@ -1400,6 +1410,42 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             }
         },
     );
+    reg.capability(PROVIDER_INSTANCES);
+    let a = agents.clone();
+    reg.method(
+        LIST_INSTANCES,
+        MethodOpts::client("Provider accounts with their settings forms and which secrets are set")
+            .permission(Permission::DaemonRead),
+        move |_req, _: Empty| {
+            let a = a.clone();
+            async move { ApiResult::Ok(a.providers.account_list().await) }
+        },
+    );
+    let a = agents.clone();
+    reg.method(
+        PATCH_INSTANCES,
+        MethodOpts::client("Add, edit and remove provider accounts on this host")
+            .permission(Permission::DaemonManage)
+            .ordered(),
+        move |_req, p: AccountsPatch| {
+            let a = a.clone();
+            async move {
+                a.patch_accounts(p).await?;
+                ApiResult::Ok(a.providers.account_list().await)
+            }
+        },
+    );
+    let a = agents.clone();
+    reg.method(
+        SET_INSTANCE_SECRETS,
+        MethodOpts::client("Store or clear secrets of a provider account; they are never returned")
+            .permission(Permission::DaemonManage)
+            .ordered(),
+        move |_req, p: AccountSecretsParams| {
+            let a = a.clone();
+            async move { a.providers.set_account_secrets(p).await }
+        },
+    );
     let a = agents.clone();
     reg.method(
         REFRESH_PROVIDER_CATALOG,
@@ -1492,6 +1538,15 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |_req, p: InspectProviderCliParams| {
             let a = a.clone();
             async move { ApiResult::Ok(a.inspect_provider_cli(&p.provider, p.refresh).await) }
+        },
+    );
+    let a = agents.clone();
+    reg.method(
+        paseo_core::agent_api::PROVIDER_ACCOUNTS,
+        MethodOpts::internal("How each provider account launches, without its secrets"),
+        move |_req, _: Empty| {
+            let a = a.clone();
+            async move { ApiResult::Ok(a.providers.account_launches().await) }
         },
     );
     let a = agents.clone();

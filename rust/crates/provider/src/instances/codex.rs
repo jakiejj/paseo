@@ -1,5 +1,6 @@
 //! Codex's instance hooks. A port of `providers/codex/{instance-hooks,home,model-provider}.ts`.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,19 @@ const STATIC_ENTRIES: [&str; 3] = ["AGENTS.md", "skills", "rules"];
 
 const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
+/// The name of the model provider an API key alone selects.
+pub const API_KEY_PROVIDER_NAME: &str = "OpenAI API key";
+
+/// Codex's own model providers, which no instance may redefine.
+const BUILTIN_MODEL_PROVIDERS: [&str; 6] = [
+    "openai",
+    "ollama",
+    "lmstudio",
+    "amazon-bedrock",
+    "amazon-bedrock-runtime",
+    "gcp",
+];
+
 /// An OpenAI-compatible base URL as Codex expects it, ending in `/v1`. `None` when blank.
 pub fn normalize_base_url(value: &str) -> Option<String> {
     let trimmed = js_trim(value);
@@ -63,6 +77,13 @@ pub fn model_provider_args(
     environment_key: bool,
 ) -> Vec<String> {
     let key = model_provider_key(id);
+    let mut args = vec!["-c".to_owned(), format!("model_provider={}", json!(key))];
+    args.extend(provider_table(&key, name, base_url, environment_key));
+    args
+}
+
+/// The `-c` arguments of one `model_providers` entry.
+fn provider_table(key: &str, name: &str, base_url: &str, environment_key: bool) -> Vec<String> {
     let mut config = vec![
         ("name", json!(name)),
         ("base_url", json!(base_url)),
@@ -72,15 +93,37 @@ pub fn model_provider_args(
         config.push(("env_key", json!("OPENAI_API_KEY")));
         config.push(("requires_openai_auth", json!(false)));
     }
-    let select = format!("model_provider={}", json!(key));
-    std::iter::once(select)
-        .chain(
-            config
-                .into_iter()
-                .map(|(name, value)| format!("model_providers.{key}.{name}={value}")),
-        )
-        .flat_map(|setting| ["-c".to_owned(), setting])
+    config
+        .into_iter()
+        .flat_map(|(name, value)| {
+            [
+                "-c".to_owned(),
+                format!("model_providers.{key}.{name}={value}"),
+            ]
+        })
         .collect()
+}
+
+/// The `-c` arguments that send instance `id` to the endpoint in the environment it launches
+/// with, or none without one (`buildCodexCustomProviderConfig`). Codex itself reads no
+/// `OPENAI_BASE_URL`.
+pub fn custom_provider_args(id: &str, label: &str, env: &BTreeMap<String, String>) -> Vec<String> {
+    let Some(base_url) = env
+        .get("OPENAI_BASE_URL")
+        .and_then(|url| normalize_base_url(url))
+    else {
+        return vec![];
+    };
+    let environment_key = env
+        .get("OPENAI_API_KEY")
+        .is_some_and(|key| !js_trim(key).is_empty());
+    let mut args = model_provider_args(id, label, &base_url, environment_key);
+    // Codex resolves an existing thread by the provider key saved on it, which was once the bare
+    // id.
+    if !BUILTIN_MODEL_PROVIDERS.contains(&id) {
+        args.extend(provider_table(id, label, &base_url, environment_key));
+    }
+    args
 }
 
 pub fn parse_settings(raw: &Map<String, Value>) -> Result<Map<String, Value>, String> {
@@ -111,7 +154,7 @@ pub fn resolve(ctx: &InstanceContext) -> InstanceResult<ResolvedInstance> {
         }
         let endpoint = ctx.env.get("OPENAI_BASE_URL").map_or(base_url, |url| url);
         let url = normalize_base_url(endpoint).unwrap_or_else(|| OPENAI_BASE_URL.into());
-        out.args = model_provider_args(&ctx.id, "OpenAI API key", &url, true);
+        out.args = model_provider_args(&ctx.id, API_KEY_PROVIDER_NAME, &url, true);
     }
     if isolated || api_key {
         out.unset_env = AMBIENT_AUTH_ENV.map(String::from).to_vec();

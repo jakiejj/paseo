@@ -55,9 +55,7 @@ pub(crate) fn providers(codex_native: bool) -> Vec<Builtin> {
             }),
         },
         Builtin {
-            plugin: Arc::new(Codex {
-                native: codex_native,
-            }),
+            plugin: codex(codex_native),
             // `codex app-server`, driven by [`paseo_codex::codex`]; adds
             // background-task listing and `agent.task.stop`.
             native: Some(Native {
@@ -197,6 +195,11 @@ fn truthy(value: &str) -> bool {
 
 pub(crate) struct Codex {
     native: bool,
+}
+
+/// The Codex plugin for the app-server (`native`) or codex-acp.
+pub(crate) fn codex(native: bool) -> Arc<dyn ProviderPlugin> {
+    Arc::new(Codex { native })
 }
 
 impl ProviderPlugin for Codex {
