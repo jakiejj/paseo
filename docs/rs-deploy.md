@@ -47,7 +47,7 @@ A provider with no quota, a signed-out account or a rate limit says nothing abou
 | Adapter                         | Code                                                                                                                                                                    | `provider_unavailable`              |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
 | Any ACP agent                   | the `authRequired` error (-32000)                                                                                                                                       | `auth`                              |
-| claude-agent-acp                | `data.errorKind`: `rate_limit`; `billing_error`; `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `verification_required`, `cloud_credential_error` | `rate_limit`; `usage_limit`; `auth` |
+| claude-agent-acp, native Claude | `data.errorKind`: `rate_limit`; `billing_error`; `authentication_failed`, `oauth_org_not_allowed`, `account_on_hold`, `verification_required`, `cloud_credential_error` | `rate_limit`; `usage_limit`; `auth` |
 | codex-acp, native Codex adapter | `data.codexErrorInfo`: `usageLimitExceeded`; `unauthorized` or `httpStatusCode` 401; `httpStatusCode` 429                                                               | `usage_limit`; `auth`; `rate_limit` |
 
 The turn's `error` timeline item and its `agent.error` event carry the kind as `provider_unavailable`. Anything else, `overloaded` and server errors included, still fails the trial.

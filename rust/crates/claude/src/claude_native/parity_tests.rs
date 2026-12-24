@@ -246,6 +246,19 @@ fn reword(case: &str, lines: &mut [Value], failures: &mut Vec<String>) {
     }
 }
 
+/// The worker's code for every failure means "sign in" to the daemon. Native answers with
+/// JSON-RPC's internal error.
+fn recode(lines: &mut [Value]) {
+    for code in lines
+        .iter_mut()
+        .filter_map(|l| l.pointer_mut("/error/code"))
+    {
+        if *code == json!(-32000) {
+            *code = json!(-32603);
+        }
+    }
+}
+
 /// Takes the [`EXTRAS`] of a case out of what native sent. Each must be there exactly once.
 fn without_extras(case: &str, lines: &mut Vec<Value>, failures: &mut Vec<String>) {
     for extra in EXTRAS.iter().filter(|e| e.cases.contains(&case)) {
@@ -287,6 +300,7 @@ async fn check(case: &str, gaps: &[Part]) {
         .collect();
     without_extras(case, &mut actual, &mut failures);
     reword(case, &mut expected, &mut failures);
+    recode(&mut expected);
     let mut compare = |part: Part, keep: &dyn Fn(Part) -> bool| {
         let pick = |lines: &[Value]| -> Vec<Value> {
             lines

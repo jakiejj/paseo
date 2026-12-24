@@ -261,10 +261,12 @@ fn invalid_mode(mode: &str) -> String {
     format!("Invalid mode '{mode}' for Claude provider. Valid modes: {valid}")
 }
 
-/// An error as the worker answers it.
+/// `kind` alone says why Claude cannot run turns ([`RpcError::unavailable`]). The TypeScript
+/// worker answered every failure with -32000, ACP's `authRequired`, so any of them looked like a
+/// signed-out account.
 fn turn_error(message: impl Into<String>, kind: Option<String>) -> RpcError {
     RpcError {
-        code: -32000,
+        code: -32603,
         message: message.into(),
         data: kind.map(|k| json!({"errorKind": k})),
     }
