@@ -392,6 +392,8 @@ export const ko: TranslationResources = {
   },
   agentStream: {
     empty: "이 에이전트와 대화를 시작하세요...",
+    goToPrompt: "메시지로 이동",
+    pinnedPromptAttachments: "첨부 파일",
     scrollToBottom: "맨 아래로 스크롤",
     historyLoadFailed: "에이전트 기록을 로드할 수 없습니다.",
     messageCapped: "이 메시지는 길이 제한으로 잘렸습니다({{bytes}}바이트).",
@@ -4167,6 +4169,15 @@ export const ko: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "에이전트 런타임",
+        holderUpdate: {
+          title: "에이전트 홀더",
+          current: "최신 상태",
+          pending: "업데이트 대기 중",
+          pendingSince: "업데이트 대기 중({{time}}부터)",
+          waiting: "다음 에이전트가 끝나기를 기다리는 중:\n{{agents}}",
+          idle: "에이전트가 잠시 유휴 상태를 유지하면 설치됩니다.",
+          kept: "데몬과 다른 버전으로 실행 중이며 자동으로 업데이트되지 않습니다.",
+        },
         holderRestart: {
           title: "에이전트 홀더 재시작",
           hint: "호스트의 에이전트 런타임을 재시작하고 앱을 다시 연결합니다. 대기열의 프롬프트는 유지됩니다.",

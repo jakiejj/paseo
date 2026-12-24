@@ -143,6 +143,8 @@ A refresh never interrupts a turn and never sends SIGTERM. A kept holder from a 
 
 When a deploy keeps a holder of another build, the new daemon replaces it later. Once the trial has its verdict and every agent has been idle for `refresh_idle_secs` (60), the daemon stops the holder with no wait and starts its own, as `daemon.holder.restart` does. Clients reconnect; terminals keep running. A holder that refuses, because a turn started, is tried again after the next idle minute. The daemon replaces the holder once per build: if the new holder still reports another build, such as after the binary on disk changed, it logs that and leaves it. It also leaves a holder whose store it cannot read. The `upgrade.stale_holder` row in the `kv` table keeps the holder's age across deploys.
 
+To see a pending replacement, open the host's Daemon settings in the app. The Agent holder row shows when the wait began and which agents it waits for. It reads `update` from `daemon.holder.status`: `current`, `pending`, or `kept` when the daemon won't replace the holder on its own (a newer store, a failed store check, or a restart for this build that left another build running).
+
 After `refresh_alert_secs` (4 hours) on the same old holder, the daemon alerts once, naming the provider and workspace of each busy agent. It never forces a restart. With the daemon's notifications off, it writes the alert to `upgrade/old-holder-alert`, and the next CI run posts it to the [CI topic](rs-ci.md#the-loop) and deletes the file. Upgrade test `holder_fixture_replaces_an_old_holder_once_idle` covers the switch, the single alert, the single try and the file.
 
 ### Recovering the holder

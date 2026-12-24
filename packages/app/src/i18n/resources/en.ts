@@ -390,6 +390,8 @@ export const en = {
   },
   agentStream: {
     empty: "Start chatting with this agent...",
+    goToPrompt: "Go to message",
+    pinnedPromptAttachments: "Attachments",
     scrollToBottom: "Scroll to bottom",
     historyLoadFailed: "Couldn't load agent history",
     messageCapped: "This message was capped ({{bytes}} bytes).",
@@ -4254,6 +4256,15 @@ export const en = {
       },
       daemon: {
         runtimeTitle: "Agent runtime",
+        holderUpdate: {
+          title: "Agent holder",
+          current: "Up to date",
+          pending: "Update pending",
+          pendingSince: "Update pending since {{time}}",
+          waiting: "Waiting for these agents to finish:\n{{agents}}",
+          idle: "It installs once agents stay idle for a moment.",
+          kept: "Runs a different version than the daemon and won't update on its own.",
+        },
         holderRestart: {
           title: "Restart agent holder",
           hint: "Restarts the host's agent runtime and reconnects the app. Queued prompts are kept.",

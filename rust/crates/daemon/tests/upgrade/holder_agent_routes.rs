@@ -2,6 +2,7 @@
 
 use anyhow::{Context, ensure};
 use paseo_core::client::{Client, ClientEvent, SubHandle};
+use paseo_core::grants::is_host_approval;
 use paseo_core::{Ctx, config::Config, db::Db};
 use serde_json::{Value, json};
 
@@ -346,4 +347,81 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     paseo_daemon::pidfile::stop(&home, TIMEOUT).await?;
     ensure!(second.wait().await?.success());
     fixture.stop_owner().await
+}
+
+/// An agent asks for the relay through the real daemon and holder: the relay
+/// stays off until a person approves, and a declined or refused answer leaves it off.
+pub(super) async fn asks_before_the_relay() -> anyhow::Result<()> {
+    // The relay dials a closed port: turning it on is what this proves.
+    let relay = "\n[relay]\nendpoint = \"127.0.0.1:9\"\nuse_tls = false\n";
+    let fixture = Fixture::start("rl", relay).await?;
+    let id = fixture.initial.id.clone();
+    let home = fixture.home.clone();
+    let ws_url = format!("ws://127.0.0.1:{}/ws", fixture.port);
+    let mut front = daemon(&home, true)?;
+    let local = unix_client(&home, &mut front).await?;
+    let phone = Client::connect(&ws_url, &fixture.token).await?;
+    let agent = Client::connect(&ws_url, &fixture.agent_token).await?;
+
+    let refused = agent
+        .call("relay.enabled.set", json!({"enabled": true}), None)
+        .await;
+    ensure!(refused.is_err(), "an agent switched the relay itself");
+
+    for (behavior, approved) in [("deny", false), ("allow", true)] {
+        let ask = async { anyhow::Ok(agent.call("relay.enabled.request", json!({}), None).await?) };
+        let answer = async {
+            let request = tokio::time::timeout(TIMEOUT, async {
+                loop {
+                    let pending = phone
+                        .call("agent.permissions", json!({"id": id}), None)
+                        .await?;
+                    // The fixture's agent also waits on a request of its own.
+                    let ours = pending
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|p| p["request_id"].as_str().is_some_and(is_host_approval));
+                    if let Some(p) = ours {
+                        return anyhow::Ok(p["request_id"].clone());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .context("no approval card")??;
+            let status = phone.call("relay.status.get", json!({}), None).await?;
+            ensure!(status["enabled"] == false, "on before the answer: {status}");
+            // The front answers this one itself, so it must refuse it too.
+            for client in [&phone, &agent] {
+                let r = client
+                    .call(
+                        "agent.permission.respond",
+                        json!({"id": id, "request_id": request, "option_id": "approve"}),
+                        None,
+                    )
+                    .await;
+                ensure!(r.is_err(), "agent.permission.respond approved it: {r:?}");
+            }
+            phone
+                .call(
+                    "agent.permission.decide",
+                    json!({"id": id, "request_id": request, "behavior": behavior}),
+                    None,
+                )
+                .await?;
+            anyhow::Ok(())
+        };
+        let (result, ()) = tokio::try_join!(ask, answer)?;
+        ensure!(result["approved"] == approved, "{behavior}: {result}");
+        ensure!(result["enabled"] == approved, "{behavior}: {result}");
+        let status = phone.call("relay.status.get", json!({}), None).await?;
+        ensure!(status["enabled"] == approved, "{behavior}: {status}");
+    }
+    let config = std::fs::read_to_string(home.join("config.toml"))?;
+    ensure!(config.contains("enabled = true"), "{config}");
+    for client in [local, phone, agent] {
+        client.shutdown().await;
+    }
+    Ok(())
 }

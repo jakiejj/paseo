@@ -25,10 +25,20 @@ import {
   type RustHostClient,
   useRustHostFeature,
 } from "../client";
+import { turnRelayOn } from "./turn-on";
 
 function messageOf(error: unknown): string | undefined {
   if (!error) return undefined;
   return error instanceof Error ? error.message : String(error);
+}
+
+function canManageTunnels(permissions: readonly string[] | undefined): boolean {
+  return permissions === undefined || permissions.includes("tunnel.manage");
+}
+
+/** Adding a route mints an invitation, and first turns the relay on when it is off. */
+function canSetUpHere(relay: RelayStatus, permissions: Parameters<typeof canManageAccess>[0]) {
+  return canManageAccess(permissions) && (relay.enabled || canManageTunnels(permissions));
 }
 
 /** FORK(rs-relay): turns a Rust host's relay on and gives this device a route through it. */
@@ -91,7 +101,7 @@ export function RelayRows({ serverId, client }: { serverId: string; client: Rust
   );
 
   const relay = status.data;
-  const canToggle = permissions === undefined || permissions.includes("tunnel.manage");
+  const canToggle = canManageTunnels(permissions);
   const loadError = status.isError && !relay ? t("rustRelay.loadFailed") : undefined;
   return (
     <>
@@ -108,33 +118,55 @@ export function RelayRows({ serverId, client }: { serverId: string; client: Rust
         disabled={!canToggle || !relay || change.isPending}
         testID="rust-host-relay-switch"
       />
-      {relay?.enabled && canManageAccess(permissions) ? (
+      {relay && canSetUpHere(relay, permissions) ? (
         <SettingsRowChildren>
-          <RelayOnThisDevice serverId={serverId} client={client} />
+          <RelayOnThisDevice
+            serverId={serverId}
+            client={client}
+            enabled={relay.enabled}
+            statusKey={queryKey}
+          />
         </SettingsRowChildren>
       ) : null}
     </>
   );
 }
 
-function RelayOnThisDevice({ serverId, client }: { serverId: string; client: RustHostClient }) {
+/** Add also turns the relay on when it is off, so one tap sets this device up. */
+function RelayOnThisDevice({
+  serverId,
+  client,
+  enabled,
+  statusKey,
+}: {
+  serverId: string;
+  client: RustHostClient;
+  enabled: boolean;
+  statusKey: readonly unknown[];
+}) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { addRelayRoute } = useHostMutations();
   const saved = useHosts()
     .find((host) => host.serverId === serverId)
     ?.connections.some((connection) => connection.type === "relay");
   const add = useMutation({
     mutationFn: async () => {
+      await turnRelayOn(client);
       const { url } = await client.createRelayOffer();
       await addRelayRoute(serverId, url);
     },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: statusKey }),
   });
   const { mutate } = add;
   const handlePress = useCallback(() => mutate(), [mutate]);
+  // A saved route with the relay off needs only the switch above.
+  if (saved && !enabled) return null;
+  const hint = enabled ? "rustRelay.useHereHint" : "rustRelay.useHereOffHint";
   return (
     <SettingsRow
       label={t("rustRelay.useHere")}
-      hint={t(saved ? "rustRelay.inUse" : "rustRelay.useHereHint")}
+      hint={t(saved ? "rustRelay.inUse" : hint)}
       error={messageOf(add.error)}
     >
       {saved ? null : (

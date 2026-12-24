@@ -8,7 +8,7 @@ Use the RS builds on both devices. Keep the Mac app open with the daemon listeni
 2. On iPhone, choose **Add host → Direct → Find nearby Macs** and select your Mac.
 3. Compare all eight characters on both screens. Deny an unexpected request or a mismatch. Allow the matching device on the Mac and confirm on the phone.
 
-An Owner iPhone then asks whether to use it away from home too. **Turn on** enables the Mac's relay and gives the phone a second route through it. **Not now** leaves the relay as it was; add the route later under **Remote access** in the host's Daemon settings.
+An Owner iPhone then asks whether to use it away from home too. **Turn on** enables the Mac's relay and gives the phone a second route through it. **Not now** leaves the relay as it was; add the route later under **Remote access** in the host's Daemon settings, where **Add** also turns the relay on. An agent can ask for the relay with `relay_enabled_request`; it goes on only after you approve the card in that agent's chat.
 
 Owner grants full daemon access, including files, terminals, agents and connected hosts. Treat it like granting someone access to your development machine. Operator and Viewer create an account for another person with those presets ([invitations](rs-accounts.md#invitations)). If you cancel after Mac approval, revoke the entry on the Mac.
 
@@ -33,6 +33,8 @@ For device QA, pair two phones, deny an unexpected request, restart the Mac app 
 Keep the daemon on IPv4 loopback. Set `lan_port = 0` under `[cluster]` in the receiving daemon’s config and restart it. Zero chooses a free port. Allow Local Network access. Read `lan/peer-address` from that daemon’s home through a trusted channel. On the other member run `paseo cluster link lan://<fingerprint>` using the complete address. Check for one hop with `paseo hosts`.
 
 The dialer saves the link and looks up the receiver with Bonjour on reconnect. Paseo ranks reachable paths by total smoothed ping time, preferring fewer hops on a tie. A path through another cluster member can win even while the LAN link is up. Each host reports that total to the app as `cost_ms`. The app adds its own ping to the entry host, then ranks and shows the sum. A host too old to report it, or with an unmeasured link on the path, has no time shown and ranks last. Discovery supplies the address. The saved fingerprint identifies the receiver, and the existing cluster credential identifies the caller. If multicast is blocked, configure a fixed LAN port and use `lan://<private-IPv4>:<port>/<fingerprint>`. No SSH forward is required.
+
+macOS grants Local Network access to a program by its code signature and its executable's UUID ([Apple TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)). It exempts `ssh`, `nc` and other tools run from Terminal, so they can reach a peer while the daemon gets "No route to host". macOS caches the UUID of the installed daemon and can miss a new one after an update, so Mac packaging gives every build the same UUID (`packages/desktop/scripts/stable-uuid-rs.js`). If the daemon is still blocked, restart it: that made macOS read the UUID again.
 
 For a LAN-only route on both hosts, enable both listeners and set the other member’s host ID to its pinned address under `[cluster.lan_peers]` on each. This overrides old dial addresses and excludes multi-hop routes to that member. Remove the setting to allow those routes again.
 

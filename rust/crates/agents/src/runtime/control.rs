@@ -539,6 +539,10 @@ impl Agents {
             .await
     }
 
+    pub(crate) async fn ask_host_approval(&self, p: &HostApprovalParams) -> ApiResult<bool> {
+        self.runtime(&p.id).await?.ask_host_approval(p).await
+    }
+
     pub(crate) async fn permissions(&self, id: &str) -> ApiResult<Vec<PendingPermission>> {
         Ok(self.runtime(id).await?.pending_permissions().await)
     }

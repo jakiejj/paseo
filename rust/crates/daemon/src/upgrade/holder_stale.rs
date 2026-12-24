@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use paseo_core::ids::now_ms;
 use paseo_core::{Caller, Ctx};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::holder_restart::{Stop, restart};
@@ -34,6 +35,30 @@ struct Stale {
     tried: Option<String>,
 }
 
+/// Whether the agent holder runs the daemon's build, for `daemon.holder.status`.
+#[derive(Clone, Serialize, JsonSchema)]
+pub(super) struct HolderUpdate {
+    state: HolderUpdateState,
+    /// When this daemon first found the old holder, in Unix milliseconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    since: Option<i64>,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum HolderUpdateState {
+    /// The holder runs the daemon's build.
+    Current,
+    /// The holder runs another build. The daemon replaces it once agents are idle.
+    Pending,
+    /// The holder runs another build and the daemon does not replace it on its own.
+    Kept,
+}
+
+fn report(up: &Upgrader, state: HolderUpdateState, since: Option<i64>) {
+    *super::lock(&up.holder_update) = Some(HolderUpdate { state, since });
+}
+
 pub(super) fn watch(ctx: &Ctx, up: Arc<Upgrader>) {
     if !up.process.can_restart_holder || !crate::holder_attached(ctx) {
         return;
@@ -51,12 +76,21 @@ pub(super) fn watch(ctx: &Ctx, up: Arc<Upgrader>) {
 }
 
 async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
+    let home = &ctx.config.home;
+    let own = paseo_agents::holder::build(Some(crate::HOLDER_CODE));
+    // Say what runs before the trial's verdict, which can take minutes.
+    if let Ok(probe) = crate::holder_fixture::probe_holder(home).await {
+        let state = if probe.build.as_deref() == Some(own.as_str()) {
+            HolderUpdateState::Current
+        } else {
+            HolderUpdateState::Pending
+        };
+        report(up, state, None);
+    }
     // A trial can still end in a hand-back.
     while unfinished(ctx, up) {
         tokio::time::sleep(POLL).await;
     }
-    let home = &ctx.config.home;
-    let own = paseo_agents::holder::build(Some(crate::HOLDER_CODE));
     let running = crate::holder_fixture::probe_holder(home).await?.build;
     let saved: Option<Stale> = ctx
         .db
@@ -64,6 +98,7 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
         .await?
         .and_then(|v| serde_json::from_str(&v).ok());
     if running.as_deref() == Some(own.as_str()) {
+        report(up, HolderUpdateState::Current, None);
         if saved.is_some() {
             ctx.db.kv_delete(KEY).await?;
         }
@@ -88,10 +123,17 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
     let readable =
         tokio::task::spawn_blocking(move || crate::holder_owner::readable(&path)).await?;
     if let Err(e) = readable {
+        report(up, HolderUpdateState::Kept, Some(stale.since));
         tracing::info!(from, to = own, "agent holder kept: newer store: {e:#}");
         return Ok(());
     }
     let may_restart = stale.tried.as_deref() != Some(own.as_str());
+    let state = if may_restart {
+        HolderUpdateState::Pending
+    } else {
+        HolderUpdateState::Kept
+    };
+    report(up, state, Some(stale.since));
     if !may_restart {
         tracing::warn!(
             from,
@@ -154,6 +196,7 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
         }
         idle_since = None;
         if let Err(e) = crate::holder_owner::warm_store(&store, &ctx.cancel).await {
+            report(up, HolderUpdateState::Kept, Some(stale.since));
             tracing::warn!(from, to = own, "agent holder kept: check its store: {e:#}");
             return Ok(());
         }

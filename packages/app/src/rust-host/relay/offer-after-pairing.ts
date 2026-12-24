@@ -4,40 +4,16 @@ import { i18n } from "@/i18n/i18next";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
-import { getRustHostClient, hostHasRustFeature, type RustHostClient } from "../client";
+import { getRustHostClient, hostHasRustFeature } from "../client";
+import { turnRelayOn, waitFor } from "./turn-on";
 
 /** A new host's first session opens after pairing returns. */
 const SESSION_WAIT_MS = 15_000;
-/** The host dials the relay when it is turned on; the phone can join only after that. */
-const RELAY_WAIT_MS = 15_000;
-const POLL_MS = 250;
-
-async function waitFor<T>(read: () => T | null | Promise<T | null>, timeoutMs: number) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await read();
-    if (value !== null || Date.now() >= deadline) return value;
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-  }
-}
 
 function readySession(serverId: string) {
   const info = useSessionStore.getState().sessions[serverId]?.serverInfo;
   const client = getRustHostClient(getHostRuntimeStore().getClient(serverId));
   return info && client ? { info, client } : null;
-}
-
-async function turnOn(client: RustHostClient): Promise<void> {
-  if (!(await client.getRelayStatus()).enabled) await client.setRelayEnabled(true);
-  let last: string | null | undefined;
-  const connected = await waitFor(async () => {
-    const status = await client.getRelayStatus();
-    last = status.error;
-    return status.state === "connected" ? status : null;
-  }, RELAY_WAIT_MS);
-  if (connected) return;
-  const { endpoint } = await client.getRelayStatus();
-  throw new Error(last ?? i18n.t("rustRelay.disconnected", { endpoint }));
 }
 
 /**
@@ -63,7 +39,7 @@ export async function offerRelayAfterPairing(serverId: string, hostName: string)
   });
   if (!accepted) return;
   try {
-    await turnOn(session.client);
+    await turnRelayOn(session.client);
     const { url } = await session.client.createRelayOffer();
     await store.addRelayRoute(serverId, url);
   } catch (error) {

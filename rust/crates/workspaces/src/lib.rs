@@ -1206,7 +1206,7 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
             return Err(e);
         }
     };
-    let caches = clone_caches(&ctx, &main, &path).await;
+    let caches = clone_caches(&ctx, &main, &path, true).await;
     if let Some((b, remote)) = tracked {
         // A tracked remote bookmark becomes a local one; jj warns, not fails,
         // when it already is.
@@ -1271,6 +1271,7 @@ async fn clone_caches(
     ctx: &Ctx,
     donor: &Path,
     dest: &Path,
+    creating: bool,
 ) -> Vec<paseo_protocol::types::WorkspaceCache> {
     let eff = caches::resolve(&ctx.config, Some(donor));
     if !eff.enabled {
@@ -1279,7 +1280,14 @@ async fn clone_caches(
     let budget = std::time::Duration::from_millis(eff.budget_ms);
     let (donor, dest) = (donor.to_path_buf(), dest.to_path_buf());
     tokio::task::spawn_blocking(move || {
-        caches::run(&donor, &dest, &eff.rules, budget, populate::PLATFORM)
+        caches::run(
+            &donor,
+            &dest,
+            &eff.rules,
+            budget,
+            populate::PLATFORM,
+            creating,
+        )
     })
     .await
     .unwrap_or_else(|e| {
@@ -1952,7 +1960,7 @@ async fn recreate(
         let _ = tokio::fs::remove_dir_all(&dest).await;
         return Err(e);
     }
-    clone_caches(ctx, &main, &dest).await;
+    clone_caches(ctx, &main, &dest, false).await;
     Ok(())
 }
 

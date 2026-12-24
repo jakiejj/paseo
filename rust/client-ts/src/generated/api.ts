@@ -75,9 +75,9 @@ export interface Methods {
     params: T.Empty;
     result: T.AccessStatusGetResult;
   };
-  /** Archive an agent and its children in the same workspace: stops their processes and revokes their tokens */
+  /** Archive an agent and its children in the same workspace: stops their processes and revokes their tokens. Archiving yourself happens after your turn ends. For another agent you did not start, only when the user asked: pass user_requested */
   "agent.archive": {
-    params: T.IdParams;
+    params: T.StopParams;
     result: T.Agent;
   };
   /** Close a side chat and discard its fork */
@@ -100,9 +100,9 @@ export interface Methods {
     params: T.BtwSendParams;
     result: T.SideChat;
   };
-  /** Cancel the running turn and pause queued prompts */
+  /** Cancel the running turn and pause queued prompts. For an agent you did not start, only when the user asked: pass user_requested */
   "agent.cancel": {
-    params: T.IdParams;
+    params: T.StopParams;
     result: T.Agent;
   };
   /** The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd` */
@@ -990,6 +990,11 @@ export interface Methods {
     params: T.ProviderEnabledParams;
     result: T.ProviderInfo[];
   };
+  /** Ask the user to turn on this host's relay, so their paired devices can reach it away from its network. Use it only when the user asked for that. The user approves in your chat; this waits up to 10 minutes for the answer */
+  "relay.enabled.request": {
+    params: T.Empty;
+    result: T.RelayRequestResult;
+  };
   /** Turn the relay route on or off: persisted to [relay] enabled in config.toml and applied now, without a restart */
   "relay.enabled.set": {
     params: T.EnabledParams;
@@ -1295,7 +1300,7 @@ export interface Methods {
     params: T.RulesParams;
     result: T.Effective;
   };
-  /** Create an empty directory with isolation managed (omit project_id), or a jj workspace in your project with project_id and optional on (default trunk()). */
+  /** Create an empty directory with isolation managed (omit project_id), or a jj workspace in any project with project_id and optional on (default trunk()). */
   "workspace.create": {
     params: T.WorkspaceCreateParams;
     result: T.Workspace;
@@ -1562,12 +1567,12 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "access.session.evict": { perm: "client", mcp: false, doc: "Close a session or an account's sessions with 4401; nothing is revoked, so they can reconnect" },
   "access.session.set_scope": { perm: "client", mcp: false, doc: "Narrow a live session's projects, workspaces and path prefixes" },
   "access.status.get": { perm: "client", mcp: false, doc: "Your account and its permissions, and the access policy" },
-  "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens" },
+  "agent.archive": { perm: "agent", mcp: true, doc: "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens. Archiving yourself happens after your turn ends. For another agent you did not start, only when the user asked: pass user_requested" },
   "agent.btw.close": { perm: "client", mcp: false, doc: "Close a side chat and discard its fork" },
   "agent.btw.list": { perm: "client", mcp: false, doc: "The agent's open side chats, oldest first: how a client finds them again after a reload" },
   "agent.btw.open": { perm: "client", mcp: false, doc: "Open a side chat (`/btw`) on an agent (`btw` capability): a fork of its session that answers questions without touching its history. Returns at once; the answer streams on the `agent.btw` topic" },
   "agent.btw.send": { perm: "client", mcp: false, doc: "Send a follow-up to a side chat; `conflict` while it is still answering. Returns at once" },
-  "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and pause queued prompts" },
+  "agent.cancel": { perm: "agent", mcp: true, doc: "Cancel the running turn and pause queued prompts. For an agent you did not start, only when the user asked: pass user_requested" },
   "agent.commands.list": { perm: "client", mcp: false, doc: "The slash commands (commands, skills, prompts) an agent's session offers, or a draft's: of an agent by `id`, else of `provider` in `cwd`" },
   "agent.config.apply": { perm: "client", mcp: false, doc: "Apply an agent's model, mode and session options together" },
   "agent.create": { perm: "agent", mcp: true, doc: "Create an agent in a workspace, optionally sending a first prompt" },
@@ -1745,6 +1750,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "provider.profiles.replace": { perm: "client", mcp: false, doc: "Save the host's complete agent profile list atomically" },
   "provider.profiles.set": { perm: "client", mcp: false, doc: "Create or replace a provider profile, chosen at agent.create {profile}" },
   "provider.settings.set_enabled": { perm: "client", mcp: false, doc: "Set which providers can be selected for new agents on this host" },
+  "relay.enabled.request": { perm: "agent", mcp: true, doc: "Ask the user to turn on this host's relay, so their paired devices can reach it away from its network. Use it only when the user asked for that. The user approves in your chat; this waits up to 10 minutes for the answer" },
   "relay.enabled.set": { perm: "client", mcp: false, doc: "Turn the relay route on or off: persisted to [relay] enabled in config.toml and applied now, without a restart" },
   "relay.offer.create": { perm: "client", mcp: false, doc: "A pairing offer for this host over the relay, with a single-use invitation for the caller's own account. Needs the relay enabled" },
   "relay.status.get": { perm: "client", mcp: false, doc: "The relay route: whether it is enabled, its endpoint and connection state" },
@@ -1806,7 +1812,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "workspace.archive.inspect": { perm: "client", mcp: false, doc: "Check running agents, managed checkouts and plugin warnings for a set of workspaces" },
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },
-  "workspace.create": { perm: "agent", mcp: true, doc: "Create an empty directory with isolation managed (omit project_id), or a jj workspace in your project with project_id and optional on (default trunk())." },
+  "workspace.create": { perm: "agent", mcp: true, doc: "Create an empty directory with isolation managed (omit project_id), or a jj workspace in any project with project_id and optional on (default trunk())." },
   "workspace.create_local": { perm: "client", mcp: false, doc: "Create a separate workspace at a project checkout" },
   "workspace.get": { perm: "agent", mcp: false, doc: "Get a workspace" },
   "workspace.hidden.set": { perm: "client", mcp: false, doc: "Hide a workspace from the app's sidebar, or show it again (`Workspace.hidden`). Lists still return it." },

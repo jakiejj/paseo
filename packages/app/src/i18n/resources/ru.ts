@@ -398,6 +398,8 @@ export const ru: TranslationResources = {
   },
   agentStream: {
     empty: "Начните общаться с этим агентом...",
+    goToPrompt: "Перейти к сообщению",
+    pinnedPromptAttachments: "Вложения",
     scrollToBottom: "Прокрутить вниз",
     historyLoadFailed: "Не удалось загрузить историю агента",
     messageCapped: "Это сообщение было обрезано ({{bytes}} байт).",
@@ -4217,6 +4219,15 @@ export const ru: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "Среда выполнения агентов",
+        holderUpdate: {
+          title: "Процесс агентов",
+          current: "Обновлён",
+          pending: "Ожидает обновления",
+          pendingSince: "Ожидает обновления с {{time}}",
+          waiting: "Ожидание завершения работы этих агентов:\n{{agents}}",
+          idle: "Обновится, когда агенты некоторое время будут бездействовать.",
+          kept: "Работает в другой версии, чем демон, и не обновится автоматически.",
+        },
         holderRestart: {
           title: "Перезапустить процесс агентов",
           hint: "Перезапускает среду агентов на хосте и переподключает приложение. Сообщения в очереди сохраняются.",

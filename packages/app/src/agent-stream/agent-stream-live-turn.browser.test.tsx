@@ -1420,3 +1420,60 @@ describe("AgentStreamView history row renders", () => {
     await expect.poll(() => container.textContent).toContain("Alex");
   });
 });
+
+describe("AgentStreamView pinned prompt", () => {
+  const LONG_PROMPT = "Add retry to the upload step.\n\nGive up after ten minutes.";
+
+  function reply(id: string, turnId: string, paragraphs: number): StreamItem {
+    const text = Array.from({ length: paragraphs }, (_, index) => `Paragraph ${index} of ${id}.`);
+    return { ...assistantReply(id, text.join("\n\n")), turnId };
+  }
+
+  async function mountLongChat() {
+    const items = [
+      userPrompt("u1", "Fix the sidebar"),
+      reply("a1", "turn-1", 20),
+      { ...userPrompt("u2", LONG_PROMPT), turnId: "turn-2" },
+      reply("a2", "turn-2", 50),
+    ];
+    mountStream(<AgentStreamView {...baseProps("agent-pinned", items, [], false)} />);
+    await act(() => nextAnimationFrames(12));
+    const scroll = container.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    return async (pixels: number) => {
+      await act(async () => {
+        scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -pixels, bubbles: true }));
+        scroll.scrollTop -= pixels;
+        await nextAnimationFrames();
+      });
+    };
+  }
+
+  const pinned = () => page.getByTestId("pinned-prompt");
+
+  it("shows the prompt above while scrolling and hides once scrolling stops", async () => {
+    const scrollUp = await mountLongChat();
+    await expect.element(pinned()).not.toBeInTheDocument();
+
+    await scrollUp(300);
+
+    await expect.element(pinned()).toHaveTextContent("Add retry to the upload step. Give up");
+    await expect.element(pinned(), { timeout: 4000 }).not.toBeInTheDocument();
+  });
+
+  it("stays under the pointer, opens in place and jumps to the prompt", async () => {
+    const scrollUp = await mountLongChat();
+    await scrollUp(300);
+    await pinned().hover();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 2000)));
+    await expect.element(pinned()).toBeVisible();
+
+    await page.getByTestId("pinned-prompt-toggle").click();
+    await expect
+      .element(page.getByTestId("pinned-prompt-body"))
+      .toHaveTextContent("Give up after ten minutes.");
+
+    await page.getByTestId("pinned-prompt-jump").click();
+    await expect.element(pinned()).not.toBeInTheDocument();
+    await expect.element(page.getByText("Give up after ten minutes.")).toBeInViewport();
+  });
+});

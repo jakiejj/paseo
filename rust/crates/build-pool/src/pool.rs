@@ -289,6 +289,8 @@ impl Pool {
         ));
         let _ticket = ticket.persist_noclobber(&path)?;
         let _remove = Ticket(path.clone());
+        // TEMP(build-metrics): remove after 2027-01-06
+        crate::metrics::queued(self);
         let mut reason = String::new();
         loop {
             let (mut disk, memory) = self.capacity()?;
@@ -313,15 +315,28 @@ impl Pool {
                 }
                 if !heavy || !leases.is_empty() {
                     if !slot {
+                        // TEMP(build-metrics): remove after 2027-01-06
+                        crate::metrics::admitted(self);
                         return Ok(leases);
                     }
                     if let Some(l) = self.try_lease("slot", self.limits.slots)? {
                         leases.push(l);
+                        // TEMP(build-metrics): remove after 2027-01-06
+                        crate::metrics::admitted(self);
                         return Ok(leases);
                     }
+                    // TEMP(build-metrics): remove after 2027-01-06
+                    crate::metrics::blocked("slot");
+                } else {
+                    // TEMP(build-metrics): remove after 2027-01-06
+                    crate::metrics::blocked("heavy");
                 }
                 "busy"
             };
+            // TEMP(build-metrics): remove after 2027-01-06
+            if why != "busy" {
+                crate::metrics::blocked(why);
+            }
             if reason != why {
                 eprintln!("build pool: waiting ({why}, {disk} GiB free, {memory:?} MiB available)");
                 reason = why.to_owned();

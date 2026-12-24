@@ -44,6 +44,11 @@ The code reads Cargo's internal layout (`build/<package>/<hash>/`). If a Cargo r
 
 Each finished job appends a line to `builds.jsonl` in the pool root: tool, working directory, command, wait and run time, exit code, units compiled, and `seed` (`hit`, `missing`, `no-cow`, `off`, `failed`). Arguments can hold secrets, so only Cargo's are logged, and those only up to `--`. `pool-events.jsonl` records each snapshot the disk floor removed or refused, with the free space at that moment; `paseo-build status` shows the last ten as `snapshotEvents`. `paseo-build status` sums the last 24 hours of Cargo jobs in `cargo24h`. Use it to see whether first builds hit and whether repeat builds compile nothing.
 
+<!-- TEMP(build-metrics): remove after 2027-01-06 -->
+
+The temporary `metrics` field groups repeat recipe steps and breaks down wait time. A joined request has only `at` and `metrics` because it ran no command. A null peak means the command set no measurable new high for child memory.
+Set `PASEO_BUILD_METRICS=0` to disable collection. After 2027-01-06, use `rg -F 'TEMP(build-metrics)'` to find the code to remove.
+
 ## Build label
 
 A label compiled into `paseo-protocol` recompiles every crate that depends on it. `paseo-build run` sets one only for recipes with `outputs`, and the holder test and provider parity share a target without one. `rust/crates/protocol/build.rs` sets a label only when `PASEO_BUILD_REVISION` is given and watches no jj or Git files, so repeating a command compiles nothing.

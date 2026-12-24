@@ -103,11 +103,35 @@ if [[ "$DRY_RUN" = 1 ]]; then
 fi
 
 base="$XFER_DIR/PaseoRS-$slot.app"
-if [[ -s "$base.tgz" && -s "$base.meta" ]] &&
-   grep -qx "revision=$TARGET" "$base.meta" &&
-   grep -qx "slot=$slot" "$base.meta" &&
-   grep -Eq '^build_number=[1-9][0-9]{0,8}$' "$base.meta" &&
-   grep -qx "sha256=$(shasum -a 256 "$base.tgz" | awk '{print $1}')" "$base.meta"; then
+archive_ready() { # revision
+  [[ -s "$base.tgz" && -s "$base.meta" ]] &&
+    grep -qx "revision=$1" "$base.meta" &&
+    grep -qx "slot=$slot" "$base.meta" &&
+    grep -Eq '^build_number=[1-9][0-9]{0,8}$' "$base.meta" &&
+    grep -qx "sha256=$(shasum -a 256 "$base.tgz" | awk '{print $1}')" "$base.meta"
+}
+# Whether the app built from a revision is the app main would build (rs-ci.sh `affected`). Only its
+# exit status 10 says so.
+same_app() { # revision
+  local rc=0
+  [[ "$1" =~ ^[A-Fa-f0-9]{9}$ ]] || return 1
+  RS_CI_REPO="$REPO" RS_CI_STATE="$STATE" "$HOME/.local/bin/rs-ci.sh" m1 affected ios "$1" "$TARGET" >/dev/null 2>&1 || rc=$?
+  (( rc == 10 ))
+}
+built=$(sed -n 's/^revision=//p' "$base.meta" 2>/dev/null | head -1 || true)
+good=""
+if [[ "$MODE" = ab ]]; then
+  good=$("$SIGNER" status | awk '$1 == "known-good:" {g = $2} $1 == "slot" && $2 == g {print $4}')
+fi
+if [[ "$built" != "$TARGET" ]] && archive_ready "$built" && same_app "$built"; then
+  # Keep signing and installing the build we have until the phone takes it.
+  log "$TARGET changes nothing in the iOS app since $built"
+  TARGET=$built
+elif [[ "$good" = "$TARGET" ]] || same_app "$good"; then
+  log "$TARGET changes nothing in the iOS app since known-good $good; not building"
+  exit 0
+fi
+if archive_ready "$TARGET"; then
   log "reusing slot $slot for $TARGET"
 else
   log "building unsigned Paseo RS slot $slot for $TARGET"

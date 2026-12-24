@@ -72,6 +72,8 @@ impl Fixture {
             "PASEO_BUILD_PERMIT",
             "PASEO_BUILD_OWNER",
             "PASEO_BUILD_ACTIVE",
+            // TEMP(build-metrics): remove after 2027-01-06
+            "PASEO_BUILD_METRICS",
             "PASEO_BUILD_PRIORITY",
             "PASEO_CARGO_GATED",
             "GIT_DIR",
@@ -129,10 +131,62 @@ fn nested_exec_uses_one_permit_while_other_builds_queue() {
     assert!(first.wait().success());
     assert_eq!(next.wait().code(), Some(37));
     assert!(p.root().join("second").exists());
+    // TEMP(build-metrics): remove after 2027-01-06
+    let rows = metrics(&p);
+    let waited = &rows[1];
+    assert_eq!(waited["heavyBusyQueued"], 1);
+    assert_eq!(waited["heavyBusyAdmitted"], 0);
+    assert!(waited["waitSecs"]["heavy"].as_f64().expect("heavy wait") > 0.);
+    assert_eq!(waited["mode"], "exec");
+    assert!(waited["signal"].is_null());
     assert_eq!(
         fs::read_dir(p.root().join("queue")).expect("queue").count(),
         0
     );
+}
+
+// TEMP(build-metrics): remove after 2027-01-06
+fn metrics(p: &Fixture) -> Vec<serde_json::Value> {
+    fs::read_to_string(p.root().join("builds.jsonl"))
+        .expect("read build log")
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).expect("parse row")["metrics"].clone()
+        })
+        .collect()
+}
+
+// TEMP(build-metrics): remove after 2027-01-06
+#[test]
+fn metrics_preserve_signals_exit_codes_and_output_even_if_sampling_fails() {
+    let p = Fixture::new();
+    let run = |enabled: &str, script: &str| {
+        p.command(BIN)
+            .env("PASEO_BUILD_METRICS", enabled)
+            .args(["exec", "--", "sh", "-c", script])
+            .output()
+            .expect("run command")
+    };
+    assert_eq!(run("1", "kill -TERM $$").status.code(), Some(1));
+    assert_eq!(metrics(&p)[0]["signal"], 15);
+    assert!(run("0", "true").status.success());
+    let log = fs::read_to_string(p.root().join("builds.jsonl")).expect("read build log");
+    assert!(!log.lines().last().expect("last job").contains("metrics"));
+    // An unreadable sample in an unused permit must not affect the first permit.
+    fs::write(
+        p.root().join("limits.json"),
+        r#"{"slots":2,"heavy":2,"freeDiskGib":0,"freeMemoryMib":0}"#,
+    )
+    .expect("write limits");
+    fs::create_dir_all(p.root().join("heavy-1/owner")).expect("break sampling");
+    let out = run("1", "printf hello; printf world >&2; exit 42");
+    assert_eq!(out.status.code(), Some(42));
+    assert_eq!(out.stdout, b"hello");
+    assert_eq!(out.stderr, b"world");
+    let rows = metrics(&p);
+    assert!(rows[2]["heavyBusyQueued"].is_null());
+    assert!(rows[2]["heavyBusyAdmitted"].is_null());
+    assert_eq!(rows[2]["class"], "heavy");
 }
 
 #[test]
@@ -276,6 +330,15 @@ fn concurrent_checks_join_and_clean_up_even_after_a_later_failure() {
     fs::write(p.root().join("fail"), "").expect("failure flag");
     assert_eq!(Job::start(&mut run()).wait().code(), Some(31));
     assert!(!job.exists());
+    // TEMP(build-metrics): remove after 2027-01-06
+    let rows = metrics(&p);
+    assert_eq!(rows[0]["recipe"], "check");
+    assert_eq!(rows[1]["step"], 1);
+    assert_eq!(rows[2]["joined"], true);
+    assert!(rows[2]["waitSecs"]["shared"].as_f64().expect("shared wait") > 0.);
+    assert_eq!(rows[0]["inputId"].as_str().expect("input id").len(), 64);
+    assert_eq!(rows[0]["inputId"], rows[3]["inputId"]);
+    assert_ne!(rows[0]["inputId"], rows[1]["inputId"]);
     assert_eq!(
         fs::read_to_string(repo.join("input")).expect("original"),
         "original"
@@ -547,4 +610,130 @@ fn trunk_target_seeds_new_checkouts() {
     assert!(ok && text.contains("Fresh seed-lib"), "{text}");
     let (ok, text) = run(cmd(BIN, &five).args(["run", "app", "--seed"]));
     assert!(ok, "{text}");
+}
+
+#[test]
+fn npm_ci_shares_one_install_and_falls_back_without_damaging_the_snapshot() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = Fixture::new();
+    fs::write(
+        p.root().join("limits.json"),
+        r#"{"slots":2,"heavy":2,"freeDiskGib":0,"freeMemoryMib":0}"#,
+    )?;
+    let bin = p.root().join("tools");
+    fs::create_dir(&bin)?;
+    let tool = |name: &str, script: &str| -> std::io::Result<()> {
+        let path = bin.join(name);
+        fs::write(&path, format!("#!/bin/sh\nset -eu\n{script}\n"))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+    };
+    tool("node", "echo node-version")?;
+    tool(
+        "npm",
+        r#"
+case "$1" in
+  --version) echo npm-version;;
+  run) echo prepared >> "$HOME/hooks";;
+  ci)
+    echo install >> "$HOME/count"
+    while [ ! -f "$HOME/release" ]; do sleep .02; done
+    mkdir -p node_modules app/node_modules
+    ln -sfn ../app node_modules/app
+    cat patch.js > app/node_modules/result
+    ;;
+esac"#,
+    )?;
+    let path = std::env::join_paths([bin.clone(), "/usr/bin".into(), "/bin".into()])?;
+    let checkout = |name: &str| -> anyhow::Result<_> {
+        let dir = p.root().join(name);
+        for folder in [
+            ".git/objects",
+            ".git/refs",
+            "app/node_modules",
+            "node_modules",
+            "dist",
+        ] {
+            fs::create_dir_all(dir.join(folder))?;
+        }
+        fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+        fs::write(
+            dir.join(".git/config"),
+            "[remote \"origin\"]\nurl = fixture\n",
+        )?;
+        fs::write(dir.join(".gitignore"), "node_modules/\ndist/\n")?;
+        fs::write(dir.join("dist/package.json"), name)?;
+        fs::write(dir.join("package.json"), r#"{"workspaces":["app"]}"#)?;
+        fs::write(dir.join("app/package.json"), "{}")?;
+        fs::write(
+            dir.join("package-lock.json"),
+            r#"{"packages":{"node_modules/app":{"link":true,"resolved":"app"}}}"#,
+        )?;
+        fs::write(dir.join("patch.js"), "patched")?;
+        fs::write(dir.join("app/node_modules/result"), "stale")?;
+        fs::write(
+            dir.join("paseo.json"),
+            r#"{"buildPool":{"recipes":{"check":{"installs":[{"dir":".","manager":"npm","inputs":["patch.js"]}],"steps":[]}}}}"#,
+        )?;
+        Ok(dir)
+    };
+    let a = checkout("a")?;
+    let b = checkout("b")?;
+    let start = |root: &Path| {
+        Job::start(
+            p.command(BIN)
+                .current_dir(root)
+                .env("PATH", &path)
+                .env_remove("PASEO_BUILD_REVISION")
+                .env_remove("PASEO_BUILD_SEED")
+                .args(["exec", "--", "npm", "ci"]),
+        )
+    };
+    let count = || fs::read_to_string(p.root().join("count")).map(|s| s.lines().count());
+    let mut first = start(&a);
+    p.wait_log("count", "install");
+    let mut second = start(&b);
+    until(|| p.root().join("heavy-1/owner").exists());
+    fs::write(p.root().join("release"), "")?;
+    assert!(first.wait().success() && second.wait().success());
+    if count()? == 2 {
+        // A filesystem without reflinks can only install privately.
+        let probe = p.root().join("probe");
+        let file = fs::File::open(p.root().join("count"))?;
+        #[cfg(target_os = "linux")]
+        assert!(rustix::fs::ioctl_ficlone(fs::File::create(probe)?, file).is_err());
+        #[cfg(target_os = "macos")]
+        assert!(
+            rustix::fs::fclonefileat(
+                file,
+                rustix::fs::CWD,
+                probe,
+                rustix::fs::CloneFlags::empty()
+            )
+            .is_err()
+        );
+        return Ok(());
+    }
+    assert_eq!(count()?, 1);
+    assert_eq!(
+        fs::read_to_string(b.join("node_modules/app/node_modules/result"))?,
+        "patched"
+    );
+    assert_eq!(fs::read_to_string(p.root().join("hooks"))?, "prepared\n");
+    fs::write(b.join("app/node_modules/result"), "local")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(
+        fs::read_to_string(b.join("app/node_modules/result"))?,
+        "patched"
+    );
+    assert_eq!(count()?, 1);
+    tool("cp", "exit 1")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(count()?, 2);
+    tool("cp", "exec /bin/cp \"$@\"")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(count()?, 2);
+    fs::write(b.join("patch.js"), "changed")?;
+    assert!(start(&b).wait().success());
+    assert_eq!(count()?, 3);
+    Ok(())
 }

@@ -53,7 +53,7 @@ fn run_one(
     rules: &[Rule],
     platform: Option<Cloner>,
 ) -> Vec<WorkspaceCache> {
-    run(donor, dest, rules, Duration::from_secs(60), platform)
+    run(donor, dest, rules, Duration::from_secs(60), platform, false)
 }
 
 fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
@@ -372,7 +372,7 @@ fn spent_budget_skips_the_rest() {
     write(&donor.join("target/x"), "x");
     let rules = only(&merged(None).rules, "cargo");
 
-    let out = run(&donor, &dest, &rules, Duration::ZERO, cow());
+    let out = run(&donor, &dest, &rules, Duration::ZERO, cow(), false);
     assert_eq!(out[0].reason.as_deref(), Some("time budget"));
     assert!(!dest.join("target").exists());
 }
@@ -433,5 +433,38 @@ fn project_layer_reads_workspace_caches_from_paseo_json() {
         project_layer(p),
         CachesFile::default(),
         "broken JSON is ignored"
+    );
+}
+
+#[test]
+fn matching_source_lock_does_not_hide_stale_npm_install() {
+    let (_root, donor, dest) = dirs();
+    let rules = only(&merged(None).rules, "npm");
+    let lock = r#"{"packages":{"":{},"node_modules/tool":{"version":"2"},"packages/app/node_modules/lib":{"version":"3"},"node_modules/native":{"optional":true},"node_modules/mac":{"os":["darwin"]}}}"#;
+    for dir in [&donor, &dest] {
+        write(&dir.join("package-lock.json"), lock);
+    }
+    let hidden = dest.join("node_modules/.package-lock.json");
+    for contents in [
+        r#"{"packages":{"node_modules/tool":{"version":"1"}}}"#,
+        r#"{"packages":{"node_modules/tool":{"version":"2"}}}"#,
+        r#"{"packages":{"node_modules/tool":{"version":"2"},"packages/app/node_modules/lib":{"version":"2"}}}"#,
+        "invalid",
+    ] {
+        write(&hidden, contents);
+        let report = run_one(&donor, &dest, &rules, cow());
+        assert_eq!(report[0].reason.as_deref(), Some("stale npm install"));
+        assert_eq!(
+            fs::read_to_string(&hidden).expect("inherited lock"),
+            contents
+        );
+    }
+    write(
+        &hidden,
+        r#"{"packages":{"node_modules/tool":{"version":"2"},"packages/app/node_modules/lib":{"version":"3"}}}"#,
+    );
+    assert_eq!(
+        run_one(&donor, &dest, &rules, cow())[0].reason.as_deref(),
+        Some("already present")
     );
 }

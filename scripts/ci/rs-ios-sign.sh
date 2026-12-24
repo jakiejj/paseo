@@ -235,7 +235,8 @@ import_profile() (
   peer ios-profile "$slot" > "$dir/$slot.mobileprovision"
   profile=$(python3 "$PROFILE_FINDER" --profile-dir "$dir" --team-id "$TEAM_ID" --bundle-id "$(bundle_id "$slot")" --udid "$UDID_IFIRST" --signing-identity "$IDENTITY")
   uuid=$(profile_field uuid)
-  [[ "$uuid" =~ ^[A-Fa-f0-9-]{36}$ && $(profile_field expirationEpoch) -ge $(( $(date +%s) + 172800 )) ]]
+  # macOS's bash 3.2 does not apply `set -e` to [[ ]].
+  [[ "$uuid" =~ ^[A-Fa-f0-9-]{36}$ && $(profile_field expirationEpoch) -ge $(( $(date +%s) + 172800 )) ]] || exit 1
   mkdir -p "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
   mv "$dir/$slot.mobileprovision" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$uuid.mobileprovision"
 )

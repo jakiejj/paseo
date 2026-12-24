@@ -73,6 +73,7 @@ import {
   useComposerAutoHideJumpToLatest,
   useComposerAutoHideScrollObserver,
 } from "@/composer/auto-hide";
+import type { TimelineScrollSample } from "@/composer/auto-hide/model";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import type { WorkspaceRef } from "@/workspace/ref";
@@ -116,6 +117,14 @@ import {
 } from "./strategy";
 import { renderStreamRow, type RenderStreamItem } from "./stream-row";
 import { type NearBottom, useIsNearBottom, useNearBottom } from "./near-bottom";
+import { PinnedPrompt } from "./pinned-prompt";
+import { PromptLanding } from "./pinned-prompt/landing";
+import {
+  createPinnedPromptController,
+  indexPromptRows,
+  resolvePinnedPrompt,
+  type VisibleRows,
+} from "./pinned-prompt/model";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
 import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
@@ -984,6 +993,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         0,
     );
 
+    const [pinnedPrompt] = useState(createPinnedPromptController);
+    useEffect(() => () => pinnedPrompt.dispose(), [pinnedPrompt]);
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
         const canRewindPrompt = isPromptInActiveSegment(item.timelineCursor, activeSegmentStartSeq);
@@ -993,28 +1004,30 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
         );
         return (
-          <UserMessage
-            itemId={item.id}
-            serverId={resolvedServerId}
-            agentId={agentId}
-            messageId={item.messageId}
-            message={item.text}
-            sender={item.sender}
-            callerName={item.callerName}
-            imported={item.imported}
-            author={attribution.author}
-            images={item.images}
-            attachments={item.attachments}
-            timestamp={item.timestamp.getTime()}
-            capabilities={canRewindPrompt ? context.capabilities : undefined}
-            client={client}
-            isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
-            isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
-            isPending={
-              item.clientMessageId !== undefined &&
-              pendingClientMessageIds.has(item.clientMessageId)
-            }
-          />
+          <PromptLanding controller={pinnedPrompt} messageId={item.id}>
+            <UserMessage
+              itemId={item.id}
+              serverId={resolvedServerId}
+              agentId={agentId}
+              messageId={item.messageId}
+              message={item.text}
+              sender={item.sender}
+              callerName={item.callerName}
+              imported={item.imported}
+              author={attribution.author}
+              images={item.images}
+              attachments={item.attachments}
+              timestamp={item.timestamp.getTime()}
+              capabilities={canRewindPrompt ? context.capabilities : undefined}
+              client={client}
+              isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
+              isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
+              isPending={
+                item.clientMessageId !== undefined &&
+                pendingClientMessageIds.has(item.clientMessageId)
+              }
+            />
+          </PromptLanding>
         );
       },
       [
@@ -1023,6 +1036,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         agentId,
         client,
         pendingClientMessageIds,
+        pinnedPrompt,
         resolvedServerId,
         userAttribution,
       ],
@@ -1407,6 +1421,34 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       chatOutline.reportReadingPosition(row?.item.timelineCursor?.seq ?? null);
     });
 
+    const visibleRowsRef = useRef<VisibleRows | null>(null);
+    const historyPromptRows = useMemo(
+      () => indexPromptRows(baseRenderModel.history),
+      [baseRenderModel.history],
+    );
+    const livePromptRows = useMemo(
+      () => indexPromptRows(baseRenderModel.segments.liveHead),
+      [baseRenderModel.segments.liveHead],
+    );
+    const updatePinnedPrompt = useStableEvent(() => {
+      pinnedPrompt.setPrompt(
+        resolvePinnedPrompt({
+          history: historyPromptRows,
+          liveHead: livePromptRows,
+          visible: visibleRowsRef.current,
+        }),
+      );
+    });
+    const handleVisibleRowsChange = useStableEvent((rows: VisibleRows | null) => {
+      visibleRowsRef.current = rows;
+      updatePinnedPrompt();
+    });
+    useEffect(updatePinnedPrompt, [historyPromptRows, livePromptRows, updatePinnedPrompt]);
+    const handleScrollSample = useStableEvent((sample: TimelineScrollSample) => {
+      observeScrollForComposer?.(sample);
+      pinnedPrompt.noteScroll(sample);
+    });
+
     const renderHistoryRow = useCallback(
       (item: StreamItem) =>
         renderStreamRow({
@@ -1541,6 +1583,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         viewportRef.current?.scrollToMessage?.(target, occurrence);
       },
     );
+    const jumpToPinnedPrompt = useStableEvent((messageId: string) => {
+      pinnedPrompt.land(messageId);
+      jumpToMessage(messageId);
+    });
     const jumpToReply = useStableEvent((answered: QuoteJumpTarget) => {
       if (!answered.responseId) return;
       setOriginal(null);
@@ -1630,8 +1676,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       suppressInitialHide,
                       onInitialHistoryVisibilityChange,
                       onNearBottomChange: nearBottom.set,
-                      onScrollSample: observeScrollForComposer,
+                      onScrollSample: handleScrollSample,
                       onReadingPositionChange: handleReadingPositionChange,
+                      onVisibleRowsChange: handleVisibleRowsChange,
                       onNearHistoryStart: loadOlder,
                       isLoadingOlderHistory: isLoadingOlder,
                       hasOlderHistory: hasOlder,
@@ -1656,6 +1703,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                   onJumpToPrompt={chatOutline.jumpToPrompt}
                 />
               ) : null}
+              <PinnedPrompt
+                controller={pinnedPrompt}
+                contentMaxWidth={contentMaxWidth}
+                onJump={jumpToPinnedPrompt}
+              />
               <ScrollToBottomButton
                 nearBottom={nearBottom}
                 isTimelineDetached={isTimelineDetached}

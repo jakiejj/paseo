@@ -13,8 +13,10 @@ import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
+import type { VisibleRows } from "./pinned-prompt/model";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
+import { StreamTopOverlayProvider } from "./top-overlay";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -605,6 +607,69 @@ describe("NativeStreamViewport", () => {
     // Returning to the end hides the button, so the viewport was reporting throughout.
     await scrollTo(end());
     expect(button()).toBeNull();
+  });
+
+  it("reports the rows on screen below the floating header", async () => {
+    const strategy = createNativeStreamStrategy();
+    const visibleRows: (VisibleRows | null)[] = [];
+    await act(async () => {
+      root.render(
+        <Shell>
+          <StreamTopOverlayProvider value={40}>
+            <View style={SHORT_VIEWPORT_STYLE}>
+              {strategy.render({
+                agentId: "agent",
+                ...mountedHistory(makeRows(SHORT_ROW_COUNT)),
+                renderers: {
+                  renderHistoryVirtualizedRow: () => null,
+                  renderHistoryMountedRow: renderShortRow,
+                  renderLiveHeadRow: renderShortRow,
+                  renderLiveAuxiliary: () => null,
+                },
+                listEmptyComponent: null,
+                viewportRef: createRef<StreamViewportHandle | null>(),
+                routeBottomAnchorRequest: null,
+                isAuthoritativeHistoryReady: true,
+                onNearBottomChange: () => {},
+                onVisibleRowsChange: (rows) => visibleRows.push(rows),
+                onNearHistoryStart: loadNoHistory,
+                isLoadingOlderHistory: false,
+                hasOlderHistory: false,
+                olderHistoryProgressKey: null,
+                scrollEnabled: true,
+                listStyle: FILL,
+                baseListContentContainerStyle: undefined,
+                forwardListContentContainerStyle: undefined,
+                contentMaxWidth: undefined,
+              })}
+            </View>
+          </StreamTopOverlayProvider>
+        </Shell>,
+      );
+    });
+    const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    await expect.poll(countRenderedRows).toBe(SHORT_ROW_COUNT);
+    await expect
+      .poll(() => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop)
+      .toBeLessThanOrEqual(1);
+
+    await act(async () => {
+      scroller.scrollTop = 400;
+      await nextFrame();
+    });
+
+    // The header covers the top 40 of the viewport, and a row needs more than 8 left below it.
+    const onScreen = () => {
+      const viewport = scroller.getBoundingClientRect();
+      const ids = [...host.querySelectorAll<HTMLElement>('[data-testid^="native-row-"]')]
+        .map((row) => ({ id: row.dataset.testid!.slice(11), rect: row.getBoundingClientRect() }))
+        .filter(({ rect }) => rect.bottom > viewport.top + 48 && rect.top < viewport.bottom)
+        .toSorted((a, b) => a.rect.top - b.rect.top)
+        .map(({ id }) => id);
+      return { first: ids[0], last: ids.at(-1) };
+    };
+    await expect.poll(() => visibleRows.at(-1)).toEqual(onScreen());
+    expect(onScreen()).not.toEqual({ first: "msg-38", last: "msg-39" });
   });
 
   function observePinIdTransitions() {

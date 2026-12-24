@@ -395,6 +395,8 @@ export const ja: TranslationResources = {
   },
   agentStream: {
     empty: "このエージェントとチャットを始めましょう...",
+    goToPrompt: "メッセージに移動",
+    pinnedPromptAttachments: "添付ファイル",
     scrollToBottom: "下にスクロール",
     historyLoadFailed: "エージェントの履歴を読み込めませんでした",
     messageCapped: "このメッセージは上限で切り詰められました（{{bytes}}バイト）。",
@@ -4130,6 +4132,15 @@ export const ja: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "エージェントランタイム",
+        holderUpdate: {
+          title: "エージェントホルダー",
+          current: "最新です",
+          pending: "更新待ち",
+          pendingSince: "更新待ち（{{time}} から）",
+          waiting: "次のエージェントの完了を待っています：\n{{agents}}",
+          idle: "エージェントがしばらくアイドル状態になると更新されます。",
+          kept: "デーモンとは異なるバージョンで動作しており、自動では更新されません。",
+        },
         holderRestart: {
           title: "エージェントホルダーを再起動",
           hint: "ホストのエージェントランタイムを再起動し、アプリを再接続します。キュー内のプロンプトは保持されます。",

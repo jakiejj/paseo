@@ -42,7 +42,8 @@ fn known(value: &str) -> Option<&str> {
 }
 
 /// Append one line to `root/file`, moving the file aside once it passes `LIMIT`.
-fn append_line(root: &Path, file: &str, row: &Value) -> io::Result<()> {
+// TEMP(build-metrics): remove after 2027-01-06
+pub(super) fn append_line(root: &Path, file: &str, row: &Value) -> io::Result<()> {
     let path = root.join(file);
     if path.try_exists()? && path.metadata()?.len() > LIMIT {
         fs::rename(&path, root.join(format!("{file}.1")))?;
@@ -61,7 +62,8 @@ fn append_line(root: &Path, file: &str, row: &Value) -> io::Result<()> {
 
 fn append(pool: &Pool, job: &Job) -> io::Result<()> {
     let seconds = |d: Duration| (d.as_secs_f64() * 10.).round() / 10.;
-    let row = json!({
+    // TEMP(build-metrics): remove after 2027-01-06
+    let mut row = json!({
         "at": (now() * 10.).floor() / 10.,
         "project": known(job.project),
         "tool": known(job.tool),
@@ -76,6 +78,8 @@ fn append(pool: &Pool, job: &Job) -> io::Result<()> {
         "newTarget": job.new_target,
         "seed": job.seed,
     });
+    // TEMP(build-metrics): remove after 2027-01-06
+    crate::metrics::attach(&mut row);
     append_line(&pool.root, "builds.jsonl", &row)
 }
 

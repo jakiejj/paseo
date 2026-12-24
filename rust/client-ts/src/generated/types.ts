@@ -3338,6 +3338,17 @@ export interface RelayEnabledSetResult {
   state: string;
 }
 
+/** `relay.enabled.request`: the user's answer and the relay as it is after it. */
+export interface RelayRequestResult {
+  /** False when the user declined; the relay is unchanged then. */
+  approved: boolean;
+  enabled: boolean;
+  endpoint: string;
+  error?: string;
+  /** `connecting`, `connected` or `disconnected`. */
+  state: string;
+}
+
 export interface ReloadParams {
   /** Restart only this external plugin; all of them when absent. */
   id?: string | null;
@@ -3882,6 +3893,13 @@ export interface SteerResult {
   prompt?: PromptResult;
   /** True when the text went into the running turn. */
   steered: boolean;
+}
+
+/** `agent.cancel` and `agent.archive` params. */
+export interface StopParams {
+  id: string;
+  /** For an agent you did not start: pass true only when the user asked you to stop this agent. */
+  user_requested?: boolean;
 }
 
 /** One subagent of an agent's provider session. */

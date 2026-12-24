@@ -78,6 +78,7 @@ import { ConnectedHostsSection } from "./connected-hosts-section";
 import { IdleRuntimeCleanupRow } from "./idle-runtime-cleanup-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 import { RestartAgentHolderCard } from "./holder-restart-card";
+import { AgentHolderUpdateCard } from "./holder-update-card";
 
 const ThemedRestart = withUnistyles(RotateCw);
 const ThemedUpdate = withUnistyles(ArrowUpToLine);
@@ -492,6 +493,7 @@ export function HostDaemonPage({ serverId }: { serverId: string }) {
       {!isLocalDaemon || isRustDaemonAdapterBuild ? (
         <UpdateDaemonCard key={host.serverId} host={host} />
       ) : null}
+      {canRestartHolder ? <AgentHolderUpdateCard serverId={serverId} /> : null}
 
       <RustDaemonSection serverId={serverId} />
 

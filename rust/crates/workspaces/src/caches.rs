@@ -384,6 +384,7 @@ struct Step<'a> {
     platform: Option<Cloner>,
     started: Instant,
     budget: Duration,
+    creating: bool,
 }
 
 /// Detect the caches for a new workspace at `dest` cloned from `donor`, and
@@ -395,12 +396,14 @@ pub fn run(
     rules: &[Rule],
     budget: Duration,
     platform: Option<Cloner>,
+    creating: bool,
 ) -> Vec<WorkspaceCache> {
     let step = Step {
         donor,
         dest,
         platform,
         started: Instant::now(),
+        creating,
         budget,
     };
     let triggers = detect(donor, rules);
@@ -438,10 +441,82 @@ pub fn run(
     out
 }
 
+#[derive(Deserialize)]
+struct NpmLock {
+    packages: BTreeMap<String, NpmPackage>,
+}
+
+#[derive(Deserialize)]
+struct NpmPackage {
+    version: Option<String>,
+    integrity: Option<String>,
+    resolved: Option<String>,
+    link: Option<bool>,
+    optional: Option<bool>,
+    os: Option<Vec<String>>,
+    cpu: Option<Vec<String>>,
+    libc: Option<Vec<String>>,
+}
+
+fn npm_stale(lock: &Path, modules: &Path) -> bool {
+    let read =
+        |path: &Path| -> Option<NpmLock> { serde_json::from_slice(&fs::read(path).ok()?).ok() };
+    // Legacy v1 lockfiles have no path-indexed package map.
+    let Some(want) = read(lock) else { return false };
+    let Some(have) = read(&modules.join(".package-lock.json")) else {
+        return true;
+    };
+    let installed = |path: &str| path.split('/').any(|part| part == "node_modules");
+    for (path, pkg) in &want.packages {
+        if !installed(path) {
+            continue;
+        }
+        match have.packages.get(path) {
+            Some(actual)
+                if actual.version == pkg.version
+                    && actual.integrity == pkg.integrity
+                    && actual.link == pkg.link
+                    && (pkg.link != Some(true) || actual.resolved == pkg.resolved) => {}
+            // npm omits unsupported native binaries and failed optional installs.
+            None if pkg.optional == Some(true)
+                || pkg.os.is_some()
+                || pkg.cpu.is_some()
+                || pkg.libc.is_some() => {}
+            _ => return true,
+        }
+    }
+    have.packages
+        .keys()
+        .any(|path| installed(path) && !want.packages.contains_key(path))
+}
+
 /// One cache, in the order the safety checks run. `Err` is the skip reason.
 fn attempt(step: &Step, rule: &Rule, dir: &Path, cache: &Path) -> Result<(), String> {
     let dst = step.dest.join(cache);
     let present = fs::symlink_metadata(&dst).is_ok();
+    if rule.name == "npm" && rule.path == "node_modules" && rule.keys == ["package-lock.json"] {
+        let lock = step.dest.join(dir).join("package-lock.json");
+        let source = step.donor.join(cache);
+        let modules = if present { &dst } else { &source };
+        let stale = modules.is_dir() && npm_stale(&lock, modules);
+        #[cfg(unix)]
+        if step.creating
+            && dir.as_os_str().is_empty()
+            && (stale || !present)
+            && step.platform.is_some()
+            && step.started.elapsed() < step.budget
+            && rule.busy.is_none()
+            && lock.is_file()
+        {
+            match paseo_build::restore_new_workspace(step.dest) {
+                Ok(()) => return Ok(()),
+                Err(e) => tracing::info!("npm snapshot unavailable: {e:#}"),
+            }
+        }
+        if stale {
+            return Err("stale npm install".into());
+        }
+    }
     if !present && !step.donor.join(cache).is_dir() {
         return Err("no source".into());
     }

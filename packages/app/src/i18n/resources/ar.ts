@@ -400,6 +400,8 @@ export const ar: TranslationResources = {
   },
   agentStream: {
     empty: "ابدأ الدردشة مع هذا الوكيل...",
+    goToPrompt: "الانتقال إلى الرسالة",
+    pinnedPromptAttachments: "المرفقات",
     scrollToBottom: "قم بالتمرير إلى الأسفل",
     historyLoadFailed: "تعذر تحميل سجل الوكيل",
     messageCapped: "تم اقتطاع هذه الرسالة ({{bytes}} بايت).",
@@ -4144,6 +4146,15 @@ export const ar: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "بيئة تشغيل الوكلاء",
+        holderUpdate: {
+          title: "مضيف الوكلاء",
+          current: "محدَّث",
+          pending: "تحديث معلّق",
+          pendingSince: "تحديث معلّق منذ {{time}}",
+          waiting: "في انتظار انتهاء هؤلاء الوكلاء:\n{{agents}}",
+          idle: "سيُثبَّت بعد أن يبقى الوكلاء خاملين لبرهة.",
+          kept: "يعمل بإصدار مختلف عن البرنامج الخفي ولن يُحدَّث تلقائيًا.",
+        },
         holderRestart: {
           title: "إعادة تشغيل مضيف الوكلاء",
           hint: "يعيد تشغيل بيئة الوكلاء على المضيف ثم يعيد اتصال التطبيق. تبقى الرسائل في قائمة الانتظار.",
