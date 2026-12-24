@@ -56,6 +56,8 @@ export class FakeDaemon {
   readonly invites = new Set<string>();
   /** Tokens redeemed with an invitation; they connect like `token`. */
   readonly redeemed = new Set<string>();
+  /** Answers `hello { identify }`; a daemon from before the field redeems at once. */
+  identifies = true;
   /** Refuse new sockets, as an unreachable host would. */
   down = false;
   /** Codecs this fake can pick from a hello's offer (`deflate`, or `zstd` as a passthrough). Empty: never compress. */
@@ -255,6 +257,10 @@ export class FakeDaemon {
       if (!welcomed) {
         if (!msg.hello) return;
         const hello = msg.hello as Json;
+        if (hello.identify === true && this.identifies) {
+          ws.send(JSON.stringify({ identity: { host: this.hostId } }));
+          return;
+        }
         const known = token === this.token || (token !== null && this.redeemed.has(token));
         if (!known && typeof hello.invite === "string" && hello.token === token && token) {
           if (!this.invites.delete(hello.invite)) {

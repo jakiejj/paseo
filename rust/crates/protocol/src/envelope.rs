@@ -34,6 +34,19 @@ pub struct Hello {
     /// hex digits), sent with `invite`. The daemon stores only its hash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Ask which host this is before signing in. The daemon answers
+    /// [`HostIdentity`] without reading `invite` or `token`, then waits for
+    /// the hello to act on. A daemon from before this field ignores it and
+    /// answers `welcome`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identify: bool,
+}
+
+/// The answer to a [`Hello`] with `identify`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostIdentity {
+    /// The id the welcome would name.
+    pub host: String,
 }
 
 /// A client's own description of its device. Display text only: the daemon cleans it before showing.
@@ -280,6 +293,9 @@ impl ClientMsg {
 pub struct ServerMsg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub welcome: Option<Welcome>,
+    /// Answers a hello with `identify`, before any welcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<HostIdentity>,
     /// Answers a call or a subscribe with this id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,

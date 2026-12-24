@@ -1397,17 +1397,14 @@ async fn admit(
     Ok((caller, token_id, revoked))
 }
 
-/// Read `hello`, admit the connection, and answer `welcome`. On failure the reply (or close frame)
-/// is already sent and the error says why.
-async fn handshake(
-    ctx: &Ctx,
-    admission: Admission,
-    session: Option<u64>,
+/// Read the next hello before `deadline` and check its protocol. On failure the reply (or close
+/// frame) is already sent and the error says why.
+async fn read_hello(
+    timeout: Duration,
+    deadline: tokio::time::Instant,
     sink: &mut Sink,
     stream: &mut Stream,
-) -> Result<Admitted, String> {
-    let timeout = ctx.config.server.hello_timeout();
-    let deadline = tokio::time::Instant::now() + timeout;
+) -> Result<paseo_protocol::Hello, String> {
     let hello = loop {
         let Ok(next) = tokio::time::timeout_at(deadline, stream.next()).await else {
             let _ = sink
@@ -1437,6 +1434,40 @@ async fn handshake(
         );
         send_err(sink, e).await;
         return Err(format!("protocol mismatch (client {})", hello.protocol));
+    }
+    Ok(hello)
+}
+
+/// Read `hello`, admit the connection, and answer `welcome`. On failure the reply (or close frame)
+/// is already sent and the error says why.
+async fn handshake(
+    ctx: &Ctx,
+    admission: Admission,
+    session: Option<u64>,
+    sink: &mut Sink,
+    stream: &mut Stream,
+) -> Result<Admitted, String> {
+    let timeout = ctx.config.server.hello_timeout();
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut hello = read_hello(timeout, deadline, sink, stream).await?;
+    if hello.identify {
+        // Answered before `admit`, and the same whatever the token and invitation are, so it
+        // tells a caller nothing about either. Once per connection: a peer that sends more
+        // without reading could otherwise hold this send past the deadline.
+        let msg = ServerMsg {
+            identity: Some(paseo_protocol::HostIdentity {
+                host: ctx.host_id.clone(),
+            }),
+            ..Default::default()
+        };
+        sink.send(Message::Text(json_text(&msg).into()))
+            .await
+            .map_err(|e| format!("identity not sent: {e}"))?;
+        hello = read_hello(timeout, deadline, sink, stream).await?;
+        if hello.identify {
+            send_err(sink, ApiError::bad_request("already identified")).await;
+            return Err("second identify hello".into());
+        }
     }
     let (caller, token_id, revoked) = admit(ctx, admission, &hello, sink).await?;
     let codec = Codec::negotiate(&hello.codecs);

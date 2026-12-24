@@ -29,6 +29,8 @@ export interface Welcome {
 
 export interface ServerMsg {
   welcome?: Welcome;
+  /** Answers a hello with `identify`: which host this is, with nothing signed in or redeemed. */
+  identity?: { host: string };
   id?: number;
   ok?: unknown;
   err?: ApiErrorBody;

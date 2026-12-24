@@ -753,6 +753,107 @@ describe("access accounts", () => {
     expect(c.helloRejection?.reason).toBe("invite_used");
   });
 
+  describe("acceptServerId", () => {
+    const hellos = (): Json[] => daemon.received.flatMap((m) => (m.hello ? [m.hello as Json] : []));
+
+    function inviteClient(accept?: (serverId: string) => boolean) {
+      const asked: string[] = [];
+      let consumed = 0;
+      const c = client({
+        password: undefined,
+        invite: "paseo_inv_ok",
+        onInviteConsumed: () => {
+          consumed += 1;
+        },
+        ...(accept
+          ? {
+              acceptServerId: (serverId: string) => {
+                asked.push(serverId);
+                return accept(serverId);
+              },
+            }
+          : {}),
+      });
+      return { c, asked, consumed: () => consumed };
+    }
+
+    beforeEach(() => {
+      daemon.invites.add("paseo_inv_ok");
+    });
+
+    it("leaves the invite unspent and stops when the daemon is turned down", async () => {
+      const { c, asked, consumed } = inviteClient(() => false);
+      await expect(c.connect()).rejects.toMatchObject({
+        name: "DaemonConnectionError",
+        code: "DAEMON_IDENTITY_MISMATCH",
+      });
+      // Several times the longest reconnect delay.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(asked).toEqual(["host-a"]);
+      expect(hellos()).toHaveLength(1);
+      expect(daemon.invites.has("paseo_inv_ok")).toBe(true);
+      expect(daemon.redeemed.size).toBe(0);
+      expect(consumed()).toBe(0);
+      expect(c.getConnectionState().status).toBe("disconnected");
+    });
+
+    it("redeems on the same socket once the daemon is accepted, and asks once", async () => {
+      let answer = true;
+      const { c, asked, consumed } = inviteClient(() => answer);
+      await c.connect();
+      expect(asked).toEqual(["host-a"]);
+      expect(hellos().map((h) => h.identify)).toEqual([true, undefined]);
+      expect(hellos()[1]).toMatchObject({ invite: "paseo_inv_ok", token: c.inviteToken });
+      expect(consumed()).toBe(1);
+
+      // A daemon this client has signed in to is not asked about again.
+      answer = false;
+      daemon.dropClients();
+      await until(() => hellos().length === 3);
+      await until(() => c.getConnectionState().status === "connected");
+      expect(hellos()[2].identify).toBeUndefined();
+      expect(asked).toEqual(["host-a"]);
+    });
+
+    it("asks at the welcome of a daemon that cannot identify itself first", async () => {
+      daemon.identifies = false;
+      const { c, asked, consumed } = inviteClient(() => false);
+      await expect(c.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(asked).toEqual(["host-a"]);
+      expect(hellos()).toHaveLength(1);
+      expect(consumed()).toBe(0);
+
+      // That daemon already redeemed the invite, so the attempt made after the user agrees signs
+      // in with the token it was redeemed for.
+      const retry = inviteClient(() => true);
+      await retry.c.connect();
+      expect(retry.c.inviteToken).toBe(c.inviteToken);
+      expect(retry.consumed()).toBe(1);
+    });
+
+    it("asks at the welcome when there is no invite to spend", async () => {
+      const asked: string[] = [];
+      const c = client({
+        acceptServerId: (serverId) => {
+          asked.push(serverId);
+          return false;
+        },
+      });
+      await expect(c.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
+      expect(asked).toEqual(["host-a"]);
+      expect(hellos().map((h) => h.identify)).toEqual([undefined]);
+    });
+
+    it("sends one hello without identify when there is no acceptServerId", async () => {
+      const { c, consumed } = inviteClient();
+      await c.connect();
+      expect(hellos()).toHaveLength(1);
+      expect("identify" in hellos()[0]).toBe(false);
+      expect(consumed()).toBe(1);
+    });
+  });
+
   it("redials at once after an eviction and leaves its close reason unreported", async () => {
     // A backoff this long would outlast the test, so only an immediate redial reconnects.
     const c = client({ reconnect: { baseDelayMs: 60_000, maxDelayMs: 60_000 } });

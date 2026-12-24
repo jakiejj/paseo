@@ -2475,6 +2475,80 @@ async fn a_viewer_invitation_redeems_once_into_a_new_account() -> anyhow::Result
     Ok(())
 }
 
+/// A socket opened with `token` and one hello sent, with no reply read yet.
+async fn send_hello(url: &str, token: &str, hello: Value) -> anyhow::Result<Ws> {
+    let mut req = url.into_client_request()?;
+    req.headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse()?);
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await?;
+    ws.send(Message::Text(json!({ "hello": hello }).to_string().into()))
+        .await?;
+    Ok(ws)
+}
+
+/// The next text message, as raw JSON.
+async fn next_json(ws: &mut Ws) -> anyhow::Result<Value> {
+    Ok(serde_json::to_value(next_msg(ws).await?)?)
+}
+
+#[tokio::test]
+async fn an_identify_hello_names_the_host_and_spends_nothing() -> anyhow::Result<()> {
+    let (_dir, ctx, url) = start_access().await?;
+    let (_, owner_token) = ctx.auth.issue_client("laptop").await?;
+    let owner = Client::connect(&url, &owner_token).await?;
+    let secret = invite(&owner, "Guest", VIEWER).await?;
+    let token = new_token();
+    let redeem = json!({"protocol": PROTOCOL_VERSION, "invite": secret, "token": token});
+    let mut identify = redeem.clone();
+    identify["identify"] = json!(true);
+    let identity = json!({"identity": {"host": ctx.host_id}});
+
+    // Hanging up after the answer leaves the invitation pending and the token unknown.
+    let mut ws = send_hello(&url, &token, identify.clone()).await?;
+    assert_eq!(next_json(&mut ws).await?, identity);
+    ws.close(None).await?;
+    let pending = owner
+        .call("access.invitation.list", json!({}), None)
+        .await?;
+    assert_eq!(pending["invitations"][0]["targetLabel"], "Guest");
+    assert!(Client::connect(&url, &token).await.is_err());
+
+    // The answer is the same for an unknown invitation and a known token, so it checks neither.
+    let mut bogus = identify.clone();
+    bogus["invite"] = json!("paseo_inv_unknown");
+    let mut ws = send_hello(&url, &token, bogus).await?;
+    assert_eq!(next_json(&mut ws).await?, identity);
+    let mut ws = send_hello(&url, &owner_token, identify.clone()).await?;
+    assert_eq!(next_json(&mut ws).await?, identity);
+
+    // It admits nobody: only a hello may follow, and one identify per connection.
+    let mut ws = send_hello(&url, &token, identify.clone()).await?;
+    assert_eq!(next_json(&mut ws).await?, identity);
+    ws.send(Message::Text(
+        json!({"id": 1, "call": "access.status.get", "params": {}})
+            .to_string()
+            .into(),
+    ))
+    .await?;
+    assert_eq!(next_json(&mut ws).await?["err"]["code"], code::BAD_REQUEST);
+    let mut ws = send_hello(&url, &token, identify.clone()).await?;
+    assert_eq!(next_json(&mut ws).await?, identity);
+    ws.send(Message::Text(
+        json!({ "hello": identify }).to_string().into(),
+    ))
+    .await?;
+    assert_eq!(next_json(&mut ws).await?["err"]["code"], code::BAD_REQUEST);
+
+    // A normal hello on the same connection redeems.
+    let mut ws = send_hello(&url, &token, identify).await?;
+    assert_eq!(next_json(&mut ws).await?, identity);
+    ws.send(Message::Text(json!({ "hello": redeem }).to_string().into()))
+        .await?;
+    assert_eq!(next_json(&mut ws).await?["welcome"]["host"], ctx.host_id);
+    Client::connect(&url, &token).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn racing_redemptions_of_one_invitation_admit_one() -> anyhow::Result<()> {
     let (_dir, ctx, url) = start_access().await?;

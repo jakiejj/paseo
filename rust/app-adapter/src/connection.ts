@@ -135,6 +135,14 @@ export interface ConnectionOptions {
   invite?: string;
   /** Called once, after the welcome that redeemed `invite`. */
   onInviteConsumed?: () => void;
+  /**
+   * Whether to sign in to the daemon that answered, asked once per host. With an `invite`, the
+   * daemon names itself before the invite is redeemed. False ends the attempt with
+   * `DAEMON_IDENTITY_MISMATCH` and no retry.
+   */
+  acceptServerId?: (serverId: string) => boolean;
+  /** Called when `acceptServerId` turned down a daemon that had already redeemed `invite`. */
+  onInviteSpentUnaccepted?: () => void;
 }
 
 export interface CallOptions {
@@ -307,6 +315,8 @@ export class Connection {
   private openSeq = 0;
   /** The invitation the hello still redeems; cleared by the first welcome. */
   private pendingInvite: string | undefined;
+  /** Hosts `acceptServerId` said yes to. */
+  private readonly acceptedHosts = new Set<string>();
 
   constructor(private readonly opts: ConnectionOptions) {
     this.shouldReconnect = opts.reconnect?.enabled !== false;
@@ -453,7 +463,7 @@ export class Connection {
     return { url: url.toString(), headers };
   }
 
-  private hello(): string {
+  private hello(options: { identify?: boolean } = {}): string {
     const identity = this.opts.identity ?? {};
     const kind = deviceKindOf(identity);
     const info = identity.clientInfo || kind ? { ...identity.clientInfo, kind } : undefined;
@@ -469,6 +479,7 @@ export class Connection {
         app_version: identity.appVersion,
         client_info: info,
         ...redeem,
+        ...(options.identify ? { identify: true } : {}),
       },
     });
   }
@@ -528,6 +539,8 @@ export class Connection {
     }
     this.transport = transport;
     let welcomed = false;
+    // Only an invite is spent by the hello, so only then is a round trip worth it.
+    let identifying = Boolean(this.opts.acceptServerId && this.pendingInvite);
     const timeout = setTimeout(() => {
       if (!welcomed && this.transport === transport) {
         transport.close(1000, "connect timeout");
@@ -536,7 +549,7 @@ export class Connection {
     }, this.opts.connectTimeoutMs ?? 15_000);
     this.detach = [
       transport.onOpen(() => {
-        transport.send(this.hello());
+        transport.send(this.hello({ identify: identifying }));
       }),
       transport.onMessage((data, isBinary) => {
         if (this.transport !== transport) return;
@@ -565,6 +578,10 @@ export class Connection {
             this.inflaters?.dispose();
             this.inflaters = decoder ? new ChannelInflaters(decoder) : null;
             this.handleWelcome(msg.welcome);
+          } else if (msg.identity && identifying) {
+            identifying = false;
+            if (this.turnedDown(msg.identity.host)) clearTimeout(timeout);
+            else transport.send(this.hello());
           } else if (msg.err) {
             clearTimeout(timeout);
             this.handleHelloError(msg.err);
@@ -611,7 +628,31 @@ export class Connection {
     ];
   }
 
+  /** Ends the attempt when `acceptServerId` says no to the daemon that answered. */
+  private turnedDown(host: string): boolean {
+    const accept = this.opts.acceptServerId;
+    if (!accept || this.acceptedHosts.has(host)) return false;
+    if (accept(host)) {
+      this.acceptedHosts.add(host);
+      return false;
+    }
+    const message = "Daemon not accepted";
+    this.shouldReconnect = false;
+    this.lastError = message;
+    this.failWaiters(new DaemonConnectionError(message, "DAEMON_IDENTITY_MISMATCH"), true);
+    this.transport?.close(1000, message);
+    this.handleClose(message);
+    return true;
+  }
+
   private handleWelcome(welcome: Welcome): void {
+    // COMPAT(helloIdentify): added 2026-12-23, remove after 2027-06-23. A daemon from before
+    // `hello.identify` is first named here, with the invite already redeemed. Keep the
+    // `turnedDown` call: a hello without an invite is always answered here.
+    if (this.turnedDown(welcome.host)) {
+      if (this.pendingInvite !== undefined) this.opts.onInviteSpentUnaccepted?.();
+      return;
+    }
     if (this.pendingInvite !== undefined) {
       this.pendingInvite = undefined;
       this.opts.onInviteConsumed?.();

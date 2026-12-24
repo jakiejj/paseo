@@ -237,7 +237,7 @@ export interface PluginClientBundleStore {
 /**
  * The old client's config, so the app's `satisfies DaemonClientConfig` checks
  * keep their literal types. The adapter reads url, clientType, appVersion,
- * password/authHeader, localCredential, the transport, logger, timeouts, reconnect and the subagent archive opt-in.
+ * password/authHeader, invite, acceptServerId, localCredential, the transport, logger, timeouts, reconnect and the subagent archive opt-in.
  * The rest (providerSnapshots, ...) is accepted
  * and ignored because the Rust protocol has no equivalent. A relay URL or `e2ee` is refused:
  * the app reaches a relay through its own encrypted transport factory.
@@ -739,6 +739,12 @@ export function newClientToken(): string {
   return `psk_${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
+// COMPAT(helloIdentify): added 2026-12-23, remove after 2027-06-23. Tokens of invites that a daemon
+// from before `hello.identify` redeemed for a client whose `acceptServerId` then said no, by daemon
+// URL and invite. The app asks the user and dials again with the same link; the invite is spent, so
+// only this token still signs in.
+const spentInviteTokens = new Map<string, string>();
+
 function tokenFrom(config: DaemonClientConfig): string | undefined {
   if (config.password) return config.password;
   const header = config.authHeader;
@@ -952,7 +958,9 @@ class AdapterDaemonClient {
       // Redeeming an invitation: this client chooses its own token, unless the app gave one.
       const invite = config.invite?.trim() || undefined;
       const given = tokenFrom(config);
-      const token = given ?? (invite ? newClientToken() : undefined);
+      const inviteKey = `${config.url} ${invite}`;
+      const token =
+        given ?? (invite ? (spentInviteTokens.get(inviteKey) ?? newClientToken()) : undefined);
       if (invite && !given) this.inviteToken = token;
       this.conn = new Connection({
         url: config.url,
@@ -963,7 +971,19 @@ class AdapterDaemonClient {
         relayed: this.relayed,
         token,
         credential: config.localCredential,
-        ...(invite ? { invite, onInviteConsumed: config.onInviteConsumed } : {}),
+        acceptServerId: config.acceptServerId,
+        ...(invite
+          ? {
+              invite,
+              onInviteConsumed: () => {
+                spentInviteTokens.delete(inviteKey);
+                config.onInviteConsumed?.();
+              },
+              onInviteSpentUnaccepted: () => {
+                if (token && !given) spentInviteTokens.set(inviteKey, token);
+              },
+            }
+          : {}),
         clientName: config.clientId,
         identity: {
           clientId: config.clientId,

@@ -152,7 +152,10 @@ export function getDaemonAuthFailureReason(error: unknown): DaemonAuthFailureRea
   return error instanceof DaemonAuthenticationError ? error.reason : null;
 }
 
-export type DaemonConnectionErrorCode = "DAEMON_CONNECTION_LOST" | "DAEMON_REQUEST_TIMEOUT";
+export type DaemonConnectionErrorCode =
+  | "DAEMON_CONNECTION_LOST"
+  | "DAEMON_REQUEST_TIMEOUT"
+  | "DAEMON_IDENTITY_MISMATCH";
 
 /** Same codes as the old client: the app ignores lost connections and treats timeouts as transient. */
 export class DaemonConnectionError extends Error {
