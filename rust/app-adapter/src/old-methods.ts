@@ -253,7 +253,6 @@ export const OLD_CLIENT_METHODS = [
   "setDaemonPassword",
   "setPluginRequired",
   "setProjectIcon",
-  "setProviderInstanceSecrets",
   "setReconnectEnabled",
   "setTailscaleEnabled",
   "setVoiceMode",

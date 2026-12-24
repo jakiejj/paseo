@@ -3057,6 +3057,159 @@ describe("providers", () => {
     expect(calls("provider.list")).toHaveLength(1);
   });
 
+  it("adds, edits, signs in and removes accounts of a provider", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["provider_settings", "provider_instances"],
+    }));
+    const provider = (id: string, name: string, more = {}) => ({
+      id,
+      name,
+      available: true,
+      models: [],
+      modes: [],
+      ...more,
+    });
+    let work: Record<string, unknown> | null = null;
+    const settings = {
+      fields: [
+        { type: "directory", key: "configDir", label: "Folder" },
+        {
+          type: "secret",
+          key: "apiKey",
+          label: "API key",
+          required: true,
+          visible_when: { key: "credentialSource", equals: "api_key" },
+        },
+      ],
+      managed_dir_path: "/home/me/.paseo-rs/providers/claude-work",
+      values: { configDir: { mode: "managed" } },
+      secret_status: { apiKey: false },
+    };
+    const account = (id: string, name: string, more = {}) => ({
+      id,
+      name,
+      can_duplicate: true,
+      removable: false,
+      env: [],
+      ...more,
+    });
+    const accounts = () => ({
+      providers: [
+        account("claude", "Claude"),
+        account("mine", "Mine", { extends: "claude" }),
+        account("custom", "Custom", {
+          can_duplicate: false,
+          command: ["/opt/acp", "--acp"],
+          env: ["TOKEN"],
+        }),
+        ...(work ? [account("claude-work", "Work", { ...work, extends: "claude" })] : []),
+      ],
+    });
+    daemon.methods.set("provider.list", () => [
+      provider("claude", "Claude"),
+      provider("mine", "Mine", { extends: "claude" }),
+      provider("custom", "Custom"),
+      ...(work
+        ? [provider("claude-work", "Work", { extends: "claude", config_error: "needs an API key" })]
+        : []),
+    ]);
+    daemon.methods.set("provider.instances.list", accounts);
+    daemon.methods.set("provider.instances.patch", (params) => {
+      const { remove } = params as { remove: string[] };
+      work = remove.length > 0 ? null : { removable: true, settings, sign_in_command: "claude /login" };
+      return accounts();
+    });
+    daemon.methods.set("provider.instances.secrets.set", () => ({
+      provider: "claude-work",
+      secret_status: { apiKey: true },
+    }));
+    daemon.methods.set("provider.catalog.refresh", () => {
+      throw new FakeError("unavailable", "refreshing claude-work: not signed in");
+    });
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerInstances === true);
+    expect(c.getLastServerInfoMessage()?.features?.providerRemoval).toBe(true);
+
+    const created = await c.patchDaemonConfig({
+      providers: { "claude-work": { extends: "claude", label: "Work" } },
+    });
+    expect(calls("provider.instances.patch")[0]?.params).toEqual({
+      providers: { "claude-work": { extends: "claude", name: "Work" } },
+      remove: [],
+    });
+    expect(created.config.providers?.["claude-work"]).toMatchObject({
+      enabled: true,
+      extends: "claude",
+      instanceSettings: { configDir: { mode: "managed" } },
+    });
+    // The app offers Remove for what has `extends` here; the host cannot remove these two.
+    expect(created.config.providers?.mine?.extends).toBeUndefined();
+    expect(created.config.providers?.custom).toEqual({
+      enabled: true,
+      label: "Custom",
+      command: ["/opt/acp", "--acp"],
+      env: { TOKEN: "" },
+    });
+
+    // A new account has no models until it is signed in; that does not fail its creation.
+    await c.refreshProvidersSnapshot({ providers: ["claude-work"] });
+    await expect(c.refreshProvidersSnapshot({ providers: ["claude"] })).rejects.toThrow();
+    const entries = new Map((await c.getProvidersSnapshot()).entries.map((e) => [e.provider, e]));
+    expect(entries.get("claude-work")).toMatchObject({
+      status: "error",
+      error: "needs an API key",
+      source: "custom",
+      extends: "claude",
+      signInCommand: "claude /login",
+      instanceSettings: {
+        managedDirPath: "/home/me/.paseo-rs/providers/claude-work",
+        secretStatus: { apiKey: false },
+      },
+    });
+    expect(entries.get("claude-work")?.instanceSettings?.fields[1]).toEqual({
+      type: "secret",
+      key: "apiKey",
+      label: "API key",
+      required: true,
+      visibleWhen: { key: "credentialSource", equals: "api_key" },
+    });
+    expect(entries.get("mine")?.source).toBeUndefined();
+    // Not duplicable, as TS marks a custom agent command.
+    expect(entries.get("custom")?.extends).toBe("acp");
+    expect(entries.get("claude")?.status).toBe("ready");
+
+    const instanceSettings = { credentialSource: "api_key" };
+    await c.patchDaemonConfig({ providers: { "claude-work": { instanceSettings } } });
+    expect(calls("provider.instances.patch")[1]?.params).toEqual({
+      providers: { "claude-work": { instance_settings: instanceSettings } },
+      remove: [],
+    });
+    expect(await c.setProviderInstanceSecrets("claude-work", { apiKey: "sk" })).toMatchObject({
+      provider: "claude-work",
+      secretStatus: { apiKey: true },
+      error: null,
+    });
+    expect(calls("provider.instances.secrets.set")[0]?.params).toEqual({
+      provider: "claude-work",
+      secrets: { apiKey: "sk" },
+    });
+    await expect(
+      c.patchDaemonConfig({ providers: { x: { extends: "acp", label: "X", command: ["x"] } } }),
+    ).rejects.toThrow();
+
+    const removed = await c.patchDaemonConfig({ removeProviders: ["claude-work"] });
+    expect(calls("provider.instances.patch")[2]?.params).toEqual({
+      providers: {},
+      remove: ["claude-work"],
+    });
+    expect(removed.config.providers?.["claude-work"]).toBeUndefined();
+  });
+
   it("passes a plugin-declared default mode on as defaultModeId", async () => {
     daemon.methods.set("provider.list", () => [
       {

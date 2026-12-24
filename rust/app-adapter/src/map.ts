@@ -7,6 +7,7 @@ import type {
   AgentModelDefinition,
   AgentPermissionRequest,
   AgentSelectOption,
+  ProviderSnapshotEntry,
   ToolCallDetail,
 } from "@getpaseo/protocol/agent-types";
 import {
@@ -33,6 +34,7 @@ import type {
   HostInfo,
   PluginInfo,
   Project,
+  ProviderAccount,
   ProviderInfo,
   SetupState,
   TimelineItem,
@@ -648,7 +650,9 @@ function typedDetail(d: AcpToolCall): ToolCallDetail | null {
 export function toDaemonConfig(
   providers: ProviderInfo[],
   host: { usage: boolean; terminalAgentHooks?: boolean } = { usage: false },
+  accounts: ProviderAccount[] = [],
 ): MutableDaemonConfig {
+  const settings = new Map(accounts.map((account) => [account.id, toProviderConfig(account)]));
   // Without `terminalProfiles` the app offers every built-in profile, installed or not. Offer
   // the ones whose provider this host reports available (ids match: claude, codex, opencode, pi).
   const available = new Set(providers.filter((p) => p.available).map((p) => p.id));
@@ -664,12 +668,70 @@ export function toDaemonConfig(
     mcp: { enabled: true, injectIntoAgents: true },
     usage: { enabled: host.usage },
     browserTools: { enabled: false },
-    providers: Object.fromEntries(providers.map((p) => [p.id, { enabled: p.enabled ?? true }])),
+    providers: Object.fromEntries(
+      providers.map((p) => [p.id, { enabled: p.enabled ?? true, ...settings.get(p.id) }]),
+    ),
     metadataGeneration: { providers: [] },
     autoArchiveAfterMerge: false,
     enableTerminalAgentHooks: host.terminalAgentHooks === true,
     appendSystemPrompt: "",
     pluginsEnabled: false,
+  };
+}
+
+type InstanceSettings = NonNullable<ProviderSnapshotEntry["instanceSettings"]>;
+
+/** What a provider that cannot be duplicated extends (TS's custom agent commands). */
+const CUSTOM_COMMAND_BASE = "acp";
+
+/** The provider an account extends, as the app names it. */
+function accountBase(account: ProviderAccount): string | undefined {
+  return account.extends ?? (account.can_duplicate ? undefined : CUSTOM_COMMAND_BASE);
+}
+
+/**
+ * An account's config entry. The app offers Remove for a custom entry that has `extends` here, so
+ * one the host cannot remove (it is in `config.toml`) goes without it. Of `env` the host sends
+ * only the names.
+ */
+function toProviderConfig(account: ProviderAccount) {
+  const base = account.removable ? account.extends : undefined;
+  return {
+    label: account.name,
+    ...(base ? { extends: base } : {}),
+    ...(account.description === undefined ? {} : { description: account.description }),
+    ...(account.command ? { command: account.command } : {}),
+    ...(account.env.length > 0
+      ? { env: Object.fromEntries(account.env.map((name) => [name, ""])) }
+      : {}),
+    ...(account.settings
+      ? { instanceSettings: account.settings.values as InstanceSettings["values"] }
+      : {}),
+  };
+}
+
+/** The snapshot entry fields that come from an account. */
+export function toAccountEntry(account: ProviderAccount) {
+  const base = accountBase(account);
+  const { settings } = account;
+  return {
+    ...(base ? { extends: base } : {}),
+    ...(account.removable ? { source: "custom" as const } : {}),
+    ...(account.description === undefined ? {} : { description: account.description }),
+    ...(account.sign_in_command ? { signInCommand: account.sign_in_command } : {}),
+    ...(settings
+      ? {
+          instanceSettings: {
+            fields: settings.fields.map(({ visible_when, ...field }) => ({
+              ...field,
+              ...(visible_when ? { visibleWhen: visible_when } : {}),
+            })) as InstanceSettings["fields"],
+            ...(settings.managed_dir_path ? { managedDirPath: settings.managed_dir_path } : {}),
+            values: settings.values as InstanceSettings["values"],
+            secretStatus: settings.secret_status,
+          },
+        }
+      : {}),
   };
 }
 

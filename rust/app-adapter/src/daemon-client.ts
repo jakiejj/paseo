@@ -105,6 +105,7 @@ import {
 import {
   optionControls,
   toAgentSnapshot,
+  toAccountEntry,
   toDaemonConfig,
   agentModelId,
   splitEffort,
@@ -160,6 +161,8 @@ import type {
   SkillSelection,
   CommandsList,
   DaemonStatus,
+  ProviderAccount,
+  ProviderAccountEdit,
   ProviderInfo,
   ProviderProfile,
   ProviderSession,
@@ -829,6 +832,10 @@ function toInstallationUpdate({
 function providerFeatures(capabilities: HostInfoResult["capabilities"]) {
   return {
     ...(capabilities.includes("provider_switching") ? { providerSwitching: true } : {}),
+    // provider.instances.*: several accounts of one provider, which the app adds and removes.
+    ...(capabilities.includes("provider_instances")
+      ? { providerInstances: true, providerRemoval: true }
+      : {}),
     // Legacy hosts still use the synchronous native button. The shared installation
     // component owns updates when the host can stream the operation.
     ...(capabilities.includes("provider_cli_update") &&
@@ -927,6 +934,9 @@ class AdapterDaemonClient {
   private providerLoad: Promise<ProviderInfo[]> | null = null;
   private providerList: ProviderInfo[] | null = null;
   private providersFetchedAt: string | null = null;
+  private accountLoad: Promise<ProviderAccount[]> | null = null;
+  /** Why the last refresh of an account's models failed, by provider id. */
+  private readonly probeErrors = new Map<string, string>();
   /**
    * The token this client chose to redeem `config.invite` with. Once connected, the app saves it
    * as the host's password in place of the invite (docs/rs-accounts.md, "Invitations").
@@ -3771,8 +3781,9 @@ class AdapterDaemonClient {
     requestId?: string,
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     const supportsProfiles = this.hostInfo?.capabilities.includes("agent_profiles");
-    const [providers, profiles, speech, idleCleanup, injection] = await Promise.all([
+    const [providers, accounts, profiles, speech, idleCleanup, injection] = await Promise.all([
       this.loadProviders(),
+      this.loadProviderAccounts(),
       supportsProfiles
         ? this.call<ProviderProfile[]>("provider.profiles.list", {})
         : Promise.resolve(undefined),
@@ -3792,10 +3803,15 @@ class AdapterDaemonClient {
     return {
       requestId: this.requestId(requestId),
       config: {
-        ...toDaemonConfig(providers, {
-          usage: this.hostHasUsage(),
-          terminalAgentHooks: this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
-        }),
+        ...toDaemonConfig(
+          providers,
+          {
+            usage: this.hostHasUsage(),
+            terminalAgentHooks:
+              this.hostInfo?.capabilities.includes("terminal_agent_hooks") === true,
+          },
+          accounts,
+        ),
         ...(injection ? { mcp: { injectIntoAgents: injection.enabled } } : {}),
         ...(idleCleanup
           ? {
@@ -3816,19 +3832,7 @@ class AdapterDaemonClient {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }> {
     this.validateDaemonConfigPatch(patch);
     const profiles = patch.agentProfiles?.map(toProviderProfile);
-    if (patch.providers) {
-      const providers = Object.fromEntries(
-        Object.entries(patch.providers).map(([id, config]) => {
-          if (typeof config.enabled !== "boolean" || Object.keys(config).length !== 1) {
-            throw notSupported("Changing these provider settings");
-          }
-          return [id, config.enabled];
-        }),
-      );
-      await this.trackProviderLoad(
-        this.call<ProviderInfo[]>("provider.settings.set_enabled", { providers }),
-      );
-    }
+    await this.patchProviders(patch);
     if (patch.features) {
       await this.call("speech.settings.patch", { patch: patch.features });
       // Voice readiness follows the settings; the app reads it from server_info.
@@ -3856,6 +3860,61 @@ class AdapterDaemonClient {
     return this.getDaemonConfig(requestId);
   }
 
+  private async patchProviders(patch: MutableDaemonConfigPatch): Promise<void> {
+    const enabled: Record<string, boolean> = {};
+    const edits: Record<string, ProviderAccountEdit> = {};
+    for (const [id, config] of Object.entries(patch.providers ?? {})) {
+      const { enabled: on, extends: base, label, description, instanceSettings, ...rest } = config;
+      const edit: ProviderAccountEdit = {
+        ...(base === undefined ? {} : { extends: base }),
+        ...(label === undefined ? {} : { name: label }),
+        ...(description === undefined ? {} : { description }),
+        ...(instanceSettings === undefined ? {} : { instance_settings: instanceSettings }),
+      };
+      const edited = Object.keys(edit).length > 0;
+      const other = Object.values(rest).some((value) => value !== undefined);
+      if (other || (edited ? !this.hostHasProviderAccounts() : typeof on !== "boolean")) {
+        throw notSupported("Changing these provider settings");
+      }
+      if (typeof on === "boolean") enabled[id] = on;
+      if (edited) edits[id] = edit;
+    }
+    const remove = patch.removeProviders ?? [];
+    if (Object.keys(edits).length > 0 || remove.length > 0) {
+      for (const id of remove) this.probeErrors.delete(id);
+      await this.call("provider.instances.patch", {
+        providers: edits,
+        remove,
+      } satisfies Methods["provider.instances.patch"]["params"]);
+      await this.reloadProviders();
+    }
+    if (Object.keys(enabled).length > 0) {
+      await this.trackProviderLoad(
+        this.call<ProviderInfo[]>("provider.settings.set_enabled", { providers: enabled }),
+      );
+    }
+  }
+
+  /** `provider.instances.secrets.set`. The host never sends a secret back. */
+  async setProviderInstanceSecrets(
+    provider: AgentProvider,
+    secrets: Record<string, string | null>,
+    options?: { requestId?: string },
+  ): ReturnType<OldDaemonClient["setProviderInstanceSecrets"]> {
+    const result = { provider, requestId: this.requestId(options?.requestId) };
+    if (!this.hostHasProviderAccounts()) throw notSupported("Provider account secrets");
+    try {
+      const { secret_status } = await this.call<
+        Methods["provider.instances.secrets.set"]["result"]
+      >("provider.instances.secrets.set", { provider, secrets });
+      this.probeErrors.delete(provider);
+      await this.reloadProviders();
+      return { ...result, secretStatus: secret_status, error: null };
+    } catch (error) {
+      return { ...result, secretStatus: null, error: errorMessage(error) };
+    }
+  }
+
   private validateDaemonConfigPatch(patch: MutableDaemonConfigPatch): void {
     const keys = Object.keys(patch);
     // MCP injection is editable only when the host advertises its persisted
@@ -3866,6 +3925,7 @@ class AdapterDaemonClient {
       ...(canSetInjection ? ["mcp"] : []),
       ...(this.hostInfo?.capabilities.includes("agent_profiles") ? ["agentProfiles"] : []),
       ...(this.hostHasProviderSettings() ? ["providers"] : []),
+      ...(this.hostHasProviderAccounts() ? ["removeProviders"] : []),
       ...(this.hostHasSpeech() ? ["features"] : []),
       ...(this.hostHasRelay() ? ["relay"] : []),
       ...(this.hostHasIdleCleanup()
@@ -4222,6 +4282,31 @@ class AdapterDaemonClient {
     return this.hostInfo?.capabilities.includes("provider_settings") === true;
   }
 
+  /** Several accounts of one provider: `provider.instances.*`. */
+  private hostHasProviderAccounts(): boolean {
+    return this.hostInfo?.capabilities.includes("provider_instances") === true;
+  }
+
+  /** Every provider's account settings, read again whenever the provider list is. */
+  private loadProviderAccounts(): Promise<ProviderAccount[]> {
+    if (!this.hostHasProviderAccounts()) return Promise.resolve([]);
+    if (!this.accountLoad) {
+      const load = this.call<Methods["provider.instances.list"]["result"]>(
+        "provider.instances.list",
+        {},
+      ).then((result) => result.providers);
+      load.catch(() => {
+        if (this.accountLoad === load) this.accountLoad = null;
+      });
+      this.accountLoad = load;
+    }
+    return this.accountLoad;
+  }
+
+  private reloadProviders(): Promise<ProviderInfo[]> {
+    return this.trackProviderLoad(this.call<ProviderInfo[]>("provider.list", { probe: false }));
+  }
+
   private loadProviders(): Promise<ProviderInfo[]> {
     return (
       this.providerLoad ?? this.trackProviderLoad(this.call<ProviderInfo[]>("provider.list", {}))
@@ -4230,6 +4315,7 @@ class AdapterDaemonClient {
 
   private trackProviderLoad(request: Promise<ProviderInfo[]>): Promise<ProviderInfo[]> {
     this.draftProbe = null;
+    this.accountLoad = null;
     const previous = this.providerList;
     const load = request.then((list) => {
       if (this.providerLoad === load) {
@@ -4247,11 +4333,14 @@ class AdapterDaemonClient {
     return load;
   }
 
-  private snapshotEntry(p: ProviderInfo) {
+  private snapshotEntry(p: ProviderInfo, account?: ProviderAccount) {
+    const error = p.config_error ?? this.probeErrors.get(p.id);
+    const status = p.available ? ("ready" as const) : ("unavailable" as const);
     return {
       provider: p.id,
       label: p.name,
-      status: p.available ? ("ready" as const) : ("unavailable" as const),
+      ...(error ? { status: "error" as const, error } : { status }),
+      ...(account ? toAccountEntry(account) : {}),
       enabled: p.enabled ?? true,
       models: toModelDefinitions(p.id, p.models),
       modes: toModes(p.modes),
@@ -4265,9 +4354,10 @@ class AdapterDaemonClient {
     options: { cwd?: string; ifNoneMatch?: string; requestId?: string } = {},
   ): Promise<Awaited<ReturnType<OldDaemonClient["getProvidersSnapshot"]>>> {
     const list = await this.loadProviders();
+    const accounts = new Map((await this.loadProviderAccounts()).map((a) => [a.id, a]));
     return {
       ...(options.cwd ? { cwd: options.cwd } : {}),
-      entries: list.map((p) => this.snapshotEntry(p)),
+      entries: list.map((p) => this.snapshotEntry(p, accounts.get(p.id))),
       generatedAt: this.providersFetchedAt ?? new Date().toISOString(),
       requestId: this.requestId(options.requestId),
     };
@@ -4277,14 +4367,34 @@ class AdapterDaemonClient {
     options: { cwd?: string; providers?: string[]; requestId?: string } = {},
   ) {
     if (!this.hostHasProviderSettings()) throw notSupported("Refreshing provider models");
-    await this.trackProviderLoad(
-      this.call<ProviderInfo[]>(
-        "provider.catalog.refresh",
-        { providers: options.providers },
-        90_000,
-      ),
+    for (const id of options.providers ?? [...this.probeErrors.keys()]) this.probeErrors.delete(id);
+    const [only, ...others] = options.providers ?? [];
+    const account =
+      only !== undefined && others.length === 0 && (await this.isProviderAccount(only));
+    const refreshed = this.call<ProviderInfo[]>(
+      "provider.catalog.refresh",
+      { providers: options.providers },
+      90_000,
     );
+    if (account) {
+      // An account that is not signed in yet has no models to read. That is its state, not a
+      // failed request: the app opens it for the user to set up.
+      await refreshed.then(
+        (list) => this.trackProviderLoad(Promise.resolve(list)),
+        (error: unknown) => {
+          this.probeErrors.set(only, errorMessage(error));
+          return this.reloadProviders();
+        },
+      );
+    } else {
+      await this.trackProviderLoad(refreshed);
+    }
     return { requestId: this.requestId(options.requestId), acknowledged: true };
+  }
+
+  private async isProviderAccount(id: string): Promise<boolean> {
+    const accounts = await this.loadProviderAccounts().catch(() => []);
+    return accounts.some((account) => account.id === id && account.extends !== undefined);
   }
 
   async listProviderControls(

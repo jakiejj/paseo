@@ -321,7 +321,7 @@ async fn a_secret_reaches_the_launch_and_nothing_that_is_returned() -> anyhow::R
     }
 
     let cleared = host.set_secret("codex-api", "apiKey", None).await;
-    assert_eq!(cleared.secret_status["apiKey"], false);
+    assert!(!cleared.secret_status["apiKey"]);
     assert!(host.providers.launch("codex-api").await.is_err());
     Ok(())
 }
