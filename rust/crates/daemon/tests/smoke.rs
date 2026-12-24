@@ -177,13 +177,20 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
     assert_eq!(st["agents"], json!(0));
     assert_eq!(st["terminals"], json!(0));
     assert_eq!(st["workspaces"], json!(0));
-    let providers = st["providers"].as_array().cloned().unwrap_or_default();
-    assert!(
-        providers
-            .iter()
-            .any(|p| p["id"] == "claude" && p["on_path"].is_boolean()),
-        "{st}"
-    );
+    // Status leaves out providers that have not answered yet.
+    let listed = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let st = client.call("daemon.status", Value::Null, None).await?;
+            if st["providers"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|p| p["id"] == "claude" && p["on_path"].is_boolean())
+            }) {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    });
+    listed.await??;
 
     // Client tokens only.
     let agent = paseo_core::Caller::Agent {

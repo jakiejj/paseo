@@ -82,7 +82,11 @@ async fn env_with(agents: &str) -> anyhow::Result<Env> {
 
 async fn boot(dir: tempfile::TempDir, db: Db) -> anyhow::Result<Env> {
     let home = dir.path();
-    let ctx = Ctx::with_db(Config::load(home)?, db)?;
+    let mut config = Config::load(home)?;
+    // Not the default address: a daemon running on this machine listens there, and the agents
+    // these tests start would call it with their test tokens.
+    config.server.listen = "127.0.0.1:1".into();
+    let ctx = Ctx::with_db(config, db)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
     let mut reg = ctx.new_registry();

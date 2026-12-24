@@ -40,6 +40,14 @@ struct Env {
     ctx: Ctx,
 }
 
+/// Not the default address: a daemon running on this machine listens there, and the agents these
+/// tests start would call it with their test tokens.
+fn test_config(home: &Path) -> anyhow::Result<Config> {
+    let mut config = Config::load(home)?;
+    config.server.listen = "127.0.0.1:1".into();
+    Ok(config)
+}
+
 async fn env_with(agents_extra: &str) -> anyhow::Result<Env> {
     env_full(agents_extra, "").await
 }
@@ -80,7 +88,7 @@ async fn env_plugins(
             home.join("acp.log").to_string_lossy()
         ),
     )?;
-    let ctx = Ctx::with_db(Config::load(home)?, Db::open_in_memory()?)?;
+    let ctx = Ctx::with_db(test_config(home)?, Db::open_in_memory()?)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(home.join("repo")));
     ctx.services.put(ws);
     // A plugin's provider starts off; these tests use them as the user would, turned on.
@@ -1131,7 +1139,7 @@ async fn fork_into_a_new_workspace_starts_on_the_sources_working_copy() -> anyho
         home.join("config.toml"),
         format!("[agents]\nprobe = false\n\n[agents.providers.fake]\ncommand = {bin:?}\n"),
     )?;
-    let ctx = Ctx::with_db(Config::load(home)?, Db::open_in_memory()?)?;
+    let ctx = Ctx::with_db(test_config(home)?, Db::open_in_memory()?)?;
     let ws: Arc<dyn WorkspaceService> = Arc::new(FakeWorkspaces(repo.clone()));
     ctx.services.put(ws);
     let mut reg = ctx.new_registry();

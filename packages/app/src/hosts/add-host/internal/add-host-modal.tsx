@@ -1,4 +1,5 @@
 import { hasLan, nearbyMacs, pairMac } from "@/rust-host/lan";
+import { offerRelayAfterPairing } from "@/rust-host/relay/offer-after-pairing";
 import { DEFAULT_DAEMON_PORT } from "@/hosts/daemon-port";
 import { useCheckboxSpaceKey } from "@/components/ui/checkbox";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -175,6 +176,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved, attempt }: A
           isNewHost: !daemons.some((d) => d.serverId === serverId),
         });
         onClose();
+        void offerRelayAfterPairing(serverId, profile.label);
       } catch (error) {
         setErrorMessage(error instanceof Error ? error.message : "LAN pairing failed");
       } finally {

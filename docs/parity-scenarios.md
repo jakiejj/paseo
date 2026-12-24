@@ -145,7 +145,7 @@ Playwright Chromium. Keep live provider and paired device evidence separate.
 Use this inventory when changing [agent lifecycle](agent-lifecycle.md). **Shared** means
 both drivers exercise the same assertion in [scenarios.ts](../packages/server/src/server/parity/scenarios.ts).
 **Separate** means there is implementation-specific evidence, usually in the
-[RS lifecycle tests](../rust/crates/agents/tests/lifecycle.rs). **Different** identifies
+[RS lifecycle tests](../rust/crates/agents/tests/lifecycle/). **Different** identifies
 a behavior to account for even when every shared assertion passes. Provider-specific
 coverage belongs in the [transport inventory](providers.md#paseo-rs-provider-transports).
 

@@ -61,11 +61,19 @@ impl Drop for Daemon {
 }
 
 /// Config listening on `listen`, with skills installed under `home`, plus `extra`.
+///
+/// Provider probes are off unless `extra` has an `[agents]` table: they start the real provider
+/// CLIs installed here, whose helper processes outlive a test that is killed.
 pub fn write_config(home: &Path, listen: &str, extra: &str) -> anyhow::Result<()> {
+    let agents = if extra.contains("[agents]") {
+        ""
+    } else {
+        "[agents]\nprobe = false\n\n"
+    };
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[server]\nlisten = {listen:?}\net_listen = \"off\"\n\n[skills]\ntargets = [{:?}]\n\n{extra}",
+            "[server]\nlisten = {listen:?}\net_listen = \"off\"\n\n[skills]\ntargets = [{:?}]\n\n{agents}{extra}",
             home.join("skills-target").to_string_lossy()
         ),
     )?;

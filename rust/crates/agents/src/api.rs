@@ -49,6 +49,15 @@ struct IdParams {
     id: String,
 }
 
+/// `agent.cancel` and `agent.archive` params.
+#[derive(Deserialize, JsonSchema)]
+struct StopParams {
+    id: String,
+    /// For an agent you did not start: pass true only when the user asked you to stop this agent.
+    #[serde(default)]
+    user_requested: bool,
+}
+
 /// `agent.tab.set` params.
 #[derive(Deserialize, JsonSchema)]
 struct TabParams {
@@ -954,58 +963,26 @@ pub(crate) async fn caller_mode(
     serde_json::from_value(v).map_err(internal)
 }
 
-/// Where an agent may start a child: a workspace already in its scope, or,
-/// on its own host, any workspace of its own project. The child records the
-/// caller as parent, which keeps that workspace in the caller's scope.
+/// Where a new agent starts: the workspace named, else the calling agent's own. As in TS
+/// `create_agent`, an agent may name any workspace on any host. A child records the caller as
+/// parent, which brings that workspace into the caller's scope.
 pub(crate) async fn check_child_workspace(
     ctx: &Ctx,
     caller: &Caller,
     requested: Option<String>,
 ) -> ApiResult<String> {
-    let workspace = match (requested, caller) {
-        (Some(id), _) => id,
+    match (requested, caller) {
+        (Some(id), _) => Ok(id),
         (
             None,
             Caller::Agent {
                 host, workspace_id, ..
             },
-        ) if host == &ctx.host_id => workspace_id.clone(),
-        _ => {
-            return Err(ApiError::bad_request(
-                "workspace_id is required unless creating a child on the same host",
-            ));
-        }
-    };
-    authorize_child_workspace(ctx, caller, &workspace).await?;
-    Ok(workspace)
-}
-
-async fn authorize_child_workspace(
-    ctx: &Ctx,
-    caller: &Caller,
-    workspace_id: &str,
-) -> ApiResult<()> {
-    let Caller::Agent {
-        workspace_id: own,
-        host,
-        ..
-    } = caller
-    else {
-        return Ok(());
-    };
-    if ctx.allows_workspace(caller, workspace_id).await {
-        return Ok(());
+        ) if host == &ctx.host_id => Ok(workspace_id.clone()),
+        _ => Err(ApiError::bad_request(
+            "workspace_id is required unless creating a child on the same host",
+        )),
     }
-    if host == &ctx.host_id {
-        let target = ctx.workspace(workspace_id).await?;
-        let mine = ctx.workspace(own).await?;
-        if !mine.project_id.is_empty() && mine.project_id == target.project_id {
-            return Ok(());
-        }
-    }
-    Err(ApiError::forbidden(format!(
-        "agents may start children only in their own project or in workspaces in their scope, not {workspace_id}"
-    )))
 }
 
 /// An archived agent comes back only into a live workspace whose directory
@@ -1043,6 +1020,26 @@ pub(crate) async fn check_descendant(ctx: &Ctx, caller: &Caller, target: &str) -
     Err(ApiError::forbidden(format!(
         "agent {target} is not one of your child agents"
     )))
+}
+
+/// Whether `caller` may cancel or archive `target`: its own descendants, or any agent when it says
+/// the user asked. The daemon cannot see that request, so like TS `archive_workspace`'s `force`
+/// this guards against mistakes only.
+async fn check_stop(ctx: &Ctx, agents: &Agents, caller: &Caller, p: &StopParams) -> ApiResult<()> {
+    if !caller.is_agent() {
+        return scoped(ctx, agents, caller, &p.id).await.map(drop);
+    }
+    open(agents, &p.id).await?;
+    if p.user_requested {
+        tracing::info!(agent = %p.id, by = %caller.name(), "stop requested by the user through an agent");
+        return Ok(());
+    }
+    check_descendant(ctx, caller, &p.id).await.map_err(|e| {
+        ApiError::forbidden(format!(
+            "{}. If the user asked you to stop it, pass user_requested: true",
+            e.message
+        ))
+    })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1571,15 +1568,12 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: ListParams| {
             let a = a.clone();
             async move {
-                if let Some(ws) = &p.workspace_id {
-                    req.ctx.check_workspace(&req.caller, ws).await?;
-                }
                 let mut all = a.list(p.workspace_id.clone(), p.archived).await?;
                 if p.include_background != Some(true) {
                     without_background(&req.ctx, &mut all).await;
                 }
                 req.ctx
-                    .retain_in_scope(&req.caller, &mut all, |a| &a.workspace_id)
+                    .retain_in_session(&mut all, |a| &a.workspace_id)
                     .await;
                 query_agents(&req.ctx, all, &p).await
             }
@@ -1654,14 +1648,13 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     let a = agents.clone();
     reg.method(
         "agent.cancel",
-        MethodOpts::agent("Cancel the running turn and pause queued prompts")
+        MethodOpts::agent("Cancel the running turn and pause queued prompts. For an agent you did not start, only when the user asked: pass user_requested")
             .permission(Permission::WorkspaceWrite)
             .mcp(),
-        move |req, p: IdParams| {
+        move |req, p: StopParams| {
             let a = a.clone();
             async move {
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                check_stop(&req.ctx, &a, &req.caller, &p).await?;
                 a.cancel(&p.id, req.caller.name()).await
             }
         },
@@ -1931,14 +1924,17 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
     reg.method(
         "agent.archive",
         MethodOpts::agent(
-            "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens",
+            "Archive an agent and its children in the same workspace: stops their processes and revokes their tokens. Archiving yourself happens after your turn ends. For another agent you did not start, only when the user asked: pass user_requested",
         ).permission(Permission::WorkspaceWrite)
         .mcp(),
-        move |req, p: IdParams| {
+        move |req, p: StopParams| {
             let a = a.clone();
             async move {
-                scoped(&req.ctx, &a, &req.caller, &p.id).await?;
-                check_descendant(&req.ctx, &req.caller, &p.id).await?;
+                let target = paseo_core::agent_ref(&req.ctx.host_id, &p.id);
+                if req.caller.agent_ref() == Some(target) {
+                    return a.archive_self(&p.id).await;
+                }
+                check_stop(&req.ctx, &a, &req.caller, &p).await?;
                 crate::subscriptions::ARCHIVED_BY
                     .scope(req.caller.agent_ref(), a.archive(&p.id))
                     .await

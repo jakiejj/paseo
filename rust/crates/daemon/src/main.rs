@@ -704,9 +704,13 @@ enum RelayCmd {
     Enable,
     /// Turn the relay route off.
     Disable,
-    /// Print a single-use pairing link and QR code for this host over the relay
-    /// (the relay must be enabled).
-    Pair,
+    /// Print a single-use pairing link and QR code for this host over the relay.
+    /// Asks first when the relay is off.
+    Pair {
+        /// Turn the relay on without asking.
+        #[arg(long)]
+        enable: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1940,7 +1944,7 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 api.call("relay.enabled.set", json!({ "enabled": false }))
                     .await?,
             ),
-            RelayCmd::Pair => relay_pair(api).await?,
+            RelayCmd::Pair { enable } => relay_pair(api, enable, as_json).await?,
         },
         Cmd::Usage { cmd } => match cmd {
             UsageCmd::Features {
@@ -2302,10 +2306,45 @@ fn relay_state(v: Value) -> Output {
     Output::Text(text, v)
 }
 
+/// A question needs a person on both ends, and `--json` output has to stay JSON.
+fn can_ask(as_json: bool) -> bool {
+    use std::io::IsTerminal;
+    !as_json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// TS `confirmRelayPairing`: off unless the user says yes.
+fn confirm_relay_pairing() -> std::io::Result<bool> {
+    use std::io::Write;
+    let mut err = std::io::stderr();
+    write!(
+        err,
+        "Your connection is end-to-end encrypted. The relay cannot read your code or messages.\n\
+         Enable relay to pair a device? [y/N] "
+    )?;
+    err.flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(is_yes(&answer))
+}
+
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 /// `relay pair`: a single-use offer for this host over the relay, as the link
 /// the app opens and a QR code of it. No token is issued here.
-async fn relay_pair(api: &Api) -> anyhow::Result<Output> {
+async fn relay_pair(api: &Api, enable: bool, as_json: bool) -> anyhow::Result<Output> {
     use paseo_daemon::pair;
+    let status = api.call("relay.status.get", json!({})).await?;
+    if status["enabled"] != true {
+        if !enable && !(can_ask(as_json) && confirm_relay_pairing()?) {
+            anyhow::bail!(
+                "the relay is off for this host; run `paseo relay pair --enable` to turn it on and pair"
+            );
+        }
+        api.call("relay.enabled.set", json!({ "enabled": true }))
+            .await?;
+    }
     let offer = api.call("relay.offer.create", json!({})).await?;
     let url = offer["url"]
         .as_str()
@@ -2632,7 +2671,19 @@ mod tests {
             assert!(matches!(cli.cmd, Cmd::Relay { .. }), "{verb}");
         }
         assert!(Cli::try_parse_from(["paseo", "relay"]).is_err());
+        assert!(Cli::try_parse_from(["paseo", "relay", "pair", "--enable"]).is_ok());
         Ok(())
+    }
+
+    #[test]
+    fn only_a_yes_turns_the_relay_on() {
+        for yes in ["y\n", "Yes\r\n", " Y "] {
+            assert!(is_yes(yes), "{yes:?}");
+        }
+        for no in ["", "\n", "n\n", "yep\n"] {
+            assert!(!is_yes(no), "{no:?}");
+        }
+        assert!(!can_ask(true));
     }
 
     #[test]

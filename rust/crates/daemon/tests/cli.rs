@@ -81,6 +81,53 @@ async fn a_blank_home_is_the_default_home() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn relay_pair_turns_the_relay_on_only_when_told() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let home = tmp.path();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")?
+        .local_addr()?
+        .port();
+    // Nothing answers on port 1, so the daemon never leaves this machine.
+    let relay = "[relay]\nendpoint = \"127.0.0.1:1\"\nuse_tls = false\n";
+    write_config(home, &format!("127.0.0.1:{port}"), relay)?;
+    let mut daemon = paseo(home);
+    daemon.args(["daemon", "run"]).stderr(Stdio::null());
+    let mut daemon = daemon.spawn()?;
+    let run = |args: &[&str]| {
+        let mut c = paseo(home);
+        c.args(args);
+        output(c)
+    };
+    let enabled = || async {
+        let (code, out, err) = run(&["--json", "relay", "status"]).await?;
+        anyhow::ensure!(code == 0, "{err}");
+        anyhow::Ok(serde_json::from_str::<Value>(&out)?["enabled"] == json!(true))
+    };
+    tokio::time::timeout(WAIT, async {
+        while enabled().await.is_err() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+
+    let (code, out, err) = run(&["relay", "pair"]).await?;
+    assert_ne!(code, 0);
+    assert!(err.contains("relay pair --enable"), "{err}");
+    assert!(!out.contains("offer="), "a link for a relay that is off");
+    assert!(!enabled().await?);
+
+    let (code, out, err) = run(&["--json", "relay", "pair", "--enable"]).await?;
+    assert_eq!(code, 0, "{err}");
+    let offer: Value = serde_json::from_str(&out)?;
+    let url = offer["url"].as_str().context("url")?;
+    assert!(url.starts_with("paseo-rs://pair#offer="));
+    assert!(enabled().await?);
+    assert_eq!(run(&["relay", "pair"]).await?.0, 0);
+    daemon.kill().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn daemon_is_single_instance_logs_and_stops() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
@@ -345,7 +392,11 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
 #[tokio::test]
 async fn daemon_status_does_not_wait_for_provider_probes() -> anyhow::Result<()> {
     let d = Daemon::start_with(|_| {
-        "[agents.providers.slow]\ncommand = \"sleep\"\nargs = [\"30\"]\n".into()
+        "[agents]\nprobe = true\n\
+         [agents.providers.codex]\ncommand = \"paseo-test-no-codex\"\n\
+         [agents.providers.claude]\ncommand = \"paseo-test-no-claude\"\n\
+         [agents.providers.slow]\ncommand = \"sleep\"\nargs = [\"30\"]\n"
+            .into()
     })
     .await?;
     let started = std::time::Instant::now();
@@ -677,13 +728,17 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
         &format!("127.0.0.1:{port}"),
         "[terminals]\nholder_linger_ms = 500\n",
     )?;
+    // A PATH that does not start with the binary's directory, as a login shell's would not. jj is
+    // often outside the system directories, such as in Homebrew's.
+    let jj_dir = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .find(|dir| dir.join("jj").is_file())
+        .unwrap_or_default();
+    let path = format!("/usr/bin:/bin:{}", jj_dir.display());
     let start = || async {
         let mut daemon = paseo(home);
-        // A PATH that does not start with the binary's directory, as a login
-        // shell's would not.
         daemon
             .args(["daemon", "run"])
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", &path)
             .stderr(Stdio::null());
         let daemon = daemon.spawn()?;
         let health = format!("http://127.0.0.1:{port}/health");
@@ -1026,7 +1081,7 @@ async fn listen_addresses_and_their_precedence() -> anyhow::Result<()> {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "[server]\nlisten = [\"127.0.0.1:{a}\", \"127.0.0.1:{b}\"]\n[skills]\ntargets = []\n"
+            "[server]\nlisten = [\"127.0.0.1:{a}\", \"127.0.0.1:{b}\"]\n[skills]\ntargets = []\n[agents]\nprobe = false\n"
         ),
     )?;
 
@@ -1071,7 +1126,9 @@ async fn allow_origin_flag_admits_that_origin_only() -> anyhow::Result<()> {
     let port = free_port()?;
     std::fs::write(
         home.join("config.toml"),
-        format!("[server]\nlisten = \"127.0.0.1:{port}\"\n[skills]\ntargets = []\n"),
+        format!(
+            "[server]\nlisten = \"127.0.0.1:{port}\"\n[skills]\ntargets = []\n[agents]\nprobe = false\n"
+        ),
     )?;
     let mut issue = paseo(home);
     issue.args(["--json", "token", "issue", "--name", "desktop"]);
@@ -1338,6 +1395,7 @@ async fn cluster_update_rolls_every_host_to_a_signed_release() -> anyhow::Result
             format!(
                 "host_name = {name:?}\n\n[server]\nlisten = \"127.0.0.1:{port}\"\n\n\
                  [skills]\ntargets = [{:?}]\n\n\
+                 [agents]\nprobe = false\n\n\
                  [update]\nfeed = {feed:?}\npublic_key = {key:?}\nbinary = {:?}\nrejoin_timeout_ms = 60000\n",
                 home.join("skills-target").to_string_lossy(),
                 bin.to_string_lossy(),

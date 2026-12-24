@@ -139,6 +139,39 @@ pub(crate) fn check_store(store: &Path, host: Option<&str>) -> anyhow::Result<()
     })
 }
 
+/// Run the slow part of [`check_store`] while the store's holder still serves, just before it is
+/// replaced. Between holders the daemon is down, and the check reads the whole store: with nothing
+/// cached that took over a minute for 500 MB on a slow disk, and under a second right after this.
+/// Stops early when `cancel` fires, so it never delays a shutdown.
+pub(crate) async fn warm_store(
+    store: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
+    let db = paseo_core::db::connect(store, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let interrupt = db.get_interrupt_handle();
+    let mut check = tokio::task::spawn_blocking(move || {
+        db.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+    });
+    let result = tokio::select! {
+        result = &mut check => result??,
+        () = cancel.cancelled() => {
+            // An interrupt before the query starts does nothing, so repeat it.
+            while !check.is_finished() {
+                interrupt.interrupt();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            anyhow::bail!("stopped while reading the agent store");
+        }
+    };
+    ensure!(result == "ok", "quick_check: {result}");
+    tracing::info!(
+        ms = started.elapsed().as_millis(),
+        "read the agent store before replacing its holder"
+    );
+    Ok(())
+}
+
 /// The host id in the daemon's database.
 pub(crate) fn host_id(home: &Path) -> anyhow::Result<String> {
     let db = paseo_core::db::connect(
@@ -331,5 +364,38 @@ async fn stop_signal() {
             }
         }
         _ => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn warm_store_reads_a_good_store_and_refuses_a_damaged_one() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = dir.path().join("paseo.db");
+        let db = rusqlite::Connection::open(&store)?;
+        db.execute_batch(
+            "CREATE TABLE t (v BLOB);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+             INSERT INTO t SELECT randomblob(2000) FROM n;",
+        )?;
+        drop(db);
+        let live = CancellationToken::new();
+        warm_store(&store, &live).await?;
+
+        let stopping = CancellationToken::new();
+        stopping.cancel();
+        assert!(warm_store(&store, &stopping).await.is_err());
+
+        let mut bytes = std::fs::read(&store)?;
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + 64 * 1024].fill(0xff);
+        std::fs::write(&store, bytes)?;
+        assert!(warm_store(&store, &live).await.is_err());
+        Ok(())
     }
 }

@@ -181,7 +181,7 @@ scrollback = 2000                      # lines kept per terminal
 output_buffer = 4194304                # bytes queued per subscriber (4 MiB); a slower client gets a resync
 agent_hooks = false                    # install hooks so Claude Code, Codex and OpenCode report their state
 
-[relay]                                # reach this host from anywhere, end-to-end encrypted; `paseo relay enable` sets it
+[relay]                                # reach this host from anywhere, end-to-end encrypted; `paseo relay enable` or `paseo relay pair` sets it
 enabled = false
 endpoint = "relay.paseo.sh:443"        # or your own paseo-relay, with use_tls = true for wss
 
