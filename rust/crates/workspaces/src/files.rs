@@ -261,13 +261,14 @@ pub(crate) fn read_conditional(
     Ok(content)
 }
 
-/// Paths matching `query` as a fuzzy subsequence, best first. Respects `.gitignore`.
+/// Paths matching `query` as a fuzzy subsequence, best first. Respects
+/// `.gitignore` and leaves out paths, with all they hold, that `skip` matches.
 pub fn search(
     root: &Path,
     query: &str,
     limit: usize,
     suffix: bool,
-    excluded: [PathBuf; 2],
+    skip: impl Fn(&Path) -> bool + Send + Sync + 'static,
 ) -> ApiResult<Vec<String>> {
     let root = std::fs::canonicalize(root).map_err(|e| ApiError::from_io(&e))?;
     let query = if suffix {
@@ -286,11 +287,7 @@ pub fn search(
         .collect();
     let walker = ignore::WalkBuilder::new(&root)
         .hidden(false)
-        .filter_entry(move |e| {
-            e.file_name() != ".git"
-                && e.file_name() != ".jj"
-                && !excluded.iter().any(|home| home == e.path())
-        })
+        .filter_entry(move |e| e.file_name() != ".git" && e.file_name() != ".jj" && !skip(e.path()))
         .build();
     let mut hits: Vec<(i64, String)> = vec![];
     for entry in walker.take(SEARCH_WALK_CAP).flatten() {

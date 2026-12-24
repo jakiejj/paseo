@@ -4,6 +4,7 @@ mod archive;
 mod auto_archive;
 mod caches;
 mod clone;
+mod daemon_state;
 mod download;
 mod entries;
 mod fileops;
@@ -34,13 +35,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::future::BoxFuture;
-use paseo_core::Permission;
 use paseo_core::ids::now_ms;
 use paseo_core::services::WorkspaceService;
 pub(crate) use paseo_core::services::expand_home;
 use paseo_core::{
-    ApiError, ApiResult, Caller, Ctx, Done, Empty, MethodOpts, Registry, ScopeProvider, internal,
-    project_config,
+    ApiError, ApiResult, Caller, Ctx, Done, Empty, MethodOpts, Permission, PermissionSet, Registry,
+    ScopeProvider, internal, project_config,
 };
 use paseo_jj::symbol;
 use paseo_protocol::MessageOrigin;
@@ -48,6 +48,8 @@ use paseo_protocol::types::{Project, Timestamp, Workspace, WorkspaceJjInfo, Work
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::daemon_state::{DaemonState, Home};
 
 pub use auto_archive::start as start_auto_archive;
 pub use clone::CloneProgress;
@@ -435,37 +437,38 @@ pub(crate) async fn ws_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Wo
     store::workspace(ctx, id).await
 }
 
-/// Folders under a Paseo home that hold user content the app reads back,
-/// as in the TypeScript daemon's `daemon-state-guard.ts`: uploads, provider
-/// image outputs, desktop attachments, plans, and managed checkouts.
-const HOME_USER_CONTENT: &[&str] = &[
-    "uploads",
-    "paseo-attachments",
-    "desktop-attachments",
-    "plans",
-    "workspaces",
-    "worktrees",
-];
-
-fn daemon_homes(ctx: &Ctx) -> [PathBuf; 2] {
-    [
-        ctx.config.home.clone(),
-        paseo_core::config::Config::home_dir().join(".paseo"),
-    ]
-    .map(|home| std::fs::canonicalize(&home).unwrap_or(home))
+/// The daemon state file methods keep from `caller`. As in TS, an owner holds
+/// `daemon.manage` and `access.manage`.
+async fn daemon_state(ctx: &Ctx, caller: &Caller) -> ApiResult<DaemonState> {
+    let owner = PermissionSet::of(&[Permission::DaemonManage, Permission::AccessManage]);
+    let owner = ctx.authority(caller).await?.contains_all(owner);
+    let cfg: WorkspacesConfig = ctx.config.section("workspaces").map_err(internal)?;
+    let default = Path::new("worktrees");
+    Ok(DaemonState {
+        homes: vec![
+            // Checkouts made before `worktree_root` was set stay in the default.
+            Home::new(
+                &ctx.config.home,
+                &[default, &worktree_root(ctx, &cfg)],
+                true,
+            ),
+            Home::new(&expand_home(Path::new("~/.paseo")), &[default], false),
+        ],
+        owner,
+    })
 }
 
-/// Allow user content such as Claude image outputs under ~/.paseo/paseo-attachments.
-fn is_daemon_state(ctx: &Ctx, path: &Path) -> bool {
-    let homes = daemon_homes(ctx);
-    homes.iter().any(|home| match path.strip_prefix(home) {
-        Ok(rel) => !rel
-            .components()
-            .next()
-            .and_then(|c| c.as_os_str().to_str())
-            .is_some_and(|first| HOME_USER_CONTENT.contains(&first)),
-        Err(_) => false,
-    })
+/// Refuse `path` under `root` when it is daemon state `caller` may not use.
+async fn check_daemon_state(ctx: &Ctx, caller: &Caller, root: &Path, path: &str) -> ApiResult<()> {
+    let state = daemon_state(ctx, caller).await?;
+    let (root, path) = (root.to_owned(), PathBuf::from(path));
+    let refused = tokio::task::spawn_blocking(move || state.refuses_in(&root, &path));
+    if refused.await.map_err(internal)? {
+        return Err(ApiError::forbidden(
+            "access to Paseo daemon state is not allowed",
+        ));
+    }
+    Ok(())
 }
 
 /// `file.read` for a client naming a file by `cwd` and `path`: inside a
@@ -480,8 +483,18 @@ async fn resolve_read_target(
     caller: &Caller,
     p: &FileReadParams,
 ) -> ApiResult<(PathBuf, String)> {
+    let (root, path) = read_target(ctx, caller, p).await?;
+    check_daemon_state(ctx, caller, &root, &path).await?;
+    Ok((root, path))
+}
+
+async fn read_target(
+    ctx: &Ctx,
+    caller: &Caller,
+    p: &FileReadParams,
+) -> ApiResult<(PathBuf, String)> {
     if caller.is_agent() || ctx.has_session_scope() || p.workspace_id.is_some() {
-        let (w, path) = resolve_file_target(
+        let (w, path) = file_target(
             ctx,
             caller,
             p.workspace_id.as_deref(),
@@ -508,11 +521,6 @@ async fn resolve_read_target(
     ctx.check_permission(caller, Some(Permission::WorkspaceWrite), "file.read")
         .await?;
     let real = std::fs::canonicalize(&absolute).map_err(|e| ApiError::from_io(&e))?;
-    if is_daemon_state(ctx, &real) {
-        return Err(ApiError::forbidden(
-            "access to Paseo daemon state is not allowed",
-        ));
-    }
     let (Some(dir), Some(name)) = (real.parent(), real.file_name()) else {
         return Err(ApiError::bad_request("not a file"));
     };
@@ -535,8 +543,8 @@ impl From<Workspace> for FileRoot {
 }
 
 // Writes may create missing parents. Check the nearest existing ancestor
-// so a symlink cannot disguise a write into daemon state.
-fn host_file_root(ctx: &Ctx, base: &Path, absolute: &Path) -> ApiResult<(FileRoot, String)> {
+// so a symlink cannot disguise a write outside `base`.
+fn host_file_root(base: &Path, absolute: &Path) -> ApiResult<(FileRoot, String)> {
     if !base.is_absolute() {
         return Err(ApiError::bad_request("expected an absolute cwd"));
     }
@@ -551,17 +559,8 @@ fn host_file_root(ctx: &Ctx, base: &Path, absolute: &Path) -> ApiResult<(FileRoo
     let target = root.join(rel);
     for ancestor in target.ancestors() {
         match std::fs::canonicalize(ancestor) {
-            Ok(real) => {
-                if !real.starts_with(&root)
-                    || is_daemon_state(ctx, &real)
-                    || is_daemon_state(ctx, &target)
-                {
-                    return Err(ApiError::forbidden(
-                        "path is outside cwd or reaches daemon state",
-                    ));
-                }
-                break;
-            }
+            Ok(real) if real.starts_with(&root) => break,
+            Ok(_) => return Err(ApiError::forbidden("path is outside cwd")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(ApiError::from_io(&e)),
         }
@@ -575,10 +574,24 @@ fn host_file_root(ctx: &Ctx, base: &Path, absolute: &Path) -> ApiResult<(FileRoo
     ))
 }
 
+/// The file `caller` names, refused when it is daemon state. As in TS, that
+/// holds whatever directory names it, so also in a workspace around a home.
+async fn resolve_file_target(
+    ctx: &Ctx,
+    caller: &Caller,
+    workspace_id: Option<&str>,
+    cwd: Option<&str>,
+    path: &str,
+) -> ApiResult<(FileRoot, String)> {
+    let (root, path) = file_target(ctx, caller, workspace_id, cwd, path).await?;
+    check_daemon_state(ctx, caller, Path::new(&root.path), &path).await?;
+    Ok((root, path))
+}
+
 /// Resolve before checking scope so an inaccessible nested workspace never falls
 /// back to its parent. Keep the final entry lexical: deleting a link acts on the
 /// link, while reads and writes enforce containment when following it.
-async fn resolve_file_target(
+async fn file_target(
     ctx: &Ctx,
     caller: &Caller,
     workspace_id: Option<&str>,
@@ -612,7 +625,7 @@ async fn resolve_file_target(
     }
     ctx.check_permission(caller, Some(Permission::WorkspaceWrite), "host file access")
         .await?;
-    host_file_root(ctx, &base, &absolute)
+    host_file_root(&base, &absolute)
 }
 
 /// Answers agent scope for workspaces an agent created (`created_by`).
@@ -2466,8 +2479,9 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             .permission(Permission::WorkspaceRead),
         |req, p: IdParams| async move {
             let project = store::project(&req.ctx, &p.id).await?;
+            let state = daemon_state(&req.ctx, &req.caller).await?;
             tokio::task::spawn_blocking(move || {
-                project_icon::find(&req.ctx, Path::new(&project.path))
+                project_icon::find(&state, Path::new(&project.path))
             })
             .await
             .map(|icon| project_icon::ProjectIconResult { icon })
@@ -2801,15 +2815,12 @@ fn register_files(reg: &mut Registry) {
                 p.path.as_deref().unwrap_or_default(),
             )
             .await?;
-            let ctx = req.ctx.clone();
+            let state = daemon_state(&req.ctx, &req.caller).await?;
             tokio::task::spawn_blocking(move || {
                 let root = Path::new(&w.path);
                 let mut entries = files::list(root, Some(&path))?;
-                if w.id.is_none() {
-                    entries.retain(|e| {
-                        std::fs::canonicalize(root.join(&e.path))
-                            .is_ok_and(|real| !is_daemon_state(&ctx, &real))
-                    });
+                if state.reaches_into(&daemon_state::identity(root)) {
+                    entries.retain(|e| !state.refuses_in(root, Path::new(&e.path)));
                 }
                 Ok(entries)
             })
@@ -2844,10 +2855,12 @@ fn register_files(reg: &mut Registry) {
             )
             .await?;
             let limit = p.limit.unwrap_or(50).clamp(1, 1000);
-            let excluded = daemon_homes(&req.ctx);
+            let state = daemon_state(&req.ctx, &req.caller).await?;
+            // A search from above does not walk into a home, as in TS.
+            let skip = move |path: &Path| state.is_home(path) || state.refuses(path);
             tokio::task::spawn_blocking(move || {
                 let root = files::resolve(Path::new(&w.path), Some(&path))?;
-                files::search(&root, &p.query, limit, p.suffix.unwrap_or(false), excluded)
+                files::search(&root, &p.query, limit, p.suffix.unwrap_or(false), skip)
             })
             .await
             .map_err(internal)?

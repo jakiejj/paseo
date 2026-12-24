@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use anyhow::Context;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use paseo_core::client::Client;
@@ -137,15 +138,12 @@ async fn cwd_without_workspace_uses_directory_as_file_root() -> anyhow::Result<(
         json!([])
     );
     let home_name = e.ctx.config.home.file_name().unwrap().to_str().unwrap();
-    let listed = e.call("file.list", json!({"cwd":parent})).await?;
-    assert!(
-        listed
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|entry| entry["name"] != home_name),
-        "{listed}"
-    );
+    for (preset, visible) in [("owner", true), ("operator", false)] {
+        let listed = e
+            .call_as(preset_client(preset), "file.list", json!({"cwd":parent}))
+            .await?;
+        assert_eq!(names(&listed).contains(&home_name), visible, "{listed}");
+    }
     let above = parent.parent().unwrap();
     for method in ["fs.entry.delete", "fs.entry.duplicate"] {
         assert_eq!(
@@ -164,14 +162,6 @@ async fn cwd_without_workspace_uses_directory_as_file_root() -> anyhow::Result<(
     std::os::unix::fs::symlink(&e.ctx.config.home, cwd.join("state"))?;
     assert_eq!(
         e.code("file.list", json!({"cwd":cwd,"path":"state"})).await,
-        "forbidden"
-    );
-    assert_eq!(
-        e.code(
-            "file.write",
-            json!({"cwd":&e.ctx.config.home,"path":"secret","text":"x"})
-        )
-        .await,
         "forbidden"
     );
     Ok(())
@@ -1261,37 +1251,220 @@ async fn clients_read_files_outside_workspaces_but_not_daemon_state() -> anyhow:
         .unwrap_err();
     assert_eq!(err.code, "forbidden");
 
-    std::fs::create_dir_all(&e.ctx.config.home)?;
-    let home = std::fs::canonicalize(&e.ctx.config.home)?;
-    std::fs::write(home.join("secret.json"), "{}")?;
-    assert_eq!(
-        e.code(
-            "file.read",
-            json!({"cwd":"/","path":home.join("secret.json")})
-        )
-        .await,
-        "forbidden"
-    );
+    let home = daemon_home(&e, &["config.toml", "paseo-attachments/img.png"])?;
     // A link outside the home does not reach into it.
-    std::os::unix::fs::symlink(home.join("secret.json"), e.outside.join("link.json"))?;
-    assert_eq!(
-        e.code(
-            "file.read",
-            json!({"cwd":"/","path":e.outside.join("link.json")})
-        )
-        .await,
-        "forbidden"
-    );
-    let attachments = home.join("paseo-attachments");
-    std::fs::create_dir_all(&attachments)?;
-    std::fs::write(attachments.join("img.png"), "ok")?;
-    let read = e
-        .call(
-            "file.read",
-            json!({"cwd":"/","path":attachments.join("img.png")}),
-        )
+    let link = e.outside.join("link.toml");
+    std::os::unix::fs::symlink(home.join("config.toml"), &link)?;
+    let operator = preset_client("operator");
+    for path in [home.join("config.toml"), link] {
+        let read = json!({"cwd":"/","path":path});
+        assert_eq!(code_as(&e, &operator, "file.read", read).await, "forbidden");
+    }
+    let image = json!({"cwd":"/","path":home.join("paseo-attachments/img.png")});
+    let read = e.call_as(operator, "file.read", image).await?;
+    assert_eq!(read["text"], "data");
+    Ok(())
+}
+
+/// `ok`, or the code of the error `caller` gets.
+async fn code_as(e: &Env, caller: &paseo_core::Caller, method: &str, params: Value) -> String {
+    let res = e.call_as(caller.clone(), method, params).await;
+    res.map_or_else(|err| err.code, |_| "ok".into())
+}
+
+/// Creates `files` under the daemon's home, each holding `data`.
+fn daemon_home(e: &Env, files: &[&str]) -> anyhow::Result<PathBuf> {
+    for file in files {
+        let path = e.ctx.config.home.join(file);
+        std::fs::create_dir_all(path.parent().context("no parent")?)?;
+        std::fs::write(path, "data")?;
+    }
+    Ok(std::fs::canonicalize(&e.ctx.config.home)?)
+}
+
+fn names(listed: &Value) -> Vec<&str> {
+    let entries = listed.as_array().into_iter().flatten();
+    entries.filter_map(|entry| entry["name"].as_str()).collect()
+}
+
+/// This daemon's credentials: its tokens, keys and sockets, and the databases
+/// that hold more of them.
+const SECRETS: &[&str] = &[
+    "cli-token",
+    "desktop-token",
+    "relay-keypair.json",
+    "remotes.json",
+    "et-tokens.json",
+    "lan/key.pem",
+    "agent-holder/endpoint.json",
+    "paseo.db",
+    "paseo.db-wal",
+    "agent-runtime/paseo.db",
+    "upgrade/upg_1.failed.db",
+    ".paseo-tmp-1f.tmp",
+];
+
+/// As in TS `daemon-state-guard.ts`: an owner uses the daemon's own files, such
+/// as the build pool's `limits.json`, but no client gets its credentials.
+#[tokio::test]
+async fn owners_use_daemon_files_but_not_its_secrets() -> anyhow::Result<()> {
+    let e = env().await?;
+    let home = daemon_home(&e, SECRETS)?;
+    daemon_home(
+        &e,
+        &[
+            "build-pool/limits.json",
+            "agent-runtime/holder.log",
+            "plans/p.md",
+        ],
+    )?;
+    let limits = home.join("build-pool/limits.json");
+    let operator = preset_client("operator");
+    for target in [
+        json!({"cwd":home.join("build-pool"),"path":"limits.json"}),
+        json!({"cwd":"/","path":limits}),
+    ] {
+        for method in ["file.read", "file.download", "file.download_token"] {
+            e.call(method, target.clone()).await?;
+            let refused = code_as(&e, &operator, method, target.clone()).await;
+            assert_eq!(refused, "forbidden", "{method}");
+        }
+        let watch = e.ctx.subscribe_local(client(), "fs.file", target, None);
+        let snapshot = watch.await?.snapshot.unwrap_or_default();
+        assert_eq!(snapshot["text"], "data");
+    }
+    let write = json!({"cwd":home,"path":"build-pool/limits.json","text":"{}"});
+    e.call("file.write", write).await?;
+    assert_eq!(std::fs::read_to_string(&limits)?, "{}");
+    let plan = json!({"cwd":home,"path":"plans/p.md"});
+    e.call_as(operator, "file.read", plan).await?;
+
+    let link = e.outside.join("link");
+    for secret in SECRETS {
+        std::os::unix::fs::symlink(home.join(secret), &link)?;
+        for target in [
+            json!({"cwd":home,"path":secret,"text":"x"}),
+            json!({"cwd":"/","path":link,"text":"x"}),
+        ] {
+            for method in ["file.read", "file.download", "file.write"] {
+                assert_eq!(
+                    e.code(method, target.clone()).await,
+                    "forbidden",
+                    "{secret}"
+                );
+            }
+            let watch = e.ctx.subscribe_local(client(), "fs.file", target, None);
+            let refused = watch.await.err().map(|err| err.code);
+            assert_eq!(refused.as_deref(), Some("forbidden"), "{secret}");
+        }
+        std::fs::remove_file(&link)?;
+        assert_eq!(std::fs::read_to_string(home.join(secret))?, "data");
+    }
+    let listed = e.call("file.list", json!({"cwd":home})).await?;
+    let shown = ["agent-runtime", "build-pool", "plans", "upgrade"];
+    assert_eq!(names(&listed), shown, "{listed}");
+    let listed = e.call("file.list", json!({"cwd":home,"path":"agent-runtime"}));
+    assert_eq!(names(&listed.await?), ["holder.log"]);
+    let found = e
+        .call("file.search", json!({"cwd":home,"query":""}))
         .await?;
-    assert_eq!(read["text"], "ok");
+    let found: Vec<String> = serde_json::from_value(found)?;
+    assert_eq!(found.len(), 3, "{found:?}");
+    Ok(())
+}
+
+/// The TypeScript daemon's home on the same host follows the same rule. None of
+/// these names exists, so nothing is read from a real home.
+#[tokio::test]
+async fn the_typescript_daemon_home_is_guarded_too() -> anyhow::Result<()> {
+    let e = env().await?;
+    for (preset, name, code) in [
+        ("owner", "hosts.json.no-such-file", "forbidden"),
+        ("owner", "no-such-file", "not_found"),
+        ("operator", "no-such-file", "forbidden"),
+        ("operator", "plans/no-such-file", "not_found"),
+    ] {
+        let file = json!({"cwd":"~","path":format!(".paseo/{name}")});
+        let got = code_as(&e, &preset_client(preset), "file.download", file).await;
+        assert_eq!(got, code, "{preset} {name}");
+    }
+    Ok(())
+}
+
+/// Credentials cannot be planted, replaced or carried off by entry calls either.
+#[tokio::test]
+async fn entry_calls_leave_daemon_secrets_in_place() -> anyhow::Result<()> {
+    let e = env().await?;
+    let home = daemon_home(&e, &["config.toml", "agent-runtime/paseo.db", "logs/a.log"])?;
+    for (method, params) in [
+        ("fs.entry.create", json!({"path":"cli-token","kind":"file"})),
+        (
+            "fs.entry.create",
+            json!({"path":"","name":"cli-token","kind":"file"}),
+        ),
+        (
+            "fs.entry.rename",
+            json!({"path":"config.toml","to":"cli-token"}),
+        ),
+        (
+            "fs.entry.rename",
+            json!({"path":"config.toml","name":"cli-token"}),
+        ),
+        (
+            "fs.entry.duplicate",
+            json!({"path":"config.toml","to":"cli-token"}),
+        ),
+        ("fs.entry.duplicate", json!({"path":"agent-runtime"})),
+        ("fs.entry.delete", json!({"path":"agent-runtime"})),
+    ] {
+        let mut params = params;
+        params["cwd"] = json!(home);
+        assert_eq!(
+            e.code(method, params.clone()).await,
+            "forbidden",
+            "{params}"
+        );
+    }
+    let whole = json!({"cwd":home.parent(),"path":home.file_name().and_then(|n| n.to_str())});
+    assert_eq!(e.code("fs.entry.delete", whole).await, "forbidden");
+    assert!(!home.join("cli-token").exists());
+    assert!(home.join("agent-runtime/paseo.db").exists());
+    e.call("fs.entry.delete", json!({"cwd":home,"path":"logs"}))
+        .await?;
+    assert!(!home.join("logs").exists());
+    Ok(())
+}
+
+/// The rule holds whatever directory names the file, as in TS: a workspace
+/// that contains the daemon's home does not open it.
+#[tokio::test]
+async fn a_workspace_around_the_daemon_home_does_not_open_it() -> anyhow::Result<()> {
+    let e = env().await?;
+    let home = daemon_home(&e, &["cli-token", "config.toml", "plans/p.md"])?;
+    let opened = e
+        .call("project.open", json!({"path":home.parent()}))
+        .await?;
+    let wid = opened["workspace"]["id"].as_str().context("no id")?;
+    let dir = home.file_name().and_then(|n| n.to_str()).context("name")?;
+    let at = |path: &str| json!({"workspace_id":wid,"path":format!("{dir}/{path}")});
+    for caller in [preset_client("viewer"), agent(&e, "agt_a", wid)] {
+        for path in ["cli-token", "config.toml"] {
+            let refused = code_as(&e, &caller, "file.read", at(path)).await;
+            assert_eq!(refused, "forbidden", "{path}");
+        }
+        e.call_as(caller.clone(), "file.read", at("plans/p.md"))
+            .await?;
+        let root = json!({"workspace_id":wid});
+        let listed = e.call_as(caller, "file.list", root).await?;
+        assert!(!names(&listed).contains(&dir), "{listed}");
+    }
+    assert_eq!(e.code("file.read", at("cli-token")).await, "forbidden");
+    assert_eq!(
+        e.call("file.read", at("config.toml")).await?["text"],
+        "data"
+    );
+    let whole = json!({"workspace_id":wid,"path":dir});
+    assert_eq!(e.code("fs.entry.duplicate", whole).await, "forbidden");
     Ok(())
 }
 

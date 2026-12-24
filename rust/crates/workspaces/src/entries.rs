@@ -14,7 +14,7 @@ use futures::StreamExt;
 use notify::{RecursiveMode, Watcher};
 use paseo_core::Permission;
 use paseo_core::{
-    ApiError, ApiResult, Done, MethodOpts, Registry, SubEvent, Subscription, channel_events,
+    ApiError, ApiResult, Done, MethodOpts, Registry, Req, SubEvent, Subscription, channel_events,
     internal,
 };
 use schemars::JsonSchema;
@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 
 use crate::fileops::{self, create_parent, fs_lock};
 use crate::files::{self, Entry};
-use crate::resolve_file_target;
+use crate::{FileRoot, check_daemon_state, daemon_state, resolve_file_target};
 
 pub const FILE_TOPIC: &str = "fs.file";
 const DEBOUNCE: Duration = Duration::from_millis(100);
@@ -364,21 +364,23 @@ fn child_path(parent: &Path, name: &str) -> ApiResult<String> {
     Ok(parent.join(name).to_string_lossy().into_owned())
 }
 
+/// `name` in directory `dir` under `root`, refused when it is daemon state.
+async fn named_target(req: &Req, root: &FileRoot, dir: &Path, name: &str) -> ApiResult<String> {
+    let path = child_path(dir, name)?;
+    check_daemon_state(&req.ctx, &req.caller, Path::new(&root.path), &path).await?;
+    Ok(path)
+}
+
 // A recursive operation on a parent would also move, copy or erase daemon state.
-fn check_tree(ctx: &paseo_core::Ctx, root: &crate::FileRoot, path: &str) -> ApiResult<()> {
-    if root.id.is_none() {
-        let entry = Path::new(&root.path).join(path);
+async fn check_tree(req: &Req, root: &FileRoot, path: &str) -> ApiResult<()> {
+    let state = daemon_state(&req.ctx, &req.caller).await?;
+    let entry = files::normalize(&Path::new(&root.path).join(path));
+    let refused = tokio::task::spawn_blocking(move || {
         // A symlink is moved, copied or deleted as a link, even a broken one.
-        if std::fs::symlink_metadata(&entry).is_ok_and(|m| m.is_symlink()) {
-            return Ok(());
-        }
-        let target = std::fs::canonicalize(entry).map_err(|e| ApiError::from_io(&e))?;
-        if crate::daemon_homes(ctx)
-            .iter()
-            .any(|home| home.starts_with(&target))
-        {
-            return Err(ApiError::forbidden("directory contains daemon state"));
-        }
+        !entry.is_symlink() && state.refuses_tree(&daemon_state::identity(&entry))
+    });
+    if refused.await.map_err(internal)? {
+        return Err(ApiError::forbidden("directory contains daemon state"));
     }
     Ok(())
 }
@@ -398,7 +400,7 @@ pub(crate) fn register(reg: &mut Registry) {
             )
             .await?;
             let path = if let Some(name) = p.name {
-                child_path(Path::new(&path), &name)?
+                named_target(&req, &w, Path::new(&path), &name).await?
             } else {
                 path
             };
@@ -422,7 +424,8 @@ pub(crate) fn register(reg: &mut Registry) {
             .await?;
             let to = match (p.name, p.to) {
                 (Some(name), None) => {
-                    child_path(Path::new(&path).parent().unwrap_or(Path::new("")), &name)?
+                    let dir = Path::new(&path).parent().unwrap_or(Path::new(""));
+                    named_target(&req, &w, dir, &name).await?
                 }
                 (None, Some(to)) => {
                     let (dest, rel) = resolve_file_target(
@@ -440,7 +443,7 @@ pub(crate) fn register(reg: &mut Registry) {
                 }
                 _ => return Err(ApiError::bad_request("specify exactly one of name or to")),
             };
-            check_tree(&req.ctx, &w, &path)?;
+            check_tree(&req, &w, &path).await?;
             tokio::task::spawn_blocking(move || rename(Path::new(&w.path), &path, &to))
                 .await
                 .map_err(internal)?
@@ -475,7 +478,7 @@ pub(crate) fn register(reg: &mut Registry) {
             } else {
                 None
             };
-            check_tree(&req.ctx, &w, &path)?;
+            check_tree(&req, &w, &path).await?;
             tokio::task::spawn_blocking(move || duplicate(Path::new(&w.path), &path, to.as_deref()))
                 .await
                 .map_err(internal)?
@@ -494,7 +497,7 @@ pub(crate) fn register(reg: &mut Registry) {
                 &p.path,
             )
             .await?;
-            check_tree(&req.ctx, &w, &path)?;
+            check_tree(&req, &w, &path).await?;
             tokio::task::spawn_blocking(move || delete(Path::new(&w.path), &path))
                 .await
                 .map_err(internal)??;

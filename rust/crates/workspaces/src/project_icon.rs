@@ -5,9 +5,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use paseo_core::Ctx;
 use schemars::JsonSchema;
 use serde::Serialize;
+
+use crate::daemon_state::DaemonState;
 
 const LIMIT: u64 = 32 * 1024;
 const PATTERNS: &[&str] = &[
@@ -62,10 +63,10 @@ pub(super) struct ProjectIcon {
     mime_type: &'static str,
 }
 
-pub(super) fn find(ctx: &Ctx, root: &Path) -> Option<ProjectIcon> {
+pub(super) fn find(state: &DaemonState, root: &Path) -> Option<ProjectIcon> {
     let root = root.canonicalize().ok()?;
-    let search = Search { ctx, root: &root };
-    if super::is_daemon_state(ctx, &root) {
+    let search = Search { state, root: &root };
+    if state.refuses(&root) {
         return None;
     }
     search
@@ -88,7 +89,7 @@ pub(super) fn find(ctx: &Ctx, root: &Path) -> Option<ProjectIcon> {
 }
 
 struct Search<'a> {
-    ctx: &'a Ctx,
+    state: &'a DaemonState,
     root: &'a Path,
 }
 
@@ -106,7 +107,7 @@ fn entries(dir: &Path) -> Vec<PathBuf> {
 impl Search<'_> {
     fn resolve(&self, path: &Path) -> Option<PathBuf> {
         let real = path.canonicalize().ok()?;
-        (real.starts_with(self.root) && !super::is_daemon_state(self.ctx, &real)).then_some(real)
+        (real.starts_with(self.root) && !self.state.refuses(&real)).then_some(real)
     }
 
     fn priority(&self, root: &Path) -> Option<ProjectIcon> {
