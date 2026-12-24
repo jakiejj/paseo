@@ -141,7 +141,11 @@ publish_bundle() (
   log "cached passed Mac bundle $c ($sha) for direct LAN reuse"
 )
 
+# A failed pull keeps nothing: the next try starts over, and may be for another commit.
 pull_bundle() {
+  fetch_bundle "$1" || { rm -rf "$STATE/pull-$1"; return 1; }
+}
+fetch_bundle() {
   local c=$1 sha dir attempt
   sha=$(peer_ssh "cat \$HOME/$BUNDLES/$c/sha256" 2>/dev/null) || return 1
   [[ "$sha" =~ ^[a-f0-9]{64}$ ]] || return 1
