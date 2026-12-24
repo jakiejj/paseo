@@ -134,6 +134,30 @@ async fn discover(hash: &str) -> Result<SocketAddrV4> {
     bail!("LAN discovery stopped")
 }
 
+/// macOS answers "No route to host" for LAN traffic of a program without the
+/// Local Network privilege (Apple TN3179).
+fn lan_error(e: std::io::Error) -> anyhow::Error {
+    let blocked = cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::HostUnreachable;
+    let e = anyhow::Error::new(e);
+    if blocked {
+        e.context(
+            "macOS may be blocking Paseo's local network access; check System Settings > \
+             Privacy & Security > Local Network, then restart the daemon",
+        )
+    } else {
+        e
+    }
+}
+
+async fn multicast_probe() -> std::io::Result<()> {
+    let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    // The mDNS group on the discard port: it reaches the LAN check, and no responder.
+    socket
+        .send_to(&[0], (Ipv4Addr::new(224, 0, 0, 251), 9))
+        .await?;
+    Ok(())
+}
+
 pub(crate) async fn connect(
     address: &str,
     token: &str,
@@ -152,12 +176,21 @@ pub(crate) async fn connect(
     );
     let remote = match endpoint {
         Some(e) => e.parse::<SocketAddrV4>().context("expected IPv4:port")?,
-        None => timeout(WAIT, discover(hash)).await??,
+        None => match timeout(WAIT, discover(hash)).await {
+            Ok(found) => found?,
+            // The mDNS library drops send errors, so ask the network directly.
+            Err(_) => match multicast_probe().await {
+                Err(e) => return Err(lan_error(e)),
+                Ok(()) => bail!("peer did not answer LAN discovery"),
+            },
+        },
     };
     let local = local_for(*remote.ip()).context("peer is not on a directly attached LAN")?;
     let socket = TcpSocket::new_v4()?;
     socket.bind((local, 0).into())?;
-    let tcp = timeout(WAIT, socket.connect(remote.into())).await??;
+    let tcp = timeout(WAIT, socket.connect(remote.into()))
+        .await?
+        .map_err(lan_error)?;
     tcp.set_nodelay(true)?;
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -340,4 +373,20 @@ pub(crate) async fn start(ctx: Ctx, port: u16) -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unreachable_lan_names_the_macos_permission() {
+        let blocked = lan_error(std::io::ErrorKind::HostUnreachable.into());
+        assert_eq!(
+            format!("{blocked:#}").contains("Local Network"),
+            cfg!(target_os = "macos")
+        );
+        let refused = lan_error(std::io::ErrorKind::ConnectionRefused.into());
+        assert!(!format!("{refused:#}").contains("Local Network"));
+    }
 }

@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const { setStableUuid } = require("./stable-uuid-rs.js");
 
 // Paseo RS ships no node_modules (see electron-builder.rs.yml), so there is nothing to prune.
 // Make sure the bundled daemon is executable: extraResources copies keep modes, but a checkout
@@ -20,4 +21,5 @@ exports.default = async function afterPack(context) {
     throw new Error(`Paseo RS: no daemon binary at ${binary}. Run npm run build:desktop:rs.`);
   }
   fs.chmodSync(binary, 0o755);
+  if (context.electronPlatformName === "darwin") setStableUuid(binary);
 };
