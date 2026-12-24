@@ -4221,6 +4221,15 @@ export const fr: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "Exécution des agents",
+        holderUpdate: {
+          title: "Processus des agents",
+          current: "À jour",
+          pending: "Mise à jour en attente",
+          pendingSince: "Mise à jour en attente depuis {{time}}",
+          waiting: "En attente de la fin de ces agents :\n{{agents}}",
+          idle: "Elle s’installera lorsque les agents seront restés inactifs un moment.",
+          kept: "Utilise une version différente de celle du daemon et ne se mettra pas à jour automatiquement.",
+        },
         holderRestart: {
           title: "Redémarrer le processus des agents",
           hint: "Redémarre le moteur des agents de cet hôte et reconnecte l’application. Les messages en attente sont conservés.",

@@ -4062,6 +4062,15 @@ export const zhCN: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "智能体运行时",
+        holderUpdate: {
+          title: "智能体托管进程",
+          current: "已是最新",
+          pending: "等待更新",
+          pendingSince: "自 {{time}} 起等待更新",
+          waiting: "正在等待以下智能体完成：\n{{agents}}",
+          idle: "智能体空闲片刻后将自动更新。",
+          kept: "运行的版本与守护进程不同，且不会自动更新。",
+        },
         holderRestart: {
           title: "重启智能体托管进程",
           hint: "重启此主机上的智能体运行时并重新连接应用。队列中的提示将保留。",

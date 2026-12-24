@@ -4119,6 +4119,15 @@ export const ptBR: TranslationResources = {
       },
       daemon: {
         runtimeTitle: "Execução de agentes",
+        holderUpdate: {
+          title: "Processo dos agentes",
+          current: "Atualizado",
+          pending: "Atualização pendente",
+          pendingSince: "Atualização pendente desde {{time}}",
+          waiting: "Aguardando estes agentes terminarem:\n{{agents}}",
+          idle: "Será instalada quando os agentes ficarem ociosos por um momento.",
+          kept: "Usa uma versão diferente da do daemon e não será atualizado automaticamente.",
+        },
         holderRestart: {
           title: "Reiniciar o processo dos agentes",
           hint: "Reinicia o ambiente dos agentes do host e reconecta o aplicativo. As mensagens na fila são preservadas.",

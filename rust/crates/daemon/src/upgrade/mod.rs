@@ -563,6 +563,9 @@ pub struct Upgrader {
     stop_requested: AtomicBool,
     #[cfg(unix)]
     restart_holder: AtomicBool,
+    /// Whether the agent holder runs this build. `None` until compared.
+    #[cfg(unix)]
+    holder_update: Mutex<Option<holder_stale::HolderUpdate>>,
     /// The attempt this daemon is preparing (preflight, drain).
     active: Mutex<Option<Plan>>,
 }
@@ -578,6 +581,8 @@ impl Upgrader {
             stop_requested: AtomicBool::new(false),
             #[cfg(unix)]
             restart_holder: AtomicBool::new(false),
+            #[cfg(unix)]
+            holder_update: Mutex::new(None),
             active: Mutex::new(None),
         };
         // Hash now: a candidate runs from its staging path, and a pass moves that away.

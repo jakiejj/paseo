@@ -596,6 +596,9 @@ async fn old_holder(home: &Path) -> anyhow::Result<()> {
     ensure!(holder_pid(home)? == h.holder && alive(h.holder));
     let client = local(home).await?;
     ensure!(get(&client, &h.id).await?.status == AgentStatus::Blocked);
+    let status = holder_update(&client, "pending").await?;
+    ensure!(status["update"]["since"].is_i64(), "{status}");
+    ensure!(status["busy_agents"][0]["id"] == h.id, "{status}");
 
     client
         .call("agent.cancel", json!({"id": h.id}), None)
@@ -607,6 +610,7 @@ async fn old_holder(home: &Path) -> anyhow::Result<()> {
     prompt(&client, &h.id, AFTER, "after-replace").await?;
     let agent = idle(&client, &h.id).await?;
     ensure!(agent.session_id.as_deref() == Some(h.session.as_str()));
+    holder_update(&client, "current").await?;
     client.shutdown().await;
     // Idle again for longer than the idle wait: the new holder has this build.
     tokio::time::sleep(Duration::from_secs(4)).await;
@@ -631,6 +635,7 @@ async fn old_holder(home: &Path) -> anyhow::Result<()> {
         .call("agent.cancel", json!({"id": h.id}), None)
         .await?;
     idle(&client, &h.id).await?;
+    holder_update(&client, "kept").await?;
     client.shutdown().await;
     tokio::time::sleep(Duration::from_secs(4)).await;
     ensure!(
@@ -640,6 +645,25 @@ async fn old_holder(home: &Path) -> anyhow::Result<()> {
     let alert = std::fs::read_to_string(home.join("upgrade/old-holder-alert"))?;
     ensure!(alert.contains(" in work"), "{alert}");
     Ok(())
+}
+
+/// `daemon.holder.status` once it reports `state`.
+#[cfg(feature = "extras")]
+async fn holder_update(client: &Client, state: &str) -> anyhow::Result<serde_json::Value> {
+    let mut last = serde_json::Value::Null;
+    let wait = async {
+        loop {
+            let params = json!({"include_busy": true});
+            last = client.call("daemon.holder.status", params, None).await?;
+            if last["update"]["state"] == state {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let waited = tokio::time::timeout(TIMEOUT, wait).await;
+    waited.with_context(|| format!("holder update never became {state}: {last}"))??;
+    Ok(last)
 }
 
 /// The holder that serves after `old`.

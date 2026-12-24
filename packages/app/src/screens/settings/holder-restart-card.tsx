@@ -2,7 +2,6 @@ import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { z } from "zod";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -11,12 +10,7 @@ import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ConfirmSheet } from "@/rust-host/confirm-sheet";
 import { callRust, toRustCallError, useRustSource } from "@/rust-v2/source";
 import { restartAgentHolderFromSettings, type AgentHolderStatus } from "./daemon-lifecycle";
-
-const HolderStatusSchema = z.object({
-  host_id: z.string(),
-  pid: z.number().int().positive(),
-  busy_agents: z.array(z.object({ id: z.string(), title: z.string(), status: z.string() })),
-});
+import { busyAgentNames, HolderStatusSchema } from "./holder-status";
 
 type State =
   | { kind: "idle" | "checking" | "pending" | "success" }
@@ -106,24 +100,14 @@ export function RestartAgentHolderCard({
 
   let confirmation = null;
   if (state.kind === "confirming") {
-    const names = state.busy.slice(0, 5).map((agent) => {
-      const name = agent.title || agent.id;
-      return agent.status === "blocked"
-        ? t("settings.host.daemon.holderRestart.needsInput", { name })
-        : name;
-    });
-    if (state.busy.length > names.length) {
-      names.push(
-        t("settings.host.daemon.holderRestart.more", { count: state.busy.length - names.length }),
-      );
-    }
+    const agents = busyAgentNames(t, state.busy);
     let message = t("settings.host.daemon.holderRestart.confirmMessage");
     let confirmLabel = t("settings.host.daemon.holderRestart.confirm");
     if (state.force) {
       message += `\n\n${t("settings.host.daemon.holderRestart.forceWarning")}`;
       confirmLabel = t("settings.host.daemon.holderRestart.forceConfirm");
-    } else if (names.length) {
-      message += `\n\n${t("settings.host.daemon.holderRestart.busy", { agents: names.join("\n") })}`;
+    } else if (agents) {
+      message += `\n\n${t("settings.host.daemon.holderRestart.busy", { agents })}`;
       confirmLabel = t("settings.host.daemon.holderRestart.wait");
     }
     const forceLabel = t("settings.host.daemon.holderRestart.force");

@@ -113,6 +113,9 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
         host_id: String,
         pid: u32,
         busy_agents: Vec<BusyAgent>,
+        /// Absent until the daemon has compared the holder's build with its own.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        update: Option<super::holder_stale::HolderUpdate>,
     }
 
     #[derive(Deserialize, JsonSchema)]
@@ -125,30 +128,37 @@ pub(super) fn register(ctx: &Ctx, reg: &mut Registry, up: Arc<Upgrader>) {
     }
 
     reg.capability("daemon_holder_restart");
+    let status_up = up.clone();
     reg.method(
         "daemon.holder.status",
-        MethodOpts::client("Read the agent holder process ID and optionally its busy agents")
-            .permission(Permission::DaemonRead),
-        |req, p: StatusParams| async move {
-            let pid = attached_holder_pid(&req.ctx)?;
-            let busy_agents = if p.include_busy {
-                crate::holder_fixture::Front::busy_agents(&req.ctx, &req.caller)
-                    .await?
-                    .into_iter()
-                    .map(|agent| BusyAgent {
-                        id: agent.id,
-                        title: agent.title,
-                        status: agent.status,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            Ok(HolderStatus {
-                host_id: req.ctx.host_id.clone(),
-                pid,
-                busy_agents,
-            })
+        MethodOpts::client(
+            "Read the agent holder's process ID, update state and optional busy agents",
+        )
+        .permission(Permission::DaemonRead),
+        move |req, p: StatusParams| {
+            let update = super::lock(&status_up.holder_update).clone();
+            async move {
+                let pid = attached_holder_pid(&req.ctx)?;
+                let busy_agents = if p.include_busy {
+                    crate::holder_fixture::Front::busy_agents(&req.ctx, &req.caller)
+                        .await?
+                        .into_iter()
+                        .map(|agent| BusyAgent {
+                            id: agent.id,
+                            title: agent.title,
+                            status: agent.status,
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                Ok(HolderStatus {
+                    host_id: req.ctx.host_id.clone(),
+                    pid,
+                    busy_agents,
+                    update,
+                })
+            }
         },
     );
 

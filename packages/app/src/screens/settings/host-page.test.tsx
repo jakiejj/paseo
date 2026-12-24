@@ -16,6 +16,7 @@ import { HostUpdateNotices } from "@/runtime/host-update-notices";
 import { ToastApiProvider } from "@/contexts/toast-context";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { hostUpdates } from "@/runtime/host-updates";
+import { AgentHolderUpdateCard } from "./holder-update-card";
 import { HostStatusBadges, UpdateDaemonCard } from "./host-page";
 
 const noop = () => undefined;
@@ -41,6 +42,7 @@ const hostState = vi.hoisted(() => ({
   desktopStatus: null as { serverId: string; listen: string; status: string } | null,
   active: true,
   client: null as object | null,
+  source: null as { call: (method: string, params: unknown) => Promise<unknown> } | null,
   notify: vi.fn(async () => true),
   open: vi.fn(),
   profiles: [] as HostProfile[],
@@ -102,7 +104,10 @@ vi.mock("expo-router/react-navigation", () => ({
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, params?: { agents?: string }) =>
+      params?.agents ? `${key} ${params.agents}` : key,
+  }),
   initReactI18next: { type: "3rdParty", init: () => undefined },
   Trans: () => null,
 }));
@@ -111,9 +116,14 @@ vi.mock("@/utils/app-version", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/utils/app-version")>()),
   resolveAppVersion: () => "1.0.0",
 }));
+vi.mock("@/rust-v2/source", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/rust-v2/source")>()),
+  useRustSource: () => hostState.source,
+}));
 vi.mock("@/rust-v2/hooks", () => ({ useClusterHosts: () => ({ data: hostState.clusterHosts }) }));
 vi.mock("@/hooks/use-is-local-daemon", () => ({
   useIsLocalDaemon: () => true,
+  useIsConfirmedNotLocalDaemon: () => false,
   useLocalDaemonServerIdState: () => ({ status: "resolved", serverId: "direct-ts" }),
   useLocalDaemonServerId: () => "srv_1",
 }));
@@ -159,6 +169,7 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeConnectionStatus: () => "offline",
   useHostRuntimeIsConnected: () => hostState.connected,
   useHostMutations: () => ({}),
+  useHostRemovalRevokesAccess: () => false,
   useHostProfile: (serverId: string) =>
     hostState.profiles.find((host) => host.serverId === serverId),
   useHosts: () => hostState.profiles,
@@ -184,6 +195,7 @@ describe("Host settings labels", () => {
     hostState.connected = false;
     hostState.active = true;
     hostState.client = null;
+    hostState.source = null;
     vi.unstubAllGlobals();
     hostState.profiles = [];
     hostState.clusterHosts = [];
@@ -311,6 +323,40 @@ describe("Host settings labels", () => {
       }
     },
   );
+
+  it.each([
+    [{ state: "current" }, ["current"]],
+    [{ state: "pending", since: 1 }, ["pendingSince", "waiting Fix the build"]],
+    [{ state: "kept", since: 1 }, ["kept"]],
+    [undefined, []],
+  ])("shows the agent holder's update state %o", async (update, expected) => {
+    hostState.connected = true;
+    const call = vi.fn(async () => ({
+      host_id: "holder",
+      pid: 7,
+      busy_agents: [{ id: "agt_1", title: "Fix the build", status: "running" }],
+      update,
+    }));
+    hostState.source = { call };
+    const query = new QueryClient();
+    try {
+      await act(async () =>
+        root.render(
+          <QueryClientProvider client={query}>
+            <AgentHolderUpdateCard serverId="holder" />
+          </QueryClientProvider>,
+        ),
+      );
+      // One turn for the reply, one for React Query to tell the row.
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(call).toHaveBeenCalled();
+      for (const key of expected)
+        expect(container.textContent).toContain(`settings.host.daemon.holderUpdate.${key}`);
+      if (!expected.length) expect(container.textContent).toBe("");
+    } finally {
+      query.clear();
+    }
+  });
 
   it("refreshes the open daemon Version row only for the updated host", async () => {
     const host = updateHost("version-row");
