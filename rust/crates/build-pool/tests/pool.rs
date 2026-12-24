@@ -302,7 +302,8 @@ fn a_second_project_goes_next_when_the_first_fills_the_pool() {
         p.wait_log(&format!("{name}.log"), "waiting");
         job
     };
-    // Checkouts of one repository share its turn.
+    // Checkouts of one repository share its turn, and take turns inside it: "early" waits for
+    // the others because its checkout already has a job running.
     let mut jobs = [
         wait("one", "early"),
         wait("one-copy", "copy"),
@@ -314,9 +315,53 @@ fn a_second_project_goes_next_when_the_first_fills_the_pool() {
         assert!(job.wait().success());
     }
     let order = fs::read_to_string(p.root().join("order")).expect("order");
-    assert_eq!(order, "other\nearly\ncopy\n");
+    assert_eq!(order, "other\ncopy\nearly\n");
     fs::write(p.root().join("second.release"), "").expect("release");
     assert!(second.wait().success());
+}
+
+#[test]
+fn more_checkouts_than_permits_take_turns() {
+    let p = Fixture::new();
+    for name in ["a", "b", "c"] {
+        let dir = p.root().join(name);
+        fs::create_dir(&dir).expect("checkout");
+        for args in [
+            &["init", "-q"][..],
+            &["remote", "add", "origin", "https://example.invalid/p.git"],
+        ] {
+            let done = p.command("git").current_dir(&dir).args(args).status();
+            assert!(done.expect("run git").success());
+        }
+    }
+    let start = |dir: &str, name: &str, script: &str| {
+        Job::start(
+            p.command(BIN)
+                .current_dir(p.root().join(dir))
+                .args(["exec", "--", "sh", "-ec", script])
+                .stderr(p.log(&format!("{name}.log"))),
+        )
+    };
+    let mut holder = start(
+        "a",
+        "holder",
+        "touch $HOME/started; \
+         while [ -d \"$HOME\" ] && [ ! -e $HOME/release ]; do sleep 0.05; done",
+    );
+    until(|| p.root().join("started").exists());
+    let mut jobs = ["a1", "a2", "a3", "b1", "b2", "c1"].map(|name| {
+        let job = start(&name[..1], name, &format!("echo {name} >> $HOME/order"));
+        p.wait_log(&format!("{name}.log"), "waiting");
+        job
+    });
+    fs::write(p.root().join("release"), "").expect("release");
+    assert!(holder.wait().success());
+    for job in &mut jobs {
+        assert!(job.wait().success());
+    }
+    // One permit, so nobody is ever running when it frees: only past turns tell a from c.
+    let order = fs::read_to_string(p.root().join("order")).expect("order");
+    assert_eq!(order, "b1\nc1\na1\nb2\na2\na3\n");
 }
 
 #[test]

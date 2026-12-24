@@ -198,7 +198,7 @@ impl Pool {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".paseo-rs/build-pool"));
         ensure!(root.is_absolute(), "use an absolute PASEO_BUILD_HOME");
-        for dir in ["queue", "jobs", "cache", "results"] {
+        for dir in ["queue", "jobs", "cache", "results", "turns"] {
             fs::create_dir_all(root.join(dir))?;
         }
         let file: LimitsFile = match fs::read(root.join("limits.json")) {
@@ -258,7 +258,13 @@ impl Pool {
         out.sort();
         Ok(out)
     }
-    fn try_lease(&self, kind: &str, n: usize, project: &str) -> Result<Option<Lease>> {
+    fn try_lease(
+        &self,
+        kind: &str,
+        n: usize,
+        project: &str,
+        checkout: &str,
+    ) -> Result<Option<Lease>> {
         for i in 0..n {
             let path = self.root.join(format!("{kind}-{i}"));
             fs::create_dir_all(&path)?;
@@ -271,6 +277,7 @@ impl Pool {
                 fs::write(path.join("owner"), &nonce)?;
                 // Names its owner, so a lease an older binary takes next is not counted here.
                 fs::write(path.join("project"), format!("{nonce} {project}"))?;
+                fs::write(path.join("checkout"), format!("{nonce} {checkout}"))?;
                 return Ok(Some(Lease {
                     path,
                     nonce,
@@ -280,16 +287,16 @@ impl Pool {
         }
         Ok(None)
     }
-    /// Running jobs per project. Reads files and never probes the locks: even
-    /// taking a free permit for a moment changes admission.
-    fn running(&self, kind: &str, n: usize) -> HashMap<String, usize> {
+    /// Running jobs per `project` or `checkout`, the record's file name. Reads files and
+    /// never probes the locks: even taking a free permit for a moment changes admission.
+    fn running(&self, kind: &str, n: usize, by: &str) -> HashMap<String, usize> {
         let mut out = HashMap::new();
         for i in 0..n {
             let path = self.root.join(format!("{kind}-{i}"));
             let Ok(owner) = fs::read_to_string(path.join("owner")) else {
                 continue;
             };
-            let Ok(record) = fs::read_to_string(path.join("project")) else {
+            let Ok(record) = fs::read_to_string(path.join(by)) else {
                 continue;
             };
             // Both files survive the release, so the owner must also be alive.
@@ -299,11 +306,11 @@ impl Pool {
                 .filter(|&pid| pid > 1)
                 .and_then(Pid::from_raw)
                 .is_some_and(|pid| test_kill_process(pid).is_ok());
-            if let Some((nonce, project)) = record.split_once(' ')
+            if let Some((nonce, name)) = record.split_once(' ')
                 && nonce == owner
                 && alive
             {
-                *out.entry(project.to_owned()).or_default() += 1;
+                *out.entry(name.to_owned()).or_default() += 1;
             }
         }
         out
@@ -322,25 +329,68 @@ impl Pool {
                 Some((name, project))
             })
             .collect();
-        let running = if kind == "heavy" {
-            self.running("heavy", self.limits.heavy)
+        let (lease, n) = if kind == "heavy" {
+            ("heavy", self.limits.heavy)
         } else {
-            self.running("slot", self.limits.slots)
+            ("slot", self.limits.slots)
+        };
+        let served = tickets
+            .iter()
+            .filter_map(|(name, _)| checkout(name))
+            .map(|c| (c.to_owned(), self.last_turn(kind, c)))
+            .collect();
+        let usage = Usage {
+            projects: self.running(lease, n, "project"),
+            checkouts: self.running(lease, n, "checkout"),
+            served,
         };
         let own = own.file_name().and_then(|n| n.to_str());
-        Ok(next(&tickets, &running).is_some_and(|name| Some(name) != own))
+        Ok(next(&tickets, &usage).is_some_and(|name| Some(name) != own))
     }
-    /// `project` is any stable name; an empty one stands for no project.
-    pub async fn acquire(&self, slot: bool, heavy: bool, project: &str) -> Result<Vec<Lease>> {
+    /// When a job of this checkout was last admitted, or 0.
+    fn last_turn(&self, kind: &str, checkout: &str) -> u128 {
+        fs::read_to_string(self.root.join("turns").join(format!("{kind}-{checkout}")))
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default()
+    }
+    /// Only orders waiters, so a failure never stops the job.
+    fn record_turn(&self, kind: &str, checkout: &str) {
+        let dir = self.root.join("turns");
+        let path = dir.join(format!("{kind}-{checkout}"));
+        if let Err(e) = crate::publish(&path, stamp().to_string()) {
+            eprintln!("build pool: recording turn: {e:#}");
+        }
+        for old in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let expired = old
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > TURN_MEMORY));
+            if expired {
+                let _ = fs::remove_file(old.path());
+            }
+        }
+    }
+    /// `project` is any stable name; an empty one stands for no project. `checkout` is the
+    /// root of the caller's working copy, if it has one.
+    pub async fn acquire(
+        &self,
+        slot: bool,
+        heavy: bool,
+        project: &str,
+        checkout: Option<&Path>,
+    ) -> Result<Vec<Lease>> {
         let project = if project.is_empty() { "none" } else { project };
         let kind = if heavy { "heavy" } else { "light" };
         let lane = priority_lane()?;
+        let checkout = checkout.unwrap_or(Path::new("")).as_os_str();
+        let checkout = &crate::digest([checkout.as_encoded_bytes()])[..16];
         let ticket = tempfile::NamedTempFile::new_in(&self.root)?;
         ticket.as_file().lock()?;
         // Before the ticket is visible, so nobody takes it for an older binary's.
         fs::write(ticket.path(), project)?;
         let path = self.root.join("queue").join(format!(
-            "{lane}{:030}-{kind}-{}",
+            "{lane}{:030}-{kind}-{}-{checkout}",
             stamp(),
             std::process::id()
         ));
@@ -363,17 +413,22 @@ impl Pool {
                 "queued"
             } else {
                 let mut leases = Vec::new();
-                if heavy && let Some(l) = self.try_lease("heavy", self.limits.heavy, project)? {
+                if heavy
+                    && let Some(l) =
+                        self.try_lease("heavy", self.limits.heavy, project, checkout)?
+                {
                     leases.push(l)
                 }
                 if !heavy || !leases.is_empty() {
                     if !slot {
+                        self.record_turn(kind, checkout);
                         // TEMP(build-metrics): remove after 2027-01-06
                         crate::metrics::admitted(self);
                         return Ok(leases);
                     }
-                    if let Some(l) = self.try_lease("slot", self.limits.slots, project)? {
+                    if let Some(l) = self.try_lease("slot", self.limits.slots, project, checkout)? {
                         leases.push(l);
+                        self.record_turn(kind, checkout);
                         // TEMP(build-metrics): remove after 2027-01-06
                         crate::metrics::admitted(self);
                         return Ok(leases);
@@ -398,32 +453,64 @@ impl Pool {
         }
     }
 }
+/// What `next` compares besides arrival.
+#[derive(Default)]
+struct Usage {
+    projects: HashMap<String, usize>,
+    checkouts: HashMap<String, usize>,
+    /// When each checkout last got a permit.
+    served: HashMap<String, u128>,
+}
+
 /// The ticket that goes next, from `(file name, project)` pairs of one kind.
 /// Deploys go first, in arrival order. Then the project with the fewest running
-/// jobs, and the earliest arrival when projects tie.
+/// jobs, and the earliest arrival when projects tie. Inside that project the
+/// checkout with the fewest running jobs goes, then the one served longest ago:
+/// with more checkouts than permits, the first few would otherwise win every tie.
 ///
-/// An older binary writes no project and yields to every ticket that sorts
-/// before its own. Under two rules, waiters could each yield to another forever,
-/// so everyone keeps arrival order until those tickets are gone.
-fn next<'a>(tickets: &'a [(String, String)], running: &HashMap<String, usize>) -> Option<&'a str> {
+/// Waiters under two rules could each yield to another forever, so everyone
+/// uses the oldest rule in the queue. A ticket without a project comes from a
+/// binary that keeps arrival order, one without a checkout from a binary that
+/// shares permits between projects only.
+fn next<'a>(tickets: &'a [(String, String)], usage: &Usage) -> Option<&'a str> {
     let arrival = tickets.iter().any(|(_, project)| project.is_empty());
+    let deploy = |name: &str| name.starts_with(DEPLOY_LANE);
+    let (name, project) = tickets.iter().min_by_key(|(name, project)| {
+        let share = if arrival || deploy(name) {
+            0
+        } else {
+            usage.projects.get(project).copied().unwrap_or_default()
+        };
+        (!deploy(name), share, name)
+    })?;
+    if arrival || deploy(name) || tickets.iter().any(|(name, _)| checkout(name).is_none()) {
+        return Some(name);
+    }
     tickets
         .iter()
-        .min_by_key(|(name, project)| {
-            let deploy = name.starts_with(DEPLOY_LANE);
-            let share = if arrival || deploy {
-                0
-            } else {
-                running.get(project).copied().unwrap_or_default()
-            };
-            (!deploy, share, name)
+        .filter(|(_, p)| p == project)
+        .min_by_key(|(name, _)| {
+            let own = checkout(name).unwrap_or_default();
+            let running = usage.checkouts.get(own).copied().unwrap_or_default();
+            let served = usage.served.get(own).copied().unwrap_or_default();
+            (running, served, name)
         })
         .map(|(name, _)| name.as_str())
 }
 
+/// The checkout in a ticket's name. It is not in the file, which older binaries
+/// read whole as the project.
+fn checkout(ticket: &str) -> Option<&str> {
+    let ticket = ticket.strip_prefix(DEPLOY_LANE).unwrap_or(ticket);
+    ticket.split('-').nth(3)
+}
+
+/// How long a checkout's last turn counts. Longer than any wait.
+const TURN_MEMORY: Duration = Duration::from_secs(24 * 60 * 60);
+
 const DEPLOY_LANE: &str = "0-";
 
-/// Queue tickets are `{lane}{stamp:030}-{kind}-{pid}` and hold the project's
+/// Queue tickets are `{lane}{stamp:030}-{kind}-{pid}-{checkout}` and hold the project's
 /// key; [`next`] picks among them. Normal tickets have an empty lane, the
 /// format older binaries write. Deploy tickets start with `0-`, which sorts
 /// before every all-digit stamp, so waiters of an older binary yield to them
@@ -462,7 +549,10 @@ mod tests {
     #[test]
     fn projects_take_turns_after_deploys() {
         let t = |name: &str, project: &str| (name.to_owned(), project.to_owned());
-        let running = HashMap::from([("a".to_owned(), 2), ("b".to_owned(), 1)]);
+        let running = Usage {
+            projects: HashMap::from([("a".to_owned(), 2), ("b".to_owned(), 1)]),
+            ..Usage::default()
+        };
         let mut tickets = vec![t("01-heavy-1", "a"), t("02-heavy-2", "a")];
         // One project alone may use everything, in arrival order.
         assert_eq!(next(&tickets, &running), Some("01-heavy-1"));
@@ -479,9 +569,45 @@ mod tests {
     }
 
     #[test]
+    fn checkouts_take_turns_inside_the_project_that_goes_next() {
+        let t = |name: &str, project: &str| (name.to_owned(), project.to_owned());
+        let usage = Usage {
+            projects: HashMap::from([("p".to_owned(), 1), ("q".to_owned(), 1)]),
+            checkouts: HashMap::from([("a".to_owned(), 1)]),
+            served: HashMap::from([
+                ("a".to_owned(), 5),
+                ("b".to_owned(), 9),
+                ("c".to_owned(), 7),
+            ]),
+        };
+        let mut tickets = vec![
+            t("01-heavy-1-a", "p"),
+            t("02-heavy-2-b", "p"),
+            t("03-heavy-3-c", "p"),
+            t("04-heavy-4-d", "q"),
+        ];
+        // Not a, which runs a job, nor b, which had a turn after c. Project q tied and came later.
+        assert_eq!(next(&tickets, &usage), Some("03-heavy-3-c"));
+        // A checkout that never had a turn goes before both.
+        tickets.push(t("05-heavy-5-e", "p"));
+        assert_eq!(next(&tickets, &usage), Some("05-heavy-5-e"));
+        // Deploys keep arrival order.
+        tickets.push(t("0-06-heavy-6-a", "p"));
+        tickets.push(t("0-07-heavy-7-e", "p"));
+        assert_eq!(next(&tickets, &usage), Some("0-06-heavy-6-a"));
+        // A binary that knows only projects expects the earliest ticket of p.
+        tickets.truncate(5);
+        tickets.push(t("08-heavy-8", "q"));
+        assert_eq!(next(&tickets, &usage), Some("01-heavy-1-a"));
+    }
+
+    #[test]
     fn a_ticket_from_an_older_binary_restores_arrival_order() {
         let t = |name: &str, project: &str| (name.to_owned(), project.to_owned());
-        let running = HashMap::from([("a".to_owned(), 2)]);
+        let running = Usage {
+            projects: HashMap::from([("a".to_owned(), 2)]),
+            ..Usage::default()
+        };
         let tickets = [
             t("01-heavy-1", "a"),
             t("02-heavy-2", ""),

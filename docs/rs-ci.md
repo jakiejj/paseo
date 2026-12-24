@@ -172,9 +172,13 @@ other adjusts to stay valid. `status` prints the limits in effect.
 Use one slot on M1. Each host schedules independently. The slot limit covers
 temporary build trees. It leaves agent editing workspaces and iOS installation
 slots alone. A free permit goes to the project with the fewest running
-jobs, and to the earliest arrival when projects tie or within one project. All
-checkouts of a repository count as one project. One project alone can use every
-permit. `PASEO_BUILD_PRIORITY=deploy` queues a job ahead of normal waiters. It never
+jobs, and to the earliest arrival when projects tie. All checkouts of a
+repository count as one project. Inside it, the checkout with the fewest running
+jobs goes next, then the one that has waited longest since its last turn, so a
+checkout that queues a dozen jobs cannot hold back the others. One project or
+checkout alone can use every permit. While a job from an older `paseo-build`
+waits, the whole queue follows that version's rule, so update the standalone
+binary and the daemon together. `PASEO_BUILD_PRIORITY=deploy` queues a job ahead of normal waiters. It never
 preempts a running build. The deploy wrappers and `rs-ci.sh` set it on each
 `paseo-build exec` call only, so the daemon they start and its agents keep
 normal priority. Don't set it for agent work. Low disk space pauses
