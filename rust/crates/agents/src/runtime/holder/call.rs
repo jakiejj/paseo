@@ -23,6 +23,8 @@ const MAX_CALL_RESPONSE: usize = 64 << 20;
 /// Reads: dropped when the daemon stops waiting. Every other method runs to
 /// completion in the holder, so a daemon exit never cuts a mutation short.
 const READS: &[&str] = &[
+    // Not a read, but dropping it takes the question back.
+    paseo_core::agent_api::HOST_APPROVAL_ASK,
     "agent.btw.list",
     "agent.commands.list",
     "agent.get",

@@ -156,6 +156,8 @@ fn main() -> ExitCode {
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_reads_waits_and_cancels", 12),
         #[cfg(all(unix, feature = "holder-fixture"))]
+        ("holder_fixture_asks_before_the_relay", 42),
+        #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_stops_gracefully", 13),
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_fixture_daemons_race_to_recover", 17),
@@ -244,6 +246,8 @@ fn main() -> ExitCode {
                 11 => holder_reconnect::reconnects().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 12 => holder_agent_routes::reads_waits_and_cancels().await,
+                #[cfg(all(unix, feature = "holder-fixture"))]
+                42 => holder_agent_routes::asks_before_the_relay().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 13 => holder_stop::stops_gracefully().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]

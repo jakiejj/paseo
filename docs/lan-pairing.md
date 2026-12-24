@@ -8,7 +8,7 @@ Use the RS builds on both devices. Keep the Mac app open with the daemon listeni
 2. On iPhone, choose **Add host → Direct → Find nearby Macs** and select your Mac.
 3. Compare all eight characters on both screens. Deny an unexpected request or a mismatch. Allow the matching device on the Mac and confirm on the phone.
 
-An Owner iPhone then asks whether to use it away from home too. **Turn on** enables the Mac's relay and gives the phone a second route through it. **Not now** leaves the relay as it was; add the route later under **Remote access** in the host's Daemon settings.
+An Owner iPhone then asks whether to use it away from home too. **Turn on** enables the Mac's relay and gives the phone a second route through it. **Not now** leaves the relay as it was; add the route later under **Remote access** in the host's Daemon settings, where **Add** also turns the relay on. An agent can ask for the relay with `relay_enabled_request`; it goes on only after you approve the card in that agent's chat.
 
 Owner grants full daemon access, including files, terminals, agents and connected hosts. Treat it like granting someone access to your development machine. Operator and Viewer create an account for another person with those presets ([invitations](rs-accounts.md#invitations)). If you cancel after Mac approval, revoke the entry on the Mac.
 

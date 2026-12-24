@@ -497,7 +497,7 @@ impl Front {
                 let holder = holder.clone();
                 async move {
                     holder.open_get(&p.id).await?;
-                    paseo_core::grants::check_answer(&req.ctx, &req.caller, &p.id).await?;
+                    paseo_core::grants::check_answer(&req.ctx, &req.caller, &p.id, &p.request_id).await?;
                     holder
                         .controller()
                         .await?

@@ -94,6 +94,11 @@ pub const METHODS: &[&str] = &[
 /// it may no longer run (see [`AgentApi::agent_account_changed`]).
 pub const AGENT_ACCOUNT_CHANGED: &str = "agent.account.changed";
 
+/// Ask a person to approve a change to this host in an agent's chat. Not in
+/// [`METHODS`]: a daemon runs beside an older holder without it, and says so
+/// when an agent asks.
+pub const HOST_APPROVAL_ASK: &str = "agent.host_approval.ask";
+
 /// The runtime reads the plugin settings again (see
 /// [`AgentApi::provider_plugins_reload`]).
 pub const PROVIDER_PLUGINS_RELOAD: &str = "provider.plugins.reload";

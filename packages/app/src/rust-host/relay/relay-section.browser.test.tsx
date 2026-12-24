@@ -80,7 +80,6 @@ describe("relay settings", () => {
     const client = mount(off);
     const toggle = page.getByRole("switch");
     await expect.element(toggle).toBeEnabled();
-    expect(text()).not.toContain("Use on this device");
 
     await toggle.click();
     expect(client.setRelayEnabled).toHaveBeenCalledWith(true);
@@ -89,6 +88,15 @@ describe("relay settings", () => {
     await page.getByTestId("rust-host-relay-use-here").click();
     await expect.poll(() => runtime.addRelayRoute.mock.calls).toEqual([[HOST, OFFER_URL]]);
     expect(text()).not.toContain("secret-offer");
+  });
+
+  it("turns the relay on and adds the route with one tap", async () => {
+    const client = mount(off);
+    await expect.poll(text).toContain("Turns the relay on");
+    await page.getByTestId("rust-host-relay-use-here").click();
+    await expect.poll(() => runtime.addRelayRoute.mock.calls).toEqual([[HOST, OFFER_URL]]);
+    expect(client.setRelayEnabled.mock.calls).toEqual([[true]]);
+    await expect.poll(text).toContain("Connected to relay.test:443");
   });
 
   it("shows why adding the route failed", async () => {

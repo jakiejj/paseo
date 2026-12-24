@@ -508,3 +508,96 @@ async fn overlapping_reviews_keep_the_agent_blocked_until_both_are_answered() ->
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);
     Ok(())
 }
+
+/// Ask from `agent`'s chat as the daemon does, and wait for the card.
+async fn ask_host_approval(
+    e: &Env,
+    agent: &str,
+) -> anyhow::Result<(tokio::task::JoinHandle<ApiResult<Value>>, TimelineItem)> {
+    let (ctx, id) = (e.ctx.clone(), agent.to_string());
+    let asked = tokio::spawn(async move {
+        let params = json!({"id": id, "title": "Turn it on?", "text": "Why", "approve": "Turn on"});
+        call_as(&ctx, &Caller::Internal, "agent.host_approval.ask", params).await
+    });
+    for _ in 0..200 {
+        let items = e.items(agent).await?;
+        if let Some(card) = of_kind(&items, TimelineKind::Permission)
+            .into_iter()
+            .find(|i| !i.done && i.data["host_approval"] == true)
+        {
+            return Ok((asked, card.clone()));
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("no approval card")
+}
+
+/// A change to the host: only a person who may manage tunnels answers, and
+/// only through the app's own method.
+#[tokio::test]
+async fn host_approval_is_answered_by_a_person_only() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hi")).await?;
+    e.wait(&a.id).await?;
+    let (asked, card) = ask_host_approval(&e, &a.id).await?;
+    raised(&e.ctx, AttentionKind::PermissionPending, &a.id).await?;
+    assert_eq!(card.data["title"], "Turn it on?");
+    assert_eq!(card.data["detail"]["text"], "Why");
+    assert_eq!(card.data["options"][0]["name"], "Turn on");
+    let request_id = card.data["request_id"].clone();
+
+    // One question at a time.
+    let again = json!({"id": a.id, "title": "t", "text": "x", "approve": "y"});
+    let again = call_as(&e.ctx, &Caller::Internal, "agent.host_approval.ask", again).await;
+    assert_eq!(again.err().map(|e| e.code), Some("conflict".into()));
+
+    // The method agents and outside MCP apps reach refuses it from everyone.
+    let option = json!({"id": a.id, "request_id": request_id, "option_id": "approve"});
+    for caller in [phone(), agent_caller(&e, "agt_x"), agent_caller(&e, &a.id)] {
+        let r = call_as(&e.ctx, &caller, "agent.permission.respond", option.clone()).await;
+        assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
+    }
+    let allow = json!({"id": a.id, "request_id": request_id, "behavior": "allow"});
+    let writer = Caller::Client {
+        name: "tablet".into(),
+        account_id: paseo_core::auth::OWNER_ACCOUNT.into(),
+        grants: Some(paseo_core::permissions::AGENT_PERMISSIONS),
+    };
+    for caller in [writer, agent_caller(&e, "agt_x")] {
+        let r = call_as(&e.ctx, &caller, "agent.permission.decide", allow.clone()).await;
+        assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
+    }
+    assert!(!asked.is_finished());
+
+    let r = call_as(&e.ctx, &phone(), "agent.permission.decide", allow).await?;
+    assert_eq!(r["data"]["answered_by"], "phone");
+    assert_eq!(asked.await??, json!({"approved": true}));
+
+    let (asked, card) = ask_host_approval(&e, &a.id).await?;
+    let deny = json!({"id": a.id, "request_id": card.data["request_id"], "behavior": "deny"});
+    call_as(&e.ctx, &phone(), "agent.permission.decide", deny).await?;
+    assert_eq!(asked.await??, json!({"approved": false}));
+    Ok(())
+}
+
+/// The asking call went away (the daemon restarted, the tool call ended).
+#[tokio::test]
+async fn host_approval_is_withdrawn_when_the_call_is_dropped() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(Some("hi")).await?;
+    e.wait(&a.id).await?;
+    let (asked, card) = ask_host_approval(&e, &a.id).await?;
+    asked.abort();
+    for _ in 0..200 {
+        let items = e.items(&a.id).await?;
+        let done = items.iter().find(|i| i.id == card.id && i.done);
+        if let Some(item) = done {
+            assert_eq!(item.data["answer"], "cancelled");
+            let left = e.call("agent.permissions", json!({"id": a.id})).await?;
+            assert_eq!(left, json!([]));
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("the card stayed open")
+}

@@ -23,7 +23,7 @@ use crate::runtime::{
     BackgroundTask, PromoteBehavior, ProviderSwitch, QUEUE_TOPIC, QueuedPrompt, SteerResult,
     TASKS_TOPIC,
 };
-use crate::runtime::{Page, SessionOptions, without_background};
+use crate::runtime::{HostApprovalParams, Page, SessionOptions, without_background};
 use crate::{profiles, search, subagents};
 
 /// How long `provider.list` waits for the catalog probes it starts.
@@ -1759,7 +1759,33 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
             .permission(Permission::WorkspaceWrite),
         move |req, p: crate::runtime::PermissionDecisionParams| {
             let a = a.clone();
-            async move { a.decide(&p, req.caller.name()).await }
+            async move {
+                if paseo_core::grants::is_host_approval(&p.request_id) {
+                    req.ctx
+                        .check_permission(
+                            &req.caller,
+                            Some(Permission::TunnelManage),
+                            "agent.permission.decide",
+                        )
+                        .await?;
+                }
+                a.decide(&p, req.caller.name()).await
+            }
+        },
+    );
+
+    let a = agents.clone();
+    reg.method(
+        paseo_core::agent_api::HOST_APPROVAL_ASK,
+        MethodOpts::internal(
+            "Ask a person, in the agent's chat, to approve a change to this host: waits for the answer. Answering needs tunnel.manage",
+        ),
+        move |_req, p: HostApprovalParams| {
+            let a = a.clone();
+            async move {
+                let approved = a.ask_host_approval(&p).await?;
+                ApiResult::Ok(serde_json::json!({ "approved": approved }))
+            }
         },
     );
 
@@ -1773,7 +1799,7 @@ pub fn register(reg: &mut Registry, agents: Arc<Agents>) {
         move |req, p: RespondParams| {
             let a = a.clone();
             async move {
-                paseo_core::grants::check_answer(&req.ctx, &req.caller, &p.id).await?;
+                paseo_core::grants::check_answer(&req.ctx, &req.caller, &p.id, &p.request_id).await?;
                 a.respond(
                     &p.id,
                     &p.request_id,

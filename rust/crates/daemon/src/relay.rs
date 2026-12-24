@@ -1,5 +1,6 @@
 //! The relay route to this host: `[relay]` in config.toml, the daemon's
-//! keypair, and `relay.status.get`, `relay.enabled.set`, `relay.offer.create`.
+//! keypair, and `relay.status.get`, `relay.enabled.set`, `relay.enabled.request`,
+//! `relay.offer.create`.
 //! TS reference: `packages/server/src/server/relay-runtime.ts` (start, stop,
 //! the enabled flag) and `pairing-offer.ts` (the offer's defaults).
 //!
@@ -43,6 +44,9 @@ const BACKLOG: usize = 16;
 
 /// How long a run waits for the relay to close its sockets on the way out.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long an approved request waits for the relay before it reports back.
+const CONNECT_WAIT: Duration = Duration::from_secs(10);
 
 /// `[relay]` in config.toml, as written. Absent keys take the TS defaults in
 /// [`Settings`].
@@ -226,6 +230,15 @@ impl Relay {
         }
     }
 
+    /// Wait, up to [`CONNECT_WAIT`], for a started run to connect.
+    async fn settle(&self) {
+        let status = lock(&self.state).run.as_ref().map(|r| r.status.clone());
+        if let Some(mut status) = status {
+            let connected = status.wait_for(|s| matches!(s, Status::Connected));
+            let _ = tokio::time::timeout(CONNECT_WAIT, connected).await;
+        }
+    }
+
     fn enabled(&self) -> bool {
         lock(&self.state).enabled
     }
@@ -300,6 +313,15 @@ pub struct OfferResult {
     pub expires_at: String,
 }
 
+/// `relay.enabled.request`: the user's answer and the relay as it is after it.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct RelayRequestResult {
+    /// False when the user declined; the relay is unchanged then.
+    pub approved: bool,
+    #[serde(flatten)]
+    pub relay: StatusResult,
+}
+
 /// Register the relay methods and put the [`Relay`] service. Reads `[relay]`
 /// from disk now: this is the registry of the run that is about to start.
 pub fn init(ctx: &Ctx, reg: &mut Registry) {
@@ -322,6 +344,15 @@ pub fn init(ctx: &Ctx, reg: &mut Registry) {
         )
         .permission(Permission::TunnelManage),
         |req, p: EnabledParams| async move { set_enabled(&req.ctx, p.enabled) },
+    );
+    reg.method(
+        "relay.enabled.request",
+        MethodOpts::agent(
+            "Ask the user to turn on this host's relay, so their paired devices can reach it away from its network. Use it only when the user asked for that. The user approves in your chat; this waits up to 10 minutes for the answer",
+        )
+        .permission(Permission::WorkspaceWrite)
+        .mcp(),
+        |req, _: Empty| async move { request_enabled(&req.ctx, &req.caller).await },
     );
     reg.method(
         "relay.offer.create",
@@ -352,6 +383,64 @@ fn set_enabled(ctx: &Ctx, enabled: bool) -> ApiResult<StatusResult> {
     .map_err(internal)?;
     relay.set_enabled(ctx, enabled);
     Ok(relay.status())
+}
+
+/// An agent may ask for the relay but not switch it: a person who may manage
+/// tunnels approves each time, in the agent's own chat (see
+/// [`paseo_core::grants::HOST_APPROVAL`]). There is no such tool for turning
+/// it off.
+async fn request_enabled(ctx: &Ctx, caller: &Caller) -> ApiResult<RelayRequestResult> {
+    let relay = service(ctx)?;
+    let agent = match caller {
+        Caller::Agent { agent_id, host, .. } if *host == ctx.host_id => agent_id,
+        _ => {
+            return Err(ApiError::forbidden(
+                "only an agent running on this host can ask for its relay",
+            ));
+        }
+    };
+    if relay.enabled() {
+        return Ok(RelayRequestResult {
+            approved: true,
+            relay: relay.status(),
+        });
+    }
+    let ask = paseo_core::agent_api::HOST_APPROVAL_ASK;
+    if !ctx.registry().methods.contains_key(ask) {
+        return Err(ApiError::unavailable(
+            "this host's agent runtime is older than its daemon and cannot ask yet: turn the relay on in the app, under the host's Daemon settings",
+        ));
+    }
+    let answer = ctx
+        .call_local(
+            Caller::Internal,
+            ask,
+            json!({
+                "id": agent,
+                "title": "Turn on this host's relay?",
+                "text": format!(
+                    "This agent asks to connect this host to the relay at {}. Your paired devices can then reach it from any network. Traffic is end-to-end encrypted. The relay stays on until you turn it off in the host's Daemon settings.",
+                    relay.settings.endpoint
+                ),
+                "approve": "Turn on",
+            }),
+            None,
+            None,
+        )
+        .await?;
+    if answer["approved"] != true {
+        return Ok(RelayRequestResult {
+            approved: false,
+            relay: relay.status(),
+        });
+    }
+    tracing::info!(agent = %agent, "relay turned on: the user approved an agent's request");
+    set_enabled(ctx, true)?;
+    relay.settle().await;
+    Ok(RelayRequestResult {
+        approved: true,
+        relay: relay.status(),
+    })
 }
 
 /// The offer carries an invitation for the caller's own account, minted

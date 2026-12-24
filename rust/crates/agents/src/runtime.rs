@@ -681,6 +681,20 @@ pub struct RespondParams {
     pub answers: Option<BTreeMap<String, String>>,
 }
 
+/// `agent.host_approval.ask`.
+#[derive(Deserialize, JsonSchema)]
+pub(crate) struct HostApprovalParams {
+    /// The agent whose chat shows the question.
+    pub id: String,
+    pub title: String,
+    pub text: String,
+    /// The label of the approving button.
+    pub approve: String,
+}
+
+/// How long a host approval waits for a person. An unanswered one is withdrawn.
+const HOST_APPROVAL_WAIT: Duration = Duration::from_secs(600);
+
 enum PermissionAnswer<'a> {
     Option(&'a str, Option<&'a BTreeMap<String, String>>),
     Decision(&'a PermissionDecisionParams),
@@ -4227,7 +4241,12 @@ impl AgentRt {
         extra: Option<Value>,
         withdrawn: CancellationToken,
     ) -> Option<(String, oneshot::Receiver<Value>)> {
-        let request_id = new_id("perm");
+        let host_approval = extra.as_ref().is_some_and(|e| e["host_approval"] == true);
+        let request_id = new_id(if host_approval {
+            paseo_core::grants::HOST_APPROVAL
+        } else {
+            "perm"
+        });
         let tool = &params["toolCall"];
         let tool_call_id = tool["toolCallId"].as_str().unwrap_or_default().to_string();
         let options: Vec<Value> = params["options"]
@@ -4321,6 +4340,52 @@ impl AgentRt {
         )
         .await;
         Some((request_id, rx))
+    }
+
+    /// Ask a person to approve a change to this host, on a permission card in
+    /// this agent's chat. The provider never sees it, so neither a tool policy
+    /// nor an unattended mode answers it; see [`paseo_core::grants::HOST_APPROVAL`]
+    /// for who may. Dropping the call withdraws the card.
+    async fn ask_host_approval(self: &Arc<Self>, p: &HostApprovalParams) -> ApiResult<bool> {
+        let waiting = |i: &TimelineItem| i.data["host_approval"] == true;
+        if self.st.lock().await.perm_items.values().any(waiting) {
+            return Err(ApiError::conflict(
+                "this agent already waits for a person to approve a change to this host",
+            ));
+        }
+        let withdrawn = CancellationToken::new();
+        let _dropped = withdrawn.clone().drop_guard();
+        let request = json!({
+            "toolCall": {"toolCallId": "", "title": p.title},
+            "options": [
+                {"optionId": "approve", "name": p.approve, "kind": "allow_once"},
+                {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+            ],
+        });
+        let extra = json!({
+            "host_approval": true,
+            "detail": {"type": "plain_text", "label": p.title, "icon": "wrench", "text": p.text},
+        });
+        let rt = self.clone();
+        // Its own task, so the card is taken back even when this call is dropped.
+        let asked = tokio::spawn(async move {
+            let (id, rx) = rt
+                .open_permission(&request, Some(extra), withdrawn.clone())
+                .await?;
+            answer_or_withdrawn(rx, &withdrawn, rt.withdraw_permission(&id))
+                .await
+                .ok()
+                .flatten()
+        });
+        let answer = tokio::time::timeout(HOST_APPROVAL_WAIT, asked)
+            .await
+            .map_err(|_| {
+                ApiError::failed_precondition(
+                    "nobody answered the approval within 10 minutes; ask the user before trying again",
+                )
+            })?
+            .map_err(internal)?;
+        Ok(answer.is_some_and(|a| a["optionId"] == "approve"))
     }
 
     /// `elicitation/create`: a form becomes a question permission item

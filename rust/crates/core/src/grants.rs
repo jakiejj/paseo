@@ -174,10 +174,32 @@ async fn check(req: Req, p: CheckParams) -> ApiResult<CheckResult> {
     Ok(CheckResult { allowed })
 }
 
+/// Prefix of a request id that asks a person about this host itself (turning
+/// its relay on). No grant covers one, and `agent.permission.respond` refuses
+/// it from everyone: outside MCP apps can call that as their device. Only
+/// `agent.permission.decide`, which no tool reaches, answers it.
+pub const HOST_APPROVAL: &str = "hostperm";
+
+pub fn is_host_approval(request_id: &str) -> bool {
+    request_id
+        .strip_prefix(HOST_APPROVAL)
+        .is_some_and(|rest| rest.starts_with('_'))
+}
+
 /// Whether `caller` may answer permission requests for `target` (an id on
 /// this host): clients always; an agent never for itself, otherwise only with
 /// a live grant naming `target`.
-pub async fn check_answer(ctx: &Ctx, caller: &Caller, target: &str) -> ApiResult<()> {
+pub async fn check_answer(
+    ctx: &Ctx,
+    caller: &Caller,
+    target: &str,
+    request_id: &str,
+) -> ApiResult<()> {
+    if is_host_approval(request_id) {
+        return Err(ApiError::forbidden(
+            "only a person can answer this request, in the Paseo app",
+        ));
+    }
     let Caller::Agent { host, agent_id, .. } = caller else {
         return Ok(());
     };
@@ -313,8 +335,11 @@ mod tests {
         let a = agent(&ctx, "agt_a");
 
         // Without a grant an agent answers nobody's permissions; clients do.
-        assert!(forbidden(check_answer(&ctx, &a, "agt_b").await));
-        check_answer(&ctx, &client(), "agt_b").await?;
+        assert!(forbidden(check_answer(&ctx, &a, "agt_b", "perm_1").await));
+        check_answer(&ctx, &client(), "agt_b", "perm_1").await?;
+        assert!(forbidden(
+            check_answer(&ctx, &client(), "agt_b", "hostperm_1").await
+        ));
 
         // Only clients grant.
         let denied = call(
@@ -335,11 +360,11 @@ mod tests {
         assert_eq!(grant["agent"], format!("{}/agt_a", ctx.host_id));
 
         // The grant covers the named agent only, never the agent itself.
-        check_answer(&ctx, &a, "agt_b").await?;
-        assert!(forbidden(check_answer(&ctx, &a, "agt_c").await));
-        assert!(forbidden(check_answer(&ctx, &a, "agt_a").await));
+        check_answer(&ctx, &a, "agt_b", "perm_1").await?;
+        assert!(forbidden(check_answer(&ctx, &a, "agt_c", "perm_1").await));
+        assert!(forbidden(check_answer(&ctx, &a, "agt_a", "perm_1").await));
         assert!(forbidden(
-            check_answer(&ctx, &agent(&ctx, "agt_c"), "agt_b").await
+            check_answer(&ctx, &agent(&ctx, "agt_c"), "agt_b", "perm_1").await
         ));
 
         // Revoked, it stops.
@@ -350,7 +375,7 @@ mod tests {
             json!({"id": grant["id"]}),
         )
         .await?;
-        assert!(forbidden(check_answer(&ctx, &a, "agt_b").await));
+        assert!(forbidden(check_answer(&ctx, &a, "agt_b", "perm_1").await));
 
         // It ends with the granted agent's session.
         call(
@@ -360,9 +385,9 @@ mod tests {
             json!({"agent": "agt_a", "targets": ["agt_b"]}),
         )
         .await?;
-        check_answer(&ctx, &a, "agt_b").await?;
+        check_answer(&ctx, &a, "agt_b", "perm_1").await?;
         crate::lock(&archived).insert("agt_a".into());
-        assert!(forbidden(check_answer(&ctx, &a, "agt_b").await));
+        assert!(forbidden(check_answer(&ctx, &a, "agt_b", "perm_1").await));
         let listed = call(&ctx, &client(), "permission.grant.list", json!({})).await?;
         assert_eq!(listed, json!([]));
         Ok(())
