@@ -439,7 +439,7 @@ async fn run_job(
     let started = std::time::Instant::now();
     // TEMP(build-metrics): remove after 2027-01-06
     metrics::starting();
-    let code = if checkout && tool == "npm" && cmd.get_args().eq(["ci"]) && may_adopt() {
+    let code = if checkout && tool == "npm" && shared_install(&cmd) && may_adopt() {
         cache::interactive(pool, project, cmd, leases).await?
     } else {
         run_child(cmd, leases).await?
@@ -463,6 +463,13 @@ async fn run_job(
         },
     );
     Ok(code)
+}
+
+/// `npm ci`, whose result the checkouts share. These flags only change what npm prints; any other
+/// can change what it installs.
+fn shared_install(cmd: &Command) -> bool {
+    let mut args = cmd.get_args();
+    args.next().is_some_and(|a| a == "ci") && args.all(|a| a == "--no-audit" || a == "--no-fund")
 }
 
 /// What `builds.jsonl` says a job ran. Arguments can hold secrets (`sh -c 'TOKEN=… cmd'`,
