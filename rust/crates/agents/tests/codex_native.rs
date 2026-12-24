@@ -103,7 +103,11 @@ impl Env {
     }
 
     async fn create(&self, prompt: &str) -> anyhow::Result<Agent> {
-        let p = json!({"workspace_id": WS, "provider": "codex", "prompt": prompt});
+        self.create_on("codex", prompt).await
+    }
+
+    async fn create_on(&self, provider: &str, prompt: &str) -> anyhow::Result<Agent> {
+        let p = json!({"workspace_id": WS, "provider": provider, "prompt": prompt});
         Ok(serde_json::from_value(self.call("agent.create", p).await?)?)
     }
 
@@ -1503,6 +1507,7 @@ async fn a_crash_resumes_the_thread() -> anyhow::Result<()> {
     let resume = sent(&log, "thread/resume");
     assert_eq!(resume.len(), 1);
     assert_eq!(resume[0]["params"]["threadId"], "thread-1");
+    assert!(resume[0]["params"].get("modelProvider").is_none());
     let items = e.items(&a.id).await?;
     assert_eq!(
         texts(&items, TimelineKind::AssistantMessage)
@@ -1510,6 +1515,70 @@ async fn a_crash_resumes_the_thread() -> anyhow::Result<()> {
             .map(String::as_str),
         Some("echo: hi")
     );
+    Ok(())
+}
+
+// provider-instances.test.ts and codex-app-server-agent.ts `resolveResumeModelProvider`: Codex
+// refuses a thread whose saved provider the launch does not define.
+#[tokio::test]
+async fn an_account_with_its_own_endpoint_resumes_a_thread_on_the_provider_it_was_saved_with()
+-> anyhow::Result<()> {
+    let e = env_with(
+        "[agents.providers.work]\nextends = 'codex'\nname = 'Work'\nenv = { OPENAI_BASE_URL = 'http://127.0.0.1:1' }",
+    )
+    .await?;
+    let a = e.create_on("work", "crash now").await?;
+    // `work` is what an earlier version saved; a thread of the user's own login is on `openai`.
+    let cases = [
+        ("paseo:work", "paseo:work"),
+        ("work", "work"),
+        ("openai", "paseo:work"),
+    ];
+    for (n, (saved, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Error);
+        std::fs::write(e.dir.path().join("repo/thread-provider"), saved)?;
+        e.call("agent.prompt", json!({"id": a.id, "text": "crash now"}))
+            .await?;
+        e.wait(&a.id).await?;
+        let log = e.log();
+        let resumes = sent(&log, "thread/resume");
+        assert_eq!(resumes.len(), n + 1);
+        assert_eq!(resumes[n]["params"]["modelProvider"], expected, "{saved}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn removing_an_account_stops_its_agents_and_no_others() -> anyhow::Result<()> {
+    let e = env().await?;
+    let add = json!({"providers": {"codex-two": {"extends": "codex", "name": "Two"}}});
+    e.call("provider.instances.patch", add).await?;
+    let list = e.call("provider.list", json!({"probe": false})).await?;
+    let two = |list: &Value| {
+        let mut rows = list.as_array().into_iter().flatten().cloned();
+        rows.find(|p| p["id"] == "codex-two")
+    };
+    assert_eq!(
+        two(&list).map(|p| p["extends"].clone()),
+        Some(json!("codex"))
+    );
+
+    let kept = e.create("hang").await?;
+    let gone = e.create_on("codex-two", "hang").await?;
+    until("both turns", || sent(&e.log(), "turn/start").len() == 2).await?;
+    e.call("provider.instances.patch", json!({"remove": ["codex-two"]}))
+        .await?;
+    assert_eq!(e.wait(&gone.id).await?.status, AgentStatus::Error);
+    assert_eq!(status(&e, &kept.id).await?, "running");
+    let list = e.call("provider.list", json!({"probe": false})).await?;
+    assert_eq!(two(&list), None);
+    // Its conversation stays readable, and it cannot start again.
+    assert!(!e.items(&gone.id).await?.is_empty());
+    e.call("agent.prompt", json!({"id": gone.id, "text": "hi"}))
+        .await
+        .ok();
+    e.wait(&gone.id).await?;
+    assert_eq!(sent(&e.log(), "initialize").len(), 2);
     Ok(())
 }
 

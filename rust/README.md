@@ -164,6 +164,11 @@ args = ["--experimental-acp"]
 env = { GEMINI_MODEL = "gemini-2.5-pro" }
 name = "Gemini"
 
+[agents.providers.claude-work]         # another account of a provider; or use Duplicate in the app
+extends = "claude"                     # starts from that provider's command, adapter and env
+name = "Claude (Work)"
+instance_settings = { configDir = { mode = "managed" } }  # its own sign-in, in $PASEO_RS_HOME/providers/claude-work
+
 [workspaces]
 clone_root = "/home/me/code"           # project.clone target; default ~/code
 worktree_root = "/home/me/worktrees"   # default $PASEO_RS_HOME/worktrees

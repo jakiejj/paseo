@@ -3326,8 +3326,8 @@ impl AgentRt {
             .request("initialize", initialize_params())
             .await
             .map_err(internal)?;
-        let native_codex =
-            agent.provider == "codex" && init["_meta"]["paseo"]["codexAppServer"] == true;
+        let native_codex = self.providers.base(&agent.provider) == "codex"
+            && init["_meta"]["paseo"]["codexAppServer"] == true;
         // A failed resume must leave the saved provider session intact. A
         // deliberate switch or transcript seed already clears the session id.
         let direct = native_codex || conn.claude_native;
@@ -5903,6 +5903,30 @@ impl Agents {
         paseo_core::lock(&self.map).get(id).cloned()
     }
 
+    /// Add, edit and remove provider accounts. The running agents of a removed one stop before its
+    /// folder and secrets go, as do those of one that now extends another provider.
+    pub(crate) async fn patch_accounts(
+        self: &Arc<Self>,
+        patch: crate::instances::AccountsPatch,
+    ) -> ApiResult<()> {
+        let (gone, removals) = self.providers.patch_accounts(&self.ctx, patch).await?;
+        if gone.is_empty() {
+            return Ok(());
+        }
+        // Removing can wait for launches under way and for a slow Keychain.
+        let agents = self.clone();
+        self.providers.removals.spawn(async move {
+            let stopping = agents
+                .all()
+                .into_iter()
+                .filter(|rt| gone.contains(&rt.agent().provider));
+            futures::future::join_all(stopping.map(|rt| async move { rt.stop_process().await }))
+                .await;
+            crate::instances::run_removals(removals).await;
+        });
+        Ok(())
+    }
+
     fn all(&self) -> Vec<Arc<AgentRt>> {
         paseo_core::lock(&self.map).values().cloned().collect()
     }
@@ -7786,8 +7810,7 @@ mod tests {
         let launch = paseo_provider::acp::Launch {
             command: "sleep".into(),
             args: vec!["30".into()],
-            env: Default::default(),
-            adapter: Default::default(),
+            ..Default::default()
         };
         let handler: Arc<dyn Handler> = rt.clone();
         let conn = Conn::spawn(&launch, dir.path(), handler)?;

@@ -54,6 +54,16 @@ export interface AccessStatusGetResult {
   policy: AccessPolicy;
 }
 
+/** What the app saved for one provider, over `[agents.providers.<id>]`. */
+export interface AccountEdit {
+  description?: string | null;
+  /** Another account of this built-in or plugin provider. Needed to add one. */
+  extends?: string | null;
+  /** Replaces the saved values of the provider's settings form. */
+  instance_settings?: Record<string, unknown> | null;
+  name?: string | null;
+}
+
 /**
  * An account as the directory lists it. Only an account manager receives
  * `permissions`, `metadata` and `createdAt`; others see `credentials` on
@@ -72,8 +82,33 @@ export interface AccountEntry {
   service: boolean;
 }
 
+/** A provider's account settings, for the app. */
+export interface AccountInfo {
+  /** Another account of it can be made. */
+  can_duplicate: boolean;
+  /** The configured launch command. */
+  command?: string[];
+  description?: string;
+  /** The names in the configured `env`. Its values may be credentials. */
+  env: string[];
+  /** The provider this one is another account of. */
+  extends?: string;
+  id: string;
+  name: string;
+  /** Made in the app, which can remove it. One in `config.toml` is removed there. */
+  removable: boolean;
+  /** The provider's settings form with its saved values, and which secrets are set. */
+  settings?: SettingsSnapshot;
+  /** The line that signs this account in, to paste into a terminal on the host. */
+  sign_in_command?: string;
+}
+
 export interface AccountLabel {
   label?: string;
+}
+
+export interface AccountList {
+  providers: AccountInfo[];
 }
 
 export interface AccountParams {
@@ -83,6 +118,25 @@ export interface AccountParams {
 export interface AccountRevokeResult {
   accountId: string;
   revoked: boolean;
+}
+
+export interface AccountSecretsParams {
+  provider: string;
+  /** A string stores a secret of the provider's settings form, null clears it. */
+  secrets: Record<string, string | null>;
+}
+
+export interface AccountSecretsResult {
+  provider: string;
+  /** Which secrets are set. */
+  secret_status: Record<string, boolean>;
+}
+
+export interface AccountsPatch {
+  /** Providers to add or edit. Fields left out stay as they are. */
+  providers?: Record<string, AccountEdit>;
+  /** Accounts to remove, with the folders and secrets Paseo keeps for them. */
+  remove?: string[];
 }
 
 export interface AccountsSnapshot {
@@ -1124,6 +1178,23 @@ export interface CommitParams {
   workspace_id: string;
 }
 
+/** One setting a provider instance exposes. */
+export interface ConfigField {
+  /** What an unset field stands at: a boolean for `toggle`, an option's value for `select`. */
+  default?: unknown;
+  description?: string;
+  key: string;
+  label: string;
+  /** `select` only. */
+  options?: FieldOption[];
+  /** `text` and `secret` only. */
+  placeholder?: string;
+  /** `text`, `secret` and `directory` only. */
+  required?: boolean;
+  type: FieldKind;
+  visible_when?: FieldVisibility;
+}
+
 /** A session config option the adapter offers (`agent.options.list`). */
 export interface ConfigOption {
   /** ACP's category: `mode`, `model`, `thought_level`, or the adapter's own. */
@@ -1507,6 +1578,20 @@ export interface FetchParams {
   /** Default: every remote. */
   remote?: string | null;
   workspace_id: string;
+}
+
+export type FieldKind = "directory" | "text" | "secret" | "toggle" | "select";
+
+export interface FieldOption {
+  description?: string;
+  label: string;
+  value: string;
+}
+
+/** A field is shown only while the setting at `key` equals `equals` (any member of an array). */
+export interface FieldVisibility {
+  equals: unknown;
+  key: string;
 }
 
 export interface FileContent {
@@ -3104,6 +3189,8 @@ export interface ProviderEnabledParams {
 
 export interface ProviderInfo {
   available: boolean;
+  /** Why the provider's configuration keeps it from starting, such as a missing key. */
+  config_error?: string;
   /**
    * The mode clients preselect for a new agent, when the provider's plugin declares one
    * (`ProviderPlugin::default_mode`, or a default `ProviderPlugin::auto_accept_mode`). An
@@ -3117,6 +3204,8 @@ export interface ProviderInfo {
    */
   diagnostic?: string;
   enabled?: boolean;
+  /** The provider this one is another account of. */
+  extends?: string;
   id: string;
   models: Choice[];
   modes: Choice[];
@@ -3701,6 +3790,16 @@ export interface SetScopeResult {
   scope: SessionScope | null;
   sessionId: string;
   updated: boolean;
+}
+
+/** What a client needs to render an instance's settings form. Carries no secret value. */
+export interface SettingsSnapshot {
+  fields: ConfigField[];
+  managed_dir_path?: string;
+  /** Whether each `secret` field has a stored value. */
+  secret_status: Record<string, boolean>;
+  /** Current non-secret values, keyed by field. */
+  values: Record<string, unknown>;
 }
 
 export interface Setup {

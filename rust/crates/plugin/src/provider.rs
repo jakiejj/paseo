@@ -20,6 +20,10 @@ use crate::modes::ModePermission;
 pub struct ProviderLaunch {
     pub command: String,
     pub args: Vec<String>,
+    /// Removed from the environment the command inherits, before `env` applies: another
+    /// account's credentials. A complete `env` already lacks them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset_env: Vec<String>,
     /// For [`ProviderPlugin::launches`]: added to the daemon's environment. For
     /// [`ProviderPlugin::status`]: the complete environment the adapter will run with.
     pub env: BTreeMap<String, String>,
@@ -30,7 +34,7 @@ impl ProviderLaunch {
         Self {
             command: command.into(),
             args: args.iter().map(|a| a.to_string()).collect(),
-            env: BTreeMap::new(),
+            ..Self::default()
         }
     }
 }

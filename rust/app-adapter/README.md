@@ -143,6 +143,10 @@ PASEO_RS_SMOKE_URL=ws://127.0.0.1:$PORT/ws PASEO_RS_SMOKE_TOKEN=$PASEO_RS_SMOKE_
   npx vitest run test/real-daemon.smoke.test.ts --bail=1
 ```
 
+`PASEO_RS_SMOKE_ACCOUNTS=1` adds the provider account test. Give the daemon a temporary `HOME`,
+`CODEX_PATH` set to `paseo-fake-codex` in `[agents.providers.codex] env`, and a `security` stub
+first on `PATH`, so it cannot reach your own logins.
+
 ## Liveness
 
 The daemon pings every 20s and drops a socket that moves no bytes for 45s; browsers answer those

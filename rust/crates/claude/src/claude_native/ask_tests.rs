@@ -59,6 +59,7 @@ impl Session {
             args: vec!["-c".into(), CLI.into()],
             env: [("DIR".to_string(), dir.path().display().to_string())].into(),
             adapter: Adapter::Native(super::spawn),
+            ..Default::default()
         });
         let (io, agent) = Conn::in_process_raw(Arc::new(AcpSide(inner.clone())));
         let _ = inner.acp.set(agent);

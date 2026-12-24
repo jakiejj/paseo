@@ -87,7 +87,17 @@ impl Agents {
         }
         let _scan = self.catalog_scan.lock().await;
         let providers = self.providers.clone();
-        let launches = match tokio::task::spawn_blocking(move || providers.launches()).await {
+        let launches = providers.launches().await;
+        // Reads files.
+        let read = move || {
+            let launches = launches.into_iter().map(|(id, launch)| {
+                let plugin = providers.plugin(&id);
+                let fingerprint = Fingerprint::read(&launch, plugin.as_deref());
+                (id, launch, fingerprint)
+            });
+            launches.collect::<Vec<_>>()
+        };
+        let launches = match tokio::task::spawn_blocking(read).await {
             Ok(launches) => launches,
             Err(error) => {
                 tracing::warn!("reading the installed providers: {error}");
@@ -343,18 +353,26 @@ impl Agents {
             return Err(ApiError::bad_request(format!("unknown provider {id}")));
         }
         // Hidden: sessions an agent here already resumes.
+        let providers = self.providers.clone();
+        let stores = tokio::task::spawn_blocking(move || providers.stores())
+            .await
+            .map_err(internal)?;
+        let store = |id: &str| stores.get(id).cloned().unwrap_or_else(|| id.to_owned());
         let adopted: std::collections::HashSet<(String, String)> = self
             .list(None, None)
             .await?
             .into_iter()
-            .filter_map(|ag| Some((ag.provider, ag.session_id?)))
+            .filter_map(|ag| Some((store(&ag.provider), ag.session_id?)))
             .collect();
         let scan = limit.saturating_add(adopted.len());
         let wanted = self
             .providers
             .ids()
             .into_iter()
-            .filter(|id| provider.as_ref().is_none_or(|p| p == id));
+            .filter(|id| match &provider {
+                Some(p) => p == id,
+                None => store(id) == *id,
+            });
         let results = futures::future::join_all(wanted.map(|id| {
             let cwd = cwd.clone();
             async move {
@@ -385,7 +403,7 @@ impl Agents {
             match result {
                 Ok(rows) => found
                     .extend(rows.into_iter().filter(|s| {
-                        !adopted.contains(&(s.provider.clone(), s.session_id.clone()))
+                        !adopted.contains(&(store(&s.provider), s.session_id.clone()))
                     })),
                 Err(error) if provider.is_some() => return Err(error),
                 Err(error) => tracing::warn!("listing provider sessions: {error}"),
@@ -721,8 +739,7 @@ mod tests {
             let launch = Launch {
                 command: command.into(),
                 args: vec![],
-                env: BTreeMap::new(),
-                adapter: Default::default(),
+                ..Default::default()
             };
             Fingerprint::read(&launch, None)
         };

@@ -26,7 +26,7 @@ fn shell(script: &str) -> (Arc<Conn>, mpsc::UnboundedReceiver<Value>) {
         command: "/bin/sh".into(),
         args: vec!["-c".into(), script.into()],
         env: std::env::vars().collect(),
-        adapter: Adapter::Acp,
+        ..Default::default()
     };
     let conn = Conn::spawn_exact(
         &launch,

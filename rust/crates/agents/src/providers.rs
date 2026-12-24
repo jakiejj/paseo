@@ -18,7 +18,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::builtin::Native;
+use crate::instances::Saved;
 use paseo_provider::acp::{Adapter, Launch, which, which_in};
+use paseo_provider::instances::{InstancePort, InstanceStorage};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,9 +67,18 @@ pub struct AgentsConfig {
     pub claude_subagents: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderConfig {
+    /// Another account of this built-in or plugin provider ([`crate::instances`]): it starts from
+    /// that one's command, adapter and `env`. Needs a `name`.
+    #[serde(default)]
+    pub extends: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// The values of the provider's settings form, by its field keys.
+    #[serde(default)]
+    pub instance_settings: serde_json::Map<String, serde_json::Value>,
     /// Required for a provider that is not built in. For a built-in one it
     /// replaces the command; without it `env` and `name` apply on top.
     #[serde(default)]
@@ -153,11 +164,21 @@ pub struct ProviderInfo {
     /// says what a session last reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_mode: Option<String>,
+    /// The provider this one is another account of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extends: Option<String>,
+    /// Why the provider's configuration keeps it from starting, such as a missing key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_error: Option<String>,
 }
 
-struct Provider {
-    name: String,
-    /// Tried in order; the first whose command exists wins.
+#[derive(Clone, Default)]
+pub(crate) struct Provider {
+    pub(crate) name: String,
+    pub(crate) extends: Option<String>,
+    pub(crate) description: Option<String>,
+    /// Tried in order; the first whose command exists wins. Their `env` ends with the provider's
+    /// own.
     candidates: Vec<Launch>,
     /// Listed until the adapter reports its own (the probe takes seconds).
     fallback: Catalog,
@@ -169,6 +190,29 @@ struct Provider {
     /// On until the user turns it off. A plugin's provider starts off; the built-ins and
     /// providers written into `[agents.providers]` start on.
     enabled_by_default: bool,
+    /// The configuration cannot be used: listed with this instead of failing the daemon's start.
+    pub(crate) error: Option<String>,
+    /// The account it launches with, when the provider declares settings.
+    pub(crate) instance: Option<InstancePort>,
+}
+
+impl Provider {
+    /// Runs in the provider's own protocol instead of ACP.
+    pub(crate) fn is_native(&self) -> bool {
+        self.candidates
+            .first()
+            .is_some_and(|l| matches!(l.adapter, Adapter::Native(_)))
+    }
+
+    /// Compiled into the daemon, and not replaced by a plugin with the same id.
+    pub(crate) fn is_builtin(&self) -> bool {
+        self.native.is_some()
+    }
+
+    /// Whether another account of it can be made.
+    pub(crate) fn is_base(&self) -> bool {
+        self.extends.is_none() && self.plugin.is_some()
+    }
 }
 
 impl From<paseo_plugin::ProviderChoice> for Choice {
@@ -195,17 +239,19 @@ impl From<paseo_plugin::ProviderCatalog> for Catalog {
 /// A provider from `[agents.providers.<id>]`, over the built-in one of
 /// that id if any.
 fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow::Result<Provider> {
-    let (name, fallback, candidates, plugin, native, enabled_by_default) = match builtin {
-        Some(b) => (
-            b.name,
-            b.fallback,
-            b.candidates,
-            b.plugin,
-            b.native,
-            b.enabled_by_default,
-        ),
-        None => (id.to_string(), Catalog::default(), vec![], None, None, true),
-    };
+    let Provider {
+        name,
+        fallback,
+        candidates,
+        plugin,
+        native,
+        enabled_by_default,
+        ..
+    } = builtin.unwrap_or_else(|| Provider {
+        name: id.to_string(),
+        enabled_by_default: true,
+        ..Provider::default()
+    });
     let chosen = match p.adapter.as_deref() {
         None | Some("acp") => None,
         Some("native") => Some(native.clone().ok_or_else(|| {
@@ -223,6 +269,7 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
             args: p.args,
             env: p.env,
             adapter: chosen.map_or(Adapter::Acp, |n| Adapter::Native(n.spawn)),
+            ..Default::default()
         }],
         (None, Some(n)) => vec![Launch {
             command: n.launch.command,
@@ -233,6 +280,7 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
             },
             env: p.env,
             adapter: Adapter::Native(n.spawn),
+            ..Default::default()
         }],
         (None, None) if !candidates.is_empty() => candidates
             .into_iter()
@@ -247,20 +295,114 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
     };
     Ok(Provider {
         name: p.name.unwrap_or(name),
+        description: p.description,
         candidates,
         fallback,
         plugin,
         native,
         enabled_by_default,
+        ..Provider::default()
     })
 }
 
-/// The built-in providers, then the plugins', then `[agents.providers]` over them.
-fn build(
+/// Another account of a provider: `extends` over the registered provider it names.
+fn derived(
+    id: &str,
+    extends: &str,
+    p: ProviderConfig,
+    list: &BTreeMap<String, Provider>,
+) -> anyhow::Result<Provider> {
+    anyhow::ensure!(
+        paseo_provider::instances::storage::valid_id(id),
+        "[agents.providers.{id}] an id that extends a provider has lowercase letters, digits and dashes, and starts with a letter"
+    );
+    let Some(name) = p.name.filter(|name| !name.trim().is_empty()) else {
+        anyhow::bail!("[agents.providers.{id}] extends = \"{extends}\" needs a name")
+    };
+    let mut out = Provider {
+        name,
+        extends: Some(extends.to_owned()),
+        description: p.description,
+        enabled_by_default: true,
+        ..Provider::default()
+    };
+    let Some(base) = list.get(extends).filter(|base| base.is_base()) else {
+        out.error = Some(format!(
+            "Custom provider '{id}' extends unknown provider '{extends}'"
+        ));
+        return Ok(out);
+    };
+    out.fallback = base.fallback.clone();
+    out.plugin = base.plugin.clone();
+    out.native = base.native.clone();
+    let native = match p.adapter.as_deref() {
+        None => base.is_native(),
+        Some("acp") => false,
+        Some("native") if base.native.is_some() => true,
+        Some("native") => {
+            anyhow::bail!(
+                "[agents.providers.{id}] adapter = \"native\": {extends} has no native adapter"
+            )
+        }
+        Some(other) => {
+            anyhow::bail!("[agents.providers.{id}] unknown adapter {other:?} (acp or native)")
+        }
+    };
+    let env = |inherited: &BTreeMap<String, String>| {
+        let mut env = inherited.clone();
+        env.extend(p.env.clone());
+        env
+    };
+    let inherited = base.candidates.first().map(|l| l.env.clone());
+    if native != base.is_native() {
+        if extends == "codex" {
+            out.plugin = Some(crate::builtin::codex(native));
+            out.fallback = crate::builtin::codex(native).fallback_catalog().into();
+        }
+        let launches = match &out.native {
+            Some(n) if native => vec![n.launch.clone()],
+            _ => out.plugin.as_ref().map_or(vec![], |p| p.launches()),
+        };
+        out.candidates = launches.into_iter().map(Launch::from).collect();
+    } else {
+        out.candidates = base.candidates.clone();
+    }
+    let adapter = match &out.native {
+        Some(n) if native => Adapter::Native(n.spawn),
+        _ => Adapter::Acp,
+    };
+    if let Some(command) = &p.command {
+        out.candidates = vec![Launch {
+            command: command.clone(),
+            env: inherited.clone().unwrap_or_default(),
+            ..Launch::default()
+        }];
+    }
+    for launch in &mut out.candidates {
+        launch.adapter = adapter;
+        launch.args.extend(p.args.clone());
+        launch.env = env(&launch.env);
+        // As for `codex` itself: `CODEX_PATH` names the binary to drive.
+        if extends == "codex"
+            && native
+            && p.command.is_none()
+            && let Some(path) = p.env.get("CODEX_PATH")
+        {
+            launch.command = path.clone();
+        }
+    }
+    Ok(out)
+}
+
+/// The built-in providers, then the plugins', then `[agents.providers]` over them, then the
+/// accounts that extend any of those.
+pub(crate) fn build(
     configured_providers: &BTreeMap<String, ProviderConfig>,
+    saved: &Saved,
     plugins: &[Arc<dyn ProviderPlugin>],
 ) -> anyhow::Result<BTreeMap<String, Provider>> {
     let mut list = BTreeMap::new();
+    let configured_providers = &crate::instances::merge(configured_providers, saved);
     // A custom command has always spoken ACP unless explicitly marked native.
     let native_by_default = |id: &str| {
         configured_providers
@@ -298,21 +440,27 @@ fn build(
                 candidates: launches
                     .into_iter()
                     .map(|l| Launch {
-                        command: l.command,
-                        args: l.args,
-                        env: l.env,
                         adapter,
+                        ..l.into()
                     })
                     .collect(),
                 fallback: plugin.fallback_catalog().into(),
                 plugin: Some(plugin),
                 native,
                 enabled_by_default,
+                ..Provider::default()
             },
         );
     }
     for (id, p) in configured_providers {
+        if p.extends.is_some() {
+            continue;
+        }
         let builtin = list.remove(id);
+        // An edit made in the app outlives the plugin whose provider it renames.
+        if builtin.is_none() && saved.contains_key(id) && p.command.is_none() {
+            continue;
+        }
         let provider = configured(id, p.clone(), builtin)?;
         list.insert(id.clone(), provider);
     }
@@ -327,6 +475,26 @@ fn build(
     {
         launch.command = path;
     }
+    let mut accounts = BTreeMap::new();
+    for (id, p) in configured_providers {
+        if let Some(extends) = &p.extends {
+            // An account that cannot be used is listed with the reason. It never keeps the daemon,
+            // or a plugin that takes its id, from starting.
+            let account = derived(id, extends, p.clone(), &list).unwrap_or_else(|e| Provider {
+                name: p.name.clone().unwrap_or_else(|| id.clone()),
+                extends: Some(extends.clone()),
+                enabled_by_default: true,
+                error: Some(e.to_string()),
+                ..Provider::default()
+            });
+            if list.contains_key(id) {
+                tracing::warn!(provider = id, "account ignored: a provider has its id");
+                continue;
+            }
+            accounts.insert(id.clone(), account);
+        }
+    }
+    list.extend(accounts);
     Ok(list)
 }
 
@@ -346,27 +514,44 @@ pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-const DISABLED_KEY: &str = "agents.disabled_providers";
+pub(crate) const DISABLED_KEY: &str = "agents.disabled_providers";
 /// Providers the user turned on that start off (a plugin's).
-const ENABLED_KEY: &str = "agents.enabled_providers";
+pub(crate) const ENABLED_KEY: &str = "agents.enabled_providers";
 
 pub struct Providers {
     /// `[agents.providers]`, laid over the plugins' providers on every change.
-    configured: BTreeMap<String, ProviderConfig>,
-    list: Mutex<Arc<BTreeMap<String, Provider>>>,
-    cache: Mutex<HashMap<String, Catalog>>,
+    pub(crate) configured: BTreeMap<String, ProviderConfig>,
+    /// The enabled plugins' providers.
+    pub(crate) plugins: Mutex<Vec<Arc<dyn ProviderPlugin>>>,
+    /// Accounts and edits made in the app, over `configured`.
+    pub(crate) saved: Mutex<Saved>,
+    /// Held while the list is rebuilt, so that no change is built from a list another replaces.
+    pub(crate) rebuilding: Mutex<()>,
+    pub(crate) accounts: Arc<InstanceStorage>,
+    pub(crate) hooks: crate::instances::HookSource,
+    /// Removals of accounts under way.
+    pub(crate) removals: tokio_util::task::TaskTracker,
+    pub(crate) list: Mutex<Arc<BTreeMap<String, Provider>>>,
+    pub(crate) cache: Mutex<HashMap<String, Catalog>>,
     /// The user's choices: `disabled` beats `enabled`, and a provider in neither is
     /// `enabled_by_default`.
-    disabled: Mutex<BTreeSet<String>>,
-    enabled: Mutex<BTreeSet<String>>,
+    pub(crate) disabled: Mutex<BTreeSet<String>>,
+    pub(crate) enabled: Mutex<BTreeSet<String>>,
 }
 
 impl Providers {
     pub fn load(ctx: &Ctx) -> anyhow::Result<Self> {
+        Self::load_with(ctx, crate::instances::system_hooks)
+    }
+
+    pub(crate) fn load_with(
+        ctx: &Ctx,
+        hooks: crate::instances::HookSource,
+    ) -> anyhow::Result<Self> {
         let cfg: AgentsConfig = ctx.config.section("agents")?;
         let plugins = ctx.services.get::<ProviderPlugins>();
-        let plugins = plugins.as_ref().map_or(&[][..], |p| &p.0[..]);
-        let list = build(&cfg.providers, plugins)?;
+        let plugins = plugins.as_ref().map_or(vec![], |p| p.0.clone());
+        let saved = crate::instances::load(ctx)?;
         ctx.db.migrate(&[&crate::store::MIGRATIONS])?;
         let cache = ctx.db.with(|c| {
             let mut s = c.prepare("SELECT provider, json FROM provider_cache")?;
@@ -380,33 +565,57 @@ impl Providers {
             }
             Ok(out)
         })?;
-        Ok(Self {
+        let providers = Self {
             configured: cfg.providers,
-            list: Mutex::new(Arc::new(list)),
+            plugins: Mutex::new(plugins),
+            saved: Mutex::new(saved),
+            rebuilding: Mutex::new(()),
+            accounts: InstanceStorage::new(&ctx.config.home),
+            hooks,
+            removals: Default::default(),
+            list: Mutex::default(),
             cache: Mutex::new(cache),
             disabled: Mutex::new(read_set(ctx, DISABLED_KEY)?),
             enabled: Mutex::new(read_set(ctx, ENABLED_KEY)?),
-        })
+        };
+        providers.set_list(|_| ())?;
+        Ok(providers)
     }
 
     /// Take the enabled plugins' providers anew (the plugin settings changed).
     pub fn set_plugins(&self, plugins: &[Arc<dyn ProviderPlugin>]) -> anyhow::Result<()> {
-        let list = build(&self.configured, plugins)?;
+        self.set_list(|providers| *paseo_core::lock(&providers.plugins) = plugins.to_vec())
+    }
+
+    /// Make a change and build the list anew from it.
+    fn set_list(&self, change: impl FnOnce(&Self)) -> anyhow::Result<()> {
+        let _rebuilding = paseo_core::lock(&self.rebuilding);
+        change(self);
+        let list = self.build_with(&paseo_core::lock(&self.saved))?;
         *paseo_core::lock(&self.list) = Arc::new(list);
         Ok(())
     }
 
-    fn current(&self) -> Arc<BTreeMap<String, Provider>> {
+    pub(crate) fn current(&self) -> Arc<BTreeMap<String, Provider>> {
         paseo_core::lock(&self.list).clone()
     }
 
-    /// The env a provider's adapter runs with on top of the daemon's (its
-    /// first candidate's; the built-ins add none).
+    /// The configured env a provider's adapter runs with on top of the daemon's (its first
+    /// candidate's), with the folder its account selects. Unlike its launch it needs no secret, so
+    /// an account that cannot start still finds its sessions.
     pub fn env(&self, id: &str) -> BTreeMap<String, String> {
-        self.current()
-            .get(id)
-            .and_then(|p| p.candidates.first())
-            .map(|l| l.env.clone())
+        let list = self.current();
+        let Some(p) = list.get(id) else {
+            return BTreeMap::new();
+        };
+        let home = p.instance.as_ref().and_then(crate::instances::home);
+        p.candidates
+            .first()
+            .map(|l| {
+                let mut env = l.env.clone();
+                env.extend(home);
+                env
+            })
             .unwrap_or_default()
     }
 
@@ -489,8 +698,20 @@ impl Providers {
     /// none is installed or its plugin reports it unavailable (too old, say),
     /// with the plugin's report.
     pub async fn resolve_agent(&self, id: &str) -> ApiResult<Launch> {
-        let launch = self.candidate(id)?;
+        let launch = self.launch(id).await?;
         self.check(id, &launch).await?;
+        Ok(launch)
+    }
+
+    /// The command that starts a provider's adapter as its account, unchecked.
+    pub(crate) async fn launch(&self, id: &str) -> ApiResult<Launch> {
+        let list = self.current();
+        let mut launch = self.candidate(id)?;
+        if let Some(provider) = list.get(id) {
+            crate::instances::apply(id, provider, &mut launch)
+                .await
+                .map_err(|error| ApiError::unavailable(error.to_string()))?;
+        }
         Ok(launch)
     }
 
@@ -500,16 +721,15 @@ impl Providers {
         self.resolve_agent(id).await
     }
 
-    /// Every enabled, installed provider's launch, with its [`Fingerprint`] now. Looks at files.
-    pub(crate) fn launches(&self) -> Vec<(String, Launch, Fingerprint)> {
-        self.ids()
+    /// The launch of every enabled provider that is installed and can start.
+    pub(crate) async fn launches(&self) -> Vec<(String, Launch)> {
+        let ids = self.ids().into_iter().filter(|id| self.enabled(id));
+        let launches = ids.map(|id| async move { Some((self.launch(&id).await.ok()?, id)) });
+        futures::future::join_all(launches)
+            .await
             .into_iter()
-            .filter(|id| self.enabled(id))
-            .filter_map(|id| {
-                let launch = self.candidate(&id).ok()?;
-                let fingerprint = Fingerprint::read(&launch, self.plugin(&id).as_deref());
-                Some((id, launch, fingerprint))
-            })
+            .flatten()
+            .map(|(launch, id)| (id, launch))
             .collect()
     }
 
@@ -581,10 +801,42 @@ impl Providers {
         let list = self.current();
         let provider = list.get(id)?;
         // The plugin's pair describes claude-agent-acp, not the native transport.
-        if id == "claude" && matches!(provider.candidates.first()?.adapter, Adapter::Native(_)) {
+        if self.base(id) == "claude" && provider.is_native() {
             return crate::builtin::claude_native_verified();
         }
         provider.plugin.as_ref()?.verified()
+    }
+
+    /// The provider `id` is an account of, or `id` itself.
+    pub fn base(&self, id: &str) -> String {
+        self.current()
+            .get(id)
+            .and_then(|p| p.extends.clone())
+            .unwrap_or_else(|| id.to_owned())
+    }
+
+    /// The provider that stands for all that keep their sessions in the same place as each one,
+    /// so that nothing is listed twice: the first enabled one by id.
+    pub(crate) fn stores(&self) -> HashMap<String, String> {
+        let mut first = HashMap::new();
+        let mut ids = self.ids();
+        ids.sort_by_cached_key(|id| (!self.enabled(id), id.clone()));
+        ids.into_iter()
+            .map(|id| {
+                let dir = self.transcripts(&id).map(|(_, dir)| dir);
+                let store = match dir {
+                    Some(dir) => {
+                        let dir = dir.canonicalize().unwrap_or(dir);
+                        first
+                            .entry((self.base(&id), dir))
+                            .or_insert_with(|| id.clone())
+                            .clone()
+                    }
+                    None => id.clone(),
+                };
+                (id, store)
+            })
+            .collect()
     }
 
     /// The plugin that contributed provider `id`.
@@ -597,6 +849,9 @@ impl Providers {
         let p = list
             .get(id)
             .ok_or_else(|| ApiError::bad_request(format!("unknown provider {id}")))?;
+        if let Some(error) = &p.error {
+            return Err(ApiError::unavailable(error.clone()));
+        }
         p.candidates
             .iter()
             .find(|l| which(&l.command).is_some())
@@ -738,7 +993,13 @@ impl Providers {
         let list = self.current();
         let statuses = futures::future::join_all(list.iter().map(|(id, p)| async move {
             let installed = p.candidates.iter().find(|l| which(&l.command).is_some());
-            let launch = installed.map(plugin_launch);
+            let mut config_error = p.error.clone();
+            let mut launch = installed.cloned();
+            if let Some(launch) = launch.as_mut().filter(|_| self.enabled(id)) {
+                let applied = crate::instances::apply(id, p, launch).await;
+                config_error = applied.err().map(|error| error.to_string());
+            }
+            let launch = launch.as_ref().map(plugin_launch);
             let status = match &p.plugin {
                 Some(plugin) => {
                     let s = plugin.status(launch.as_ref()).await;
@@ -746,12 +1007,12 @@ impl Providers {
                 }
                 None => (installed.is_some(), None),
             };
-            (id, p, launch, status)
+            (id, p, launch, status, config_error)
         }))
         .await;
         statuses
             .into_iter()
-            .map(|(id, p, launch, (available, diagnostic))| {
+            .map(|(id, p, launch, (available, diagnostic), config_error)| {
                 let mut cat = self.catalog(id);
                 if cat.models.is_empty() {
                     cat.models = p.fallback.models.clone();
@@ -788,12 +1049,14 @@ impl Providers {
                 ProviderInfo {
                     id: id.clone(),
                     name: p.name.clone(),
-                    available,
+                    available: available && config_error.is_none(),
                     enabled: Some(self.enabled(id)),
-                    diagnostic,
+                    diagnostic: config_error.clone().or(diagnostic),
                     models: cat.models,
                     modes: cat.modes,
                     default_mode,
+                    extends: p.extends.clone(),
+                    config_error,
                 }
             })
             .collect()
@@ -877,7 +1140,7 @@ fn with_auto_accept(modes: &mut Vec<Choice>, auto: paseo_plugin::AutoAcceptMode)
 /// see `Conn::spawn`, plus the provider's).
 pub(crate) fn plugin_launch(l: &Launch) -> ProviderLaunch {
     let mut env: BTreeMap<String, String> = std::env::vars()
-        .filter(|(k, _)| !k.starts_with("PASEO_"))
+        .filter(|(k, _)| !k.starts_with("PASEO_") && !l.unset_env.contains(k))
         .collect();
     env.extend(l.env.clone());
     ProviderLaunch {
@@ -885,6 +1148,7 @@ pub(crate) fn plugin_launch(l: &Launch) -> ProviderLaunch {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| l.command.clone()),
         args: l.args.clone(),
+        unset_env: l.unset_env.clone(),
         env,
     }
 }
@@ -1088,8 +1352,7 @@ mod tests {
         Launch {
             command: command.into(),
             args: args.iter().map(|s| s.to_string()).collect(),
-            env: BTreeMap::new(),
-            adapter: Default::default(),
+            ..Default::default()
         }
     }
 
@@ -1125,6 +1388,7 @@ mod tests {
                     "claude".into(),
                     provider(json!({"adapter": adapter, "env": env})),
                 )]),
+                &Saved::new(),
                 &[],
             )?;
             let claude = &list["claude"];
@@ -1160,7 +1424,7 @@ mod tests {
         let codex = dir.path().join("codex");
         std::fs::write(&codex, "1")?;
         let cfg = provider(json!({"adapter": "acp", "env": {"CODEX_PATH": codex}}));
-        let list = build(&BTreeMap::from([("codex".into(), cfg)]), &[])?;
+        let list = build(&BTreeMap::from([("codex".into(), cfg)]), &Saved::new(), &[])?;
         let p = &list["codex"];
         assert_eq!(p.candidates[0].command, "codex-acp");
         let read = || Fingerprint::read(&p.candidates[0], p.plugin.as_deref());
@@ -1236,7 +1500,7 @@ mod tests {
     #[test]
     fn codex_defaults_to_app_server_without_reinterpreting_overrides() -> anyhow::Result<()> {
         use serde_json::json;
-        let providers = build(&BTreeMap::new(), &[])?;
+        let providers = build(&BTreeMap::new(), &Saved::new(), &[])?;
         let default = &providers["codex"].candidates[0];
         assert!(matches!(default.adapter, Adapter::Native(_)));
         assert_eq!(default.args, ["app-server"]);
@@ -1257,16 +1521,18 @@ mod tests {
                 vec![paseo_plugin::ProviderLaunch::new("custom-codex", &[])]
             }
         }
-        let plugins = build(&BTreeMap::new(), &[Arc::new(Override)])?;
+        let plugins = build(&BTreeMap::new(), &Saved::new(), &[Arc::new(Override)])?;
         assert_eq!(plugins["codex"].candidates[0].command, "custom-codex");
         assert_eq!(plugins["codex"].candidates[0].adapter, Adapter::Acp);
 
         let resolve = |config| -> anyhow::Result<Provider> {
-            Ok(
-                build(&BTreeMap::from([("codex".into(), provider(config))]), &[])?
-                    .remove("codex")
-                    .unwrap(),
-            )
+            Ok(build(
+                &BTreeMap::from([("codex".into(), provider(config))]),
+                &Saved::new(),
+                &[],
+            )?
+            .remove("codex")
+            .unwrap())
         };
         let pinned = resolve(json!({"env":{"CODEX_PATH":"/opt/codex"}}))?;
         assert_eq!(pinned.candidates[0].command, "/opt/codex");
@@ -1303,6 +1569,7 @@ mod tests {
                     .find(|b| b.plugin.id() == "codex")
                     .and_then(|b| b.native),
                 enabled_by_default: true,
+                ..Provider::default()
             })
         };
         // Native without a command runs `codex app-server`.

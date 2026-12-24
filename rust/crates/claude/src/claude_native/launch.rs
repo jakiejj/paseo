@@ -91,6 +91,18 @@ pub(super) fn child_env(
     env
 }
 
+/// [`child_env`] of `launch`, over the daemon's environment.
+pub(super) fn launch_env(
+    launch: &paseo_provider::acp::Launch,
+    sdk: bool,
+) -> BTreeMap<String, String> {
+    let mut inherited = inherited_env();
+    for name in &launch.unset_env {
+        inherited.remove(name);
+    }
+    child_env(inherited, &launch.env, sdk)
+}
+
 const READS_SESSION_STATE: &str = "CLAUDE_CODE_SDK_READS_SESSION_STATE";
 
 /// The environment of a model discovery: `env` (a [`child_env`] without the SDK's changes) as
@@ -253,7 +265,7 @@ pub(super) async fn probe_version(
     launch: &paseo_provider::acp::Launch,
     cwd: &Path,
 ) -> Option<String> {
-    let env = child_env(inherited_env(), &launch.env, false);
+    let env = launch_env(launch, false);
     let mut cmd = tokio::process::Command::new(&launch.command);
     cmd.args(&launch.args)
         .arg("--version")
@@ -662,8 +674,7 @@ mod tests {
         let launch = paseo_provider::acp::Launch {
             command: "/bin/sh".into(),
             args: vec!["-c".into(), script.into(), "wrapper".into()],
-            env: BTreeMap::new(),
-            adapter: Default::default(),
+            ..Default::default()
         };
         let version = probe_version(&launch, &std::env::temp_dir()).await;
         assert_eq!(version.as_deref(), Some("2.1.357"));

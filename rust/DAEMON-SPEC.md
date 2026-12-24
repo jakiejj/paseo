@@ -324,7 +324,7 @@ Fill this in. The IDs refer to the sections below. "later" in the DROP column me
   - Providers: `list_available_providers_request`, `list_provider_models_request`, `list_provider_modes_request`, `list_provider_features_request`, `provider.controls.list.request`, `provider_diagnostic_request` (each with a response).
   - Snapshot: `get_providers_snapshot_request`, `refresh_providers_snapshot_request` (each with a response), and the push message `providers_snapshot_update`.
   - Installation: `provider.installation.{inspect,check_updates,update,update.subscribe}.request`, plus `.update.progress` and `.update.cleared`.
-- **Config:** `providers.*` in config.json, including custom providers and profiles (`docs/custom-providers.md`). **Built:** profiles are after v1; a second custom provider entry with its own command, args and env does the same.
+- **Config:** `providers.*` in config.json, including custom providers and profiles (`docs/custom-providers.md`). **Built:** `[agents.providers.<id>]` with `extends` is another account of a provider, with its own sign-in folder and secrets, as in TS. Accounts added or edited in the app are kept in SQLite, over the file, instead of being written to it: an older daemon refuses a key it does not know, so a rollback would not start, and a rewrite would drop the user's comments. An account written in `config.toml` is therefore removed there, not in the app. The plugin SDK's instance hooks are not ported: only Claude and Codex have account settings.
 - **Rust design:**
 
   ```rust

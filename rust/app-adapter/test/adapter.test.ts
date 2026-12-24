@@ -752,133 +752,133 @@ describe("access accounts", () => {
     await expect(c.connect()).rejects.toThrow();
     expect(c.helloRejection?.reason).toBe("invite_used");
   });
+});
 
-  describe("acceptServerId", () => {
-    const hellos = (): Json[] => daemon.received.flatMap((m) => (m.hello ? [m.hello as Json] : []));
+describe("acceptServerId", () => {
+  const hellos = (): Json[] => daemon.received.flatMap((m) => (m.hello ? [m.hello as Json] : []));
 
-    function inviteClient(accept?: (serverId: string) => boolean) {
-      const asked: string[] = [];
-      let consumed = 0;
-      const c = client({
-        password: undefined,
-        invite: "paseo_inv_ok",
-        onInviteConsumed: () => {
-          consumed += 1;
-        },
-        ...(accept
-          ? {
-              acceptServerId: (serverId: string) => {
-                asked.push(serverId);
-                return accept(serverId);
-              },
-            }
-          : {}),
-      });
-      return { c, asked, consumed: () => consumed };
-    }
-
-    beforeEach(() => {
-      daemon.invites.add("paseo_inv_ok");
+  function inviteClient(accept?: (serverId: string) => boolean) {
+    const asked: string[] = [];
+    let consumed = 0;
+    const c = client({
+      password: undefined,
+      invite: "paseo_inv_ok",
+      onInviteConsumed: () => {
+        consumed += 1;
+      },
+      ...(accept
+        ? {
+            acceptServerId: (serverId: string) => {
+              asked.push(serverId);
+              return accept(serverId);
+            },
+          }
+        : {}),
     });
+    return { c, asked, consumed: () => consumed };
+  }
 
-    it("leaves the invite unspent and stops when the daemon is turned down", async () => {
-      const { c, asked, consumed } = inviteClient(() => false);
-      await expect(c.connect()).rejects.toMatchObject({
-        name: "DaemonConnectionError",
-        code: "DAEMON_IDENTITY_MISMATCH",
-      });
-      // Several times the longest reconnect delay.
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(asked).toEqual(["host-a"]);
-      expect(hellos()).toHaveLength(1);
-      expect(daemon.invites.has("paseo_inv_ok")).toBe(true);
-      expect(daemon.redeemed.size).toBe(0);
-      expect(consumed()).toBe(0);
-      expect(c.getConnectionState().status).toBe("disconnected");
-    });
-
-    it("redeems on the same socket once the daemon is accepted, and asks once", async () => {
-      let answer = true;
-      const { c, asked, consumed } = inviteClient(() => answer);
-      await c.connect();
-      expect(asked).toEqual(["host-a"]);
-      expect(hellos().map((h) => h.identify)).toEqual([true, undefined]);
-      expect(hellos()[1]).toMatchObject({ invite: "paseo_inv_ok", token: c.inviteToken });
-      expect(consumed()).toBe(1);
-
-      // A daemon this client has signed in to is not asked about again.
-      answer = false;
-      daemon.dropClients();
-      await until(() => hellos().length === 3);
-      await until(() => c.getConnectionState().status === "connected");
-      expect(hellos()[2].identify).toBeUndefined();
-      expect(asked).toEqual(["host-a"]);
-    });
-
-    it("asks at the welcome of a daemon that cannot identify itself first", async () => {
-      daemon.identifies = false;
-      const { c, asked, consumed } = inviteClient(() => false);
-      await expect(c.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(asked).toEqual(["host-a"]);
-      expect(hellos()).toHaveLength(1);
-      expect(consumed()).toBe(0);
-
-      // That daemon already redeemed the invite, so the attempt made after the user agrees signs
-      // in with the token it was redeemed for.
-      const retry = inviteClient(() => true);
-      await retry.c.connect();
-      expect(retry.c.inviteToken).toBe(c.inviteToken);
-      expect(retry.consumed()).toBe(1);
-    });
-
-    it("asks at the welcome when there is no invite to spend", async () => {
-      const asked: string[] = [];
-      const c = client({
-        acceptServerId: (serverId) => {
-          asked.push(serverId);
-          return false;
-        },
-      });
-      await expect(c.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
-      expect(asked).toEqual(["host-a"]);
-      expect(hellos().map((h) => h.identify)).toEqual([undefined]);
-    });
-
-    it("sends one hello without identify when there is no acceptServerId", async () => {
-      const { c, consumed } = inviteClient();
-      await c.connect();
-      expect(hellos()).toHaveLength(1);
-      expect("identify" in hellos()[0]).toBe(false);
-      expect(consumed()).toBe(1);
-    });
+  beforeEach(() => {
+    daemon.invites.add("paseo_inv_ok");
   });
 
-  it("redials at once after an eviction and leaves its close reason unreported", async () => {
-    // A backoff this long would outlast the test, so only an immediate redial reconnects.
-    const c = client({ reconnect: { baseDelayMs: 60_000, maxDelayMs: 60_000 } });
+  it("leaves the invite unspent and stops when the daemon is turned down", async () => {
+    const { c, asked, consumed } = inviteClient(() => false);
+    await expect(c.connect()).rejects.toMatchObject({
+      name: "DaemonConnectionError",
+      code: "DAEMON_IDENTITY_MISMATCH",
+    });
+    // Several times the longest reconnect delay.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(asked).toEqual(["host-a"]);
+    expect(hellos()).toHaveLength(1);
+    expect(daemon.invites.has("paseo_inv_ok")).toBe(true);
+    expect(daemon.redeemed.size).toBe(0);
+    expect(consumed()).toBe(0);
+    expect(c.getConnectionState().status).toBe("disconnected");
+  });
+
+  it("redeems on the same socket once the daemon is accepted, and asks once", async () => {
+    let answer = true;
+    const { c, asked, consumed } = inviteClient(() => answer);
     await c.connect();
-    const states: unknown[] = [];
-    c.subscribeConnectionStatus((state) => states.push(state));
+    expect(asked).toEqual(["host-a"]);
+    expect(hellos().map((h) => h.identify)).toEqual([true, undefined]);
+    expect(hellos()[1]).toMatchObject({ invite: "paseo_inv_ok", token: c.inviteToken });
+    expect(consumed()).toBe(1);
 
-    daemon.closeClients(4401, "session evicted");
-
-    await until(() => states.length > 1 && c.getConnectionState().status === "connected");
-    expect(states).toContainEqual({ status: "disconnected" });
-    expect(JSON.stringify(states)).not.toContain("session evicted");
-    expect(c.lastError).toBeNull();
-    // Nothing was revoked, so the login still counts.
-    expect(c.authFailureReason).toBeNull();
+    // A daemon this client has signed in to is not asked about again.
+    answer = false;
+    daemon.dropClients();
+    await until(() => hellos().length === 3);
+    await until(() => c.getConnectionState().status === "connected");
+    expect(hellos()[2].identify).toBeUndefined();
+    expect(asked).toEqual(["host-a"]);
   });
 
-  it("reports an eviction and stays disconnected when reconnecting is off", async () => {
-    const c = client({ reconnect: { enabled: false } });
+  it("asks at the welcome of a daemon that cannot identify itself first", async () => {
+    daemon.identifies = false;
+    const { c, asked, consumed } = inviteClient(() => false);
+    await expect(c.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(asked).toEqual(["host-a"]);
+    expect(hellos()).toHaveLength(1);
+    expect(consumed()).toBe(0);
+
+    // That daemon already redeemed the invite, so the attempt made after the user agrees signs
+    // in with the token it was redeemed for.
+    const retry = inviteClient(() => true);
+    await retry.c.connect();
+    expect(retry.c.inviteToken).toBe(c.inviteToken);
+    expect(retry.consumed()).toBe(1);
+  });
+
+  it("asks at the welcome when there is no invite to spend", async () => {
+    const asked: string[] = [];
+    const c = client({
+      acceptServerId: (serverId) => {
+        asked.push(serverId);
+        return false;
+      },
+    });
+    await expect(c.connect()).rejects.toMatchObject({ code: "DAEMON_IDENTITY_MISMATCH" });
+    expect(asked).toEqual(["host-a"]);
+    expect(hellos().map((h) => h.identify)).toEqual([undefined]);
+  });
+
+  it("sends one hello without identify when there is no acceptServerId", async () => {
+    const { c, consumed } = inviteClient();
     await c.connect();
-    daemon.closeClients(4401, "session evicted");
-    await until(() => c.getConnectionState().status === "disconnected");
-    expect(c.getConnectionState()).toMatchObject({ reason: "session evicted" });
-    expect(c.lastError).toBe("session evicted");
+    expect(hellos()).toHaveLength(1);
+    expect("identify" in hellos()[0]).toBe(false);
+    expect(consumed()).toBe(1);
   });
+});
+
+it("redials at once after an eviction and leaves its close reason unreported", async () => {
+  // A backoff this long would outlast the test, so only an immediate redial reconnects.
+  const c = client({ reconnect: { baseDelayMs: 60_000, maxDelayMs: 60_000 } });
+  await c.connect();
+  const states: unknown[] = [];
+  c.subscribeConnectionStatus((state) => states.push(state));
+
+  daemon.closeClients(4401, "session evicted");
+
+  await until(() => states.length > 1 && c.getConnectionState().status === "connected");
+  expect(states).toContainEqual({ status: "disconnected" });
+  expect(JSON.stringify(states)).not.toContain("session evicted");
+  expect(c.lastError).toBeNull();
+  // Nothing was revoked, so the login still counts.
+  expect(c.authFailureReason).toBeNull();
+});
+
+it("reports an eviction and stays disconnected when reconnecting is off", async () => {
+  const c = client({ reconnect: { enabled: false } });
+  await c.connect();
+  daemon.closeClients(4401, "session evicted");
+  await until(() => c.getConnectionState().status === "disconnected");
+  expect(c.getConnectionState()).toMatchObject({ reason: "session evicted" });
+  expect(c.lastError).toBe("session evicted");
 });
 
 describe("host agent profiles", () => {
@@ -3055,6 +3055,160 @@ describe("providers", () => {
     expect(config.providers?.claude?.enabled).toBe(false);
     expect((await c.getProvidersSnapshot()).entries[0]?.enabled).toBe(false);
     expect(calls("provider.list")).toHaveLength(1);
+  });
+
+  it("adds, edits, signs in and removes accounts of a provider", async () => {
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.0.0-test",
+      protocol: 1,
+      capabilities: ["provider_settings", "provider_instances"],
+    }));
+    const provider = (id: string, name: string, more = {}) => ({
+      id,
+      name,
+      available: true,
+      models: [],
+      modes: [],
+      ...more,
+    });
+    let work: Record<string, unknown> | null = null;
+    const settings = {
+      fields: [
+        { type: "directory", key: "configDir", label: "Folder" },
+        {
+          type: "secret",
+          key: "apiKey",
+          label: "API key",
+          required: true,
+          visible_when: { key: "credentialSource", equals: "api_key" },
+        },
+      ],
+      managed_dir_path: "/home/me/.paseo-rs/providers/claude-work",
+      values: { configDir: { mode: "managed" } },
+      secret_status: { apiKey: false },
+    };
+    const account = (id: string, name: string, more = {}) => ({
+      id,
+      name,
+      can_duplicate: true,
+      removable: false,
+      env: [],
+      ...more,
+    });
+    const accounts = () => ({
+      providers: [
+        account("claude", "Claude"),
+        account("mine", "Mine", { extends: "claude" }),
+        account("custom", "Custom", {
+          can_duplicate: false,
+          command: ["/opt/acp", "--acp"],
+          env: ["TOKEN"],
+        }),
+        ...(work ? [account("claude-work", "Work", { ...work, extends: "claude" })] : []),
+      ],
+    });
+    daemon.methods.set("provider.list", () => [
+      provider("claude", "Claude"),
+      provider("mine", "Mine", { extends: "claude" }),
+      provider("custom", "Custom"),
+      ...(work
+        ? [provider("claude-work", "Work", { extends: "claude", config_error: "needs an API key" })]
+        : []),
+    ]);
+    daemon.methods.set("provider.instances.list", accounts);
+    daemon.methods.set("provider.instances.patch", (params) => {
+      const { remove } = params as { remove: string[] };
+      work =
+        remove.length > 0 ? null : { removable: true, settings, sign_in_command: "claude /login" };
+      return accounts();
+    });
+    daemon.methods.set("provider.instances.secrets.set", () => ({
+      provider: "claude-work",
+      secret_status: { apiKey: true },
+    }));
+    daemon.methods.set("provider.catalog.refresh", () => {
+      throw new FakeError("unavailable", "refreshing claude-work: not signed in");
+    });
+    const c = client();
+    await c.connect();
+    await until(() => c.getLastServerInfoMessage()?.features?.providerInstances === true);
+    expect(c.getLastServerInfoMessage()?.features?.providerRemoval).toBe(true);
+
+    const created = await c.patchDaemonConfig({
+      providers: { "claude-work": { extends: "claude", label: "Work" } },
+    });
+    expect(calls("provider.instances.patch")[0]?.params).toEqual({
+      providers: { "claude-work": { extends: "claude", name: "Work" } },
+      remove: [],
+    });
+    expect(created.config.providers?.["claude-work"]).toMatchObject({
+      enabled: true,
+      extends: "claude",
+      instanceSettings: { configDir: { mode: "managed" } },
+    });
+    // The app offers Remove for what has `extends` here; the host cannot remove these two.
+    expect(created.config.providers?.mine?.extends).toBeUndefined();
+    expect(created.config.providers?.custom).toEqual({
+      enabled: true,
+      label: "Custom",
+      command: ["/opt/acp", "--acp"],
+      env: { TOKEN: "" },
+    });
+
+    // A new account has no models until it is signed in; that does not fail its creation.
+    await c.refreshProvidersSnapshot({ providers: ["claude-work"] });
+    await expect(c.refreshProvidersSnapshot({ providers: ["claude"] })).rejects.toThrow();
+    const entries = new Map((await c.getProvidersSnapshot()).entries.map((e) => [e.provider, e]));
+    expect(entries.get("claude-work")).toMatchObject({
+      status: "error",
+      error: "needs an API key",
+      source: "custom",
+      extends: "claude",
+      signInCommand: "claude /login",
+      instanceSettings: {
+        managedDirPath: "/home/me/.paseo-rs/providers/claude-work",
+        secretStatus: { apiKey: false },
+      },
+    });
+    expect(entries.get("claude-work")?.instanceSettings?.fields[1]).toEqual({
+      type: "secret",
+      key: "apiKey",
+      label: "API key",
+      required: true,
+      visibleWhen: { key: "credentialSource", equals: "api_key" },
+    });
+    expect(entries.get("mine")?.source).toBeUndefined();
+    // Not duplicable, as TS marks a custom agent command.
+    expect(entries.get("custom")?.extends).toBe("acp");
+    expect(entries.get("claude")?.status).toBe("ready");
+
+    const instanceSettings = { credentialSource: "api_key" };
+    await c.patchDaemonConfig({ providers: { "claude-work": { instanceSettings } } });
+    expect(calls("provider.instances.patch")[1]?.params).toEqual({
+      providers: { "claude-work": { instance_settings: instanceSettings } },
+      remove: [],
+    });
+    expect(await c.setProviderInstanceSecrets("claude-work", { apiKey: "sk" })).toMatchObject({
+      provider: "claude-work",
+      secretStatus: { apiKey: true },
+      error: null,
+    });
+    expect(calls("provider.instances.secrets.set")[0]?.params).toEqual({
+      provider: "claude-work",
+      secrets: { apiKey: "sk" },
+    });
+    await expect(
+      c.patchDaemonConfig({ providers: { x: { extends: "acp", label: "X", command: ["x"] } } }),
+    ).rejects.toThrow();
+
+    const removed = await c.patchDaemonConfig({ removeProviders: ["claude-work"] });
+    expect(calls("provider.instances.patch")[2]?.params).toEqual({
+      providers: {},
+      remove: ["claude-work"],
+    });
+    expect(removed.config.providers?.["claude-work"]).toBeUndefined();
   });
 
   it("passes a plugin-declared default mode on as defaultModeId", async () => {

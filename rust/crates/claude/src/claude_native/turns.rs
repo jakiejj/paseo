@@ -1667,7 +1667,7 @@ impl Inner {
                 generation,
             });
             // The CLI gets what a Claude Code child gets (`launch::child_env`), nothing else.
-            let env = launch::child_env(launch::inherited_env(), &launch.env, true);
+            let env = launch::launch_env(&launch, true);
             let launch = paseo_provider::acp::Launch {
                 env,
                 ..launch.clone()
@@ -1999,8 +1999,8 @@ mod tests {
         let inner = Inner::new(&Launch {
             command: "sh".into(),
             args: vec!["-c".into(), script],
-            env: Default::default(),
             adapter: Adapter::Native(crate::claude_native::spawn),
+            ..Default::default()
         });
         let (io, agent) = Conn::in_process_raw(Arc::new(AcpSide(inner.clone())));
         let _ = inner.acp.set(agent);
@@ -2055,6 +2055,7 @@ mod tests {
             args: vec!["-c".into(), script.into(), "claude".into()],
             env: env.map(|(k, v)| (k.to_string(), v)).into(),
             adapter: Adapter::Native(crate::claude_native::spawn),
+            ..Default::default()
         });
         let params = json!({"cwd": dir.path(), "mcpServers": [], "_meta": {"paseo": {}}});
         inner.open(&params, false).await.unwrap();
@@ -2083,8 +2084,8 @@ mod tests {
         let catalog = Catalog::new(&Launch {
             command: "claude".into(),
             args: vec![],
-            env: Default::default(),
             adapter: Adapter::Native(crate::claude_native::spawn),
+            ..Default::default()
         });
         let mut st = St::default();
         st.turns.autonomous = Some("a1".into());

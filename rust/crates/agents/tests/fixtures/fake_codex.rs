@@ -598,6 +598,13 @@ impl Fake {
             Some("thread/loaded/list") if std::path::Path::new("probe-fails").exists() => {
                 send(&json!({"id": id, "error": {"code": -32000, "message": "probe failed"}}));
             }
+            Some("thread/read") if std::path::Path::new("thread-provider").exists() => {
+                let provider = std::fs::read_to_string("thread-provider").unwrap_or_default();
+                reply(
+                    &id,
+                    json!({"thread": {"id": p["threadId"], "modelProvider": provider}}),
+                );
+            }
             Some("thread/loaded/list") => reply(&id, json!({"data": [self.thread()]})),
             Some("thread/backgroundTerminals/list") => {
                 reply(&id, json!({"data": self.background, "nextCursor": null}));

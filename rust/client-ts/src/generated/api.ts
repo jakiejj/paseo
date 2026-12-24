@@ -960,6 +960,21 @@ export interface Methods {
     params: T.UpdateProviderCliParams;
     result: T.CliUpdate;
   };
+  /** Provider accounts with their settings forms and which secrets are set */
+  "provider.instances.list": {
+    params: T.Empty;
+    result: T.AccountList;
+  };
+  /** Add, edit and remove provider accounts on this host */
+  "provider.instances.patch": {
+    params: T.AccountsPatch;
+    result: T.AccountList;
+  };
+  /** Store or clear secrets of a provider account; they are never returned */
+  "provider.instances.secrets.set": {
+    params: T.AccountSecretsParams;
+    result: T.AccountSecretsResult;
+  };
   /** Agent providers with availability and last-seen models and modes */
   "provider.list": {
     params: T.ProviderListParams;
@@ -1744,6 +1759,9 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "provider.installation.inspect.request": { perm: "client", mcp: false, doc: "The provider CLI's installed version from `<cli> --version`, cached 30s; `inspection` is null for a provider that reports no installation" },
   "provider.installation.update.request": { perm: "client", mcp: false, doc: "Run the installed provider CLI's own updater" },
   "provider.installation.update.start": { perm: "client", mcp: false, doc: "Start or join an update and return its current operation" },
+  "provider.instances.list": { perm: "client", mcp: false, doc: "Provider accounts with their settings forms and which secrets are set" },
+  "provider.instances.patch": { perm: "client", mcp: false, doc: "Add, edit and remove provider accounts on this host" },
+  "provider.instances.secrets.set": { perm: "client", mcp: false, doc: "Store or clear secrets of a provider account; they are never returned" },
   "provider.list": { perm: "agent", mcp: true, doc: "Agent providers with availability and last-seen models and modes" },
   "provider.profiles.delete": { perm: "client", mcp: false, doc: "Delete a provider profile" },
   "provider.profiles.list": { perm: "agent", mcp: false, doc: "Provider profiles (named model, mode and options), by provider and name" },

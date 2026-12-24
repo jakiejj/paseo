@@ -173,7 +173,6 @@ async fn settle(changes: &mut broadcast::Receiver<(String, Value)>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::Mutex;
     use std::time::Instant;
@@ -247,8 +246,7 @@ mod tests {
             cwd: PathBuf::from("/work"),
             launch: ProviderLaunch {
                 command: "codex".into(),
-                args: vec![],
-                env: BTreeMap::new(),
+                ..Default::default()
             },
             init,
             adapter,

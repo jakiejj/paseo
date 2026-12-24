@@ -722,7 +722,7 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
         None
     };
     let queued = std::time::Instant::now();
-    let leases = pool.acquire(true, !recipe.light).await?;
+    let leases = pool.acquire(true, !recipe.light, &project).await?;
     let mut wait = queued.elapsed();
     let slot = &leases.last().context("missing slot")?.path;
     let path = slot.join("job");
@@ -919,8 +919,9 @@ async fn run_inner(args: &Args) -> Result<i32> {
                 use std::os::unix::process::CommandExt;
                 return Err(command(cmd)?.exec().into());
             }
+            let project = root().and_then(|r| project_key(&r)).unwrap_or_default();
             let queued = std::time::Instant::now();
-            let leases = pool.acquire(false, true).await?;
+            let leases = pool.acquire(false, true, &project).await?;
             let wait = queued.elapsed();
             let child = if let Some(project) = local_project(&pool) {
                 let mut c =
@@ -930,7 +931,6 @@ async fn run_inner(args: &Args) -> Result<i32> {
             } else {
                 command(cmd)?
             };
-            let project = root().and_then(|r| project_key(&r)).unwrap_or_default();
             return run_job(&pool, &project, child, &leases, wait, true).await;
         }
     }

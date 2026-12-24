@@ -217,6 +217,35 @@ fn dependency_env(
     env
 }
 
+/// Leave out nested projects that `npm ci` in `dir` never installs: they have their own
+/// lockfile and `dir`'s lockfile does not list them or anything inside them. Otherwise each
+/// change to one discards the saved install. A recipe names any that its scripts read.
+fn drop_separate_projects(dir: &Path, inputs: &mut Vec<PathBuf>) -> Result<()> {
+    let path = dir.join("package-lock.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let lock: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
+    let Some(packages) = lock["packages"].as_object() else {
+        return Ok(());
+    };
+    let members: Vec<_> = packages
+        .iter()
+        .flat_map(|(name, pkg)| [Some(name.as_str()), pkg["resolved"].as_str()])
+        .flatten()
+        .map(|p| dir.join(p))
+        .collect();
+    let separate: Vec<_> = inputs
+        .iter()
+        .filter(|p| p.file_name() == Some(OsStr::new("package-lock.json")))
+        .filter_map(|p| p.parent())
+        .filter(|p| *p != dir && !members.iter().any(|m| m.starts_with(p)))
+        .map(Path::to_path_buf)
+        .collect();
+    inputs.retain(|p| !separate.iter().any(|s| p.starts_with(s)));
+    Ok(())
+}
+
 fn user_configs(dir: &Path) -> Vec<PathBuf> {
     let mut configs = Vec::new();
     if let Some(home) = dirs::home_dir() {
@@ -303,6 +332,9 @@ impl Install {
         dir: &Path,
         mut inputs: Vec<PathBuf>,
     ) -> Result<PathBuf> {
+        if self.manager == "npm" {
+            drop_separate_projects(dir, &mut inputs)?;
+        }
         for extra in &self.inputs {
             let path = checked(root, extra)?;
             ensure!(path.is_file(), "input must be a file: {extra}");
@@ -513,6 +545,35 @@ mod tests {
     }
 
     #[test]
+    fn separate_npm_projects_do_not_change_the_key() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::write(
+            root.join("package-lock.json"),
+            r#"{"packages":{"":{},"packages/app":{},"node_modules/app":{"resolved":"packages/app","link":true},"outer/member":{}}}"#,
+        )?;
+        let keep = [
+            "package-lock.json",
+            "packages/app/package.json",
+            // npm ignores a lockfile inside a workspace member.
+            "packages/app/package-lock.json",
+            // No lockfile of its own, so a root script may still install from it.
+            "examples/plain/package.json",
+            "outer/package-lock.json",
+            "outer/member/package.json",
+        ];
+        let separate = [
+            "packages/app/gpui/package.json",
+            "packages/app/gpui/package-lock.json",
+            "packages/app/gpui/masked-view/package.json",
+        ];
+        let mut inputs: Vec<_> = keep.iter().chain(&separate).map(|p| root.join(p)).collect();
+        drop_separate_projects(root, &mut inputs)?;
+        assert_eq!(inputs, keep.map(|p| root.join(p)));
+        Ok(())
+    }
+
+    #[test]
     fn shrinkwrap_is_an_input_but_installed_files_are_not() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let installed = dir.path().join("node_modules");
@@ -539,7 +600,12 @@ mod tests {
         drop(first);
         assert!(crate::pool::lock(&path)?.is_none());
         drop(second);
-        assert!(crate::pool::lock(&path)?.is_some());
+        // A child that another test is starting can hold a copy of the lock until its exec.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            crate::pool::lock_wait(&path),
+        )
+        .await??;
         Ok(())
     }
 

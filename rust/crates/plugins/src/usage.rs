@@ -43,8 +43,8 @@ use tokio::sync::{broadcast, mpsc};
 use tokio::time::Instant;
 
 use crate::provider_env::{
-    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderInstanceRef,
-    ProviderSnapshot, UsageProviders, select_provider_usage_env,
+    ConfiguredProviders, HostProvider, ProviderEnvironment, ProviderEnvironments,
+    ProviderInstanceRef, ProviderSnapshot, UsageProviders, select_provider_usage_env,
 };
 
 /// Where the engine gets its sources: the plugin registry in the daemon, a fixed list in tests.
@@ -210,7 +210,7 @@ fn merge_into(into: &mut Reports, reports: &Reports) {
 fn name_providers(
     reports: &mut Reports,
     configured: Option<&ProviderInstanceRef>,
-    host_providers: &[ProviderInstanceRef],
+    host_providers: &[HostProvider],
 ) {
     for (_, known) in reports {
         known.provider_instances = match configured {
@@ -220,10 +220,10 @@ fn name_providers(
                 .filter(|host| {
                     known.logins.iter().any(|login| {
                         let owner = login.provider.as_ref().or(known.meta.provider.as_ref());
-                        owner == Some(&host.id)
+                        owner == Some(&host.provider)
                     })
                 })
-                .cloned()
+                .map(|host| host.instance.clone())
                 .collect(),
         };
     }
@@ -392,6 +392,43 @@ impl UsageEngine {
         }
     }
 
+    /// Where `meta`'s source looks up a session on `provider`: that provider's own login when it
+    /// has one, else the host's. `None` when the session is on a login the source cannot see.
+    fn session_scope_for(
+        &self,
+        meta: &UsageSourceMeta,
+        provider: &str,
+        model: Option<String>,
+        providers: &UsageProviders,
+    ) -> Option<UsageScope> {
+        if providers.unresolved.contains(provider) {
+            return None;
+        }
+        let host = providers.host_providers.iter();
+        if let Some(host) = host.clone().find(|p| p.instance.id == provider) {
+            return Some(self.session_scope(&host.provider, model));
+        }
+        let mut environments = providers.environments.iter();
+        let Some(account) = environments.find(|p| p.id == provider) else {
+            return Some(self.session_scope(provider, model));
+        };
+        let owner = meta.provider.as_ref() == Some(&account.provider);
+        if !owner && !meta.providers.contains(&account.provider) {
+            return Some(self.session_scope(&account.provider, model));
+        }
+        let found = self
+            .configured_scopes(meta, std::slice::from_ref(account))
+            .pop();
+        let Some((_, _, mut scope)) = found else {
+            // Its settings do not move the login this source reads. An account's are its own.
+            return (account.id == account.provider).then(|| self.session_scope(provider, model));
+        };
+        if let ScopeKind::Session { model: of, .. } = &mut scope.kind {
+            *of = model;
+        }
+        Some(scope)
+    }
+
     /// The configured-provider scopes `meta`'s source discovers, as `(state key, provider, scope)`.
     /// A scope goes only to a source that owns the provider or lists it in `providers`, and its
     /// `env` holds only the base locator keys and the source's `locator_env_keys`. The owner also
@@ -433,14 +470,16 @@ impl UsageEngine {
                     offline: false,
                 },
             };
+            // Two accounts with the same settings are still two providers.
             let key = format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 meta.id,
+                pe.id,
                 canonical(&serde_json::to_value(&scope).unwrap_or(Value::Null))
             );
             if !out.iter().any(|(k, _, _)| *k == key) {
                 let instance = ProviderInstanceRef {
-                    id: pe.provider.clone(),
+                    id: pe.id.clone(),
                     label: pe.label.clone(),
                 };
                 out.push((key, instance, scope));
@@ -463,13 +502,11 @@ impl UsageEngine {
         if let Some(agent_id) = &opts.agent_id {
             let (provider, model) = agent_session(ctx, agent_id).await?;
             let sources = self.sources.usage_sources().await;
-            let scope = self.session_scope(&provider, model.clone());
-            let found = futures::future::join_all(
-                sources
-                    .iter()
-                    .map(|s| self.discover(s.clone(), scope.clone(), None, None)),
-            )
-            .await;
+            let hints = ProviderSnapshot::new(ctx);
+            let providers = self.providers.usage_providers(&hints, &self.env).await;
+            let found = self
+                .discover_session(&sources, &provider, &model, &providers)
+                .await;
             let reports: HashMap<String, Reports> =
                 sources.iter().map(|s| s.meta().id).zip(found).collect();
             let all: Reports = sources
@@ -511,22 +548,39 @@ impl UsageEngine {
     /// a profile is not an agent, so its logins stay out of `known` and the agent scopes.
     pub async fn reports_for_targets(
         self: &Arc<Self>,
+        ctx: &Ctx,
         targets: &[ProfileTarget],
     ) -> Vec<Vec<ReportEntry>> {
         let sources = self.sources.usage_sources().await;
+        let hints = ProviderSnapshot::new(ctx);
+        let providers = self.providers.usage_providers(&hints, &self.env).await;
         let mut out = Vec::with_capacity(targets.len());
         for target in targets {
-            let scope = self.session_scope(&target.provider, target.model.clone());
-            let found = futures::future::join_all(
-                sources
-                    .iter()
-                    .map(|s| self.discover(s.clone(), scope.clone(), None, None)),
-            )
-            .await;
+            let found = self
+                .discover_session(&sources, &target.provider, &target.model, &providers)
+                .await;
             let all: Reports = found.into_iter().flatten().collect();
             out.push(self.fetch_all(all, false, None, None).await);
         }
         out
+    }
+
+    /// What each source finds for a session, in source order.
+    async fn discover_session(
+        &self,
+        sources: &[Arc<dyn UsageSource>],
+        provider: &str,
+        model: &Option<String>,
+        providers: &UsageProviders,
+    ) -> Vec<Reports> {
+        futures::future::join_all(sources.iter().map(|source| async move {
+            let scope = self.session_scope_for(&source.meta(), provider, model.clone(), providers);
+            match scope {
+                Some(scope) => self.discover(source.clone(), scope, None, None).await,
+                None => Reports::new(),
+            }
+        }))
+        .await
     }
 
     async fn list_all(
@@ -540,16 +594,13 @@ impl UsageEngine {
         let agents: Vec<String> = lock(&self.state).by_agent.keys().cloned().collect();
         let sessions =
             futures::future::join_all(agents.iter().map(|a| agent_session(ctx, a))).await;
-        let mut scopes: Vec<(Option<String>, UsageScope)> = vec![(None, self.global_scope())];
+        let mut running: Vec<(String, String, Option<String>)> = Vec::new();
         {
             let mut st = lock(&self.state);
             for (agent, session) in agents.iter().zip(sessions) {
                 match session {
                     Ok((provider, model)) => {
-                        scopes.push((
-                            Some(agent.clone()),
-                            self.session_scope(&provider, model.clone()),
-                        ));
+                        running.push((agent.clone(), provider.clone(), model.clone()));
                         if let Some(s) = st.by_agent.get_mut(agent)
                             && (s.provider != provider || s.model != model)
                         {
@@ -567,82 +618,79 @@ impl UsageEngine {
             }
         }
         let hints = ProviderSnapshot::new(ctx);
-        let UsageProviders {
-            environments,
-            host_providers,
-        } = self.providers.usage_providers(&hints, &self.env).await;
+        let providers = self.providers.usage_providers(&hints, &self.env).await;
         let mut active_configured = HashSet::new();
-        let per_source =
-            sources.iter().map(|source| {
-                // Global first, then the configured providers this source handles, then agents.
-                let meta = source.meta();
-                let mut slots: Vec<(Slot, UsageScope)> = vec![(Slot::Global, self.global_scope())];
-                for (key, instance, scope) in self.configured_scopes(&meta, &environments) {
-                    active_configured.insert(key.clone());
-                    slots.push((Slot::Configured { key, instance }, scope));
+        let per_source = sources.iter().map(|source| {
+            // Global first, then the configured providers this source handles, then agents.
+            let meta = source.meta();
+            let mut slots: Vec<(Slot, UsageScope)> = vec![(Slot::Global, self.global_scope())];
+            for (key, instance, scope) in self.configured_scopes(&meta, &providers.environments) {
+                active_configured.insert(key.clone());
+                slots.push((Slot::Configured { key, instance }, scope));
+            }
+            slots.extend(running.iter().filter_map(|(agent, provider, model)| {
+                let scope = self.session_scope_for(&meta, provider, model.clone(), &providers)?;
+                Some((Slot::Agent(agent.clone()), scope))
+            }));
+            let hints = &hints;
+            let host_providers = &providers.host_providers;
+            async move {
+                let id = meta.id;
+                let found = {
+                    let st = lock(&self.state);
+                    slots
+                        .iter()
+                        .map(|(slot, scope)| {
+                            let (previous, harness) = match slot {
+                                Slot::Global => (st.global.get(&id).cloned(), None),
+                                Slot::Configured { key, instance } => (
+                                    st.configured.get(key).cloned(),
+                                    Some(instance.label.clone()),
+                                ),
+                                Slot::Agent(_) => (None, None),
+                            };
+                            self.discover(source.clone(), scope.clone(), previous, harness)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let mut found = futures::future::join_all(found).await;
+                for ((slot, _), reports) in slots.iter().zip(&mut found) {
+                    match slot {
+                        Slot::Global => name_providers(reports, None, host_providers),
+                        Slot::Configured { instance, .. } => {
+                            name_providers(reports, Some(instance), host_providers);
+                        }
+                        Slot::Agent(_) => {}
+                    }
                 }
-                slots.extend(scopes[1..].iter().filter_map(|(agent, scope)| {
-                    Some((Slot::Agent(agent.clone()?), scope.clone()))
-                }));
-                let hints = &hints;
-                let host_providers = &host_providers;
-                async move {
-                    let id = meta.id;
-                    let found = {
-                        let st = lock(&self.state);
-                        slots
-                            .iter()
-                            .map(|(slot, scope)| {
-                                let (previous, harness) = match slot {
-                                    Slot::Global => (st.global.get(&id).cloned(), None),
-                                    Slot::Configured { key, instance } => (
-                                        st.configured.get(key).cloned(),
-                                        Some(instance.label.clone()),
-                                    ),
-                                    Slot::Agent(_) => (None, None),
-                                };
-                                self.discover(source.clone(), scope.clone(), previous, harness)
-                            })
-                            .collect::<Vec<_>>()
-                    };
-                    let mut found = futures::future::join_all(found).await;
-                    for ((slot, _), reports) in slots.iter().zip(&mut found) {
+                let mut merged = Reports::new();
+                {
+                    let mut st = lock(&self.state);
+                    for ((slot, _), reports) in slots.iter().zip(&found) {
+                        merge_into(&mut merged, reports);
                         match slot {
-                            Slot::Global => name_providers(reports, None, host_providers),
-                            Slot::Configured { instance, .. } => {
-                                name_providers(reports, Some(instance), host_providers);
+                            Slot::Global => {
+                                st.global.insert(id.clone(), reports.clone());
                             }
-                            Slot::Agent(_) => {}
-                        }
-                    }
-                    let mut merged = Reports::new();
-                    {
-                        let mut st = lock(&self.state);
-                        for ((slot, _), reports) in slots.iter().zip(&found) {
-                            merge_into(&mut merged, reports);
-                            match slot {
-                                Slot::Global => {
-                                    st.global.insert(id.clone(), reports.clone());
-                                }
-                                Slot::Configured { key, .. } => {
-                                    st.configured.insert(key.clone(), reports.clone());
-                                }
-                                Slot::Agent(a) => {
-                                    if let Some(s) = st.by_agent.get_mut(a) {
-                                        s.reports.insert(id.clone(), reports.clone());
-                                    }
+                            Slot::Configured { key, .. } => {
+                                st.configured.insert(key.clone(), reports.clone());
+                            }
+                            Slot::Agent(a) => {
+                                if let Some(s) = st.by_agent.get_mut(a) {
+                                    s.reports.insert(id.clone(), reports.clone());
                                 }
                             }
                         }
-                        // The fetches below read their names from here.
-                        st.known.extend(merged.iter().cloned());
                     }
-                    let entries = self
-                        .fetch_all(merged.clone(), force, Some(hints), sink)
-                        .await;
-                    (merged, entries)
+                    // The fetches below read their names from here.
+                    st.known.extend(merged.iter().cloned());
                 }
-            });
+                let entries = self
+                    .fetch_all(merged.clone(), force, Some(hints), sink)
+                    .await;
+                (merged, entries)
+            }
+        });
         let results = futures::future::join_all(per_source).await;
         let mut out = Vec::new();
         let mut known = BTreeMap::new();
@@ -1368,9 +1416,13 @@ impl ProviderSnapshot<'_> {
         }
         let available = self.listed().await?;
         // A provider the daemon does not know is not a reason to hide the report.
-        let active = hinted
-            .iter()
-            .any(|p| available.get(p.as_str()).is_none_or(|p| p.available));
+        let active = hinted.iter().any(|hint| {
+            let mut known = available
+                .values()
+                .filter(|p| p.base() == hint.as_str())
+                .peekable();
+            known.peek().is_none() || known.any(|p| p.available)
+        });
         (!active).then_some(false)
     }
 }
@@ -1526,13 +1578,13 @@ fn without_keys(mut value: Value, keys: &[&str]) -> Value {
 }
 
 /// The engine as the profile usage resolver the agents service reads.
-pub struct EngineProfileUsage(pub Arc<UsageEngine>);
+pub struct EngineProfileUsage(pub Arc<UsageEngine>, pub Ctx);
 
 #[async_trait::async_trait]
 impl ProfileUsage for EngineProfileUsage {
     async fn profile_usage(&self, targets: &[ProfileTarget]) -> Vec<Vec<ProfileUsageReport>> {
         self.0
-            .reports_for_targets(targets)
+            .reports_for_targets(&self.1, targets)
             .await
             .iter()
             .map(|reports| {

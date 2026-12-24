@@ -351,8 +351,9 @@ async fn registry_with(ctx: &Ctx, process: upgrade::Process) -> anyhow::Result<R
     // listings read the usage engine the plugins crate built. The runtime
     // reads a profile when it creates an agent.
     if let Some(engine) = ctx.services.get::<paseo_plugins::usage::UsageEngine>() {
-        let usage: std::sync::Arc<dyn paseo_plugin::usage::ProfileUsage> =
-            std::sync::Arc::new(paseo_plugins::usage::EngineProfileUsage(engine));
+        let usage: std::sync::Arc<dyn paseo_plugin::usage::ProfileUsage> = std::sync::Arc::new(
+            paseo_plugins::usage::EngineProfileUsage(engine, ctx.clone()),
+        );
         ctx.services.put(usage);
     }
     paseo_agents::register_profiles(ctx, &mut reg)?;

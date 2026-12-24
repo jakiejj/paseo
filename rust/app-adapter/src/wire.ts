@@ -128,6 +128,8 @@ export interface SetupSummary {
   status: WorkspaceSetup["status"];
 }
 
+import type { Methods } from "../../client-ts/src/generated/api";
+
 export type {
   Agent,
   AgentStatus,
@@ -327,7 +329,18 @@ export interface ProviderInfo {
    * access). Absent otherwise, and from daemons before it.
    */
   default_mode?: string;
+  /** The provider this one is another account of. */
+  extends?: string;
+  /** Why the provider's configuration keeps it from starting, such as a missing key. */
+  config_error?: string;
 }
+
+/** A provider's account settings, from `provider.instances.list`. */
+export type ProviderAccount = Methods["provider.instances.list"]["result"]["providers"][number];
+/** An edit of one, for `provider.instances.patch`. */
+export type ProviderAccountEdit = NonNullable<
+  Methods["provider.instances.patch"]["params"]["providers"]
+>[string];
 
 /** `file.list` entry; `path` is relative to the workspace root. */
 export interface FileEntry {

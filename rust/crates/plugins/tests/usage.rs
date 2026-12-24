@@ -1011,7 +1011,7 @@ async fn usage_list_streams_reports_from_an_external_plugin() -> anyhow::Result<
 /// A profile's usage is the reports of its provider's session scope, one list per target.
 #[tokio::test]
 async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result<()> {
-    let _ctx = ctx()?;
+    let ctx = ctx()?;
     let source = TestSource::new("claude-usage", Duration::ZERO, vec![]);
     source
         .accounts
@@ -1029,7 +1029,7 @@ async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result
             model: None,
         },
     ];
-    let reports = eng.reports_for_targets(&targets).await;
+    let reports = eng.reports_for_targets(&ctx, &targets).await;
     assert_eq!(reports.len(), 2, "one list per target, in target order");
     assert_eq!(
         reports[0].len(),
@@ -1051,8 +1051,8 @@ async fn profile_targets_get_their_providers_session_reports() -> anyhow::Result
 
 use paseo_plugin::usage::{Launch, ScopeKind};
 use paseo_plugins::provider_env::{
-    ConfiguredProviders, ProviderEnvironment, ProviderEnvironments, ProviderInstanceRef,
-    ProviderSnapshot, UsageProviders,
+    ConfiguredProviders, HostProvider, ProviderEnvironment, ProviderEnvironments,
+    ProviderInstanceRef, ProviderSnapshot, UsageProviders,
 };
 
 type Discover = Box<dyn Fn(&UsageScope) -> anyhow::Result<Vec<UsageAccount>> + Send + Sync>;
@@ -1134,7 +1134,7 @@ impl FixedProviders {
         if let Ok(mut p) = self.0.lock() {
             p.host_providers = providers
                 .iter()
-                .map(|(id, label)| instance(id, label))
+                .map(|(id, label)| host(id, label, id))
                 .collect();
         }
     }
@@ -1160,11 +1160,19 @@ fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 fn provider_env(provider: &str, label: &str, env: &[(&str, &str)]) -> ProviderEnvironment {
     ProviderEnvironment {
+        id: provider.into(),
         provider: provider.into(),
         label: label.into(),
         env: vars(env),
         configured_env_keys: None,
         launch: None,
+    }
+}
+
+fn host(id: &str, label: &str, provider: &str) -> HostProvider {
+    HostProvider {
+        instance: instance(id, label),
+        provider: provider.into(),
     }
 }
 
@@ -1699,13 +1707,14 @@ name = "Plain"
         .await;
     assert_eq!(
         found.host_providers,
-        [instance("plain", "Plain")],
+        [host("plain", "Plain", "plain")],
         "only an enabled provider with nothing of its own runs on the host's logins"
     );
     assert_eq!(
         found.environments,
         [
             ProviderEnvironment {
+                id: "claude".into(),
                 provider: "claude".into(),
                 label: "Claude Work".into(),
                 env: vars(&[
@@ -1720,6 +1729,7 @@ name = "Plain"
                 launch: Some(("claude".into(), vec![])),
             },
             ProviderEnvironment {
+                id: "wrapped".into(),
                 provider: "wrapped".into(),
                 label: "wrapped".into(),
                 env: daemon.clone(),
@@ -1729,6 +1739,129 @@ name = "Plain"
         ],
         "disabled (codex) and unconfigured (plain) providers have no scope"
     );
+    Ok(())
+}
+
+// provider-snapshot-manager.instances.test.ts: "usage discovery sees the instance's env, and skips
+// an instance that cannot resolve" and "only providers that launch with nothing of their own run on
+// the host's logins".
+#[tokio::test]
+async fn accounts_are_discovered_under_their_own_login() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("config.toml"),
+        r#"
+[agents.providers.codex]
+env = { SHARED = "base" }
+
+[agents.providers.team]
+extends = "codex"
+name = "Team"
+env = { CODEX_HOME = "/team" }
+"#,
+    )?;
+    let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
+    let mut reg = ctx.new_registry();
+    reg.method(
+        "provider.list",
+        MethodOpts::internal("test"),
+        |_req, _p: Value| async move {
+            let account = |id: &str, base: &str| {
+                json!({"id": id, "name": id.to_uppercase(), "available": true, "enabled": true, "extends": base})
+            };
+            ApiResult::Ok(json!([
+                {"id": "claude", "name": "Claude", "available": true, "enabled": true},
+                account("preset", "claude"),
+                account("work", "claude"),
+                account("keyless", "claude"),
+                account("team", "codex"),
+            ]))
+        },
+    );
+    reg.method(
+        paseo_core::agent_api::PROVIDER_ACCOUNTS,
+        MethodOpts::internal("test"),
+        |_req, _p: Value| async move {
+            ApiResult::Ok(json!([
+                {"id": "preset", "ready": true},
+                {"id": "work", "ready": true, "env": {"CLAUDE_CONFIG_DIR": "/work"},
+                 "unset_env": ["ANTHROPIC_API_KEY"], "args": ["--x"]},
+                {"id": "keyless", "ready": false},
+                {"id": "team", "ready": true, "env": {"CODEX_HOME": "(set)"}},
+            ]))
+        },
+    );
+    ctx.install_registry(reg);
+
+    let daemon = vars(&[("HOME", "/home/alice"), ("ANTHROPIC_API_KEY", "sk-daemon")]);
+    let found = ConfiguredProviders
+        .usage_providers(&ProviderSnapshot::new(&ctx), &daemon)
+        .await;
+    assert_eq!(
+        found.host_providers,
+        [
+            host("claude", "Claude", "claude"),
+            host("preset", "PRESET", "claude")
+        ]
+    );
+    assert_eq!(found.unresolved, ["keyless".to_string()].into());
+    let [team, work] = found.environments.as_slice() else {
+        anyhow::bail!("{:?}", found.environments);
+    };
+    assert_eq!(
+        (team.id.as_str(), team.provider.as_str()),
+        ("team", "codex")
+    );
+    assert_eq!(team.env["CODEX_HOME"], "/team");
+    assert_eq!(team.env["SHARED"], "base");
+    assert_eq!(
+        (work.id.as_str(), work.provider.as_str()),
+        ("work", "claude")
+    );
+    assert_eq!(
+        work.env,
+        vars(&[("HOME", "/home/alice"), ("CLAUDE_CONFIG_DIR", "/work")])
+    );
+    assert_eq!(work.launch, Some(("claude".into(), vec!["--x".into()])));
+    Ok(())
+}
+
+/// A session of an account is on that account's login, never on the host's.
+#[tokio::test]
+async fn an_accounts_session_reads_its_own_login() -> anyhow::Result<()> {
+    let ctx = ctx()?;
+    let source = ScriptedSource::new(
+        "acme",
+        Some("acme"),
+        &["acme"],
+        &["ACME_CONFIG_DIR"],
+        |scope| {
+            let home = scope.env.get("ACME_CONFIG_DIR");
+            let home = home.map_or("host", String::as_str);
+            Ok(vec![account(home.trim_start_matches('/'), json!(home))])
+        },
+        |_| available(),
+    );
+    let providers = Arc::new(FixedProviders::default());
+    if let Ok(mut p) = providers.0.lock() {
+        *p = UsageProviders {
+            environments: vec![ProviderEnvironment {
+                id: "work".into(),
+                ..provider_env("acme", "Work", &[("ACME_CONFIG_DIR", "/work")])
+            }],
+            host_providers: vec![host("preset", "Preset", "acme")],
+            unresolved: ["keyless".to_string()].into(),
+        };
+    }
+    let e = scoped_engine(vec![source], providers);
+    let target = |provider: &str| paseo_plugin::usage::ProfileTarget {
+        provider: provider.into(),
+        model: None,
+    };
+    let targets = [target("work"), target("preset"), target("keyless")];
+    let found = e.reports_for_targets(&ctx, &targets).await;
+    let found: Vec<_> = found.iter().map(|reports| ids(reports)).collect();
+    assert_eq!(found, [vec!["acme:work"], vec!["acme:host"], vec![]]);
     Ok(())
 }
 

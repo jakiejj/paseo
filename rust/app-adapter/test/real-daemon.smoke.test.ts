@@ -225,6 +225,52 @@ describe.skipIf(!url || !token || !repo)("real Rust daemon", () => {
     }
   });
 
+  // Codex must be a fake (README.md "Smoke test"): this adds and removes an account of it.
+  it.skipIf(!process.env.PASEO_RS_SMOKE_ACCOUNTS)(
+    "duplicates a provider, configures its sign-in and removes it",
+    async () => {
+      const c = new DaemonClient({ url: url!, clientId: "smoke-accounts", password: token! });
+      const id = "codex-smoke";
+      const entry = async () =>
+        (await c.getProvidersSnapshot()).entries.find((e) => e.provider === id);
+      try {
+        await c.connect();
+        await vi.waitFor(() =>
+          expect(c.getLastServerInfoMessage()?.features?.providerInstances).toBe(true),
+        );
+        const made = await c.patchDaemonConfig({
+          providers: { [id]: { extends: "codex", label: "Smoke" } },
+        });
+        expect(made.config.providers?.[id]).toMatchObject({ extends: "codex", enabled: true });
+        await c.refreshProvidersSnapshot({ providers: [id] });
+        expect(await entry()).toMatchObject({ label: "Smoke", extends: "codex", source: "custom" });
+
+        const instanceSettings = { codexHome: { mode: "managed" }, credentialSource: "api_key" };
+        await c.patchDaemonConfig({ providers: { [id]: { instanceSettings } } });
+        expect(await entry()).toMatchObject({
+          status: "error",
+          instanceSettings: { values: instanceSettings, secretStatus: { apiKey: false } },
+        });
+        const set = await c.setProviderInstanceSecrets(id, { apiKey: "sk-smoke-secret" });
+        expect(set).toMatchObject({ error: null, secretStatus: { apiKey: true } });
+        expect((await entry())?.status).toBe("ready");
+        expect(JSON.stringify([await entry(), await c.getDaemonConfig()])).not.toContain(
+          "sk-smoke-secret",
+        );
+        expect(await c.setProviderInstanceSecrets(id, { nope: "x" })).toMatchObject({
+          error: expect.stringContaining("nope"),
+          secretStatus: null,
+        });
+
+        await c.patchDaemonConfig({ removeProviders: [id] });
+        expect(await entry()).toBeUndefined();
+      } finally {
+        await c.close();
+      }
+    },
+    60_000,
+  );
+
   it("reopens an archived Main workspace through the adapter", async () => {
     const c = new DaemonClient({ url: url!, clientId: "smoke-recovery", password: token! });
     try {

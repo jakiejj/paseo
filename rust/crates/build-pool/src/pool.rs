@@ -1,8 +1,9 @@
 //! The lease lives in the invoking process. An upgrade cannot drop its locks.
 use anyhow::{Context, Result, ensure};
-use rustix::process::{Pid, test_kill_process_group};
+use rustix::process::{Pid, test_kill_process, test_kill_process_group};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -257,7 +258,7 @@ impl Pool {
         out.sort();
         Ok(out)
     }
-    fn try_lease(&self, kind: &str, n: usize) -> Result<Option<Lease>> {
+    fn try_lease(&self, kind: &str, n: usize, project: &str) -> Result<Option<Lease>> {
         for i in 0..n {
             let path = self.root.join(format!("{kind}-{i}"));
             fs::create_dir_all(&path)?;
@@ -268,6 +269,8 @@ impl Pool {
                 }
                 let nonce = format!("{}-{}", std::process::id(), stamp());
                 fs::write(path.join("owner"), &nonce)?;
+                // Names its owner, so a lease an older binary takes next is not counted here.
+                fs::write(path.join("project"), format!("{nonce} {project}"))?;
                 return Ok(Some(Lease {
                     path,
                     nonce,
@@ -277,11 +280,65 @@ impl Pool {
         }
         Ok(None)
     }
-    pub async fn acquire(&self, slot: bool, heavy: bool) -> Result<Vec<Lease>> {
+    /// Running jobs per project. Reads files and never probes the locks: even
+    /// taking a free permit for a moment changes admission.
+    fn running(&self, kind: &str, n: usize) -> HashMap<String, usize> {
+        let mut out = HashMap::new();
+        for i in 0..n {
+            let path = self.root.join(format!("{kind}-{i}"));
+            let Ok(owner) = fs::read_to_string(path.join("owner")) else {
+                continue;
+            };
+            let Ok(record) = fs::read_to_string(path.join("project")) else {
+                continue;
+            };
+            // Both files survive the release, so the owner must also be alive.
+            let alive = owner
+                .split_once('-')
+                .and_then(|(pid, _)| pid.parse::<i32>().ok())
+                .filter(|&pid| pid > 1)
+                .and_then(Pid::from_raw)
+                .is_some_and(|pid| test_kill_process(pid).is_ok());
+            if let Some((nonce, project)) = record.split_once(' ')
+                && nonce == owner
+                && alive
+            {
+                *out.entry(project.to_owned()).or_default() += 1;
+            }
+        }
+        out
+    }
+    /// Whether another waiter of this kind goes before `own`.
+    fn yields(&self, own: &Path, kind: &str) -> Result<bool> {
+        let tickets: Vec<_> = self
+            .waiters()?
+            .into_iter()
+            .filter_map(|p| {
+                let name = p.file_name()?.to_str()?.to_owned();
+                if !name.split('-').any(|s| s == kind) {
+                    return None;
+                }
+                let project = fs::read_to_string(&p).unwrap_or_default();
+                Some((name, project))
+            })
+            .collect();
+        let running = if kind == "heavy" {
+            self.running("heavy", self.limits.heavy)
+        } else {
+            self.running("slot", self.limits.slots)
+        };
+        let own = own.file_name().and_then(|n| n.to_str());
+        Ok(next(&tickets, &running).is_some_and(|name| Some(name) != own))
+    }
+    /// `project` is any stable name; an empty one stands for no project.
+    pub async fn acquire(&self, slot: bool, heavy: bool, project: &str) -> Result<Vec<Lease>> {
+        let project = if project.is_empty() { "none" } else { project };
         let kind = if heavy { "heavy" } else { "light" };
         let lane = priority_lane()?;
         let ticket = tempfile::NamedTempFile::new_in(&self.root)?;
         ticket.as_file().lock()?;
+        // Before the ticket is visible, so nobody takes it for an older binary's.
+        fs::write(ticket.path(), project)?;
         let path = self.root.join("queue").join(format!(
             "{lane}{:030}-{kind}-{}",
             stamp(),
@@ -302,15 +359,11 @@ impl Pool {
                 "disk floor"
             } else if heavy && memory.is_some_and(|m| m < self.limits.free_memory_mib) {
                 "memory floor"
-            } else if self.waiters()?.iter().any(|p| {
-                p < &path
-                    && p.file_name()
-                        .is_some_and(|f| f.to_string_lossy().split('-').any(|s| s == kind))
-            }) {
+            } else if self.yields(&path, kind)? {
                 "queued"
             } else {
                 let mut leases = Vec::new();
-                if heavy && let Some(l) = self.try_lease("heavy", self.limits.heavy)? {
+                if heavy && let Some(l) = self.try_lease("heavy", self.limits.heavy, project)? {
                     leases.push(l)
                 }
                 if !heavy || !leases.is_empty() {
@@ -319,7 +372,7 @@ impl Pool {
                         crate::metrics::admitted(self);
                         return Ok(leases);
                     }
-                    if let Some(l) = self.try_lease("slot", self.limits.slots)? {
+                    if let Some(l) = self.try_lease("slot", self.limits.slots, project)? {
                         leases.push(l);
                         // TEMP(build-metrics): remove after 2027-01-06
                         crate::metrics::admitted(self);
@@ -345,16 +398,40 @@ impl Pool {
         }
     }
 }
-/// Queue tickets are `{lane}{stamp:030}-{kind}-{pid}` and waiters yield to
-/// any ticket of their kind that sorts first. Normal tickets have an empty
-/// lane, the format older binaries write. Deploy tickets start with `0-`,
-/// which sorts before every all-digit stamp, so normal waiters of either
-/// binary yield to them while deploys keep arrival order among themselves.
-/// Nothing preempts a held permit.
+/// The ticket that goes next, from `(file name, project)` pairs of one kind.
+/// Deploys go first, in arrival order. Then the project with the fewest running
+/// jobs, and the earliest arrival when projects tie.
+///
+/// An older binary writes no project and yields to every ticket that sorts
+/// before its own. Under two rules, waiters could each yield to another forever,
+/// so everyone keeps arrival order until those tickets are gone.
+fn next<'a>(tickets: &'a [(String, String)], running: &HashMap<String, usize>) -> Option<&'a str> {
+    let arrival = tickets.iter().any(|(_, project)| project.is_empty());
+    tickets
+        .iter()
+        .min_by_key(|(name, project)| {
+            let deploy = name.starts_with(DEPLOY_LANE);
+            let share = if arrival || deploy {
+                0
+            } else {
+                running.get(project).copied().unwrap_or_default()
+            };
+            (!deploy, share, name)
+        })
+        .map(|(name, _)| name.as_str())
+}
+
+const DEPLOY_LANE: &str = "0-";
+
+/// Queue tickets are `{lane}{stamp:030}-{kind}-{pid}` and hold the project's
+/// key; [`next`] picks among them. Normal tickets have an empty lane, the
+/// format older binaries write. Deploy tickets start with `0-`, which sorts
+/// before every all-digit stamp, so waiters of an older binary yield to them
+/// too. Nothing preempts a held permit.
 fn priority_lane() -> Result<&'static str> {
     match std::env::var("PASEO_BUILD_PRIORITY").as_deref() {
         Err(std::env::VarError::NotPresent) | Ok("" | "normal") => Ok(""),
-        Ok("deploy") => Ok("0-"),
+        Ok("deploy") => Ok(DEPLOY_LANE),
         _ => anyhow::bail!("PASEO_BUILD_PRIORITY must be deploy or normal"),
     }
 }
@@ -381,6 +458,38 @@ pub async fn lock_wait(path: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projects_take_turns_after_deploys() {
+        let t = |name: &str, project: &str| (name.to_owned(), project.to_owned());
+        let running = HashMap::from([("a".to_owned(), 2), ("b".to_owned(), 1)]);
+        let mut tickets = vec![t("01-heavy-1", "a"), t("02-heavy-2", "a")];
+        // One project alone may use everything, in arrival order.
+        assert_eq!(next(&tickets, &running), Some("01-heavy-1"));
+        tickets.push(t("03-heavy-3", "b"));
+        assert_eq!(next(&tickets, &running), Some("03-heavy-3"));
+        // A project that runs nothing passes both. Ties go to the earliest.
+        tickets.push(t("04-heavy-4", "c"));
+        tickets.push(t("05-heavy-5", "d"));
+        assert_eq!(next(&tickets, &running), Some("04-heavy-4"));
+        tickets.push(t("0-07-heavy-7", "a"));
+        tickets.push(t("0-06-heavy-6", "a"));
+        assert_eq!(next(&tickets, &running), Some("0-06-heavy-6"));
+        assert_eq!(next(&[], &running), None);
+    }
+
+    #[test]
+    fn a_ticket_from_an_older_binary_restores_arrival_order() {
+        let t = |name: &str, project: &str| (name.to_owned(), project.to_owned());
+        let running = HashMap::from([("a".to_owned(), 2)]);
+        let tickets = [
+            t("01-heavy-1", "a"),
+            t("02-heavy-2", ""),
+            t("03-heavy-3", "b"),
+        ];
+        assert_eq!(next(&tickets, &running), Some("01-heavy-1"));
+        assert_eq!(next(&tickets[1..], &running), Some("02-heavy-2"));
+    }
 
     #[test]
     fn default_capacity_scales_with_the_host() {

@@ -103,6 +103,10 @@ pub const HOST_APPROVAL_ASK: &str = "agent.host_approval.ask";
 /// [`AgentApi::provider_plugins_reload`]).
 pub const PROVIDER_PLUGINS_RELOAD: &str = "provider.plugins.reload";
 
+/// How each provider account launches, for usage discovery. Carries no secret. Not in
+/// [`METHODS`]: a daemon runs beside an older holder without it.
+pub const PROVIDER_ACCOUNTS: &str = "provider.instances.launches";
+
 /// Agent events for host services; see [`follow`].
 pub const EVENTS: &str = "agent.events";
 
