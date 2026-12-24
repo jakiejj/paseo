@@ -4,6 +4,8 @@ mod builds;
 mod cache;
 pub use cache::restore_new_workspace;
 mod cargo;
+// TEMP(build-metrics): remove after 2027-01-06
+mod metrics;
 mod pool;
 mod seed;
 pub mod shims;
@@ -235,9 +237,13 @@ async fn run_child(mut cmd: Command, leases: &[Lease]) -> Result<i32> {
         tokio::time::sleep(Duration::from_millis(450)).await;
         let _ = kill_process_group(pid, Signal::KILL);
     }
-    if status.is_none() {
-        child.wait().await?;
-    }
+    // TEMP(build-metrics): remove after 2027-01-06
+    // On removal keep the original child.wait().await? when status is None.
+    let finished = match status {
+        Some(s) => s,
+        None => child.wait().await?,
+    };
+    metrics::ended(finished, status.is_none());
     for l in leases {
         if !pool::active(&l.path)? {
             fs::remove_file(l.path.join("pgid"))?;
@@ -425,6 +431,8 @@ async fn run_job(
     let command = describe(&cmd);
     let since = std::time::SystemTime::now();
     let started = std::time::Instant::now();
+    // TEMP(build-metrics): remove after 2027-01-06
+    metrics::starting();
     let code = if checkout && tool == "npm" && cmd.get_args().eq(["ci"]) && may_adopt() {
         cache::interactive(pool, project, cmd, leases).await?
     } else {
@@ -644,11 +652,17 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
     let started = pool::stamp();
     let jobs = pool.root.join("jobs");
     let receipt = jobs.join(format!("{key}.pass"));
+    // TEMP(build-metrics): remove after 2027-01-06
+    metrics::recipe(name, &rev, recipe.light);
     let _same = if recipe.share && !seed {
+        // TEMP(build-metrics): remove after 2027-01-06
+        metrics::blocked("shared");
         let guard = pool::lock_wait(&jobs.join(&key)).await?;
         if let Ok(v) = fs::read_to_string(&receipt)
             && v.parse::<u128>().is_ok_and(|t| t > started)
         {
+            // TEMP(build-metrics): remove after 2027-01-06
+            metrics::joined(pool);
             eprintln!("build pool: joined {name} at {rev}");
             return Ok(0);
         }
@@ -770,6 +784,8 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
     );
     let mut code = 0;
     for step in &recipe.steps {
+        // TEMP(build-metrics): remove after 2027-01-06
+        metrics::step(step);
         code = run_job(pool, &project, prepare(step)?, &leases, wait, false).await?;
         wait = Duration::ZERO;
         if code != 0 {
@@ -817,7 +833,12 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
     Ok(0)
 }
 
+// TEMP(build-metrics): remove after 2027-01-06
 pub async fn run(args: &Args) -> Result<i32> {
+    metrics::scope(run_inner(args)).await
+}
+
+async fn run_inner(args: &Args) -> Result<i32> {
     let pool = Pool::open()?;
     match &args.action {
         Action::Status => pool.status()?,

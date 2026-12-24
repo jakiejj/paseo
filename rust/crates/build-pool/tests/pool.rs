@@ -72,6 +72,8 @@ impl Fixture {
             "PASEO_BUILD_PERMIT",
             "PASEO_BUILD_OWNER",
             "PASEO_BUILD_ACTIVE",
+            // TEMP(build-metrics): remove after 2027-01-06
+            "PASEO_BUILD_METRICS",
             "PASEO_BUILD_PRIORITY",
             "PASEO_CARGO_GATED",
             "GIT_DIR",
@@ -129,10 +131,62 @@ fn nested_exec_uses_one_permit_while_other_builds_queue() {
     assert!(first.wait().success());
     assert_eq!(next.wait().code(), Some(37));
     assert!(p.root().join("second").exists());
+    // TEMP(build-metrics): remove after 2027-01-06
+    let rows = metrics(&p);
+    let waited = &rows[1];
+    assert_eq!(waited["heavyBusyQueued"], 1);
+    assert_eq!(waited["heavyBusyAdmitted"], 0);
+    assert!(waited["waitSecs"]["heavy"].as_f64().expect("heavy wait") > 0.);
+    assert_eq!(waited["mode"], "exec");
+    assert!(waited["signal"].is_null());
     assert_eq!(
         fs::read_dir(p.root().join("queue")).expect("queue").count(),
         0
     );
+}
+
+// TEMP(build-metrics): remove after 2027-01-06
+fn metrics(p: &Fixture) -> Vec<serde_json::Value> {
+    fs::read_to_string(p.root().join("builds.jsonl"))
+        .expect("read build log")
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).expect("parse row")["metrics"].clone()
+        })
+        .collect()
+}
+
+// TEMP(build-metrics): remove after 2027-01-06
+#[test]
+fn metrics_preserve_signals_exit_codes_and_output_even_if_sampling_fails() {
+    let p = Fixture::new();
+    let run = |enabled: &str, script: &str| {
+        p.command(BIN)
+            .env("PASEO_BUILD_METRICS", enabled)
+            .args(["exec", "--", "sh", "-c", script])
+            .output()
+            .expect("run command")
+    };
+    assert_eq!(run("1", "kill -TERM $$").status.code(), Some(1));
+    assert_eq!(metrics(&p)[0]["signal"], 15);
+    assert!(run("0", "true").status.success());
+    let log = fs::read_to_string(p.root().join("builds.jsonl")).expect("read build log");
+    assert!(!log.lines().last().expect("last job").contains("metrics"));
+    // An unreadable sample in an unused permit must not affect the first permit.
+    fs::write(
+        p.root().join("limits.json"),
+        r#"{"slots":2,"heavy":2,"freeDiskGib":0,"freeMemoryMib":0}"#,
+    )
+    .expect("write limits");
+    fs::create_dir_all(p.root().join("heavy-1/owner")).expect("break sampling");
+    let out = run("1", "printf hello; printf world >&2; exit 42");
+    assert_eq!(out.status.code(), Some(42));
+    assert_eq!(out.stdout, b"hello");
+    assert_eq!(out.stderr, b"world");
+    let rows = metrics(&p);
+    assert!(rows[2]["heavyBusyQueued"].is_null());
+    assert!(rows[2]["heavyBusyAdmitted"].is_null());
+    assert_eq!(rows[2]["class"], "heavy");
 }
 
 #[test]
@@ -276,6 +330,15 @@ fn concurrent_checks_join_and_clean_up_even_after_a_later_failure() {
     fs::write(p.root().join("fail"), "").expect("failure flag");
     assert_eq!(Job::start(&mut run()).wait().code(), Some(31));
     assert!(!job.exists());
+    // TEMP(build-metrics): remove after 2027-01-06
+    let rows = metrics(&p);
+    assert_eq!(rows[0]["recipe"], "check");
+    assert_eq!(rows[1]["step"], 1);
+    assert_eq!(rows[2]["joined"], true);
+    assert!(rows[2]["waitSecs"]["shared"].as_f64().expect("shared wait") > 0.);
+    assert_eq!(rows[0]["inputId"].as_str().expect("input id").len(), 64);
+    assert_eq!(rows[0]["inputId"], rows[3]["inputId"]);
+    assert_ne!(rows[0]["inputId"], rows[1]["inputId"]);
     assert_eq!(
         fs::read_to_string(repo.join("input")).expect("original"),
         "original"

@@ -10,6 +10,8 @@ anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
 hex.workspace = true
+# TEMP(build-metrics): remove after 2027-01-06
+nix = { version = "0.32", features = ["resource"] }
 rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json.workspace = true
