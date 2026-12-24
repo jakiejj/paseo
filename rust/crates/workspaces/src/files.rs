@@ -279,12 +279,10 @@ pub fn search(
     } else {
         query
     };
-    let suffix_path = suffix.then(|| Path::new(query));
-    let query: Vec<char> = query
-        .to_lowercase()
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
+    // As in the TypeScript daemon, a link may differ in case from the file.
+    let query = query.to_lowercase();
+    let suffix_path = suffix.then(|| Path::new(&query));
+    let query: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).collect();
     let walker = ignore::WalkBuilder::new(&root)
         .hidden(false)
         .filter_entry(move |e| e.file_name() != ".git" && e.file_name() != ".jj" && !skip(e.path()))
@@ -295,7 +293,7 @@ pub fn search(
             continue;
         }
         let rel = rel_of(&root, entry.path());
-        if suffix_path.is_some_and(|q| !Path::new(&rel).ends_with(q)) {
+        if suffix_path.is_some_and(|q| !Path::new(&rel.to_lowercase()).ends_with(q)) {
             continue;
         }
         if let Some(score) = fuzzy_score(&query, &rel) {

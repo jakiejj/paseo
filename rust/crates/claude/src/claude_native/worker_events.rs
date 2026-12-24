@@ -48,7 +48,6 @@ pub(super) struct WorkerEvents {
     foreground: bool,
     /// The turn the runtime can steer.
     turn_id: Option<String>,
-    prompt_cancelled: bool,
     autonomous_id: Option<String>,
     can_stop: Option<bool>,
     idle: Option<bool>,
@@ -59,9 +58,6 @@ pub(super) struct WorkerEvents {
 impl WorkerEvents {
     pub(super) fn set_foreground(&mut self, foreground: bool) {
         self.foreground = foreground;
-        if foreground {
-            self.prompt_cancelled = false;
-        }
     }
 
     /// The subagents a resumed session's history holds, listed without an update.
@@ -71,10 +67,6 @@ impl WorkerEvents {
 
     pub(super) fn active_turn(&self) -> Option<&str> {
         self.turn_id.as_deref()
-    }
-
-    pub(super) fn cancelled(&self) -> bool {
-        self.prompt_cancelled
     }
 
     /// Whether the listed task `id` can be stopped.
@@ -168,18 +160,20 @@ impl WorkerEvents {
 
     fn finish_turn(&mut self, event: &Event, turn: Option<&str>) {
         // Match AgentManager.applyActiveTurnTerminal before applying any side effects.
-        if turn.is_some() && self.turn_id.is_some() && turn != self.turn_id.as_deref() {
+        // A turn of Claude's own can end behind a prompt that was sent meanwhile.
+        let autonomous = turn.is_some() && self.autonomous_id.as_deref() == turn;
+        let active = turn.is_none() || self.turn_id.is_none() || turn == self.turn_id.as_deref();
+        if !autonomous && !active {
             return;
         }
-        self.turn_id = None;
-        if *event == Event::TurnCanceled {
-            self.prompt_cancelled = true;
+        if active {
+            self.turn_id = None;
         }
         // Foreground prompts end through the RPC result. Send the complete inventory first
         // for both paths, before the runtime is free to consider releasing the process.
         self.hold();
         self.publish();
-        if let Some(id) = self.autonomous_id.take() {
+        if autonomous && let Some(id) = self.autonomous_id.take() {
             self.sent.push(json!({
                 "sessionUpdate": "async_task_state_update",
                 "asyncTaskId": id,
@@ -233,9 +227,32 @@ mod tests {
         e.set_foreground(true);
         e.observe(Event::TurnStarted, Some("f2"), 0);
         e.observe(Event::TurnCanceled, Some("f1"), 0);
-        assert_eq!((e.active_turn(), e.cancelled()), (Some("f2"), false));
+        assert_eq!(e.active_turn(), Some("f2"));
         e.observe(Event::TurnCanceled, Some("f2"), 0);
-        assert_eq!((e.active_turn(), e.cancelled()), (None, true));
+        assert_eq!(e.active_turn(), None);
+    }
+
+    #[test]
+    fn a_wake_up_ends_behind_a_prompt_sent_meanwhile() {
+        let mut e = WorkerEvents::default();
+        e.observe(Event::TurnStarted, Some("a1"), 0);
+        e.set_foreground(true);
+        e.observe(Event::TurnStarted, Some("f1"), 0);
+        e.observe(Event::TurnCompleted, Some("a1"), 0);
+        assert_eq!(e.active_turn(), Some("f1"));
+        e.observe(Event::TurnCompleted, Some("f1"), 0);
+        e.set_foreground(false);
+        e.set_can_stop(true, true);
+        assert_eq!(
+            kinds(&mut e),
+            [
+                "async_task_spawned",
+                "idle=false stop=false",
+                "ended \"completed\"",
+                "idle=false stop=false",
+                "idle=true stop=true",
+            ]
+        );
     }
 
     #[test]

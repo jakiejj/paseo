@@ -94,16 +94,23 @@ macro_rules! cases {
     };
 }
 
+// The recordings predate upstream's f124705e8, which native follows. These gaps are its changes:
+// - autonomous_prompt: a turn of Claude's own ends with its own result, not when a prompt is sent
+//   behind it, and that result no longer answers the prompt.
+// - cancel_before_start: the runtime is idle once Claude gave the prompt back, just after the
+//   answer. The normalizer folds that frame into the next prompt's.
+// - cancel_subagent: the runtime is idle once Claude finished the turn it was told to stop.
+// - crash_mid_turn, crash_plan: nothing runs once Claude is gone, so the runtime is idle.
 cases! {
     claude_native_parity_autonomous_cancel: [],
-    claude_native_parity_autonomous_prompt: [],
+    claude_native_parity_autonomous_prompt: [Timeline, Work],
     claude_native_parity_autonomous_steer: [],
     claude_native_parity_background_shell: [],
     claude_native_parity_background_stop: [],
     claude_native_parity_bad_requests: [],
-    claude_native_parity_cancel_before_start: [],
+    claude_native_parity_cancel_before_start: [Work],
     claude_native_parity_cancel_permission: [],
-    claude_native_parity_cancel_subagent: [],
+    claude_native_parity_cancel_subagent: [Work],
     claude_native_parity_cancel_subagents: [],
     claude_native_parity_cancel_tool: [],
     claude_native_parity_catalog_probe: [],
@@ -111,8 +118,8 @@ cases! {
     claude_native_parity_compaction: [],
     claude_native_parity_crash_idle: [],
     claude_native_parity_crash_stdout_held: [],
-    claude_native_parity_crash_mid_turn: [],
-    claude_native_parity_crash_plan: [],
+    claude_native_parity_crash_mid_turn: [Work],
+    claude_native_parity_crash_plan: [Work],
     claude_native_parity_error_api: [],
     claude_native_parity_error_auth: [],
     claude_native_parity_error_max_turns: [],

@@ -27,6 +27,7 @@ mod partial_json;
 pub(crate) mod permissions;
 mod presentation;
 mod rewind;
+mod runs;
 mod timeline;
 #[allow(dead_code)]
 mod tool_detail;
@@ -792,6 +793,13 @@ impl Inner {
             // delivered (the SDK's `handleControlRequest`).
             if st.closed || !st.turns.owns(generation) || st.ask_from(generation, cli_id).is_some()
             {
+                return;
+            }
+            // Work we stopped gets no prompt. A subagent can outlive it, so its ask still counts.
+            if st.turns.asks_for_stopped_work() && !request["agent_id"].is_string() {
+                let refused = json!({"behavior": "deny", "message": permissions::CANCELED});
+                let result = permissions::sdk_result(refused, tool_use_id.as_ref());
+                st.to_cli(control_success(cli_id, result));
                 return;
             }
             let (session_id, mode, cwd, servers) = match &st.session {

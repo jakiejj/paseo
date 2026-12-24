@@ -934,9 +934,20 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
     let resumed = e.call("agent.subagents", params.clone()).await?;
     assert_eq!(resumed["subagents"][0]["status"], "running");
     append("task_complete")?;
-    let finished = e.call("agent.subagents", params).await?;
+    let finished = e.call("agent.subagents", params.clone()).await?;
     assert_eq!(finished["subagents"][0]["status"], "completed");
     assert!(finished["subagents"][0]["archived_at"].is_null());
+
+    // It runs in the agent's provider process, so the next daemon finds none running.
+    append("task_started")?;
+    let Env { dir, ctx } = e;
+    paseo_agents::shutdown(&ctx).await;
+    drop(ctx);
+    let ctx = boot(dir.path(), Db::open(&db_path)?).await?;
+    let e = Env { dir, ctx };
+    let after = e.call("agent.subagents", params).await?;
+    assert_eq!(after["subagents"][0]["status"], "canceled", "{after}");
+    assert_eq!(after["active"], false);
     Ok(())
 }
 
@@ -1228,5 +1239,42 @@ async fn agents_stop_others_only_when_the_user_asked() -> anyhow::Result<()> {
     // Not a way to delete another agent.
     let err = call("agent.delete", asked).await.err();
     assert_eq!(err.map(|e| e.code), Some("forbidden".into()));
+    Ok(())
+}
+
+/// The provider can take a while to open a session. A workspace archived meanwhile gets no agent.
+#[tokio::test]
+async fn an_import_into_a_workspace_archived_meanwhile_is_refused() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let gate = dir.path().join("go");
+    write_config_with(
+        dir.path(),
+        &format!(", FAKE_ACP_INIT_GATE = {:?}", gate.to_string_lossy()),
+    )?;
+    std::fs::create_dir_all(dir.path().join("repo4"))?;
+    let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
+    let e = Env { dir, ctx };
+    let import = e.call(
+        "agent.import",
+        json!({"provider": "fake", "session_id": "old-1", "workspace_id": "wks_4"}),
+    );
+    let archive = async {
+        while e.log().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        std::fs::write(e.dir.path().join("repo4.archived"), "")?;
+        std::fs::write(&gate, "")
+    };
+    let (imported, archived) = tokio::join!(import, archive);
+    archived?;
+    let refused = imported.err().map(|e| (e.code, e.message));
+    let message = "workspace is no longer active".to_string();
+    assert_eq!(refused, Some(("conflict".into(), message)));
+    assert_eq!(e.call("agent.list", json!({})).await?, json!([]));
+    let running: i64 = e
+        .ctx
+        .db
+        .with(|c| Ok(c.query_row("SELECT count(*) FROM agent_processes", [], |r| r.get(0))?))?;
+    assert_eq!(running, 0);
     Ok(())
 }

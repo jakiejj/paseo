@@ -839,6 +839,9 @@ struct Live {
     mcp: Vec<Value>,
     /// Follows the session's background tasks; dropping it clears them.
     tasks: Option<Arc<tasks::TaskGuard>>,
+    /// When its process started (Unix ms). Not set for an import: the session may still have
+    /// work from the process it was imported from.
+    runs_since: Option<i64>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3245,6 +3248,7 @@ impl AgentRt {
                 ProjectConfig::default()
             });
         let handler: Arc<dyn Handler> = self.clone();
+        let started = now_ms();
         let conn = Conn::spawn(
             &launch,
             Path::new(&Self::run_dir(&agent, &ws.path)),
@@ -3275,7 +3279,8 @@ impl AgentRt {
             handshake.await
         };
         match result {
-            Ok(live) => {
+            Ok(mut live) => {
+                live.runs_since = (start != SessionStart::Import).then_some(started);
                 let mut st = self.st.lock().await;
                 if st.epoch != epoch {
                     // Archived while we started: archive found no process to
@@ -3702,6 +3707,7 @@ impl AgentRt {
             shared_sent: Arc::new(AtomicBool::new(false)),
             mcp,
             tasks,
+            runs_since: None,
         })
     }
 
@@ -6132,7 +6138,17 @@ impl Agents {
             rt.update(&mut st, |a| a.status = AgentStatus::Starting)
                 .await;
         }
-        let res = rt.ensure_live(SessionStart::Import).await;
+        let mut res = rt.ensure_live(SessionStart::Import).await.map(drop);
+        // The workspace may have been archived while the provider opened the session.
+        if res.is_ok() {
+            res = match self.ctx.workspace(&rt.agent().workspace_id).await {
+                Ok(ws) if ws.archived => Err(ApiError::conflict("workspace is no longer active")),
+                found => found.map(drop),
+            };
+            if res.is_err() {
+                rt.stop_process().await;
+            }
+        }
         let mut st = rt.st.lock().await;
         match res {
             Ok(_) => {

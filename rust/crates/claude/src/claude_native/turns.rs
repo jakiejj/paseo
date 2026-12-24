@@ -17,11 +17,12 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::catalog::Catalog;
 use super::launch::warnings;
+use super::runs::{self, Autonomous, Owner, Runs};
 use super::worker_events::Event;
 use super::{CliSide, Inner, St, launch, now_ms, random_uuid, turn_error, turn_text};
 use paseo_provider::acp::{Conn, RpcError};
 
-/// How long `awaitWithTimeout` waits for an interrupt.
+/// `STOP_SETTLEMENT_TIMEOUT_MS`: how long a stop waits for Claude to finish the stopped turn.
 const INTERRUPT_WAIT: Duration = Duration::from_secs(3);
 /// How long `stopBackgroundWork` waits for the task to end.
 const STOP_WAIT: Duration = Duration::from_secs(15);
@@ -81,15 +82,10 @@ pub(super) struct Foreground {
     uuid: String,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Unstarted {
-    Prompt,
-    Steer,
-}
-
 /// How the runtime's prompt ended (`runProviderTurn`).
 enum Ended {
     Returned,
+    Canceled,
     Threw(String),
 }
 
@@ -99,17 +95,12 @@ pub(super) struct Turns {
     pub(super) query: Option<Query>,
     /// The process whose exit still matters (`childProcess`).
     pub(super) child: Option<u64>,
-    /// The query that owns the current turn (`activeForegroundQuery`).
-    active_query: Option<u64>,
     /// The callers waiting for the launch in flight (`queryStart`).
     launching: Option<Vec<oneshot::Sender<Launched>>>,
     foreground: Option<Foreground>,
     autonomous: Option<String>,
     notification_turn: Option<String>,
-    main_in_flight: bool,
-    interrupt_abort: bool,
-    /// Messages Claude has not started, in the order sent.
-    unstarted: Vec<(String, Unstarted)>,
+    pub(super) runs: Runs,
     withheld_reply: Vec<Value>,
     has_assistant_text: bool,
     /// The turn and the code of the error Claude last reported.
@@ -139,11 +130,40 @@ pub(super) struct Turns {
 }
 
 impl Turns {
+    /// The turn Claude is working on (`currentTurnId`). A prompt queued behind an autonomous turn
+    /// is not it yet.
     fn turn_id(&self) -> Option<&str> {
-        self.foreground
-            .as_ref()
-            .map(|f| f.id.as_str())
-            .or(self.autonomous.as_deref())
+        self.autonomous
+            .as_deref()
+            .or(self.foreground.as_ref().map(|f| f.id.as_str()))
+    }
+
+    /// The turn a frame's events belong to, if that turn is open (`turnIdFor`).
+    fn turn_id_for(&self, owner: &Owner) -> Option<String> {
+        match owner {
+            Owner::None => self.turn_id().map(String::from),
+            Owner::Prompt(uuid) => self
+                .foreground
+                .as_ref()
+                .filter(|f| f.uuid == *uuid)
+                .map(|f| f.id.clone()),
+            Owner::Autonomous => self.autonomous.clone(),
+            Owner::Stopped | Owner::Dropped(_) => None,
+        }
+    }
+
+    /// Whether what the main session asks now comes from work we stopped.
+    pub(super) fn asks_for_stopped_work(&self) -> bool {
+        self.runs.owner() == Owner::Stopped
+    }
+
+    /// Claude has a turn that settings or a steer must not take the process from.
+    fn has_running_turn(&self) -> bool {
+        self.autonomous.is_some()
+            || self
+                .foreground
+                .as_ref()
+                .is_some_and(|f| !self.runs.is_held_back(&f.uuid))
     }
 
     pub(super) fn owns(&self, generation: u64) -> bool {
@@ -165,14 +185,6 @@ fn errors(msg: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|e| e.as_str().map(String::from))
         .collect()
-}
-
-/// Port of `readClaudeCommandLifecycle` (agent.ts): the message's uuid and state.
-fn command_lifecycle(msg: &Value) -> Option<(&str, &str)> {
-    let state = msg["state"].as_str()?;
-    (msg["type"] == "command_lifecycle"
-        && ["queued", "started", "completed", "cancelled"].contains(&state))
-    .then_some((msg["command_uuid"].as_str()?, state))
 }
 
 /// Port of `extractSessionIdRaw` (agent.ts), trimmed.
@@ -276,6 +288,11 @@ impl St {
     /// Port of `notifySubscribers` (agent.ts) and `WorkerSession.observe` (rs-worker.ts).
     pub(super) fn emit(&mut self, event: Event) {
         let turn = self.turns.turn_id().map(String::from);
+        self.emit_in(turn, event);
+    }
+
+    /// [`St::emit`] for the turn `turn`, which need not be the one Claude works on.
+    fn emit_in(&mut self, turn: Option<String>, event: Event) {
         let terminal = event.terminal();
         if terminal {
             self.end_turn_hooks();
@@ -301,7 +318,8 @@ impl St {
         // `runProviderTurn`: the prompt ends with its own turn's first terminal.
         if t.busy && t.ended.is_none() && turn.as_ref().is_none_or(|id| *id == t.prompt_turn) {
             t.ended = match &event {
-                Event::TurnCompleted | Event::TurnCanceled => Some(Ended::Returned),
+                Event::TurnCompleted => Some(Ended::Returned),
+                Event::TurnCanceled => Some(Ended::Canceled),
                 Event::TurnFailed { error, .. } => Some(Ended::Threw(error.clone())),
                 _ => None,
             };
@@ -342,8 +360,7 @@ impl St {
         let t = &self.turns;
         t.foreground.is_none()
             && t.autonomous.is_none()
-            && !t.main_in_flight
-            && t.unstarted.is_empty()
+            && t.runs.is_idle()
             && self.permissions.is_empty()
     }
 
@@ -371,12 +388,12 @@ impl St {
     fn prompt_reply(&mut self, ended: Ended) -> Reply {
         let bound = self.session.as_ref().is_some_and(|s| s.claude_id.is_some());
         let error = match ended {
+            Ended::Canceled => return Ok(json!({"stopReason": "cancelled"})),
             Ended::Threw(error) => Some(error),
             Ended::Returned if !bound => Some("Session ID not set after run completed".into()),
             Ended::Returned => None,
         };
         match error {
-            _ if self.events.cancelled() => Ok(json!({"stopReason": "cancelled"})),
             Some(e) => Err(turn_error(
                 e,
                 self.turns.failure_code.clone().filter(|c| !c.is_empty()),
@@ -584,18 +601,18 @@ impl St {
         if event != Event::TurnCompleted {
             self.flush_pending();
         }
-        self.emit(event);
-        self.clear_turn();
+        let turn = self.turns.foreground.as_ref().map(|f| f.id.clone());
+        self.emit_in(turn, event);
+        self.clear_foreground();
+        self.turns.has_assistant_text = false;
     }
 
-    /// The foreground turn is over, or the autonomous one when there is none.
-    fn clear_turn(&mut self) {
+    /// Port of `clearForegroundTurn` (agent.ts).
+    fn clear_foreground(&mut self) {
         let t = &mut self.turns;
-        if t.foreground.take().is_none() {
-            t.autonomous = None;
+        if let Some(prompt) = t.foreground.take() {
+            t.runs.discard_if_held_back(&prompt.uuid);
         }
-        t.active_query = None;
-        t.has_assistant_text = false;
     }
 
     /// Port of `dispatchEvents` (agent.ts).
@@ -606,7 +623,10 @@ impl St {
             self.emit(event);
         }
         if terminal {
-            self.clear_turn();
+            self.turns.has_assistant_text = false;
+            if self.turns.autonomous.take().is_none() {
+                self.clear_foreground();
+            }
         }
     }
 
@@ -621,7 +641,6 @@ impl St {
         };
         let t = &mut self.turns;
         t.autonomous = Some(id);
-        t.active_query = t.query.as_ref().map(|q| q.generation);
         t.has_assistant_text = false;
         self.begin_turn_hooks();
         self.emit(Event::TurnStarted);
@@ -635,7 +654,6 @@ impl St {
         self.emit(Event::TurnCompleted);
         let t = &mut self.turns;
         t.autonomous = None;
-        t.active_query = None;
         t.has_assistant_text = false;
     }
 
@@ -671,6 +689,7 @@ impl St {
         let failure = self.turn_failed(message);
         self.flush_pending();
         if self.turns.foreground.is_some() {
+            self.complete_autonomous();
             self.finish_foreground(failure);
         } else if self.turns.autonomous.is_some() {
             self.dispatch(vec![failure]);
@@ -698,7 +717,11 @@ impl St {
         self.send_events();
 
         self.turns.prompt_turn.clear();
-        self.complete_autonomous();
+        // The prompt needs a new process, which ends whatever Claude is doing on its own in this
+        // one.
+        if self.session.as_ref().is_some_and(|s| s.restart_needed) {
+            self.complete_autonomous();
+        }
         let id = self.next_turn_id("foreground");
         let t = &mut self.turns;
         t.prompt_turn = id.clone();
@@ -706,12 +729,12 @@ impl St {
             id,
             uuid: uuid.clone(),
         });
-        t.notification_turn = None;
         t.has_assistant_text = false;
         t.withheld_reply.clear();
-        t.unstarted.push((uuid.clone(), Unstarted::Prompt));
+        t.runs.hold_prompt(&uuid);
         self.begin_turn_hooks();
-        self.emit(Event::TurnStarted);
+        let turn = Some(self.turns.prompt_turn.clone());
+        self.emit_in(turn, Event::TurnStarted);
         Ok((uuid, message))
     }
 
@@ -732,50 +755,40 @@ impl St {
         });
         match launched {
             // Stopped while Claude was still starting up: withdrawn by never sending it.
-            Ok(_) if !ours => self.forget_unstarted(uuid),
-            Ok(generation) => {
-                self.turns.active_query = Some(generation);
+            Ok(_) if !ours => self.turns.runs.discard_if_held_back(uuid),
+            Ok(_) => {
+                self.turns.runs.mark_sent(uuid);
                 self.safety(json!({"type": "prompt_sent"}));
                 self.to_cli(message);
                 // `emitSubmittedUserMessage`: the runtime saved the prompt itself.
                 self.emit(Event::Unseen);
             }
             Err(e) => {
-                self.forget_unstarted(uuid);
-                let failure = self.turn_failed(&e);
-                self.finish_foreground(failure);
+                self.turns.runs.discard_if_held_back(uuid);
+                if ours {
+                    let failure = self.turn_failed(&e);
+                    self.finish_foreground(failure);
+                }
             }
         }
-    }
-
-    fn forget_unstarted(&mut self, uuid: &str) {
-        self.turns.unstarted.retain(|(id, _)| id != uuid);
     }
 
     /// Port of `steerActiveTurn` and `enqueueSteer` (agent.ts), as the worker calls them. The
     /// worker never sets `clearPendingPermissions`, so a steer leaves the asks pending.
     pub(super) fn steer(&mut self, prompt: &Value) -> Reply {
         // The runtime owns fallback delivery. Starting a new turn here would bypass its queue.
-        let unavailable = || Ok(json!({"outcome": "promptRequired"}));
-        let Some(expected) = self.events.active_turn().map(String::from) else {
-            return unavailable();
-        };
         let session_id = self
             .session
             .as_ref()
             .and_then(|s| s.claude_id.clone())
             .unwrap_or_default();
         let (uuid, mut message) = user_message(prompt, &session_id)?;
-        let live = self.turns.query.as_ref().map(|q| q.generation);
-        if self.turns.turn_id() != Some(expected.as_str())
-            || live.is_none()
-            || self.turns.active_query != live
-        {
-            return unavailable();
+        if self.turns.query.is_none() || !self.turns.has_running_turn() {
+            return Ok(json!({"outcome": "promptRequired"}));
         }
         // Claude Code holds a `next` message until the current step ends.
         message["priority"] = json!("next");
-        self.turns.unstarted.push((uuid, Unstarted::Steer));
+        self.turns.runs.add_steer(&uuid);
         self.to_cli(message);
         Ok(json!({"outcome": "injected"}))
     }
@@ -821,59 +834,58 @@ impl St {
     /// Port of `routeSdkMessage` (agent.ts).
     fn route(&mut self, msg: &Value, catalog: &Catalog) {
         let system = msg["type"] == "system";
-        let init = system && msg["subtype"] == "init";
-        let result = msg["type"] == "result";
-        // consumeSessionStateChange
-        if system && msg["subtype"] == "session_state_changed" {
-            if msg["state"] == "idle" {
-                self.turns.main_in_flight = false;
-                self.complete_autonomous();
-            }
-            return;
-        }
-        // observeMainTurnBracket
-        let started = command_lifecycle(msg).is_some_and(|(_, state)| state == "started");
-        if result {
-            self.turns.main_in_flight = false;
-        } else if init {
-            self.turns.main_in_flight = true;
-            // An interrupt that landed after its turn had ended gets no result, and the leftover
-            // flag would swallow this turn's.
-            self.turns.interrupt_abort = false;
-        } else if started {
-            self.turns.main_in_flight = true;
-        }
+        let idle = self.turns.runs.is_idle();
+        let runs::Step {
+            owner,
+            autonomous,
+            starts_message,
+        } = self.turns.runs.observe(msg);
+        // A frame can settle the last of Claude's work without any event.
+        self.turns.probe |= !idle && self.turns.runs.is_idle();
         // observeNotificationTurn
-        if self.turns.turn_id().is_none() {
-            if system && msg["subtype"] == "task_notification" {
-                if !self
-                    .children
-                    .owner(msg["task_id"].as_str(), msg["tool_use_id"].as_str())
-                {
-                    self.turns.notification_turn = Some(self.next_turn_id("autonomous"));
-                }
-            } else if started {
-                self.turns.notification_turn = None;
-            }
+        if starts_message {
+            self.turns.notification_turn = None;
+        } else if owner == Owner::None
+            && system
+            && msg["subtype"] == "task_notification"
+            && !self
+                .children
+                .owner(msg["task_id"].as_str(), msg["tool_use_id"].as_str())
+        {
+            self.turns.notification_turn = Some(self.next_turn_id("autonomous"));
         }
-        // shouldSuppressStaleResult: the cancel already ended the turn.
-        if result {
-            let failed = msg["subtype"] != "success";
-            if std::mem::take(&mut self.turns.interrupt_abort) && failed {
-                return;
-            }
-            if failed && turn_text::is_abort_error(&errors(msg)) {
-                return;
-            }
+        match autonomous {
+            Autonomous::Starts => self.start_autonomous(),
+            Autonomous::Ends => self.complete_autonomous(),
+            Autonomous::Unchanged => {}
         }
-        let foreground = self.turns.foreground.is_some();
-        if init && !foreground {
-            self.start_autonomous();
+        // cancelDroppedPrompt
+        if let Owner::Dropped(uuid) = &owner
+            && self
+                .turns
+                .foreground
+                .as_ref()
+                .is_some_and(|f| f.uuid == *uuid)
+        {
+            self.finish_foreground(Event::TurnCanceled);
         }
-        if result && !foreground && self.turns.autonomous.is_none() {
+        // Bookkeeping that never reaches the timeline.
+        if system && msg["subtype"] == "session_state_changed" {
             return;
         }
-        let events = self.translate(msg, catalog);
+        let turn = self.turns.turn_id_for(&owner);
+        if msg["type"] == "result" && (owner == Owner::None || turn.is_none()) {
+            // The turn it ends is already over. Its cost still counts towards the session's total.
+            let configured = self.session.as_ref().and_then(|s| s.opts.model.clone());
+            if let Err(e) = self.metrics.observe_result(msg, configured.as_deref()) {
+                tracing::warn!(target: "paseo_agents::claude_native::turns", "claude usage: {e}");
+            }
+            return;
+        }
+        if owner == Owner::Stopped && runs::is_turn_output(msg) {
+            return;
+        }
+        let events = self.translate(msg, turn, catalog);
         if events
             .iter()
             .any(|e| matches!(e, Event::Update(u) if u["sessionUpdate"] == "agent_message_chunk"))
@@ -884,7 +896,7 @@ impl St {
     }
 
     /// Port of `buildPumpedMessageEvents` and `translateMessageToEvents` (agent.ts).
-    fn translate(&mut self, msg: &Value, catalog: &Catalog) -> Vec<Event> {
+    fn translate(&mut self, msg: &Value, turn: Option<String>, catalog: &Catalog) -> Vec<Event> {
         let mut events = vec![];
         let cards = self.children.observe(msg, now_ms());
         events.extend(self.children_event());
@@ -897,13 +909,6 @@ impl St {
         if msg["type"] != "system" {
             self.capture_session_id(msg, &mut events);
         }
-        if let Some((uuid, state)) = command_lifecycle(msg)
-            && state != "queued"
-        {
-            let uuid = uuid.to_string();
-            self.forget_unstarted(&uuid);
-        }
-        let turn = self.turns.turn_id().map(String::from);
         match msg["type"].as_str().unwrap_or_default() {
             "system" => {
                 match msg["subtype"].as_str().unwrap_or_default() {
@@ -1053,17 +1058,6 @@ impl St {
         }
         let errors = errors(msg);
         events.extend(usage);
-        // trySettlePromptCheckStopAsCanceled: a late init opened a turn for a prompt that was
-        // stopped before Claude checked it.
-        if msg["subtype"] == "error_during_execution"
-            && turn_text::is_prompt_check_stopped(&errors)
-            && self.turns.foreground.is_none()
-            && self.turns.autonomous.is_some()
-        {
-            self.finish_children("canceled", events);
-            events.push(Event::TurnCanceled);
-            return;
-        }
         self.finish_children("failed", events);
         let error = if errors.is_empty() {
             "Claude run failed".into()
@@ -1213,11 +1207,9 @@ impl St {
                 self.turns.commands_requested = false;
             }
         }
-        // A steer belongs to the query that accepted it. A foreground prompt can already be
-        // waiting for a replacement.
-        self.turns
-            .unstarted
-            .retain(|(_, kind)| *kind != Unstarted::Steer);
+        // What this process was sent dies with it. A foreground prompt can already be waiting for
+        // a replacement.
+        self.turns.runs.reset();
         self.withdraw_asks();
         query
     }
@@ -1294,7 +1286,6 @@ impl St {
         self.turns.child = None;
         self.turns.autonomous = None;
         self.turns.foreground = None;
-        self.turns.active_query = None;
         if let Some(s) = self.session.as_mut() {
             s.persisted = None;
             s.restart_needed = false;
@@ -1408,67 +1399,68 @@ impl Inner {
         }
     }
 
-    /// Port of `interrupt` (agent.ts). `wait`: until Claude took it, as the RPC does.
+    /// Port of `interrupt` (agent.ts). `wait`: until Claude finished what was stopped, as the
+    /// RPC does.
     pub(super) async fn interrupt(self: &Arc<Self>, wait: bool, arrived: Option<Arrived<'_>>) {
-        let (interrupt, wait) = self.with(|st| {
-            let Some(fg) = &st.turns.foreground else {
-                // Withdraw queued steers before announcing that the autonomous turn settled.
-                let interrupt = self.interrupt_active(st, st.turns.main_in_flight);
-                if st.turns.autonomous.is_some() {
-                    st.flush_pending();
-                    st.complete_autonomous();
-                }
-                return (interrupt, wait);
-            };
-            // A late idle from the previous turn can clear main_in_flight after Claude started
-            // this prompt, so the message's own lifecycle counts too.
-            let started =
-                st.turns.main_in_flight || !st.turns.unstarted.iter().any(|(id, _)| *id == fg.uuid);
-            let answers = st.reject_permissions(super::permissions::CANCELED);
-            st.finish_foreground(Event::TurnCanceled);
-            let interrupt = self.interrupt_active(st, started);
-            for answer in answers {
-                st.to_cli(answer);
+        let stopped = self.with(|st| {
+            // Stop Claude before announcing it: the announcement can bring the next prompt, which
+            // must run.
+            let stopped = self.stop_main_session(st);
+            if st.turns.autonomous.is_some() {
+                st.flush_pending();
+                st.complete_autonomous();
             }
-            (interrupt, false)
+            if st.turns.foreground.is_some() {
+                let answers = st.reject_permissions(super::permissions::CANCELED);
+                st.finish_foreground(Event::TurnCanceled);
+                for answer in answers {
+                    st.to_cli(answer);
+                }
+            }
+            stopped
         });
         drop(arrived);
+        let stopped = tokio::spawn(stopped);
+        let settled = async {
+            if tokio::time::timeout(INTERRUPT_WAIT, stopped).await.is_err() {
+                tracing::warn!(target: "paseo_agents::claude_native::turns", "claude did not finish the interrupted turn in time");
+            }
+        };
         if wait {
-            interrupt.await;
+            settled.await;
         } else {
-            tokio::spawn(interrupt);
+            tokio::spawn(settled);
         }
     }
 
-    /// Port of `interruptActiveTurn` and `withdrawUnstartedMessages` (agent.ts). Interrupts
-    /// Claude only when a turn of its main session runs; otherwise the queued messages are
-    /// withdrawn, because an interrupt would reach only background helpers and no result would
-    /// follow. What goes to Claude first is queued now, before any later prompt.
-    fn interrupt_active(
-        self: &Arc<Self>,
-        st: &mut St,
-        started: bool,
-    ) -> impl Future<Output = ()> + Send + use<> {
+    /// Port of `stopMainSession` and `withdrawMessages` (agent.ts). Stops everything the main
+    /// session was sent or is doing. The future ends once none of it can run any more.
+    ///
+    /// Claude is interrupted only when withdrawing its queued messages leaves something running:
+    /// an interrupt with nothing to stop would reach only background helpers. What goes to Claude
+    /// first is queued now, before any later prompt.
+    fn stop_main_session(self: &Arc<Self>, st: &mut St) -> impl Future<Output = ()> + Send + use<> {
         let inner = self.clone();
-        let generation = st.turns.query.as_ref().map(|q| q.generation);
         let withdraw =
             |uuid: &str| json!({"subtype": "cancel_async_message", "message_uuid": uuid});
         let stop = json!({"subtype": "interrupt"});
-        let mut uuids = vec![];
+        let uuids = st.turns.runs.stop();
+        let generation = st
+            .turns
+            .query
+            .as_ref()
+            .map(|q| q.generation)
+            .filter(|_| st.turns.runs.has_stopped_work());
         let (mut first, mut interrupt) = (None, None);
         if let Some(generation) = generation {
-            uuids = std::mem::take(&mut st.turns.unstarted);
-            st.turns.interrupt_abort |= started;
-            if let Some((uuid, _)) = uuids.first() {
-                first = Some(st.request(generation, withdraw(uuid)));
-            } else if started {
-                interrupt = Some(st.request(generation, stop.clone()));
+            match uuids.first() {
+                Some(uuid) => first = Some(st.request(generation, withdraw(uuid))),
+                None => interrupt = Some(st.request(generation, stop.clone())),
             }
         }
         async move {
             let Some(generation) = generation else { return };
-            let mut count = 0;
-            for (uuid, _) in &uuids {
+            for uuid in &uuids {
                 let answer = match first.take() {
                     Some(answer) => answer,
                     None => inner.st().request(generation, withdraw(uuid)),
@@ -1476,33 +1468,35 @@ impl Inner {
                 if let Ok(Ok(response)) = answer.await
                     && response["cancelled"] == true
                 {
-                    count += 1;
+                    inner.with(|st| {
+                        if st.turns.owns(generation) {
+                            st.turns.runs.remove(uuid);
+                            st.turns.probe = true;
+                        }
+                    });
                 }
             }
-            if !started && count == uuids.len() {
-                // Claude took none of the queued prompts, so the turn this process was sent a
-                // prompt for never started, unless a newer one has.
-                inner.with(|st| {
-                    if count > 0
-                        && st.turns.owns(generation)
-                        && !st.turns.main_in_flight
-                        && st.turns.unstarted.is_empty()
-                    {
+            let pending = inner.with(|st| {
+                if !st.turns.owns(generation) {
+                    return None;
+                }
+                if !st.turns.runs.has_stopped_work() {
+                    // Claude took none of the queued prompts, so the turn this process was sent a
+                    // prompt for never started, unless a newer one has.
+                    if !uuids.is_empty() && st.turns.runs.is_idle() {
                         st.safety(json!({"type": "prompt_withdrawn"}));
                     }
-                });
-                return;
-            }
-            let interrupt = interrupt.unwrap_or_else(|| {
-                let mut st = inner.st();
-                st.turns.interrupt_abort = true;
-                st.request(generation, stop)
+                    return None;
+                }
+                let settled = st.turns.runs.stopped_work_settled();
+                let interrupt = interrupt.unwrap_or_else(|| st.request(generation, stop));
+                Some((interrupt, settled))
             });
-            if !matches!(
-                tokio::time::timeout(INTERRUPT_WAIT, interrupt).await,
-                Ok(Ok(Ok(_)))
-            ) {
-                tracing::warn!(target: "paseo_agents::claude_native::turns", "claude did not acknowledge an interrupt");
+            if let Some((interrupt, settled)) = pending {
+                if !matches!(interrupt.await, Ok(Ok(_))) {
+                    tracing::warn!(target: "paseo_agents::claude_native::turns", "claude did not acknowledge an interrupt");
+                }
+                let _ = settled.await;
             }
         }
     }
@@ -1528,12 +1522,12 @@ impl Inner {
                     Some(rx)
                 } else {
                     let live = t.query.as_ref().map(|q| q.generation);
-                    let active = t.active_query;
+                    let running = t.has_running_turn();
                     let restart = st.session.as_ref().is_some_and(|s| s.restart_needed);
                     // Controls use the running turn's query. Pending launch settings take effect
                     // after that turn.
                     if let Some(live) = live
-                        && (!restart || active == Some(live))
+                        && (!restart || running)
                     {
                         return Ok(live);
                     }
@@ -1656,8 +1650,6 @@ impl Inner {
             st.labels.clear();
             st.safety(json!({"type": "reset"}));
             st.emit(Event::Tasks(vec![]));
-            // A fresh Claude process has no turn of its own in flight.
-            st.turns.main_in_flight = false;
             st.turns.last_stderr.clear();
             st.metrics.query_started();
             st.generation += 1;
@@ -1894,6 +1886,8 @@ impl Inner {
             st.controls.clear();
             st.permissions.withdraw_all();
             st.asks.clear();
+            // Nothing the process still does is waited for.
+            st.turns.runs.reset();
             st.turns.query.take()
         };
         if let Some(q) = query {
@@ -2071,35 +2065,5 @@ mod tests {
         let read = tokio::time::timeout(Duration::from_secs(20), read);
         assert_eq!(read.await.unwrap(), "0\n");
         inner.close().await;
-    }
-
-    fn stopped_before_the_check() -> Value {
-        json!({"type": "result", "subtype": "error_during_execution", "session_id": "a",
-            "errors": ["the turn was stopped before its prompt was checked"]})
-    }
-
-    /// Port of "settles a prompt-check stop as canceled" for `trySettlePromptCheckStopAsCanceled`.
-    #[test]
-    fn a_prompt_check_stop_cancels_only_a_turn_claude_opened() {
-        let catalog = Catalog::new(&Launch {
-            command: "claude".into(),
-            args: vec![],
-            adapter: Adapter::Native(crate::claude_native::spawn),
-            ..Default::default()
-        });
-        let mut st = St::default();
-        st.turns.autonomous = Some("a1".into());
-        assert_eq!(
-            st.translate(&stopped_before_the_check(), &catalog).last(),
-            Some(&Event::TurnCanceled)
-        );
-        st.turns.foreground = Some(Foreground {
-            id: "f1".into(),
-            uuid: "u1".into(),
-        });
-        assert!(matches!(
-            st.translate(&stopped_before_the_check(), &catalog).last(),
-            Some(Event::TurnFailed { .. })
-        ));
     }
 }

@@ -45,9 +45,6 @@ static MISSING_CONVERSATION: LazyLock<Regex> =
 static MISSING_CONVERSATION_ERROR: LazyLock<Regex> =
     LazyLock::new(|| js(r"^No conversation found with session ID:\s*(<any>+)$"));
 static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| js(r"(?-u:\b)(?i-u:code)\s+([0-9]+)(?-u:\b)"));
-static ABORTED: LazyLock<Regex> = LazyLock::new(|| js(r"(?i-u:\baborted\b)"));
-static PROMPT_CHECK_STOPPED: LazyLock<Regex> =
-    LazyLock::new(|| js(r"(?i-u:the turn was stopped before its prompt was checked)"));
 
 /// `SlashCommandInvocation` (agent.ts).
 #[derive(Debug, PartialEq)]
@@ -125,16 +122,6 @@ fn locale_compare(a: &str, b: &str) -> Ordering {
     primary(&a)
         .cmp(&primary(&b))
         .then_with(|| case(&a).cmp(&case(&b)))
-}
-
-/// Port of `isAbortError` (agent.ts), for a result's `errors`.
-pub fn is_abort_error(errors: &[String]) -> bool {
-    errors.iter().any(|e| ABORTED.is_match(e))
-}
-
-/// Port of `isPromptCheckStoppedError` (agent.ts), for a result's `errors`.
-pub fn is_prompt_check_stopped(errors: &[String]) -> bool {
-    errors.iter().any(|e| PROMPT_CHECK_STOPPED.is_match(e))
 }
 
 /// Port of `readMissingResumedConversationLine` (agent.ts).
@@ -329,14 +316,5 @@ mod tests {
             Some("Claude Code process terminated by signal SIGKILL")
         );
         assert_eq!(process_exit_error(Some(0), None), None);
-    }
-
-    #[test]
-    fn aborts_are_recognized_by_text() {
-        assert!(is_abort_error(&strings(&["x", "Request was Aborted."])));
-        assert!(!is_abort_error(&strings(&["abortedly"])));
-        assert!(is_prompt_check_stopped(&strings(&[
-            "prompt_check: the turn was stopped before its prompt was checked"
-        ])));
     }
 }

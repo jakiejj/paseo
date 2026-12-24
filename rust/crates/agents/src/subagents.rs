@@ -196,6 +196,10 @@ pub struct Session {
     pub state_dir: PathBuf,
     pub cwd: PathBuf,
     pub session_id: String,
+    /// When the provider process that could run its subagents started (Unix ms), `i64::MAX`
+    /// without one. A subagent that wrote nothing since is over, whatever its transcript says:
+    /// it ran inside a process that is gone. `None`: not known, as for a session just imported.
+    pub ended_before: Option<i64>,
 }
 
 impl From<TranscriptStatus> for SubagentStatus {
@@ -283,7 +287,17 @@ pub fn list(s: &Session) -> Vec<Subagent> {
     s.transcripts
         .subagents(&s.state_dir, &s.cwd, &s.session_id)
         .into_iter()
-        .map(Subagent::from)
+        .map(|mut child| {
+            // Providers may leave the times out, which says nothing about a live process.
+            let last = child.updated_at.max(child.created_at);
+            let over = s
+                .ended_before
+                .is_some_and(|start| start == i64::MAX || (last > 0 && last < start));
+            if over && child.status == TranscriptStatus::Running {
+                child.status = TranscriptStatus::Canceled;
+            }
+            Subagent::from(child)
+        })
         .collect()
 }
 
@@ -950,6 +964,7 @@ mod tests {
                 state_dir: dir.path().join("claude"),
                 cwd: dir.path().to_owned(),
                 session_id: "replay-session".into(),
+                ended_before: None,
             };
             let parent = paseo_claude::sessions::claude_transcript(
                 &session.state_dir,
@@ -1022,8 +1037,25 @@ mod tests {
             state_dir: state.clone(),
             cwd: cwd.clone(),
             session_id: "s1".into(),
+            ended_before: None,
         };
         assert_eq!(list(&s)[0].status, SubagentStatus::Running);
+        let last = list(&s)[0].updated_at;
+        assert!(last > 0);
+        for (ended_before, status) in [
+            (last - 1, SubagentStatus::Running),
+            (last + 1, SubagentStatus::Canceled),
+            (i64::MAX, SubagentStatus::Canceled),
+        ] {
+            let s = Session {
+                transcripts: s.transcripts.clone(),
+                state_dir: state.clone(),
+                cwd: cwd.clone(),
+                session_id: "s1".into(),
+                ended_before: Some(ended_before),
+            };
+            assert_eq!(list(&s)[0].status, status, "{ended_before}");
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             predate_boot(&subs.join("agent-a1.jsonl"));
@@ -1110,6 +1142,7 @@ mod tests {
             state_dir: state.clone(),
             cwd: cwd.clone(),
             session_id: "s1".into(),
+            ended_before: None,
         };
         let list = list(&s);
         let ids: Vec<_> = list.iter().map(|x| x.id.as_str()).collect();
@@ -1204,6 +1237,7 @@ mod tests {
             state_dir: state,
             cwd,
             session_id: "s1".into(),
+            ended_before: None,
         };
         let rows = list(&s);
         assert_eq!(rows.len(), 1);
@@ -1352,6 +1386,7 @@ mod tests {
             state_dir: state.clone(),
             cwd: cwd.clone(),
             session_id: root.into(),
+            ended_before: None,
         };
         let list = list(&s);
         assert_eq!(list.len(), 2, "{list:?}");

@@ -87,7 +87,7 @@ impl Session {
         self.write.write_all(line.as_bytes()).await.unwrap();
     }
 
-    async fn request(&mut self, id: &str, method: &str, mut params: Value) {
+    pub(super) async fn request(&mut self, id: &str, method: &str, mut params: Value) {
         if !self.id.is_empty() {
             params["sessionId"] = json!(self.id);
         }
@@ -128,19 +128,19 @@ impl Session {
             .expect("a frame")
     }
 
-    async fn ask(&mut self) -> Value {
+    pub(super) async fn ask(&mut self) -> Value {
         self.next(|f| f["method"] == "session/request_permission")
             .await
     }
 
-    async fn choose(&mut self, ask: &Value, option: &str) {
+    pub(super) async fn choose(&mut self, ask: &Value, option: &str) {
         self.send(json!({"id": ask["id"], "result": {
             "outcome": {"outcome": "selected", "optionId": option}}}))
             .await;
     }
 
     /// Claude's answer to the ask `id`, once it was sent one.
-    async fn answer(&self, id: &str) -> Value {
+    pub(super) async fn answer(&self, id: &str) -> Value {
         for _ in 0..500 {
             if let Some(answer) = self.answers(id).pop() {
                 return answer;
@@ -167,12 +167,12 @@ impl Session {
     }
 }
 
-fn ask(id: &str, tool: &str, input: Value) -> Value {
+pub(super) fn ask(id: &str, tool: &str, input: Value) -> Value {
     json!({"type": "control_request", "request_id": id, "request": {
         "subtype": "can_use_tool", "tool_name": tool, "input": input, "tool_use_id": id, "decision_reason_type": "safetyCheck"}})
 }
 
-fn bash(id: &str) -> Value {
+pub(super) fn bash(id: &str) -> Value {
     ask(id, "Bash", json!({"command": "ls"}))
 }
 

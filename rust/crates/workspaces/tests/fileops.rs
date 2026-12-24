@@ -244,6 +244,10 @@ async fn cwd_entry_names_and_suffix_search() -> anyhow::Result<()> {
         )
         .await?;
     assert_eq!(items, json!(["long.txt"]));
+    // A link can differ in case; the answer has the file's own spelling.
+    let query = json!({"cwd":e.root,"query":"SRC/Long.txt","limit":1,"suffix":true});
+    let items = e.call("file.search", query).await?;
+    assert_eq!(items, json!(["src/long.txt"]));
     let list = e.call("file.list", json!({"cwd":sub})).await?;
     assert_eq!(list[0]["path"], "src/long.txt");
     e.call("fs.entry.delete", json!({"cwd":sub,"path":"short.txt"}))

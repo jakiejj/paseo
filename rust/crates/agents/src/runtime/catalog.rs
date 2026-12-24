@@ -519,20 +519,24 @@ impl Agents {
         let Some(session_id) = agent.session_id.clone() else {
             return Ok(None);
         };
-        let live = self
-            .cached(&agent.id)
-            .is_some_and(|rt| rt.adapter_running());
+        let rt = self.cached(&agent.id).filter(|rt| rt.adapter_running());
+        let live = rt.is_some();
         let Some((transcripts, state_dir)) =
             self.providers.subagent_transcripts(&agent.provider, live)
         else {
             return Ok(None);
         };
         let cwd = self.ctx.workspace(&agent.workspace_id).await?.path;
+        let ended_before = match rt {
+            None => Some(i64::MAX),
+            Some(rt) => rt.st.lock().await.live.as_ref().and_then(|l| l.runs_since),
+        };
         Ok(Some(subagents::Session {
             transcripts,
             state_dir,
             cwd: cwd.into(),
             session_id,
+            ended_before,
         }))
     }
 }

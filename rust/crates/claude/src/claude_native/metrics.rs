@@ -873,6 +873,19 @@ impl Usage {
 
     /// The `usage_update` and `paseo_session_metrics` frames one message of the main conversation
     /// sends, in the order the worker sends them.
+    /// Counts the cost of a result whose turn is already over, and shows nothing.
+    pub fn observe_result(
+        &mut self,
+        msg: &Value,
+        configured_model: Option<&str>,
+    ) -> Result<(), String> {
+        let model = self
+            .runtime_model
+            .clone()
+            .or(configured_model.map(String::from));
+        self.meter.observe(msg.clone(), model).map(drop)
+    }
+
     pub fn updates(
         &mut self,
         msg: &Value,
