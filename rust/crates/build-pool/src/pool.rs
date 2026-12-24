@@ -400,53 +400,68 @@ impl Pool {
         crate::metrics::queued(self);
         let mut reason = String::new();
         loop {
-            let (mut disk, memory) = self.capacity()?;
-            // Snapshots only save time, so they go before a build has to wait.
-            if disk < self.limits.free_disk_gib && crate::seed::reclaim(self, disk) {
-                disk = self.capacity()?.0;
-            }
-            let why = if disk < self.limits.free_disk_gib {
-                "disk floor"
-            } else if heavy && memory.is_some_and(|m| m < self.limits.free_memory_mib) {
-                "memory floor"
-            } else if self.yields(&path, kind)? {
-                "queued"
+            // The turn first: measuring memory starts a process on macOS, and 40 waiting jobs
+            // doing that several times a second used half a CPU.
+            let capacity = if self.yields(&path, kind)? {
+                None
             } else {
-                let mut leases = Vec::new();
-                if heavy
-                    && let Some(l) =
-                        self.try_lease("heavy", self.limits.heavy, project, checkout)?
-                {
-                    leases.push(l)
+                let (mut disk, memory) = self.capacity()?;
+                // Snapshots only save time, so they go before a build has to wait.
+                if disk < self.limits.free_disk_gib && crate::seed::reclaim(self, disk) {
+                    disk = self.capacity()?.0;
                 }
-                if !heavy || !leases.is_empty() {
-                    if !slot {
-                        self.record_turn(kind, checkout);
-                        // TEMP(build-metrics): remove after 2027-01-06
-                        crate::metrics::admitted(self);
-                        return Ok(leases);
-                    }
-                    if let Some(l) = self.try_lease("slot", self.limits.slots, project, checkout)? {
-                        leases.push(l);
-                        self.record_turn(kind, checkout);
-                        // TEMP(build-metrics): remove after 2027-01-06
-                        crate::metrics::admitted(self);
-                        return Ok(leases);
-                    }
-                    // TEMP(build-metrics): remove after 2027-01-06
-                    crate::metrics::blocked("slot");
-                } else {
-                    // TEMP(build-metrics): remove after 2027-01-06
-                    crate::metrics::blocked("heavy");
+                Some((disk, memory))
+            };
+            let why = match capacity {
+                None => "queued",
+                Some((disk, _)) if disk < self.limits.free_disk_gib => "disk floor",
+                Some((_, Some(memory))) if heavy && memory < self.limits.free_memory_mib => {
+                    "memory floor"
                 }
-                "busy"
+                Some(_) => {
+                    let mut leases = Vec::new();
+                    if heavy
+                        && let Some(l) =
+                            self.try_lease("heavy", self.limits.heavy, project, checkout)?
+                    {
+                        leases.push(l)
+                    }
+                    if !heavy || !leases.is_empty() {
+                        if !slot {
+                            self.record_turn(kind, checkout);
+                            // TEMP(build-metrics): remove after 2027-01-06
+                            crate::metrics::admitted(self);
+                            return Ok(leases);
+                        }
+                        if let Some(l) =
+                            self.try_lease("slot", self.limits.slots, project, checkout)?
+                        {
+                            leases.push(l);
+                            self.record_turn(kind, checkout);
+                            // TEMP(build-metrics): remove after 2027-01-06
+                            crate::metrics::admitted(self);
+                            return Ok(leases);
+                        }
+                        // TEMP(build-metrics): remove after 2027-01-06
+                        crate::metrics::blocked("slot");
+                    } else {
+                        // TEMP(build-metrics): remove after 2027-01-06
+                        crate::metrics::blocked("heavy");
+                    }
+                    "busy"
+                }
             };
             // TEMP(build-metrics): remove after 2027-01-06
             if why != "busy" {
                 crate::metrics::blocked(why);
             }
             if reason != why {
-                eprintln!("build pool: waiting ({why}, {disk} GiB free, {memory:?} MiB available)");
+                match capacity {
+                    Some((disk, memory)) => eprintln!(
+                        "build pool: waiting ({why}, {disk} GiB free, {memory:?} MiB available)"
+                    ),
+                    None => eprintln!("build pool: waiting ({why})"),
+                }
                 reason = why.to_owned();
             }
             tokio::time::sleep(Duration::from_millis(400)).await;
