@@ -871,8 +871,6 @@ impl Usage {
         self.runtime_model = Some(model.to_string());
     }
 
-    /// The `usage_update` and `paseo_session_metrics` frames one message of the main conversation
-    /// sends, in the order the worker sends them.
     /// Counts the cost of a result whose turn is already over, and shows nothing.
     pub fn observe_result(
         &mut self,
@@ -886,6 +884,8 @@ impl Usage {
         self.meter.observe(msg.clone(), model).map(drop)
     }
 
+    /// The `usage_update` and `paseo_session_metrics` frames one message of the main conversation
+    /// sends, in the order the worker sends them.
     pub fn updates(
         &mut self,
         msg: &Value,
