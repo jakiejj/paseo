@@ -815,16 +815,18 @@ esac"#,
     };
     let a = checkout("a")?;
     let b = checkout("b")?;
-    let start = |root: &Path| {
+    let install = |root: &Path, flags: &[&str]| {
         Job::start(
             p.command(BIN)
                 .current_dir(root)
                 .env("PATH", &path)
                 .env_remove("PASEO_BUILD_REVISION")
                 .env_remove("PASEO_BUILD_SEED")
-                .args(["exec", "--", "npm", "ci"]),
+                .args(["exec", "--", "npm", "ci"])
+                .args(flags),
         )
     };
+    let start = |root: &Path| install(root, &[]);
     let count = || fs::read_to_string(p.root().join("count")).map(|s| s.lines().count());
     let mut first = start(&a);
     p.wait_log("count", "install");
@@ -863,6 +865,12 @@ esac"#,
         "patched"
     );
     assert_eq!(count()?, 1);
+    // Flags that only change the output share the install. Others can change its result.
+    assert!(install(&b, &["--no-audit", "--no-fund"]).wait().success());
+    assert_eq!(count()?, 1);
+    assert!(install(&b, &["--ignore-scripts"]).wait().success());
+    assert_eq!(count()?, 2);
+    fs::write(p.root().join("count"), "install\n")?;
     tool("cp", "exit 1")?;
     assert!(start(&b).wait().success());
     assert_eq!(count()?, 2);
