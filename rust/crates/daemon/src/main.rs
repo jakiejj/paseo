@@ -778,6 +778,10 @@ fn main() {
         }
         std::process::exit(0);
     }
+    #[cfg(unix)]
+    if let Err(e) = paseo_daemon::open_files::raise_limit() {
+        eprintln!("cannot raise the open file limit: {e}");
+    }
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

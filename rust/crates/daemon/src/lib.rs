@@ -45,6 +45,8 @@ pub use holder_owner::use_host_accounts as holder_use_host_accounts;
 pub mod holder_status;
 pub mod listeners;
 pub mod logfile;
+#[cfg(unix)]
+pub mod open_files;
 pub mod pair;
 pub mod pidfile;
 pub mod relay;
