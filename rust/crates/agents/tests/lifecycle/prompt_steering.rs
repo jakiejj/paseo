@@ -154,8 +154,7 @@ impl Turn {
     }
 }
 
-const UNSENT: &str =
-    "Follow-up prompt failed: The turn ended before this follow-up was sent.";
+const UNSENT: &str = "Follow-up prompt failed: The turn ended before this follow-up was sent.";
 const REJECTED: &str = "Follow-up prompt failed: model overloaded";
 
 /// TS: "keeps both workers running across an acknowledged steer and two more follow-ups".
@@ -279,7 +278,10 @@ async fn stop_reports_the_steers_it_did_not_send() -> anyhow::Result<()> {
         t.respond(1, "cancelled")?;
         t.ends("cancelled").await?;
         assert_eq!(t.prompts(), sent);
-        assert_eq!(t.notices().await?, vec![UNSENT; if handoff { 1 } else { 2 }]);
+        assert_eq!(
+            t.notices().await?,
+            vec![UNSENT; if handoff { 1 } else { 2 }]
+        );
     }
     Ok(())
 }

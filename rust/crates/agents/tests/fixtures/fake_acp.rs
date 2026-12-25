@@ -120,11 +120,14 @@ struct Fake {
     /// result while background subagents it spawned still run.
     background_subagents: bool,
     /// The prompts `$FAKE_ACP_SCRIPT` answers: session and request id.
-    held: Option<Arc<Mutex<Vec<(String, Value)>>>>,
+    held: Option<Held>,
 }
 
+/// Unanswered prompts: session and request id.
+type Held = Arc<Mutex<Vec<(String, Value)>>>;
+
 /// Follow the script file; see `$FAKE_ACP_SCRIPT` above.
-fn play(path: std::ffi::OsString, held: Arc<Mutex<Vec<(String, Value)>>>) {
+fn play(path: std::ffi::OsString, held: Held) {
     let mut done = 0;
     loop {
         let script = std::fs::read_to_string(&path).unwrap_or_default();
@@ -143,7 +146,10 @@ fn play(path: std::ffi::OsString, held: Arc<Mutex<Vec<(String, Value)>>>) {
                 }
             };
             if step["reply"].is_u64() {
-                reply(&prompt(&step["reply"]).1, json!({"stopReason": step["reason"]}));
+                reply(
+                    &prompt(&step["reply"]).1,
+                    json!({"stopReason": step["reason"]}),
+                );
             } else if step["reject"].is_u64() {
                 send(&json!({"jsonrpc": "2.0", "id": prompt(&step["reject"]).1,
                     "error": {"code": -32603, "message": "model overloaded"}}));
