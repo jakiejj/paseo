@@ -17,6 +17,7 @@ const rustDir = path.join(root, "rust");
 const appDir = path.join(root, "packages/app");
 const desktopDir = path.join(root, "packages/desktop");
 const builderArgs = process.argv.slice(2);
+const skipAppDeps = process.env.PASEO_RS_SKIP_APP_DEPS === "1";
 
 // One revision and stamp per build: the app shows them, and cargo embeds them in the daemon
 // (build.rs), so both show the same label.
@@ -84,7 +85,7 @@ const phase = (name, fn) => {
 };
 try {
   // The M2 deployment wrapper prepares dependencies before calling this script.
-  if (cargoProfile === "deploy" && process.env.PASEO_RS_SKIP_APP_DEPS === "1") {
+  if (cargoProfile === "deploy" && skipAppDeps) {
     phase("provider parity", () => run("bash", ["scripts/ci/provider-parity.sh", "deploy"], root));
   }
   phase("cargo", () => run("cargo", cargoArgs, rustDir));
@@ -102,7 +103,7 @@ chmodSync(stagedBin, 0o755);
 // 2. The renderer, with the Rust adapter in place of @getpaseo/client.
 // The deploy wrapper builds the app deps up to date before this runs (PASEO_RS_SKIP_APP_DEPS=1), and
 // reuses the web export of unchanged inputs (PASEO_RS_SKIP_WEB=1, packages/app/dist already in place).
-if (process.env.PASEO_RS_SKIP_APP_DEPS !== "1") {
+if (!skipAppDeps) {
   phase("app deps", () => run("npm", ["run", "build:app-deps"], root));
 }
 // Snapshot builds (not the release config) show `<stamp>-<revision>` instead of the version.
@@ -126,7 +127,15 @@ if (process.env.PASEO_RS_SKIP_WEB !== "1") {
 stampWebBuildLabel(path.join(appDir, "dist"), snapshotLabel);
 
 // 3. The main process. tsc needs the server's declarations; the bundle inlines the helpers it uses.
-run("npm", ["run", "build:server"], root);
+// build:app-deps includes build:server-deps. Only rely on it when we ran it here.
+phase("server and CLI", () => {
+  if (skipAppDeps) {
+    run("npm", ["run", "build:server"], root);
+  } else {
+    run("npm", ["run", "build", "--workspace=@getpaseo/server"], root);
+    run("npm", ["run", "build", "--workspace=@getpaseo/cli"], root);
+  }
+});
 run("npm", ["run", "build:main"], desktopDir);
 run("node", ["scripts/bundle-main-rs.mjs"], desktopDir);
 

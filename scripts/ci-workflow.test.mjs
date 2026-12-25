@@ -1951,6 +1951,63 @@ done`,
   },
 );
 
+test("RS desktop builds server dependencies once", { skip: process.platform === "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "paseo-desktop-deps-"));
+  try {
+    for (const dir of ["scripts", "packages/app/dist", "packages/desktop", "rust/debug", "bin"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    for (const file of [
+      "scripts/build-desktop-rs.mjs",
+      "scripts/build-revision.mjs",
+      "packages/app/build-env.cjs",
+    ]) {
+      copyFileSync(new URL(file, repoRoot), join(root, file));
+    }
+    writeFileSync(join(root, "packages/app/dist/index.html"), "<head></head>");
+    writeFileSync(join(root, "rust/debug/paseo"), "");
+    for (const [name, body] of Object.entries({
+      cargo: `printf '{"target_directory":"%s"}' "$PWD"`,
+      npm: 'echo "npm $*"',
+      node: "exit 0",
+      npx: 'echo "npx $1"',
+    })) {
+      writeFileSync(join(root, "bin", name), "#!/bin/sh\n" + body, { mode: 0o755 });
+    }
+    for (const skip of ["0", "1"]) {
+      const output = execFileSync(process.execPath, ["scripts/build-desktop-rs.mjs"], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          HOME: root,
+          PATH: join(root, "bin"),
+          PASEO_BUILD_REVISION: "123456789",
+          PASEO_BUILD_STAMP: "2612250000",
+          PASEO_RS_CARGO_PROFILE: "dev",
+          PASEO_RS_SKIP_APP_DEPS: skip,
+          PASEO_RS_SKIP_WEB: "1",
+        },
+      });
+      assert.deepEqual(
+        output.split("\n").filter((line) => /^np[mx] /.test(line)),
+        [
+          ...(skip === "1"
+            ? ["npm run build:server"]
+            : [
+                "npm run build:app-deps",
+                "npm run build --workspace=@getpaseo/server",
+                "npm run build --workspace=@getpaseo/cli",
+              ]),
+          "npm run build:main",
+          "npx electron-builder",
+        ],
+      );
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test(
   "RS deploys run the provider check before Cargo, even when reusing the web export",
   { skip: process.platform === "win32" },
