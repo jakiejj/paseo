@@ -186,8 +186,14 @@ if [ -d "$ARG" ]; then
   C=$(basename "$(dirname "$ARG")")
   BUILT=$ARG
 else
-  jj -R "$REPO" git fetch --remote "$REMOTE" -b main
-  C=$(git -C "$REPO" rev-parse --short=9 "$ARG")
+  # CI already fetched main. A second network failure here would mark a
+  # locally available commit as a failed build and skip it on later ticks.
+  if [[ -z "${RS_CI_PHASE:-}" || "$ARG" != "${PASEO_BUILD_REVISION:-}" || ! "$ARG" =~ ^[a-f0-9]{9}$ ]] ||
+     ! C=$(git -C "$REPO" rev-parse --verify --quiet --short=9 "$ARG^{commit}") ||
+     [ "$C" != "$ARG" ]; then
+    jj -R "$REPO" git fetch --remote "$REMOTE" -b main
+    C=$(git -C "$REPO" rev-parse --short=9 "$ARG")
+  fi
   export PASEO_BUILD_REVISION="$C"
   SRC="$WORK/src"
   # The source worktree is rebuilt whenever it is missing or its git link is broken (its .git
