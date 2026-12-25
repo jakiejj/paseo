@@ -921,5 +921,40 @@ esac"#,
     land()?;
     assert_eq!(edit(&a, "landed")?, 6);
     assert_eq!(edit(&b, "branch 2")?, 6);
+
+    // A merge resolution can be on disk before Git records it in the index.
+    let manifest = "app/package.json";
+    fs::write(a.join(manifest), r#"{"name":"resolved"}"#)?;
+    let stages = r#"
+        base=$(git rev-parse HEAD:app/package.json)
+        {
+            printf '0 %s\tapp/package.json\n' "$base"
+            printf '100644 %s 1\tapp/package.json\n' "$base"
+            printf '100644 %s 2\tapp/package.json\n' "$(git rev-parse HEAD:package.json)"
+            printf '100644 %s 3\tapp/package.json\n' "$(git rev-parse HEAD:paseo.json)"
+        } | git update-index --index-info
+        test "$(git ls-files -u -- app/package.json | wc -l)" -eq 3
+    "#;
+    assert!(
+        p.command("sh")
+            .current_dir(&a)
+            .args(["-ec", stages])
+            .status()?
+            .success()
+    );
+    assert!(start(&a).wait().success());
+    assert_eq!(count()?, 7);
+    assert!(
+        p.command("git")
+            .current_dir(&a)
+            .args(["add", manifest])
+            .status()?
+            .success()
+    );
+    assert!(start(&a).wait().success());
+    assert_eq!(count()?, 7);
+    fs::write(a.join(manifest), r#"{"name":"edited"}"#)?;
+    assert!(start(&a).wait().success());
+    assert_eq!(count()?, 8);
     Ok(())
 }

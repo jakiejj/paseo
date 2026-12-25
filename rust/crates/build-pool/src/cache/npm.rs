@@ -38,6 +38,8 @@ impl Checkout {
                 "core.fsmonitor=false",
                 "ls-files",
                 "--cached",
+                // Unmerged stages share one working file, even before git add.
+                "--deduplicate",
                 "--others",
                 "--exclude-standard",
                 "-z",
