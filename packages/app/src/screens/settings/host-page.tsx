@@ -54,7 +54,6 @@ import {
   useHosts,
 } from "@/runtime/host-runtime";
 import { ProviderList } from "@/provider-settings";
-import { openProviderSettings } from "@/navigation/settings-navigation";
 import { HostUsageSection } from "@/usage";
 import { RustDaemonSection } from "@/rust-host/daemon-section";
 import { NtfyNotificationsSection } from "@/rust-host/ntfy-section";
@@ -392,12 +391,16 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
   );
 }
 
-export function HostProvidersPage({ serverId }: { serverId: string }) {
+export function HostProvidersPage({
+  serverId,
+  selectedProviderId,
+  onOpenProvider,
+}: {
+  serverId: string;
+  selectedProviderId: string | null;
+  onOpenProvider: (providerId: string) => void;
+}) {
   const host = useHostProfile(serverId);
-  const openProvider = useCallback(
-    (providerId: string) => openProviderSettings(serverId, providerId),
-    [serverId],
-  );
 
   if (!host) {
     return <HostNotFound />;
@@ -405,7 +408,11 @@ export function HostProvidersPage({ serverId }: { serverId: string }) {
 
   return (
     <View>
-      <ProviderList serverId={serverId} onOpenProvider={openProvider} />
+      <ProviderList
+        serverId={serverId}
+        selectedProviderId={selectedProviderId}
+        onOpenProvider={onOpenProvider}
+      />
     </View>
   );
 }
