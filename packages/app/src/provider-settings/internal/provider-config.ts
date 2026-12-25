@@ -1,6 +1,6 @@
 import { providersSnapshotQueryRoot } from "@/data/providers-snapshot";
-import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useRef, useState } from "react";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Alert } from "react-native";
 import type { MutableDaemonConfigPatch } from "@getpaseo/protocol/messages";
@@ -23,21 +23,21 @@ import {
   type NewInstance,
 } from "./instance";
 import { createProviderSettingsWriter, type ProviderSettingsWriter } from "./instance-settings";
+import { useRemoveFromHost } from "./provider-removal";
 
 export type ProviderEntry = NonNullable<ReturnType<typeof useProvidersSnapshot>["entries"]>[number];
 
+interface Toggle {
+  providerId: string;
+  enabled: boolean;
+}
+
 export interface ProviderConfigActions {
-  /** The provider whose Enabled switch is being saved. */
-  togglingProviderId: string | null;
+  /** The provider's Enabled switch is being saved, from its row or its page. */
+  isToggling: (providerId: string) => boolean;
   setEnabled: (providerId: string, enabled: boolean) => void;
   /** Config owns the provider, so Remove can delete it. */
   canRemove: (entry: ProviderEntry) => boolean;
-  /**
-   * The provider being removed, as it was when the user confirmed. It stays set once the removal
-   * succeeds, because whatever shows the provider closes next and keeps showing it until then, and
-   * ends when the host lists the provider again, as when the user adds it back.
-   */
-  removing: ProviderEntry | null;
   /** Asks first; resolves true once the provider is gone from config. */
   remove: (entry: ProviderEntry, providerLabel: string) => Promise<boolean>;
   /** The catalog provider being written to config. */
@@ -55,34 +55,38 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   const queryClient = useQueryClient();
   const { config, patchConfig } = useDaemonConfig(serverId);
   const { entries, refresh } = useProvidersSnapshot(serverId);
+  const removeFromHost = useRemoveFromHost(serverId);
   const supportsProviderRemoval = useHostFeature(serverId, "providerRemoval");
-  const [togglingProviderId, setTogglingProviderId] = useState<string | null>(null);
-  const [removal, setRemoval] = useState<{ entry: ProviderEntry; done: boolean } | null>(null);
   const removingRef = useRef<string | null>(null);
   const [addingProviderId, setAddingProviderId] = useState<string | null>(null);
   const addingRef = useRef<string | null>(null);
 
-  const setEnabled = useCallback(
-    (providerId: string, enabled: boolean) => {
-      setTogglingProviderId(providerId);
-      void patchConfig({ providers: { [providerId]: { enabled } } })
-        .then(() =>
-          Promise.all([
-            queryClient.invalidateQueries({ queryKey: providersSnapshotQueryRoot(serverId) }),
-            queryClient.invalidateQueries({ queryKey: ["rust-v2-providers", serverId] }),
-          ]),
-        )
-        .catch((error: unknown) => {
-          Alert.alert(
-            t("settings.providers.updateErrorTitle"),
-            error instanceof Error ? error.message : String(error),
-          );
-        })
-        .finally(() => {
-          setTogglingProviderId((current) => (current === providerId ? null : current));
-        });
+  // A row and the page beside it each hold these actions, so they read a write from its mutation.
+  const toggleKey = ["provider-enabled", serverId];
+  const { mutate: toggle } = useMutation({
+    mutationKey: toggleKey,
+    // The host may be on this machine or the local network while the browser reports offline.
+    networkMode: "always",
+    mutationFn: async ({ providerId, enabled }: Toggle) => {
+      await patchConfig({ providers: { [providerId]: { enabled } } });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: providersSnapshotQueryRoot(serverId) }),
+        queryClient.invalidateQueries({ queryKey: ["rust-v2-providers", serverId] }),
+      ]);
     },
-    [patchConfig, queryClient, serverId, t],
+    onError: (error) => Alert.alert(t("settings.providers.updateErrorTitle"), error.message),
+  });
+  const togglingIds = useMutationState({
+    filters: { mutationKey: toggleKey, status: "pending" },
+    select: (mutation) => (mutation.state.variables as Toggle).providerId,
+  });
+  const isToggling = useCallback(
+    (providerId: string) => togglingIds.includes(providerId),
+    [togglingIds],
+  );
+  const setEnabled = useCallback(
+    (providerId: string, enabled: boolean) => toggle({ providerId, enabled }),
+    [toggle],
   );
 
   // Config owns derived providers and the opt-in bundled catalog providers.
@@ -112,12 +116,9 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
           destructive: true,
         });
         if (!confirmed) return false;
-        setRemoval({ entry, done: false });
-        await patchConfig({ removeProviders: [entry.provider] });
-        setRemoval({ entry, done: true });
+        await removeFromHost(entry);
         return true;
       } catch (error) {
-        setRemoval(null);
         Alert.alert(
           t("settings.providers.remove.errorTitle"),
           error instanceof Error ? error.message : String(error),
@@ -127,13 +128,8 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
         removingRef.current = null;
       }
     },
-    [patchConfig, t],
+    [removeFromHost, t],
   );
-
-  // A sheet outlives each opening, so a finished removal ends here rather than with the sheet.
-  if (removal?.done && entries?.some((entry) => entry.provider === removal.entry.provider)) {
-    setRemoval(null);
-  }
 
   const add = useCallback(
     async (providerId: string, buildPatch: () => MutableDaemonConfigPatch) => {
@@ -181,10 +177,9 @@ export function useProviderConfigActions(serverId: string): ProviderConfigAction
   );
 
   return {
-    togglingProviderId,
+    isToggling,
     setEnabled,
     canRemove,
-    removing: removal?.entry ?? null,
     remove,
     addingProviderId,
     addFromCatalog,

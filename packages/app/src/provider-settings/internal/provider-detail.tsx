@@ -1,5 +1,11 @@
 import type { TFunction } from "i18next";
 import { useCallback, useEffect, useState } from "react";
+import {
+  useIsMutating,
+  useMutation,
+  useMutationState,
+  type MutationState,
+} from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { ProviderAuthentication } from "@/authentication";
@@ -41,6 +47,7 @@ import {
   type UpdatePhase,
 } from "./update-outcome";
 import type { ProviderRefresh } from "./provider-refresh";
+import { useProviderRemoval } from "./provider-removal";
 import { ProviderSettingsForm } from "./provider-settings-form";
 import { SignInCommand } from "./sign-in-command";
 import {
@@ -55,19 +62,19 @@ export interface ProviderDetailState {
   presence: DetailPresence;
   /** Config owns the provider, so Remove can delete it. */
   canRemove: (entry: ProviderEntry) => boolean;
-  /** This page's Remove is running, or has succeeded and the page is closing. */
+  /** A Remove is running, or has succeeded and whatever shows the provider is closing. */
   removing: boolean;
   remove: () => void;
   /** The Enabled switch is being saved. */
   toggling: boolean;
   setEnabled: (enabled: boolean) => void;
   installation: ProviderInstallationRead;
-  /** This page's Check again is running. */
+  /** A Check again is running, asked for on the row or the page. */
   checking: boolean;
   /** Asks for the provider's status, version and models again. */
   checkAgain: () => void;
   // FORK(provider-refresh-error): a failed Check again is shown. Upstream: ignored.
-  /** Why this page's last Check again failed, or null. */
+  /** Why the last Check again, asked for on the row or the page, failed, or null. */
   checkError: string | null;
   /** The sheet that renames the provider. Each opening is counted, so it starts a fresh form. */
   renameSheet: { visible: boolean; opening: number };
@@ -76,9 +83,10 @@ export interface ProviderDetailState {
 }
 
 /**
- * What a provider's detail shows and does, shared by the frame's header and the body. A provider
- * this page removes leaves the host's list before the removal answers; both keep showing it until
- * the frame closes. A frame is keyed by host and provider, so nothing read for one carries over.
+ * What one provider shows and does, for its list row and for its detail's header and body. A
+ * provider being removed leaves the host's list before the removal answers; its detail keeps
+ * showing it until the frame closes. A caller is keyed by host and provider, so nothing read for
+ * one carries over.
  */
 export function useProviderDetail({
   serverId,
@@ -90,10 +98,11 @@ export function useProviderDetail({
   /** The provider was removed; leave its detail. */
   onRemoved: () => void;
 }): ProviderDetailState {
-  const { entries, error, refresh, isRefreshing } = useProvidersSnapshot(serverId);
+  const { entries, error, refresh } = useProvidersSnapshot(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const { canRemove, remove, removing, setEnabled, togglingProviderId } =
-    useProviderConfigActions(serverId);
+  const { canRemove, remove, setEnabled, isToggling } = useProviderConfigActions(serverId);
+  const listed = Boolean(entries?.some((entry) => entry.provider === provider));
+  const removing = useProviderRemoval({ serverId, providerId: provider, listed });
   const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
   const startRenaming = useCallback(
     () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
@@ -118,32 +127,55 @@ export function useProviderDetail({
     (enabled: boolean) => setEnabled(provider, enabled),
     [provider, setEnabled],
   );
+  // A row and the page beside it each hold this state, so they read a check from its mutation.
+  const checkKey = ["provider-check", serverId, provider];
   const refreshInstallation = installation.refresh;
-  const [checkError, setCheckError] = useState<string | null>(null);
-  const checkAgain = useCallback(() => {
-    setCheckError(null);
-    void refresh([provider]).catch((failure: unknown) => {
-      setCheckError(failure instanceof Error ? failure.message : String(failure));
-    });
-    refreshInstallation();
-  }, [provider, refresh, refreshInstallation]);
+  const { mutate: check } = useMutation({
+    mutationKey: checkKey,
+    // The host may be on this machine or the local network while the browser reports offline.
+    networkMode: "always",
+    // Answers with why the provider refresh failed, or null.
+    mutationFn: async (): Promise<string | null> => {
+      const [refreshed] = await Promise.allSettled([refresh([provider]), refreshInstallation()]);
+      if (refreshed.status === "fulfilled") return null;
+      const failure: unknown = refreshed.reason;
+      return failure instanceof Error ? failure.message : String(failure);
+    },
+  });
+  const checking = useIsMutating({ mutationKey: checkKey }) > 0;
+  const checkAgain = useCallback(() => check(), [check]);
+  const lastCheck = useMutationState({
+    filters: { mutationKey: checkKey },
+    select: (mutation) => mutation.state as MutationState<string | null>,
+  }).at(-1);
+  // A check asked for before this opened is history; the provider may have recovered since.
+  const [openedAt] = useState(() => Date.now());
+  const checkError =
+    lastCheck && lastCheck.submittedAt >= openedAt ? (lastCheck.data ?? null) : null;
   return {
     provider,
     label,
     presence,
     canRemove,
-    removing: removing?.provider === provider,
+    removing: removing !== null,
     remove: handleRemove,
-    toggling: togglingProviderId === provider,
+    toggling: isToggling(provider),
     setEnabled: handleSetEnabled,
     installation,
-    checking: isRefreshing || installation.refreshing,
+    checking,
     checkAgain,
     checkError,
     renameSheet,
     startRenaming,
     stopRenaming,
   };
+}
+
+/** A duplicate's name and description are the user's, once the host's config says what they are. */
+export function useRenamable(serverId: string, entry: ProviderEntry): boolean {
+  const instances = useHostFeature(serverId, "providerInstances");
+  const { config } = useDaemonConfig(serverId);
+  return instances && Boolean(entry.extends) && config !== null;
 }
 
 /** The parts of a provider's detail that follow from its state. */
@@ -224,7 +256,7 @@ function AccountDetail({ serverId, detail }: ProviderDetailProps) {
           provider={provider}
           onUpdated={detail.checkAgain}
           installedVersion={readInstalledVersion(installation.state)}
-          refreshing={installation.refreshing}
+          refreshing={detail.checking}
         />
       ) : null}
       {instances ? <AdvancedSection serverId={serverId} provider={entry.provider} /> : null}

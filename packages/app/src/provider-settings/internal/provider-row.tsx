@@ -1,7 +1,11 @@
 import type { TFunction } from "i18next";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { SettingsDetailRow, type SettingsRowHintStatus } from "@/components/settings";
+import {
+  SettingsDetailRow,
+  type SettingsRowHeaderMenu,
+  type SettingsRowHintStatus,
+} from "@/components/settings";
 import { Switch } from "@/components/ui/switch";
 import { describeBlocker } from "./blocker";
 import type { RowSummary } from "./row-summary";
@@ -12,17 +16,21 @@ export interface ProviderRowProps {
   icon: ReactNode;
   summary: RowSummary;
   enabled: boolean;
-  /** The Enabled switch is being saved. */
-  toggling: boolean;
+  /** The Enabled switch cannot be used: it is being saved, or the provider removed. */
+  busy: boolean;
+  /** A Check again asked for from this row is running. */
+  checking: boolean;
+  /** The provider's actions, the same as on its page. */
+  menu: SettingsRowHeaderMenu | undefined;
   /** This provider's page is open beside the list. */
   selected?: boolean;
   onOpen: (provider: string) => void;
-  onToggle: (provider: string, enabled: boolean) => void;
+  onToggle: (enabled: boolean) => void;
 }
 
 /**
- * One provider in the list: its icon and name, a line saying how it is, the Enabled switch when
- * there is something to switch, and the chevron to its detail.
+ * One provider in the list: its icon and name, a line saying how it is, its ⋮ menu, the Enabled
+ * switch, and the chevron to its detail.
  */
 export function ProviderRow({
   provider,
@@ -30,28 +38,28 @@ export function ProviderRow({
   icon,
   summary,
   enabled,
-  toggling,
+  busy,
+  checking,
+  menu,
   selected,
   onOpen,
   onToggle,
 }: ProviderRowProps) {
   const { t } = useTranslation();
   const handleOpen = useCallback(() => onOpen(provider), [onOpen, provider]);
-  const handleToggle = useCallback(
-    (value: boolean) => onToggle(provider, value),
-    [onToggle, provider],
-  );
-  const hint = describeRowSummary(summary, t);
+  const hint: ReturnType<typeof describeRowSummary> = checking
+    ? { text: t("settings.providers.installation.checking"), mark: "busy" }
+    : describeRowSummary(summary, t);
   const toggle = useMemo(
     () => (
       <Switch
         value={enabled}
-        onValueChange={handleToggle}
-        disabled={toggling}
+        onValueChange={onToggle}
+        disabled={busy}
         accessibilityLabel={t("settings.providers.enableProvider", { name: label })}
       />
     ),
-    [enabled, handleToggle, label, t, toggling],
+    [busy, enabled, label, onToggle, t],
   );
   return (
     <SettingsDetailRow
@@ -60,6 +68,7 @@ export function ProviderRow({
       hint={hint.text}
       hintStatus={hint.mark}
       control={toggle}
+      menu={menu}
       accessibilityLabel={t("settings.providers.providerDetails", { name: label })}
       onPress={handleOpen}
       selected={selected}

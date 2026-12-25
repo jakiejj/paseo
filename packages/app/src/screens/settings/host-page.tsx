@@ -396,11 +396,13 @@ export function HostProvidersPage({
   addProvider,
   selectedProviderId,
   onOpenProvider,
+  onProviderRemoved,
 }: {
   serverId: string;
   addProvider: AddProvider;
   selectedProviderId: string | null;
   onOpenProvider: (providerId: string) => void;
+  onProviderRemoved: (serverId: string, providerId: string) => void;
 }) {
   const host = useHostProfile(serverId);
 
@@ -415,6 +417,7 @@ export function HostProvidersPage({
         addProvider={addProvider}
         selectedProviderId={selectedProviderId}
         onOpenProvider={onOpenProvider}
+        onRemoved={onProviderRemoved}
       />
     </View>
   );
