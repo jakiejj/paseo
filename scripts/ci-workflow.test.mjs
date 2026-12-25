@@ -2085,6 +2085,47 @@ test(
   },
 );
 
+test("Mac deploy reuses the commit CI fetched and fetches missing or manual targets", () => {
+  const wrapper = new URL("rust/scripts/paseo-rs-deploy-mac", repoRoot);
+  const root = mkdtempSync(join(tmpdir(), "paseo-mac-fetch-"));
+  const drive = `
+jj() { echo fetch >&2; return 42; }
+git() {
+  if [[ "$*" == *"rev-parse"* ]]; then echo "$LOCAL_REV"; return 0; fi
+  echo build >&2; return 43
+}
+export -f jj git
+bash "$1" "$2"
+`;
+  try {
+    for (const [phase, local, target, fetch] of [
+      ["queued", "123456789", "123456789", false],
+      ["queued", "", "123456789", true],
+      ["queued", "123456789", "abcdef123", true],
+      ["", "123456789", "123456789", true],
+      ["queued", "123456789", "origin/main", true],
+    ]) {
+      const result = spawnSync("bash", ["-c", drive, "test", wrapper.pathname, target], {
+        cwd: root,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: root,
+          PASEO_RS_HOME: root,
+          PASEO_DEPLOY_WORK: root,
+          PASEO_DEPLOY_REPO: root,
+          PASEO_BUILD_REVISION: "123456789",
+          RS_CI_PHASE: phase,
+          LOCAL_REV: local,
+        },
+      });
+      assert.equal(result.status, fetch ? 42 : 43, result.stderr);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("M1 CI skips a rejected failed hash and retries a transient Mac refusal", () => {
   const root = mkdtempSync(join(tmpdir(), "paseo-mac-ci-"));
   const wrapper = new URL("rust/scripts/paseo-rs-deploy-mac", repoRoot);
