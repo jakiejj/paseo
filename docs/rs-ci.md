@@ -204,6 +204,9 @@ always runs again.
   `node_modules` or depend on machine state the cache cannot identify.
   A writer publishes a completed install atomically. Other jobs receive private
   copy-on-write clones. If cloning fails, the job installs privately.
+  The pool keeps `generations` installs per package root, two by default. The
+  one that matches the remote trunk goes last, because new checkouts start from
+  it. Otherwise a branch that changes its lockfile twice would push it out.
   The npm shim and `paseo-build exec -- npm ci` share this cache at the
   checkout root when the root npm recipes agree on their inputs and allow
   sharing. Include patch scripts in `inputs`. A hit restores patched files
