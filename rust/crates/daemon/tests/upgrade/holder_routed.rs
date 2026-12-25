@@ -108,16 +108,24 @@ struct Member {
 
 impl Member {
     async fn start() -> anyhow::Result<Self> {
+        Self::start_with_provider(false).await
+    }
+
+    async fn start_with_provider(fake_codex: bool) -> anyhow::Result<Self> {
         let temp = tempfile::Builder::new().prefix("pr-m").tempdir_in("/tmp")?;
         let home = temp.path().canonicalize()?;
         let port = super::free_port()?;
-        std::fs::write(
-            home.join("config.toml"),
-            format!(
-                "[server]\nlisten = \"127.0.0.1:{port}\"\net_listen = \"off\"\n\n\
+        if fake_codex {
+            super::holder_enable::config(&home, port, "")?;
+        } else {
+            std::fs::write(
+                home.join("config.toml"),
+                format!(
+                    "[server]\nlisten = \"127.0.0.1:{port}\"\net_listen = \"off\"\n\n\
                  [terminals]\nagent_hooks = false\n\n[agents]\nprobe = false\n",
-            ),
-        )?;
+                ),
+            )?;
+        }
         let token = Ctx::open(Config::load(&home)?)?
             .auth
             .issue_client(MEMBER_CLIENT)
@@ -225,6 +233,7 @@ enum Scenario {
     Failover,
     Handback,
     AgentScope,
+    SwitchApproval,
 }
 
 pub async fn routed_timeline_survives_handback() -> anyhow::Result<()> {
@@ -235,9 +244,14 @@ pub async fn routed_agent_scope_and_handoff() -> anyhow::Result<()> {
     with_cluster(Scenario::AgentScope).await
 }
 
+pub async fn routed_switch_approval() -> anyhow::Result<()> {
+    with_cluster(Scenario::SwitchApproval).await
+}
+
 async fn with_cluster(scenario: Scenario) -> anyhow::Result<()> {
     let mut fixture = Fixture::start("pr", UPGRADE).await?;
-    let mut member = Member::start().await?;
+    let mut member =
+        Member::start_with_provider(matches!(scenario, Scenario::SwitchApproval)).await?;
     let result = run(&mut fixture, &mut member, scenario).await;
     if result.is_err() {
         for (who, home) in [("host", &fixture.home), ("member", &member.home)] {
@@ -321,6 +335,11 @@ async fn run(fixture: &mut Fixture, member: &mut Member, scenario: Scenario) -> 
         alternate.daemon.wait().await?;
         return result.context("entry failover timed out")?;
     }
+    if matches!(scenario, Scenario::SwitchApproval) {
+        return tokio::time::timeout(TIMEOUT, switch_approval(member, &app, &host_id))
+            .await
+            .context("remote switch approval stalled")?;
+    }
     if matches!(scenario, Scenario::AgentScope) {
         return tokio::time::timeout(TIMEOUT, agent_scope(fixture, member, &host, &app, &host_id))
             .await
@@ -393,6 +412,45 @@ async fn run(fixture: &mut Fixture, member: &mut Member, scenario: Scenario) -> 
     ws.shutdown().await;
     host.shutdown().await;
     app.shutdown().await;
+    Ok(())
+}
+
+async fn switch_approval(member: &Member, app: &Client, host_id: &str) -> anyhow::Result<()> {
+    let ws = super::workspace(app, &member.home.join("repo")).await?;
+    let agent = app
+        .call(
+            "agent.create",
+            json!({"workspace_id": ws, "provider": "codex"}),
+            None,
+        )
+        .await?;
+    let id = agent["id"].as_str().context("caller id")?;
+    let token = Ctx::open(Config::load(&member.home)?)?
+        .auth
+        .issue_agent("caller", id, &ws)
+        .await?
+        .1;
+    let caller = Client::connect(&member.url, &token).await?;
+    // The holder must consult the calling agent's host before applying a preview.
+    let switch = "agent.provider.switch_many";
+    let mut params = json!({"from": "claude", "to": "codex", "ids": []});
+    let preview = caller
+        .call(switch, params.clone(), Some(host_id.into()))
+        .await?;
+    params["apply"] = json!(true);
+    params["map"] = preview["map"].clone();
+    let error = caller
+        .call(switch, params.clone(), Some(host_id.into()))
+        .await
+        .expect_err("no user reply since preview");
+    ensure!(
+        error.code == "forbidden" && error.message.contains("has not answered"),
+        "remote approval check: {error:?}"
+    );
+    app.call("agent.prompt", json!({"id": id, "text": "go"}), None)
+        .await?;
+    app.call("agent.wait", json!({"id": id}), None).await?;
+    caller.call(switch, params, Some(host_id.into())).await?;
     Ok(())
 }
 
@@ -527,11 +585,8 @@ async fn agent_scope(
     Ok(())
 }
 
-/// The member's agent requests the operation on the holder. The holder must
-/// ask the member for the transcript and for the destination agent as the
-/// caller, without gaining access to any workspace outside the caller's scope.
-/// Reads are open to every agent, so the caller may seed from any agent; the
-/// destination stays limited to its scope.
+/// The holder fetches the seed and creates the destination as the caller.
+/// Cross-project creation keeps the same parent and permission ceiling.
 async fn agent_handoff(
     member: &Member,
     app: &Client,
@@ -578,25 +633,21 @@ async fn agent_handoff(
         child["parent"] == caller_ref && child["mode"] == "read-only",
         "lost seed caller: {child}"
     );
-    let handoff = |workspace: &str| {
-        json!({
-            "id":child["id"], "to":{"host":peer,"workspace_id":workspace}
-        })
-    };
-    let denied = caller
-        .call("agent.handoff", handoff(&other_ws), Some(holder.into()))
-        .await
-        .expect_err("a peer must not create in an unrelated project");
-    ensure!(denied.code == "forbidden", "unrelated handoff: {denied:?}");
-    let returned = caller
-        .call("agent.handoff", handoff(own_ws), Some(holder.into()))
-        .await
-        .context("agent hands child back to its own host")?;
-    ensure!(
-        returned["workspace_id"] == own_ws
-            && returned["parent"] == caller_ref
-            && returned["mode"] == "read-only",
-        "lost handoff caller: {returned}"
-    );
+    for (agent, workspace) in [(&other, other_ws.as_str()), (&child, own_ws)] {
+        let returned = caller
+            .call(
+                "agent.handoff",
+                json!({"id":agent["id"], "to":{"host":peer,"workspace_id":workspace}}),
+                Some(holder.into()),
+            )
+            .await
+            .context("agent hands child back to its own host")?;
+        ensure!(
+            returned["workspace_id"] == workspace
+                && returned["parent"] == caller_ref
+                && returned["mode"] == "read-only",
+            "lost handoff caller: {returned}"
+        );
+    }
     Ok(())
 }

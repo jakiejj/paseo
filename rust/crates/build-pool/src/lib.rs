@@ -326,14 +326,23 @@ fn archive(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Only what is on the trunk may seed other checkouts.
-fn on_trunk(repo: &Path, rev: &str) -> Result<bool> {
+/// The ref of the branch this checkout's work lands on, as last fetched.
+fn trunk(repo: &Path) -> Result<Option<String>> {
     let Some((remote, _)) = home_remote(repo)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let head = format!("refs/remotes/{remote}/HEAD");
-    let trunk = output(git(repo)?.args(["symbolic-ref", "-q", &head]))
-        .unwrap_or_else(|_| format!("refs/remotes/{remote}/main"));
+    Ok(Some(
+        output(git(repo)?.args(["symbolic-ref", "-q", &head]))
+            .unwrap_or_else(|_| format!("refs/remotes/{remote}/main")),
+    ))
+}
+
+/// Only what is on the trunk may seed other checkouts.
+fn on_trunk(repo: &Path, rev: &str) -> Result<bool> {
+    let Some(trunk) = trunk(repo)? else {
+        return Ok(false);
+    };
     Ok(git(repo)?
         .args(["merge-base", "--is-ancestor", rev, &trunk])
         .stderr(Stdio::null())
@@ -760,7 +769,7 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
     archive(&repo, &rev, &root)?;
     let installs = recipe.installs;
     for install in &installs {
-        let code = install.apply(pool, &leases, &root, &project).await?;
+        let code = install.apply(pool, &leases, &repo, &root, &project).await?;
         if code != 0 {
             return Ok(code);
         }

@@ -880,5 +880,46 @@ esac"#,
     fs::write(b.join("patch.js"), "changed")?;
     assert!(start(&b).wait().success());
     assert_eq!(count()?, 3);
+
+    // A branch that keeps changing its inputs does not push out the trunk's install.
+    let land = || -> anyhow::Result<()> {
+        for args in [
+            &["add", "-A"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "t",
+            ],
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+        ] {
+            assert!(
+                p.command("git")
+                    .current_dir(&a)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        Ok(())
+    };
+    let edit = |root: &Path, text: &str| -> anyhow::Result<usize> {
+        fs::write(root.join("patch.js"), text)?;
+        assert!(start(root).wait().success());
+        Ok(count()?)
+    };
+    land()?;
+    assert_eq!(edit(&a, "patched")?, 3);
+    assert_eq!(edit(&b, "branch 1")?, 4);
+    assert_eq!(edit(&b, "branch 2")?, 5);
+    assert_eq!(edit(&a, "patched")?, 5);
+    // Once the trunk moves on, its old install is the first to go.
+    fs::write(a.join("patch.js"), "landed")?;
+    land()?;
+    assert_eq!(edit(&a, "landed")?, 6);
+    assert_eq!(edit(&b, "branch 2")?, 6);
     Ok(())
 }

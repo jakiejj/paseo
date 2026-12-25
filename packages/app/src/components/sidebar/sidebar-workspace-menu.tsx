@@ -1,7 +1,17 @@
-import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } from "react";
+import {
+  useCallback,
+  useMemo,
+  type ComponentProps,
+  type PropsWithChildren,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import ArrowRightLeft from "lucide-react-native/icons/arrow-right-left";
+import { useClusterHosts } from "@/rust-v2/hooks";
+import { useRustSource } from "@/rust-v2/source";
+import type { TopicSource } from "@/subscriptions/source";
 import Archive from "lucide-react-native/icons/archive";
 import CheckSquare from "lucide-react-native/icons/square-check-big";
 import Circle from "lucide-react-native/icons/circle";
@@ -61,6 +71,7 @@ const ThemedMoreVertical = withUnistyles(MoreVertical);
 const KEBAB_BOX = { touch: 32, pointer: 18 };
 /** Trimmed top slop prevents overlap with the touch project '+' button immediately above. */
 const KEBAB_HIT_SLOP = { top: 4, bottom: 8, left: 8, right: 8 } as const;
+const ThemedMove = withUnistyles(ArrowRightLeft);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCheckSquare = withUnistyles(CheckSquare);
@@ -71,6 +82,7 @@ const ThemedPin = withUnistyles(Pin);
 const ThemedPinOff = withUnistyles(PinOff);
 const ThemedTag = withUnistyles(Tag);
 
+const moveLeadingIcon = <ThemedMove size={14} uniProps={foregroundMutedColorMapping} />;
 const copyLeadingIcon = <ThemedCopy size={14} uniProps={foregroundMutedColorMapping} />;
 const renameLeadingIcon = <ThemedPencil size={14} uniProps={foregroundMutedColorMapping} />;
 const markAsReadLeadingIcon = (
@@ -130,6 +142,7 @@ export interface SidebarWorkspaceMenuProps {
   workspaceLabels?: readonly string[];
   onCopyPath?: () => void;
   onCopyBranchName?: () => void;
+  onMove?: (source: TopicSource) => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
   onMarkAsUnread?: () => void;
@@ -174,6 +187,34 @@ function WorkspaceMenuItem({
   return <DropdownMenuItem {...props}>{children}</DropdownMenuItem>;
 }
 
+function MoveWorkspaceMenuItem({
+  surface,
+  workspaceKey,
+  serverId,
+  workspaceId,
+  onMove,
+}: Pick<SidebarWorkspaceMenuProps, "workspaceKey" | "serverId" | "workspaceId" | "onMove"> & {
+  surface: MenuSurface;
+}) {
+  const { t } = useTranslation();
+  const source = useRustSource(serverId);
+  const hosts = useClusterHosts(serverId ?? "", Boolean(source && workspaceId && onMove));
+  const select = useCallback(() => {
+    if (source) onMove?.(source);
+  }, [source, onMove]);
+  if (!source || !workspaceId || !onMove || !hosts.data?.length) return null;
+  return (
+    <WorkspaceMenuItem
+      surface={surface}
+      testID={`sidebar-workspace-menu-move-${workspaceKey}`}
+      leading={moveLeadingIcon}
+      onSelect={select}
+    >
+      {t("rustV2.move.menu")}
+    </WorkspaceMenuItem>
+  );
+}
+
 function SidebarWorkspaceMenuItems({
   surface,
   workspaceKey,
@@ -181,6 +222,7 @@ function SidebarWorkspaceMenuItems({
   workspaceId,
   onCopyPath,
   onCopyBranchName,
+  onMove,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -237,6 +279,13 @@ function SidebarWorkspaceMenuItems({
           {t("sidebar.workspace.actions.rename")}
         </WorkspaceMenuItem>
       ) : null}
+      <MoveWorkspaceMenuItem
+        surface={surface}
+        workspaceKey={workspaceKey}
+        serverId={serverId}
+        workspaceId={workspaceId}
+        onMove={onMove}
+      />
       {onMarkAsRead ? (
         <WorkspaceMenuItem
           surface={surface}
@@ -316,6 +365,7 @@ export function SidebarWorkspaceMenu({
   workspaceLabels,
   onCopyPath,
   onCopyBranchName,
+  onMove,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -363,6 +413,7 @@ export function SidebarWorkspaceMenu({
           workspaceLabels={workspaceLabels}
           onCopyPath={onCopyPath}
           onCopyBranchName={onCopyBranchName}
+          onMove={onMove}
           onRename={onRename}
           onMarkAsRead={onMarkAsRead}
           onMarkAsUnread={onMarkAsUnread}
@@ -397,6 +448,7 @@ export function SidebarWorkspaceContextMenu({
   workspaceKey,
   onCopyPath,
   onCopyBranchName,
+  onMove,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -513,6 +565,7 @@ export function SidebarWorkspaceContextMenu({
             workspaceLabels={workspace.labels ?? []}
             onCopyPath={onCopyPath}
             onCopyBranchName={onCopyBranchName}
+            onMove={onMove}
             onRename={onRename}
             onMarkAsRead={onMarkAsRead}
             onMarkAsUnread={onMarkAsUnread}
