@@ -365,6 +365,14 @@ const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
 
 const EMPTY_STREAM_HEAD: StreamItem[] = [];
 
+/** The workspace the stream is mounted in, else the one its agent record names. */
+function resolveStreamWorkspaceId({
+  context,
+  workspace,
+}: Pick<AgentStreamViewProps, "context" | "workspace">) {
+  return workspace?.workspaceId ?? context.workspaceId;
+}
+
 /**
  * Where the stream's code blocks are. A read-only stream is a provider subagent's transcript,
  * whose ID names no agent, so its blocks are only in the workspace.
@@ -376,7 +384,7 @@ function codeBlockPlace({
   readOnly,
 }: Pick<AgentStreamViewProps, "agentId" | "context" | "workspace" | "readOnly">) {
   return {
-    workspaceId: context.workspaceId ?? workspace?.workspaceId,
+    workspaceId: resolveStreamWorkspaceId({ context, workspace }),
     agentId: readOnly ? undefined : agentId,
   };
 }
@@ -666,6 +674,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       (state) => state.sessions[resolvedServerId]?.agentTimelineHasNewer.get(agentId) === true,
     );
 
+    const workspaceId = resolveStreamWorkspaceId({ context, workspace });
     const workspaceRoot = (context.cwd ?? "").trim();
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
@@ -1077,17 +1086,26 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
 
+    const renderWithFileLinks = useCallback(
+      (children: ReactNode) => (
+        <AssistantFileLinkResolverProvider
+          client={client}
+          serverId={resolvedServerId}
+          workspace={workspace}
+          workspaceRoot={workspaceRoot}
+          onOpenWorkspaceFile={handleInlinePathPress}
+          toast={toast}
+        >
+          {children}
+        </AssistantFileLinkResolverProvider>
+      ),
+      [client, handleInlinePathPress, resolvedServerId, toast, workspace, workspaceRoot],
+    );
+
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
-        return (
-          <AssistantFileLinkResolverProvider
-            client={client}
-            serverId={resolvedServerId}
-            workspace={workspace}
-            workspaceRoot={workspaceRoot}
-            onOpenWorkspaceFile={handleInlinePathPress}
-            toast={toast}
-          >
+        return renderWithFileLinks(
+          <>
             <AnswerQuoteChips answerId={item.id} />
             <ChatFindExpansion messageId={getStreamItemMessageId(item)}>
               {(renderFullContent) => (
@@ -1107,10 +1125,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 />
               )}
             </ChatFindExpansion>
-          </AssistantFileLinkResolverProvider>
+          </>,
         );
       },
-      [agentId, client, handleInlinePathPress, resolvedServerId, toast, workspace, workspaceRoot],
+      [agentId, client, renderWithFileLinks, resolvedServerId, workspaceRoot],
     );
 
     const renderSingleToolCallItem = useCallback(
@@ -1320,8 +1338,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
 
           case "plugin":
-            return (
-              <PluginTimelineItemView agentId={agentId} item={item} serverId={resolvedServerId} />
+            return renderWithFileLinks(
+              <PluginTimelineItemView
+                agentId={agentId}
+                workspaceId={workspaceId}
+                item={item}
+                serverId={resolvedServerId}
+              />,
             );
 
           default:
@@ -1333,8 +1356,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderUserMessageItem,
         renderAssistantMessageItem,
         renderToolCallItem,
+        renderWithFileLinks,
         setTurnExpanded,
         resolvedServerId,
+        workspaceId,
       ],
     );
 
@@ -1522,9 +1547,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const pluginFooters = useMemo(
       () =>
         !readOnly && !insideChatFooter && hasChatFooterItems ? (
-          <PluginChatFooterItems agentId={agentId} serverId={resolvedServerId} />
+          <PluginChatFooterItems
+            agentId={agentId}
+            workspaceId={workspaceId}
+            serverId={resolvedServerId}
+          />
         ) : null,
-      [readOnly, insideChatFooter, hasChatFooterItems, agentId, resolvedServerId],
+      [readOnly, insideChatFooter, hasChatFooterItems, agentId, workspaceId, resolvedServerId],
     );
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(
       () =>
