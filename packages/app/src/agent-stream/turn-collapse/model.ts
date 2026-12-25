@@ -1,4 +1,9 @@
-import { continuesProjectedTrigger, isTurnBoundary, isTurnTrigger } from "../turn-membership";
+import {
+  continuesProjectedTrigger,
+  isTurnBoundary,
+  isTurnTrigger,
+  turnSource,
+} from "../turn-membership";
 import {
   getStreamItemMessageId,
   getAssistantReply,
@@ -119,11 +124,12 @@ function summaryRow(
 
 /** Rows a folded turn keeps in the chat; an answered question shows what the user chose. */
 function staysVisibleWhenCollapsed(item: StreamItem): boolean {
+  const source = turnSource(item);
   return (
     isTurnTrigger(item) ||
-    item.kind === "compaction" ||
-    item.kind === "provider_switch" ||
-    isQuestionToolCall(item)
+    source.kind === "compaction" ||
+    source.kind === "provider_switch" ||
+    isQuestionToolCall(source)
   );
 }
 

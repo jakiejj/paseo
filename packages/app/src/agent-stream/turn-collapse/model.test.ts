@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
-import type { StreamItem, ToolCallItem } from "@/types/stream";
+import type { PluginTimelineStreamItem, StreamItem, ToolCallItem } from "@/types/stream";
 import { collapseTurns, type CollapseTurnsInput } from "./model";
 
 const at = new Date("2026-01-01T00:00:00.000Z");
@@ -13,7 +13,7 @@ function reply(id: string): StreamItem {
   return { kind: "assistant_message", id, text: id, timestamp: at };
 }
 
-function pluginReply(sourceId: string, part = "0"): StreamItem {
+function pluginReply(sourceId: string, part = "0"): PluginTimelineStreamItem {
   return {
     kind: "plugin",
     id: `math/${sourceId}/${part}`,
@@ -195,6 +195,42 @@ describe("collapseTurns", () => {
       otherToolCount: 0,
       paseoActions: { "Created agent": 1 },
     });
+  });
+
+  it("keeps compaction and provider switches visible when a plugin replaces them", () => {
+    const card = (source: StreamItem): StreamItem => ({ ...pluginReply(source.id), source });
+    const compaction = card({
+      kind: "compaction",
+      id: "compaction",
+      timestamp: at,
+      status: "completed",
+    });
+    const providerSwitch = card({
+      kind: "provider_switch",
+      id: "switch",
+      timestamp: at,
+      fromProvider: "claude",
+      toProvider: "codex",
+    });
+    const result = collapse([
+      user("u1"),
+      shell("bash"),
+      compaction,
+      reply("done"),
+      providerSwitch,
+      user("u2"),
+      reply("next"),
+    ]);
+    expect(ids(result.tail)).toEqual([
+      "u1",
+      "turn-summary:u1",
+      compaction.id,
+      "done",
+      providerSwitch.id,
+      "u2",
+      "next",
+    ]);
+    expect(result.hostIdByHiddenRowId.has(compaction.id)).toBe(false);
   });
 
   it("folds a finished turn's work into a summary row under its user message and keeps the reply", () => {

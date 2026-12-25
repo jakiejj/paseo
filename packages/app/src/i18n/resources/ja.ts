@@ -2290,6 +2290,7 @@ export const ja: TranslationResources = {
       inviteRequiredHint: "招待した人だけが接続できます",
       passwordOrInviteRequired: "ホストのパスワードまたは招待が必要",
       passwordOrInviteRequiredHint: "どちらかを持つ人は誰でも接続できます",
+      afterChange: "変更後",
     },
     access: {
       title: "アクセス",
@@ -2357,29 +2358,38 @@ export const ja: TranslationResources = {
         "接続中の端末を確認できませんでした。一部の接続が切断される可能性があります。",
     },
     password: {
-      setTitle: "パスワードを設定",
-      changeTitle: "パスワードを変更",
-      removeTitle: "パスワードを削除",
+      setTitle: "ホストのパスワードを設定",
+      changeTitle: "ホストのパスワードを変更",
+      removeTitle: "ホストのパスワードを削除",
       setAction: "パスワードを設定",
       setting: "設定中...",
-      saveAction: "パスワードを保存",
-      saving: "保存中...",
+      changeAction: "パスワードを変更",
+      changing: "変更中...",
       removeAction: "パスワードを削除",
       removing: "削除中...",
       show: "パスワードを表示",
       hide: "パスワードを隠す",
-      setInfo:
-        "他のリモートデバイスは即座に切断され、このパスワードが必要になります。このデバイスは接続を維持します。",
-      setInfoAccessControl:
-        "パスワードを設定するとアクセス制御はオンのままになります。独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、パスワードか招待が必要になります。このデバイスは接続を維持します。",
-      changeInfo:
-        "他のリモートデバイスは即座に切断され、新しいパスワードが必要になります。このデバイスは接続を維持します。",
-      changeInfoAccessControl:
-        "独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、新しいパスワードか招待が必要になります。このデバイスは接続を維持します。",
+      intro: {
+        set: "このパスワードを持つ人は誰でもすべてを操作できます。あなたはサインインしたままです。",
+        setHoldsAccessControl:
+          "このパスワードを持つ人は誰でもすべてを操作できます。パスワードがある間、アクセス制御はオンのままです。あなたはサインインしたままです。",
+        change:
+          "現在のパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        changeKeepsSignedInDevices:
+          "独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、新しいパスワードか招待が必要になります。このデバイスは接続を維持します。",
+        removeSignsIn: "このデバイスは{{name}}としてサインインします。",
+        removeSignsOut:
+          "パスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        removeSignsOutAndIn:
+          "パスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
+        removeKeepsAccessControl:
+          "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
+        removeKeepsAccessControlAndSignsIn:
+          "アクセス制御はオンのままです。新しいデバイスには招待が必要です。このデバイスは{{name}}としてサインインします。",
+      },
       removeWarning:
         "ペアリングリンクまたはネットワークアクセスを持つ誰でもパスワードなしで接続できるようになります。",
-      removeWarningKeepsAccessControl:
-        "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
+      disconnected: "サインインするまで切断",
       fields: {
         current: "現在のパスワード",
         new: "新しいパスワード",
@@ -2388,7 +2398,7 @@ export const ja: TranslationResources = {
       },
       errors: {
         currentRequired: "現在のパスワードを入力してください。",
-        currentIncorrect: "現在のパスワードが正しくありません。",
+        currentIncorrect: "ホストのパスワードが正しくありません。",
         tooShort: "8文字以上入力してください。",
         tooLong: "パスワードは72バイト以下にしてください。",
         mismatch: "パスワードが一致しません。",
@@ -2397,11 +2407,11 @@ export const ja: TranslationResources = {
         set: "パスワードを設定しました。",
         setDisconnectedOne: "パスワードを設定しました。他の1台のデバイスを切断しました。",
         setDisconnectedOther: "パスワードを設定しました。他の{{count}}台のデバイスを切断しました。",
-        updated: "パスワードを更新しました。",
-        updatedDisconnectedOne: "パスワードを更新しました。他の1台のデバイスを切断しました。",
-        updatedDisconnectedOther:
-          "パスワードを更新しました。他の{{count}}台のデバイスを切断しました。",
-        removed: "パスワードを削除しました。",
+        changed: "パスワードを変更しました。",
+        changedSignedOutOne: "パスワードを変更しました。他の1件がサインアウトされました。",
+        changedSignedOutOther:
+          "パスワードを変更しました。他の{{count}}件がサインアウトされました。",
+        removed: "ホストのパスワードを削除しました",
       },
     },
     connected: {
@@ -4315,7 +4325,6 @@ export const ja: TranslationResources = {
         defaultValue: "デフォルト",
         environment: "環境変数",
         none: "なし",
-        secretRequiredTitle: "{{field}}が必要です",
         needsField: "{{field}} の入力が必要",
         removeMessageWithoutFolder: "プロバイダーと保存したキーを削除します。元に戻せません。",
       },
