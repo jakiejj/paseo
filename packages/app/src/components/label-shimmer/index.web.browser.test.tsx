@@ -31,6 +31,7 @@ function mountShimmer(): HTMLElement {
           labelStyle={undefined}
           secondaryLabelStyle={undefined}
           qualifierStyle={undefined}
+          qualifierTextStyle={undefined}
           measurements={MEASUREMENTS}
         />
       </View>,
