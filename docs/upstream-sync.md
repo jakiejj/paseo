@@ -39,7 +39,9 @@ Bakery's GitHub token has the `workflow` scope, which pushing a merge that touch
 3. On the resolved candidate, run `npm ci`, `npm run typecheck`, `npm run lint`,
    `npm run format:check`, `(cd rust && cargo check -p paseo-daemon)`,
    `bash scripts/ci/provider-parity.sh sync` and
-   `PASEO_RS_CARGO_PROFILE=deploy npm run build:desktop:rs`.
+   `PASEO_RS_CARGO_PROFILE=dev npm run build:desktop:rs -- --linux dir`. The dev profile
+   reuses the shared Rust build. The `deploy` profile would compile it from scratch, and the
+   deploy after landing builds that profile anyway.
    Fix failures before publishing. Report any remaining failure with its log path.
 4. Get the user's approval to land and deploy. Then [check for push races](#push-races). Verify the pushed revision on fork main.
    Reconcile the preview with `~/paseo-rs-upstream-triage.md` by upstream commit ID.
