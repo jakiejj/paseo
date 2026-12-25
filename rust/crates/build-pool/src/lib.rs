@@ -11,7 +11,7 @@ mod seed;
 pub mod shims;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use pool::{Lease, Pool};
+use pool::{Lease, Pool, Slot};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -743,9 +743,21 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
     } else {
         None
     };
+    // The archive and Cargo metadata checks below still determine what can be reused.
+    let preference = if !seed
+        && recipe.installs.is_empty()
+        && recipe
+            .steps
+            .iter()
+            .all(|step| step.cmd.first().is_some_and(|cmd| cmd == "cargo"))
+    {
+        Slot::PreferTarget
+    } else {
+        Slot::Any
+    };
     let queued = std::time::Instant::now();
     let leases = pool
-        .acquire(true, !recipe.light, &project, Some(&repo))
+        .acquire(preference, !recipe.light, &project, Some(&repo))
         .await?;
     let mut wait = queued.elapsed();
     let slot = &leases.last().context("missing slot")?.path;
@@ -945,7 +957,9 @@ async fn run_inner(args: &Args) -> Result<i32> {
             }
             let (project, repo) = caller();
             let queued = std::time::Instant::now();
-            let leases = pool.acquire(false, true, &project, repo.as_deref()).await?;
+            let leases = pool
+                .acquire(Slot::None, true, &project, repo.as_deref())
+                .await?;
             let wait = queued.elapsed();
             let child = if let Some(project) = local_project(&pool) {
                 let mut c =

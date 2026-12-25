@@ -105,6 +105,12 @@ pub struct Pool {
     pub root: PathBuf,
     pub limits: Limits,
 }
+pub enum Slot {
+    None,
+    Any,
+    PreferTarget,
+}
+
 pub struct Lease {
     pub path: PathBuf,
     pub nonce: String,
@@ -261,11 +267,11 @@ impl Pool {
     fn try_lease(
         &self,
         kind: &str,
-        n: usize,
+        candidates: impl IntoIterator<Item = usize>,
         project: &str,
         checkout: &str,
     ) -> Result<Option<Lease>> {
-        for i in 0..n {
+        for i in candidates {
             let path = self.root.join(format!("{kind}-{i}"));
             fs::create_dir_all(&path)?;
             if let Some(file) = lock(&path.join("lock"))? {
@@ -393,7 +399,7 @@ impl Pool {
     /// root of the caller's working copy, if it has one.
     pub async fn acquire(
         &self,
-        slot: bool,
+        slot: Slot,
         heavy: bool,
         project: &str,
         checkout: Option<&Path>,
@@ -450,20 +456,30 @@ impl Pool {
                     let mut leases = Vec::new();
                     if heavy
                         && let Some(l) =
-                            self.try_lease("heavy", self.limits.heavy, project, checkout)?
+                            self.try_lease("heavy", 0..self.limits.heavy, project, checkout)?
                     {
                         leases.push(l)
                     }
                     if !heavy || !leases.is_empty() {
-                        if !slot {
+                        if matches!(slot, Slot::None) {
                             self.record_turn(kind, checkout);
                             // TEMP(build-metrics): remove after 2027-01-06
                             crate::metrics::admitted(self);
                             return Ok(leases);
                         }
-                        if let Some(l) =
-                            self.try_lease("slot", self.limits.slots, project, checkout)?
-                        {
+                        // Only reorder candidates. A locked or still active target
+                        // must never make a job wait when another slot is free.
+                        let mut slots: Vec<_> = (0..self.limits.slots).collect();
+                        if matches!(slot, Slot::PreferTarget) {
+                            slots.sort_by_cached_key(|i| {
+                                !self
+                                    .root
+                                    .join(format!("slot-{i}/targets"))
+                                    .join(project)
+                                    .is_dir()
+                            });
+                        }
+                        if let Some(l) = self.try_lease("slot", slots, project, checkout)? {
                             leases.push(l);
                             self.record_turn(kind, checkout);
                             // TEMP(build-metrics): remove after 2027-01-06
