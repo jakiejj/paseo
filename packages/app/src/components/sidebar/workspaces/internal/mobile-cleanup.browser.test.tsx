@@ -25,6 +25,12 @@ import { seedRuntimeWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 
+const rustSource = vi.hoisted(() => vi.fn());
+vi.mock("@/rust-v2/source", async (load) => ({
+  ...(await load<typeof import("@/rust-v2/source")>()),
+  useRustSource: rustSource,
+}));
+
 let SidebarWorkspaceList: typeof import("@/components/sidebar/workspaces").SidebarWorkspaceList;
 
 beforeAll(async () => {
@@ -34,6 +40,7 @@ beforeAll(async () => {
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => {
+  rustSource.mockReset();
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 });
@@ -267,6 +274,12 @@ async function mountSidebarList(
   await page.viewport(compact ? 390 : 1280, compact ? 844 : 800);
   seedSidebarSession(hosts);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  if (rustSource.getMockImplementation()) {
+    queryClient.setQueryData(
+      ["rust-v2-cluster-hosts", SERVER_ID],
+      [{ serverId: "remote", label: "Remote", status: "online" }],
+    );
+  }
   const container = document.createElement("div");
   container.style.width = compact ? "390px" : "320px";
   container.style.height = "700px";
@@ -364,6 +377,23 @@ describe("mobile sidebar project row cleanup", () => {
     const secondKebabHitTop = secondKebabRect!.top - 4;
     expect(plusRect.bottom).toBeLessThanOrEqual(firstKebabHitTop + 0.5);
     expect(firstKebabHitBottom).toBeLessThanOrEqual(secondKebabHitTop + 0.5);
+  });
+
+  it.each(["context", "kebab"])("opens Move to host from the desktop %s menu", async (menu) => {
+    const source = { call: vi.fn(), subscribe: vi.fn() };
+    rustSource.mockImplementation((id) => (id === SERVER_ID ? source : null));
+    const key = `${SERVER_ID}:ws-feature`;
+    await mountSidebarList(false);
+    const row = page.getByTestId(`sidebar-workspace-row-${key}`);
+    if (menu === "context") {
+      await row.click({ button: "right" });
+    } else {
+      await row.hover();
+      await page.getByTestId(`sidebar-workspace-kebab-${key}`).click();
+    }
+    await page.getByTestId(`sidebar-workspace-menu-move-${key}`).click();
+    await expect.element(page.getByTestId("rust-move-workspace-submit")).toBeVisible();
+    expect(source.call).not.toHaveBeenCalled();
   });
 
   it("keeps trailing chevron and display preferences menu on desktop/pointer headers", async () => {
