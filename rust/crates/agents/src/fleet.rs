@@ -507,15 +507,22 @@ async fn check_go_ahead(
             "some of these agents were not in the preview the user saw: preview again",
         ));
     }
-    let items = ctx
-        .call(
-            &Caller::Internal,
-            Some(host),
-            "agent.timeline.get",
-            json!({"id": agent_id, "limit": REPLY_ITEMS}),
-        )
-        .await?;
-    let items: Vec<TimelineItem> = serde_json::from_value(items).map_err(internal)?;
+    let params = json!({"id": agent_id, "limit": REPLY_ITEMS});
+    // Only the daemon has a cluster router. Keep local checks inside the holder.
+    let mut page = if ctx.is_local_host(Some(host)) {
+        ctx.call(&Caller::Internal, None, "agent.timeline.page", params)
+            .await?
+    } else {
+        crate::runtime::Route::Timeline {
+            caller: Caller::Internal,
+            host: host.clone(),
+            params,
+        }
+        .run(ctx)
+        .await?
+    };
+    let items: Vec<TimelineItem> =
+        serde_json::from_value(page["items"].take()).map_err(internal)?;
     if items.iter().any(|i| i.created_at > at && from_user(i)) {
         return Ok(());
     }
