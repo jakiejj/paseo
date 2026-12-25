@@ -251,6 +251,7 @@ export const OLD_CLIENT_METHODS = [
   "setAgentOptions",
   "setAgentThinkingOption",
   "setDaemonPassword",
+  "setPassword",
   "setPluginRequired",
   "setProjectIcon",
   "setReconnectEnabled",

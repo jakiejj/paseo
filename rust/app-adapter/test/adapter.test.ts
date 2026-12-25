@@ -434,6 +434,20 @@ describe("connection", () => {
     expect(c.helloRejection?.reason).toBe("incorrect_password");
   });
 
+  it("keeps the connection on a password change and signs in with the new one next time", async () => {
+    const c = client({ reconnect: { baseDelayMs: 10, maxDelayMs: 10 } });
+    const hellos = () => daemon.received.filter((m) => m.hello).length;
+    await c.connect();
+    daemon.token = "changed";
+    c.setPassword("changed");
+    expect(c.getConnectionState().status).toBe("connected");
+    expect(hellos()).toBe(1);
+
+    daemon.dropClients();
+    await until(() => hellos() === 2 && c.getConnectionState().status === "connected");
+    expect(c.authFailureReason).toBeNull();
+  });
+
   it("connects with the local credential, which wins over the password", async () => {
     let reads = 0;
     const c = client({

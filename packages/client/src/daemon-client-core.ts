@@ -20,6 +20,12 @@ import {
   type HostRouteFrame,
 } from "@getpaseo/protocol/binary-frames/host-route";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
+import {
+  PluginClientBundleCache,
+  type PluginCatalogEntry,
+  type PluginClientBundle,
+  type PluginClientBundleStore,
+} from "./plugin-client-bundles.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
 import { parseHelloRejectedAction } from "@getpaseo/protocol/hello-rejected-action";
 import type {
@@ -713,17 +719,7 @@ export type DaemonEventHandler = (event: DaemonEvent) => void;
 export type BrowserAutomationExecuteRequestMessage = BrowserAutomationExecuteRequest;
 export type BrowserAutomationExecuteResponseMessage = BrowserAutomationExecuteResponse;
 
-export interface PluginClientBundle {
-  id: string;
-  clientBundleHash: string;
-  clientBundle: string;
-}
-
-/** Host-scoped storage. load must return only bundles whose contents have been verified. */
-export interface PluginClientBundleStore {
-  load(): Promise<PluginClientBundle[]>;
-  replace(bundles: PluginClientBundle[]): Promise<void>;
-}
+export type { PluginCatalogEntry, PluginClientBundle, PluginClientBundleStore };
 /** Endpoint security negotiated on a relay connection. See docs/relay-endpoint-security.md. */
 export type RelaySecurityMode = "legacy" | "protected";
 
@@ -749,8 +745,8 @@ export interface DaemonClientConfig {
   hostLink?: boolean;
   runtimeGeneration?: number | null;
   /**
-   * The daemon password. With `deviceAuthMode: "enroll"` it signs in a new key once: a daemon with
-   * accounts admits that key, and later connections send the key alone.
+   * The daemon password, sent on every connection. With `deviceAuthMode: "enroll"` the first
+   * admission also signs in with a new key; later connections send the saved one.
    */
   password?: string;
   /** Device key store for Ed25519 challenge/proof device authentication. */
@@ -1550,12 +1546,6 @@ export type AgentQueuePromoteResult =
   | { promoted: true; dispatchedIds?: string[] }
   | { promoted: false; reason: "not_found" | "already_dispatching" };
 
-type PluginCatalogResponseEntry =
-  CorrelatedResponsePayload<"plugin.catalog.get.response">["plugins"][number];
-export type PluginCatalogEntry = Omit<PluginCatalogResponseEntry, "clientBundle"> & {
-  clientBundle: string;
-};
-
 export class DaemonRpcError extends Error {
   readonly requestId: string;
   readonly requestType?: string;
@@ -2003,8 +1993,8 @@ export class DaemonClientCore {
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
   private pendingInvite: string | undefined;
-  /** `config.password` until it has enrolled a key that signs in without it. */
-  private pendingPassword: string | undefined;
+  /** An enrolling client sends a new key with the password until the daemon has answered one. */
+  private passwordEnrollmentPending: boolean;
   /**
    * The key sent in this attempt's hello. `serverId` is the daemon the key belongs to, or null for a
    * key made before the daemon said who it is.
@@ -2062,15 +2052,7 @@ export class DaemonClientCore {
   private pendingBinaryFileReads = new Map<string, PendingBinaryFileRead>();
   private activeBinaryFileTransfers = new Map<string, BinaryFileTransferState>();
   private completedBinaryFileReads = new Map<string, FileReadResult>();
-  /** The last catalog's client bundles by plugin id, so later catalogs can leave them out. */
-  private pluginClientBundles = new Map<
-    string,
-    { clientBundleHash: string; clientBundle: string }
-  >();
-  private pluginClientBundleStore: PluginClientBundleStore | undefined;
-  private pluginClientBundlesLoaded: Promise<void> | undefined;
-  private pluginClientBundlesWrite: PluginClientBundle[] | undefined;
-  private pluginClientBundlesWriting = false;
+  private readonly pluginClientBundles: PluginClientBundleCache;
   private logger: Logger;
   private pendingSendQueue: PendingSend[] = [];
   /**
@@ -2112,8 +2094,18 @@ export class DaemonClientCore {
     this.sync = this.syncStores.store.bind(this.syncStores);
     this.readSync = this.syncStores.read.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
+    const createStore = config.createPluginClientBundleStore;
+    this.pluginClientBundles = new PluginClientBundleCache(
+      createStore &&
+        (() => {
+          const serverInfo = this.getLastServerInfoMessage();
+          if (!serverInfo) throw new Error("Plugin catalog requires a connected host");
+          return createStore(serverInfo.serverId);
+        }),
+      this.logger,
+    );
     this.pendingInvite = normalizePassword(config.invite) ?? undefined;
-    this.pendingPassword = normalizePassword(config.password) ?? undefined;
+    this.passwordEnrollmentPending = normalizePassword(config.password) !== null;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
     this.logServerId = resolveLogServerId(this.config.url);
@@ -2196,7 +2188,7 @@ export class DaemonClientCore {
       | "CONNECT_REQUEST"
       | "STALE_CONNECT_ON_FOREGROUND"
       | "HOST_KEY_RETRY"
-      | "OPEN_HOST_RETRY",
+      | "SAVED_KEY_RETRY",
   ): Promise<void> {
     if (trigger !== "HOST_KEY_RETRY") this.retriedWithHostKey = false;
     // This attempt supersedes any retry the last disconnect scheduled. Left
@@ -2224,7 +2216,7 @@ export class DaemonClientCore {
     );
 
     try {
-      const selected = chooseConnectionAuth({ ...this.config, password: this.pendingPassword });
+      const selected = chooseConnectionAuth(this.config);
       this.helloAuth = selected.helloAuth;
       const baseTransportFactory =
         this.config.transportFactory ??
@@ -8264,81 +8256,19 @@ export class DaemonClientCore {
   }
 
   async getPluginCatalog(): Promise<PluginCatalogEntry[]> {
-    if (this.config.createPluginClientBundleStore && !this.pluginClientBundleStore) {
-      const serverInfo = this.getLastServerInfoMessage();
-      if (!serverInfo) throw new Error("Plugin catalog requires a connected host");
-      this.pluginClientBundleStore = this.config.createPluginClientBundleStore(serverInfo.serverId);
-    }
-    const store = this.pluginClientBundleStore;
-    if (store) {
-      this.pluginClientBundlesLoaded ??= store.load().then(
-        (bundles) => {
-          for (const { id, ...bundle } of bundles) this.pluginClientBundles.set(id, bundle);
-          return undefined;
-        },
-        (error) => this.logger.warn({ err: error }, "Failed to load plugin client bundles"),
-      );
-      await this.pluginClientBundlesLoaded;
-    }
-    const requestId = this.createRequestId();
-    const cached = this.pluginClientBundles;
-    const cachedClientBundles = [...cached].map(([id, { clientBundleHash }]) => ({
-      id,
-      clientBundleHash,
-    }));
-    const payload = await this.sendCorrelatedSessionRequest({
-      requestId,
-      message: {
-        type: "plugin.catalog.get.request",
+    return this.pluginClientBundles.fetchCatalog(async (cachedClientBundles) => {
+      const requestId = this.createRequestId();
+      const payload = await this.sendCorrelatedSessionRequest({
         requestId,
-        ...(cachedClientBundles.length > 0 ? { cachedClientBundles } : {}),
-      },
-      responseType: "plugin.catalog.get.response",
+        message: {
+          type: "plugin.catalog.get.request",
+          requestId,
+          ...(cachedClientBundles.length > 0 ? { cachedClientBundles } : {}),
+        },
+        responseType: "plugin.catalog.get.response",
+      });
+      return payload.plugins;
     });
-    const retained = new Map<string, { clientBundleHash: string; clientBundle: string }>();
-    const plugins = payload.plugins.map(({ clientBundle: sent, ...plugin }): PluginCatalogEntry => {
-      const previous = cached.get(plugin.id);
-      const clientBundle =
-        sent ??
-        (previous?.clientBundleHash === plugin.clientBundleHash
-          ? previous?.clientBundle
-          : undefined);
-      if (clientBundle === undefined) {
-        throw new Error(`Plugin catalog left out the client bundle for ${plugin.id}`);
-      }
-      // COMPAT(pluginCatalogBundleHash): introduced by PR #6732 (unreleased); remove after
-      // 2027-04-27 once the daemon floor includes bundle hashes. Older bundles are not retained.
-      if (plugin.clientBundleHash !== undefined) {
-        retained.set(plugin.id, { clientBundleHash: plugin.clientBundleHash, clientBundle });
-      }
-      return Object.assign(plugin, { clientBundle });
-    });
-    this.pluginClientBundles = retained;
-    if (store) {
-      this.pluginClientBundlesWrite = [...retained].map(([id, bundle]) =>
-        Object.assign({ id }, bundle),
-      );
-      void this.persistPluginClientBundles(store);
-    }
-    return plugins;
-  }
-
-  private async persistPluginClientBundles(store: PluginClientBundleStore): Promise<void> {
-    if (this.pluginClientBundlesWriting) return;
-    this.pluginClientBundlesWriting = true;
-    try {
-      while (this.pluginClientBundlesWrite) {
-        const bundles = this.pluginClientBundlesWrite;
-        this.pluginClientBundlesWrite = undefined;
-        try {
-          await store.replace(bundles);
-        } catch (error) {
-          this.logger.warn({ err: error }, "Failed to persist plugin client bundles");
-        }
-      }
-    } finally {
-      this.pluginClientBundlesWriting = false;
-    }
   }
 
   async listPlugins(): Promise<PluginListItem[]> {
@@ -9637,7 +9567,7 @@ export class DaemonClientCore {
     const serverId = this.resolvePinnedServerId() ?? this.endpointServerId;
     const enrolling =
       this.config.deviceAuthMode === "enroll" &&
-      (this.pendingInvite !== undefined || this.pendingPassword !== undefined);
+      (this.pendingInvite !== undefined || this.passwordEnrollmentPending);
     if (enrolling && store.perDaemon) {
       this.enrollmentKeypair ??= store.perDaemon.createKeypair();
       return Promise.resolve({ keypair: this.enrollmentKeypair, serverId, enrolling: true });
@@ -10114,6 +10044,11 @@ export class DaemonClientCore {
     }
   }
 
+  /** The daemon password for later connections. The connection already admitted stays as it is. */
+  setPassword(password: string | undefined): void {
+    this.config = { ...this.config, password };
+  }
+
   setReconnectEnabled(enabled: boolean): void {
     this.config = { ...this.config, reconnect: { ...this.config.reconnect, enabled } };
     if (!enabled && this.reconnectTimeout) {
@@ -10339,13 +10274,13 @@ export class DaemonClientCore {
   }
 
   /**
-   * An open host admits without checking the password, and names no credential. A daemon too old to
-   * report one omits the field instead.
+   * A host that stored nothing for the new key names no credential: an open host, or one that takes
+   * the password as a login only. A daemon too old to report one omits the field instead.
    */
   private passwordEnrolledNothing(serverInfo: ServerInfoStatusPayload): boolean {
     return (
       this.helloDeviceKey?.enrolling === true &&
-      this.pendingPassword !== undefined &&
+      this.passwordEnrollmentPending &&
       serverInfo.currentCredentialId === null
     );
   }
@@ -10361,10 +10296,9 @@ export class DaemonClientCore {
     if (deviceKey?.serverId !== serverId) return;
     // A new key replaces the saved one only when the daemon took it: proof, then an account.
     if (deviceKey.enrolling && (!proved || serverInfo.currentAccount === undefined)) return;
-    if (deviceKey.enrolling) this.tookNewLogin = true;
-    // Sending the password again would enroll this device anew after it has been revoked.
-    if (deviceKey.enrolling && serverInfo.features?.daemonAccounts === true) {
-      this.pendingPassword = undefined;
+    if (deviceKey.enrolling) {
+      this.tookNewLogin = true;
+      this.passwordEnrollmentPending = false;
     }
     void this.resolveDeviceKeyStore()
       ?.perDaemon?.saveKeypair(serverId, deviceKey.keypair)
@@ -10387,8 +10321,8 @@ export class DaemonClientCore {
     }
     if (this.connectionState.status === "connecting" && this.passwordEnrolledNothing(serverInfo)) {
       // The session runs on a key nothing will keep, so sign in again with the saved one.
-      this.pendingPassword = undefined;
-      void this.openConnectionAttempt("OPEN_HOST_RETRY");
+      this.passwordEnrollmentPending = false;
+      void this.openConnectionAttempt("SAVED_KEY_RETRY");
       return false;
     }
     // Only an account in server_info shows the daemon redeemed the invitation; an older daemon

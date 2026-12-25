@@ -373,6 +373,11 @@ export class Connection {
     return () => this.welcomeListeners.delete(listener);
   }
 
+  /** The token for later attempts. The socket already admitted stays open. */
+  setToken(token: string | undefined): void {
+    this.opts.token = token;
+  }
+
   setReconnect(enabled: boolean): void {
     this.shouldReconnect = enabled;
   }

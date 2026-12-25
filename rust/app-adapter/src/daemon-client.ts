@@ -1134,6 +1134,11 @@ class AdapterDaemonClient {
       : null;
   }
 
+  /** The token for later connections. A routed client signs in with its origin's. */
+  setPassword(password: string | undefined): void {
+    if (this.ownsConnection) this.conn.setToken(password || undefined);
+  }
+
   setReconnectEnabled(enabled: boolean): void {
     if (this.ownsConnection) this.conn.setReconnect(enabled);
   }
