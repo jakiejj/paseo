@@ -36,7 +36,7 @@ M1 owns the build counter and installation records. Check `paseo-rs-ios-sign sta
 
 `scripts/rs-ci.sh <host> run` runs every five minutes (launchd `StartInterval` on the Macs, the `paseo-rs-ci.timer` user timer on bakery). Each run:
 
-1. Takes a lock. A run that finds a build or trial still going exits.
+1. Takes a lock. A run that finds a build or trial still going exits. With the lock held, it removes the `~/.paseo-rs/ci/pull-*` bundles a killed or stopped run left.
 2. Fetches `main` from `RS_CI_REMOTE`. The M2 uses `origin` in `~/github/paseo`. The M1 and Bakery default to `fork`. If it has not moved since the last run, or the move [changes nothing this host ships](#what-triggers-a-build), it exits.
 3. Builds only the newest commit. Commits that landed while a build was running are skipped; the next run picks up the newest. A run that has not started building gives way to a newer main (see the rules).
 4. On M1, before checking for a daemon bundle, the loop kickstarts the separate iOS LaunchAgent. That agent owns the build and M2 handoff, so it remains alive after the daemon loop exits. Launchd sends `SIGTERM` to background children when the daemon job exits, so the iOS build must run as its own job. Its five-minute interval retries builds, LAN copies, or installs that have not completed.

@@ -2561,8 +2561,8 @@ async fn startup_marks_a_running_run_interrupted_once() -> anyhow::Result<()> {
     let (_dir, _ctx) = daemon_on(NO_KEYS, db.clone()).await?;
     db.call(|c| {
         c.execute(
-            "INSERT INTO schedules(id, name, target, heartbeat, definition, next_at)
-             VALUES ('sch_1', 'Cut', 'agt_1', 0, ?1, ?2)",
+            r#"INSERT INTO schedules(id, name, target, heartbeat, definition, next_at)
+             VALUES ('sch_1', 'Cut', '{"kind":"agent","agent_id":"agt_1"}', 0, ?1, ?2)"#,
             rusqlite::params![
                 json!({
                     "name": "Cut", "prompt": "Check in",
@@ -2601,6 +2601,72 @@ async fn startup_marks_a_running_run_interrupted_once() -> anyhow::Result<()> {
             "Daemon restarted before the scheduled run completed"
         );
     }
+    Ok(())
+}
+
+/// A heartbeat due while the daemon was off runs once at startup, however many
+/// times it was due. A schedule skips those runs, as in TS.
+#[tokio::test]
+async fn startup_runs_a_missed_heartbeat_once_and_skips_missed_schedules() -> anyhow::Result<()> {
+    const HOUR: i64 = 3_600_000;
+    let db = Db::open_in_memory()?;
+    let (_dir, _ctx) = daemon_on(NO_KEYS, db.clone()).await?;
+    let now = paseo_core::ids::now_ms();
+    db.call(move |c| {
+        for (id, heartbeat, paused, expires_at) in [
+            ("beat", 1, 0, None),
+            ("paused", 1, 1, None),
+            ("expired", 1, 0, Some(now - HOUR)),
+            ("plain", 0, 0, None),
+        ] {
+            c.execute(
+                r#"INSERT INTO schedules(id, name, target, heartbeat, paused, definition, next_at)
+                 VALUES (?1, ?1, '{"kind":"agent","agent_id":"agt_1"}', ?2, ?3, ?4, ?5)"#,
+                rusqlite::params![
+                    id,
+                    heartbeat,
+                    paused,
+                    json!({
+                        "name": id, "prompt": "Check in", "expires_at": expires_at,
+                        "cadence": {"type": "every", "every_ms": HOUR},
+                        "target": {"kind": "agent", "agent_id": "agt_1"},
+                    })
+                    .to_string(),
+                    now - 5 * HOUR,
+                ],
+            )?;
+        }
+        Ok(())
+    })
+    .await?;
+    let (_dir, ctx) = daemon_on(NO_KEYS, db.clone()).await?;
+    paseo_extras::start(&ctx).await?;
+    let row = |id: &'static str| {
+        db.call(move |c| {
+            Ok(c.query_row(
+                "SELECT runs, next_at FROM schedules WHERE id=?1",
+                [id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)),
+            )?)
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while row("beat").await?.0 == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    // Long enough for a second firing, had one been left over.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let (runs, next) = row("beat").await?;
+    assert_eq!(runs, 1);
+    assert!(next.is_some_and(|at| at >= now + HOUR), "{next:?}");
+    assert_eq!(row("paused").await?.0, 0);
+    assert_eq!(row("expired").await?, (0, None));
+    let (runs, next) = row("plain").await?;
+    assert_eq!(runs, 0);
+    assert!(next.is_some_and(|at| at > now), "{next:?}");
     Ok(())
 }
 

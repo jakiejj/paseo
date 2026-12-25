@@ -795,6 +795,9 @@ trap '[ -z "${WATCHER:-}" ] || kill "$WATCHER" 2>/dev/null
   [ "$(cat "$STATE/lock/pid" 2>/dev/null)" != $$ ] || rm -rf "$STATE/lock"' EXIT
 PHASE=$STATE/lock/phase
 unset RS_CI_PHASE
+# Bundles left by a run that was killed or stopped early. No run reuses them, and the lock means
+# none is in use.
+rm -rf "$STATE"/pull-*
 # The daemon leaves this when agents have run an old build for hours and its notifications are off.
 OLD_HOLDER=${PASEO_RS_HOME:-$HOME/.paseo-rs}/upgrade/old-holder-alert
 if [ -s "$OLD_HOLDER" ]; then ntfy "$(cat "$OLD_HOLDER")"; rm -f "$OLD_HOLDER"; fi

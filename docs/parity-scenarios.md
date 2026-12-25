@@ -61,6 +61,11 @@ Without the fake, RS scenarios skip.
   send would bypass queue promotion and could hide a regression.
 - RS has no run-now call for a schedule. The RS adapter creates a one-second cadence and waits for
   the first run. TS uses `schedule/run-once`.
+- Intentional difference: a heartbeat that came due while the daemon was off runs once at startup on
+  RS, however many times it was due. TS skips it. Both skip the missed runs of other schedules. A
+  heartbeat is an agent's own check-in, and a host that is often off would otherwise never run it.
+  `startup_runs_a_missed_heartbeat_once_and_skips_missed_schedules` in the
+  [extras tests](../rust/crates/extras/tests/extras.rs) covers the RS side.
 - A failed run keeps its message in `error` on TS and `detail` on RS. The adapter maps both to `error`.
 
 ### Project clone and terminal commands

@@ -890,8 +890,13 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             for (schedule_id, started_at) in slots {
                 recover_final_slot(tx, &schedule_id, started_at, now)?;
             }
+            // As TS, a schedule skips the runs missed while the daemon was off. Unlike TS, a
+            // heartbeat stays due: `claim` runs it once, then sets its next time from now.
             let missed: Vec<(String, String)> = tx
-                .prepare("SELECT id, definition FROM schedules WHERE next_at<=?1 AND paused=0")?
+                .prepare(
+                    "SELECT id, definition FROM schedules
+                     WHERE next_at<=?1 AND paused=0 AND heartbeat=0",
+                )?
                 .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_, _>>()?;
             for (id, json) in missed {
