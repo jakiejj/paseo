@@ -3383,6 +3383,9 @@ export const en = {
         promptTitle: "Allow plugin in this app?",
         promptDescription:
           "This plugin runs unsandboxed code in Paseo and can reach your connected hosts. Only allow plugins you trust.",
+        changedPromptTitle: "Allow changed plugin code in this app?",
+        changedPromptDescription:
+          "The app code this host sends for this plugin is different from what you allowed. This happens when the plugin is updated, and sometimes when Paseo is updated on the host.",
         pluginLabel: "Plugin",
         hostLabel: "Host",
         queueProgress: "{{step}} of {{total}}",
@@ -4410,7 +4413,6 @@ export const en = {
         saveField: "Save {{label}}",
         clear: "Clear",
         clearField: "Clear {{label}}",
-        secretSaved: "Saved",
         notSet: "Not set",
         settings: "Settings",
         name: "Name",

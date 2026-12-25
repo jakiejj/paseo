@@ -22,6 +22,7 @@ import { seedSessionHosts } from "@/test/seed-session";
 import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 // FORK(host-display-names): host names read the local daemon id and the cluster's host list
 // through React Query; these renders have no QueryClient, so neither is known.
@@ -106,7 +107,7 @@ describe("plugin theme.fontSize", () => {
     pluginRegistry.installCatalog(
       SERVER_ID,
       [
-        {
+        catalogFixture({
           id: PLUGIN_ID,
           requirements: { paseo: ">=0.8.0" },
           clientBundle: `(function(require) {
@@ -123,7 +124,7 @@ describe("plugin theme.fontSize", () => {
               return function() {};
             }};
           })`,
-        },
+        }),
       ],
       { client, audio: { play: async () => 0 } },
     );

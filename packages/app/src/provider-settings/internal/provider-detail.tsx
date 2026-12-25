@@ -25,7 +25,8 @@ import {
   type DetailPresence,
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
-import { readMissingSecret, readSettingValues } from "./instance-settings";
+import { readMissingSecret } from "./instance-settings";
+import { useSettingValues } from "./use-setting-values";
 import {
   useProviderConfigActions,
   useProviderSettingsWriter,
@@ -371,13 +372,8 @@ function InstanceSettings({
 }) {
   const writer = useProviderSettingsWriter(serverId, provider);
   const { config } = useDaemonConfig(serverId);
+  const values = useSettingValues({ serverId, providerId: provider, fields: settings.fields });
   // A write sends the stored record back whole, so there is nothing to edit until it has loaded.
   if (!config) return null;
-  return (
-    <ProviderSettingsForm
-      settings={settings}
-      values={readSettingValues(settings.fields, config, provider)}
-      writer={writer}
-    />
-  );
+  return <ProviderSettingsForm settings={settings} values={values} writer={writer} />;
 }

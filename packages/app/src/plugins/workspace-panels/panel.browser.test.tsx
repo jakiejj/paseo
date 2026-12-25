@@ -33,6 +33,7 @@ import {
 import { workspaceRef } from "@/workspace/ref";
 import { pluginPanelRegistration } from "./panel";
 import { testPane } from "@/test/pane";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 // FORK(host-display-names): host names read the local daemon id and the cluster's host list
 // through React Query; these renders have no QueryClient, so neither is known.
@@ -157,7 +158,7 @@ function installPanelPlugin(context: "workspace" | "agent") {
   pluginRegistry.installCatalog(
     SERVER_ID,
     [
-      {
+      catalogFixture({
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {
@@ -169,7 +170,7 @@ function installPanelPlugin(context: "workspace" | "agent") {
             return function() {};
           }};
         })`,
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );

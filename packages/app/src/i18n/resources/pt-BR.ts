@@ -4302,7 +4302,6 @@ export const ptBR: TranslationResources = {
         saveField: "Salvar {{label}}",
         clear: "Limpar",
         clearField: "Limpar {{label}}",
-        secretSaved: "Salvo",
         notSet: "Não definido",
         settings: "Configurações",
         name: "Nome",

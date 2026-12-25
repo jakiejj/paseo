@@ -51,6 +51,7 @@ vi.mock("../icons", () => ({
 import { pluginExecutionApprovals } from "../execution-approval";
 import { pluginRegistry } from "../registry";
 import { PluginTimelineItemView } from "./view";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 const audio = { play: async () => 0 };
 
@@ -136,7 +137,13 @@ describe("PluginTimelineItemView", () => {
   it("validates and renders the matching plugin component", async () => {
     pluginRegistry.installCatalog(
       "host-1",
-      [{ id: "reports", requirements: { paseo: `>=${appPackage.version}` }, clientBundle: bundle }],
+      [
+        catalogFixture({
+          id: "reports",
+          requirements: { paseo: `>=${appPackage.version}` },
+          clientBundle: bundle,
+        }),
+      ],
       {
         client: daemonClient,
         audio,
@@ -161,11 +168,11 @@ describe("PluginTimelineItemView", () => {
     pluginRegistry.installCatalog(
       "host-1",
       [
-        {
+        catalogFixture({
           id: "reports",
           requirements: { paseo: `>=${appPackage.version}` },
           clientBundle: failingBundle,
-        },
+        }),
       ],
       {
         client: daemonClient,
@@ -199,11 +206,11 @@ describe("PluginTimelineItemView", () => {
     pluginRegistry.installCatalog(
       "host-1",
       [
-        {
+        catalogFixture({
           id: "reports",
           requirements: { paseo: `>=${appPackage.version}` },
           clientBundle: recoveringBundle,
-        },
+        }),
       ],
       {
         client: daemonClient,
@@ -324,11 +331,11 @@ it("a renderer releases its observation on the plugin's client when it crashes, 
   pluginRegistry.installCatalog(
     "host-1",
     [
-      {
+      catalogFixture({
         id: "reports",
         requirements: { paseo: `>=${appPackage.version}` },
         clientBundle: liveBundle,
-      },
+      }),
     ],
     { client, audio },
   );

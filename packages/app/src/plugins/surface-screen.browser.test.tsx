@@ -24,6 +24,7 @@ import { pluginExecutionApprovals } from "./execution-approval";
 import { pluginRegistry } from "./registry";
 import { PluginSurfaceScreenView } from "./surface-screen";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
+import { catalogFixture } from "@/plugins/catalog-fixture";
 
 // FORK(host-display-names): host names read the local daemon id and the cluster's host list
 // through React Query; these renders have no QueryClient, so neither is known.
@@ -97,7 +98,7 @@ function installScreenPlugin() {
   pluginRegistry.installCatalog(
     SERVER_ID,
     [
-      {
+      catalogFixture({
         id: PLUGIN_ID,
         requirements: { paseo: ">=0.8.0" },
         clientBundle: `(function(require) {
@@ -112,7 +113,7 @@ function installScreenPlugin() {
             return function() {};
           }};
         })`,
-      },
+      }),
     ],
     { client, audio: { play: async () => 0 } },
   );

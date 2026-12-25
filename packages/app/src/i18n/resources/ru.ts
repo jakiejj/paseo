@@ -4373,7 +4373,6 @@ export const ru: TranslationResources = {
         saveField: "Сохранить {{label}}",
         clear: "Очистить",
         clearField: "Очистить {{label}}",
-        secretSaved: "Сохранено",
         notSet: "Не задано",
         settings: "Настройки",
         name: "Название",
