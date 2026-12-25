@@ -39,6 +39,8 @@ mod instructions;
 mod messages;
 #[path = "lifecycle/policy.rs"]
 mod policy;
+#[path = "lifecycle/prompt_steering.rs"]
+mod prompt_steering;
 #[path = "lifecycle/prompts.rs"]
 mod prompts;
 #[path = "lifecycle/questions.rs"]

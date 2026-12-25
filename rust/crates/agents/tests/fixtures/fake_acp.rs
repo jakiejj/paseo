@@ -82,6 +82,10 @@
 //! as claude-agent-acp and codex-acp do: `_session/steering` during a turn
 //! answers `injected` and streams `steered: <text>`; between turns it
 //! answers `promptRequired`.
+//! `$FAKE_ACP_SCRIPT` holds every `session/prompt` unanswered and does what the
+//! lines a test appends to that file say, in order: `{"reply": n, "reason": r}`
+//! answers the nth prompt (from 0), `{"reject": n}` fails it, `{"update": u}`
+//! sends a session update and `{"exit": true}` ends the process.
 //!
 //! `crates/daemon/tests/e2e.rs` includes this file as a module and runs
 //! `main` when its own binary is launched as the agent, hence `pub`.
@@ -89,6 +93,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -114,6 +119,42 @@ struct Fake {
     /// The client advertised AIR `backgroundSubagents`: a turn ends at its
     /// result while background subagents it spawned still run.
     background_subagents: bool,
+    /// The prompts `$FAKE_ACP_SCRIPT` answers: session and request id.
+    held: Option<Arc<Mutex<Vec<(String, Value)>>>>,
+}
+
+/// Follow the script file; see `$FAKE_ACP_SCRIPT` above.
+fn play(path: std::ffi::OsString, held: Arc<Mutex<Vec<(String, Value)>>>) {
+    let mut done = 0;
+    loop {
+        let script = std::fs::read_to_string(&path).unwrap_or_default();
+        let whole = script.rfind('\n').map_or("", |end| &script[..end]);
+        for line in whole.lines().skip(done) {
+            done += 1;
+            let step: Value = serde_json::from_str(line).expect("script line");
+            // The test sees a prompt in the log before the main loop has it here.
+            let prompt = |n: &Value| {
+                let n = n.as_u64().unwrap_or(0) as usize;
+                loop {
+                    if let Some(prompt) = held.lock().expect("held prompts").get(n) {
+                        return prompt.clone();
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            if step["reply"].is_u64() {
+                reply(&prompt(&step["reply"]).1, json!({"stopReason": step["reason"]}));
+            } else if step["reject"].is_u64() {
+                send(&json!({"jsonrpc": "2.0", "id": prompt(&step["reject"]).1,
+                    "error": {"code": -32603, "message": "model overloaded"}}));
+            } else if step["update"].is_object() {
+                update(&prompt(&json!(0)).0, step["update"].clone());
+            } else {
+                std::process::exit(0);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn config_models() -> bool {
@@ -819,6 +860,10 @@ impl Fake {
                 }
                 "session/prompt" => {
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
+                    if let Some(held) = &self.held {
+                        held.lock().expect("held prompts").push((sid, id));
+                        continue;
+                    }
                     // Fail every turn as claude-agent-acp does when the
                     // account cannot run one (`data.errorKind`).
                     if let Ok(kind) = std::env::var("FAKE_ACP_ERROR_KIND") {
@@ -1069,7 +1114,14 @@ pub fn main() {
             }
         }
     });
+    let held = std::env::var_os("FAKE_ACP_SCRIPT").map(|path| {
+        let held = Arc::new(Mutex::new(vec![]));
+        let prompts = held.clone();
+        std::thread::spawn(move || play(path, prompts));
+        held
+    });
     Fake {
+        held,
         rx,
         backlog: VecDeque::new(),
         next_id: 1000,

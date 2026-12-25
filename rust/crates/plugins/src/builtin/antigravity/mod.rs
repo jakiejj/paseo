@@ -232,6 +232,11 @@ impl ProviderPlugin for Antigravity {
         !recurring_schedule
     }
 
+    /// agy answers the pending prompt with `end_turn` and carries on under the new one.
+    fn steers_with_prompts(&self) -> bool {
+        true
+    }
+
     fn turn_error(&self, reply: &str) -> Option<String> {
         turn_error::parse_turn_error(reply)
     }

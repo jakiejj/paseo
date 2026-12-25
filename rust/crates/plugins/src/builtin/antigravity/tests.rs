@@ -801,3 +801,33 @@ fn finds_the_error_a_failed_turn_puts_in_its_reply() {
         assert_eq!(p.turn_error(&reply), None, "{reply:?}");
     }
 }
+
+/// TS usage.test.ts: "maps a weekly remaining fraction of %s without affecting the 5h window".
+/// agy 1.6.4 reports more than 100% remaining on a weekly bucket.
+#[test]
+fn a_bucket_with_more_than_its_quota_left_keeps_usage_available() {
+    for (remaining, used) in [(0.0, 100.0), (1.0, 0.0), (1.007751226425171, 0.0)] {
+        let report = super::usage::map_success(
+            &json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+                {"name": "Gemini Models", "buckets": [
+                    {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                     "remaining_fraction": remaining, "reset_time": "2026-12-27T17:45:50Z"},
+                    {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                     "remaining_fraction": 0.75, "reset_time": "2026-12-25T03:19:24Z"},
+                ]},
+            ]}}})
+            .to_string(),
+        );
+        let report = serde_json::to_value(report).expect("usage report");
+        let used_of = |id: &str| {
+            report["windows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|w| w["id"] == id)
+                .and_then(|w| w["used_pct"].as_f64())
+        };
+        assert_eq!(used_of("gemini-weekly"), Some(used), "{report}");
+        assert_eq!(used_of("gemini-5h"), Some(25.0), "{report}");
+    }
+}

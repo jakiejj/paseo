@@ -54,6 +54,7 @@ use host::Host;
 pub(crate) use host::Route;
 mod idle;
 mod modes;
+mod prompt_lane;
 mod recovery;
 mod steer;
 pub(crate) mod tasks;
@@ -830,6 +831,8 @@ struct Live {
     images: bool,
     /// The adapter takes embedded resources in prompts (`embeddedContext`).
     embedded: bool,
+    /// Steers go in as prompts of their own (`ProviderPlugin::steers_with_prompts`).
+    prompt_steering: bool,
     deps_selected: bool,
     instructions_sent: Arc<AtomicBool>,
     /// The shared-working-copy addendum went out on this connection and
@@ -921,6 +924,8 @@ struct State {
     stop: Option<StopMark>,
     /// Steers sent whose message is not in the timeline yet, by steer id.
     steers: HashMap<String, steer::Steered>,
+    /// The running turn's prompts, when steers go in as prompts ([`prompt_lane`]).
+    lane: Option<prompt_lane::PromptLane>,
     last_active: Instant,
     awaited_agents: HashMap<String, usize>,
     // Derived from durable subscriptions and forge watches. Never persist
@@ -1109,6 +1114,7 @@ impl AgentRt {
                 provider_turn: None,
                 stop: None,
                 steers: HashMap::new(),
+                lane: None,
                 last_active: Instant::now(),
                 awaited_agents: HashMap::new(),
                 subscription_waits: Default::default(),
@@ -3080,14 +3086,14 @@ impl AgentRt {
         if let Some(worker) = live.worker() {
             worker.begin_turn();
         }
-        let reply = live
-            .conn
-            .send_request(
-                "session/prompt",
-                json!({"sessionId": live.session_id, "prompt": blocks}),
-            )
-            .await
-            .map_err(provider_error)?;
+        let params = json!({"sessionId": live.session_id, "prompt": blocks});
+        let reply = if live.prompt_steering {
+            self.open_lane(&live, turn, params).await?;
+            None
+        } else {
+            let sent = live.conn.send_request("session/prompt", params).await;
+            Some(sent.map_err(provider_error)?)
+        };
         if instructions.is_some() {
             live.instructions_sent.store(true, Ordering::Relaxed);
         }
@@ -3104,6 +3110,9 @@ impl AgentRt {
         if seeded {
             crate::seed::sent(&self.ctx, &seed_of).await;
         }
+        let Some(reply) = reply else {
+            return self.run_lane(&live, turn).await;
+        };
         let res = reply.await.map_err(provider_error)?;
         // Only the native adapter can propose a plan. This is an async
         // permission, so the proposing turn ends and a new prompt can
@@ -3650,7 +3659,8 @@ impl AgentRt {
         if !models.is_empty() || sets_unchecked {
             capabilities.push("set_model".to_string());
         }
-        if paseo_provider::acp::steering_supported(&init) {
+        let prompt_steering = self.steers_with_prompts(&agent.provider);
+        if prompt_steering || paseo_provider::acp::steering_supported(&init) {
             capabilities.push("steer".to_string());
         }
         let tasks = self.start_tasks(conn, &session_id, agent, ws, &init).await;
@@ -3699,6 +3709,7 @@ impl AgentRt {
             load_session,
             images,
             embedded,
+            prompt_steering,
             deps_selected: paseo_skills::Selection::load(&self.ctx)
                 .await
                 .unwrap_or_default()
@@ -5677,6 +5688,10 @@ impl Handler for AgentRt {
             "elicitation/create" => self.ask_question(params).await,
             other => Err(RpcError::method_not_found(other)),
         }
+    }
+
+    async fn answered(&self, conn: &Arc<Conn>, id: u64, res: Result<Value, RpcError>) {
+        self.prompt_answered(conn, id, res).await;
     }
 
     async fn closed(&self, conn: &Arc<Conn>) {

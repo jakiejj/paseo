@@ -3,7 +3,7 @@
 //! crate: we need five requests and two inbound messages, and owning the
 //! framing lets us keep notification order exactly as the agent sent it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -157,6 +157,9 @@ pub trait Handler: Send + Sync + 'static {
     /// Called inline by the reader before a request's own task runs, so that the
     /// handler can order it against the notifications around it.
     fn arriving(&self, _method: &str, _id: &Value) {}
+    /// The reply to a request sent with [`Conn::send_answered`]. Called inline by the reader, so
+    /// that the updates before the reply are handled and those after it are not.
+    async fn answered(&self, _conn: &Arc<Conn>, _id: u64, _res: Result<Value, RpcError>) {}
 }
 
 /// What to run.
@@ -248,6 +251,8 @@ pub struct Conn {
     pub claude_native: bool,
     stdin: tokio::sync::Mutex<Option<Writer>>,
     pending: Mutex<Pending>,
+    /// Requests whose reply goes to [`Handler::answered`].
+    answered: Mutex<HashSet<u64>>,
     /// The agent's requests being handled, by JSON id, for `$/cancel_request`.
     incoming: Mutex<HashMap<String, CancellationToken>>,
     next_id: AtomicU64,
@@ -354,6 +359,7 @@ impl Conn {
         let conn = Arc::new(Conn {
             stdin: tokio::sync::Mutex::new(stdin),
             pending: Mutex::new(HashMap::new()),
+            answered: Mutex::new(HashSet::new()),
             incoming: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             pid: child.id(),
@@ -434,6 +440,7 @@ impl Conn {
         let conn = Arc::new(Conn {
             stdin: tokio::sync::Mutex::new(Some(Box::new(w) as Writer)),
             pending: Mutex::new(HashMap::new()),
+            answered: Mutex::new(HashSet::new()),
             incoming: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             pid: linked.as_ref().and_then(|l| l.pid),
@@ -501,6 +508,10 @@ impl Conn {
                 Some(message) => RpcError::closed(&message),
                 None => RpcError::closed(&reader_conn.stderr_tail()),
             };
+            let answered: Vec<_> = paseo_core::lock(&reader_conn.answered).drain().collect();
+            for id in answered {
+                handler.answered(&reader_conn, id, Err(err.clone())).await;
+            }
             let pending: Vec<_> = paseo_core::lock(&reader_conn.pending).drain().collect();
             for (_, tx) in pending {
                 let _ = tx.send(Err(err.clone()));
@@ -580,8 +591,11 @@ impl Conn {
             }
             (None, Some(id)) => {
                 let Some(id) = id.as_u64() else { return };
+                let answered = paseo_core::lock(&self.answered).remove(&id);
                 let tx = paseo_core::lock(&self.pending).remove(&id);
-                let Some(tx) = tx else { return };
+                if tx.is_none() && !answered {
+                    return;
+                }
                 let res = match msg.get("error") {
                     Some(e) => Err(RpcError {
                         code: e.get("code").and_then(Value::as_i64).unwrap_or(-32603),
@@ -594,7 +608,12 @@ impl Conn {
                     }),
                     None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                 };
-                let _ = tx.send(res);
+                match tx {
+                    Some(tx) => {
+                        let _ = tx.send(res);
+                    }
+                    None => handler.answered(self, id, res).await,
+                }
             }
             (None, None) => handler.message(self, msg).await,
         }
@@ -670,6 +689,35 @@ impl Conn {
                 .unwrap_or_else(|_| Err(RpcError::closed(&tail(&stderr))))
         };
         Ok((id, reply))
+    }
+
+    /// Reserve the id of a request to send with [`Conn::send_answered`], for a caller that must
+    /// know it before the reply can arrive.
+    pub fn reserve_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst)
+    }
+
+    /// Write a request as `id` ([`Conn::reserve_id`]). Its reply, or the error of a closed
+    /// connection, goes to [`Handler::answered`]; an error returned here does not.
+    pub async fn send_answered(
+        &self,
+        id: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<(), RpcError> {
+        paseo_core::lock(&self.answered).insert(id);
+        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        // Checked after the insert: the reader closes first and then answers what is there.
+        let sent = if self.is_closed() {
+            Err(RpcError::closed(&self.stderr_tail()))
+        } else {
+            self.write(&msg).await
+        };
+        match sent {
+            // The reader answered it already.
+            Err(_) if !paseo_core::lock(&self.answered).remove(&id) => Ok(()),
+            sent => sent,
+        }
     }
 
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), RpcError> {

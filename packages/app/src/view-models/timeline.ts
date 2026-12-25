@@ -14,6 +14,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import { i18n } from "@/i18n/i18next";
+import { toCatalogToolCall } from "@/rust-v2/paseo-tools";
 import type { WireTimelineItem } from "@/subscriptions/wire";
 import {
   reduceStreamUpdate,
@@ -263,14 +264,17 @@ function toolCallEvent(item: WireTimelineItem): AgentTimelineItem {
     error?: string;
   };
   const status = toolStatus(data.status);
+  const shown = toCatalogToolCall({
+    name: data.tool_name || data.title || data.kind || "tool",
+    ...(mcp ? { mcp } : {}),
+    detail: toolCallDetail(item),
+  });
   return {
     type: "tool_call",
     callId: data.tool_call_id ?? item.id,
-    name: data.tool_name || data.title || data.kind || "tool",
-    ...(mcp ? { mcp } : {}),
+    ...shown,
     status,
     error: status === "failed" ? { message: data.error ?? "Tool call failed" } : null,
-    detail: toolCallDetail(item),
   } as AgentTimelineItem;
 }
 

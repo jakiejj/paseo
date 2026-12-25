@@ -1,7 +1,8 @@
 //! Steering (V9): `agent.steer` and the steering form of
 //! `agent.queue.promote`, over the ACP steering extension
 //! ([`paseo_provider::acp::STEER_METHOD`]). An agent has the `steer` capability when
-//! its adapter advertised the extension in `initialize`.
+//! its adapter advertised the extension in `initialize`, or takes prompts into its running turn
+//! ([`super::prompt_lane`]).
 
 use super::*;
 use paseo_provider::acp::{STEER_METHOD, SteerOutcome, steer_outcome, steer_params};
@@ -196,30 +197,22 @@ impl AgentRt {
                 Some(l) => l,
                 None => return Ok(false),
             };
+            if live.prompt_steering {
+                let (blocks, steered) = Self::steered(q, &live);
+                let taken = self.steer_lane(&mut st, &live, blocks, steered).await;
+                if taken {
+                    Self::note_steer(&mut st, q);
+                }
+                return Ok(taken);
+            }
             // The steered reply starts its own item instead of continuing
             // the text streamed so far.
             let effects = st.tl.finish_open();
             self.apply(&mut st, effects).await;
             live
         };
-        let (blocks, images_dropped) = q.p.blocks(&q.batch, live.images);
+        let (blocks, steered) = Self::steered(q, &live);
         let steer_id = new_id("steer");
-        let items = std::iter::once(q)
-            .chain(&q.batch)
-            .map(|row| {
-                let mut data = row.p.user_data(live.images);
-                data["steered"] = json!(true);
-                data["prompt"] = json!(row.id);
-                if let Some(batch) = q.batch_id() {
-                    data["batch"] = json!(batch);
-                }
-                data
-            })
-            .collect();
-        let steered = Steered {
-            items,
-            images_dropped,
-        };
         self.st
             .lock()
             .await
@@ -246,6 +239,40 @@ impl AgentRt {
                 return Err(internal(e));
             }
         };
+        Self::note_steer(&mut st, q);
+        // An adapter that reports when the provider takes a steer up has recorded it already.
+        if res["steerId"].is_null() {
+            self.show_steer(&mut st, &steer_id, false).await;
+        } else {
+            self.record_steer(&mut st, &steer_id).await;
+        }
+        Ok(true)
+    }
+
+    /// `q` as prompt blocks, and the timeline items that show it.
+    fn steered(q: &Queued, live: &Live) -> (Vec<Value>, Steered) {
+        let (blocks, images_dropped) = q.p.blocks(&q.batch, live.images);
+        let items = std::iter::once(q)
+            .chain(&q.batch)
+            .map(|row| {
+                let mut data = row.p.user_data(live.images);
+                data["steered"] = json!(true);
+                data["prompt"] = json!(row.id);
+                if let Some(batch) = q.batch_id() {
+                    data["batch"] = json!(batch);
+                }
+                data
+            })
+            .collect();
+        let steered = Steered {
+            items,
+            images_dropped,
+        };
+        (blocks, steered)
+    }
+
+    /// The running turn now answers `q` too.
+    fn note_steer(st: &mut State, q: &Queued) {
         for row in std::iter::once(q).chain(&q.batch) {
             match (row.p.notice_from(), st.turn_notices.as_mut()) {
                 (Some(from), Some(notices)) => {
@@ -254,14 +281,7 @@ impl AgentRt {
                 _ => st.turn_notices = None,
             }
         }
-        // An adapter that reports when the provider takes a steer up has recorded it already.
-        if res["steerId"].is_null() {
-            self.show_steer(&mut st, &steer_id, false).await;
-        } else {
-            self.record_steer(&mut st, &steer_id).await;
-        }
         st.last_active = Instant::now();
-        Ok(true)
     }
 
     /// Put the message of steer `id` in the timeline, unless it is there. The provider's echo of
@@ -270,7 +290,7 @@ impl AgentRt {
         self.show_steer(st, id, true).await;
     }
 
-    async fn show_steer(&self, st: &mut State, id: &str, named: bool) {
+    pub(super) async fn show_steer(&self, st: &mut State, id: &str, named: bool) {
         let Some(steered) = st.steers.remove(id) else {
             return;
         };

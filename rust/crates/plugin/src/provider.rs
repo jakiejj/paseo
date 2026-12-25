@@ -322,6 +322,13 @@ pub trait ProviderPlugin: Send + Sync {
         false
     }
 
+    /// For adapters that take a `session/prompt` sent during a turn into that turn: they answer the
+    /// pending prompt with `end_turn` and carry on under the new one (TS `steerPendingPrompt`).
+    /// The daemon then steers with prompts, at most two of them unanswered.
+    fn steers_with_prompts(&self) -> bool {
+        false
+    }
+
     /// For adapters that end a failed prompt with `end_turn` and put the error in the reply (TS
     /// `AcpTransformer.turnEnd`): the error `reply`, the message the turn ended on, reports. The
     /// turn then fails with it. `None`, the default: the turn finished.
