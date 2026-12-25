@@ -127,6 +127,22 @@ async fn running(ctx: &Ctx, w: &Workspace) -> ApiResult<Option<WorkspaceArchiveW
     }))
 }
 
+async fn managed_warning(ctx: &Ctx, w: &Workspace) -> ApiResult<Option<WorkspaceArchiveWarning>> {
+    let Some(path) = managed::disposable(ctx, w).await? else {
+        return Ok(None);
+    };
+    let entries = managed::entries(&path).await?;
+    let noun = if entries == 1 { "item" } else { "items" };
+    Ok((entries > 0).then(|| WorkspaceArchiveWarning {
+        code: Some("directory.not_empty".into()),
+        params: BTreeMap::from([("entries".into(), entries)]),
+        message: format!(
+            "This workspace's folder contains {entries} {noun} that will be permanently deleted."
+        ),
+        plugin: None,
+    }))
+}
+
 async fn disposal(w: &Workspace) -> ApiResult<Option<WorkspaceArchiveWarning>> {
     let dir = Path::new(&w.path);
     if !dir.try_exists().map_err(internal)? {
@@ -212,7 +228,9 @@ async fn warnings(
             Err(e) => warnings.push(WorkspaceArchiveWarning::failed(e.message)),
         };
         add(running(ctx, w).await);
-        if let Some(checkout) = checkout {
+        if managed::owned(w) {
+            add(managed_warning(ctx, w).await);
+        } else if let Some(checkout) = checkout {
             add(checkout.get_or_init(|| disposal(w)).await.clone());
         }
     }

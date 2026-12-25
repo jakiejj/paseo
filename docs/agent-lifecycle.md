@@ -411,7 +411,12 @@ history hydration.
 
 ### Finished agent workspaces (Paseo RS)
 
-The daemon archives an agent-created workspace once it is finished: every agent in it is archived or closed, no setup or terminal is running, no nested checkout exists, and no change is absent from trunk or a pushed bookmark. It checks when an agent in the workspace is archived and on a five-minute sweep. A favorite is never archived. `[workspaces] auto_archive_finished = false` in the host's config turns it off. Each archive is logged as `auto-archive: archived finished agent workspace`. The check is `rust/crates/workspaces/src/auto_archive.rs`.
+Paseo checks agent-created workspaces when an agent in them is archived and on a five-minute sweep.
+Favorites, running setup and running terminals prevent automatic archive.
+Set `[workspaces] auto_archive_finished = false` to turn it off.
+
+- A jj checkout needs every agent archived or closed, no nested checkout and every change on trunk or a pushed bookmark.
+- A hidden managed folder may never have had an agent inside it. The sweep waits for its local creator to be archived and the quiet period to expire. It only removes empty, unopened folders with no active workspace references or unarchived agents. Restoring one takes it out of the sweep.
 
 ### Archive heads
 
