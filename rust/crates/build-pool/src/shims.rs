@@ -190,7 +190,9 @@ pub fn dispatch() -> Option<Result<i32>> {
             .block_on(super::metrics::scope(async {
                 let (project, repo) = super::caller();
                 let queued = std::time::Instant::now();
-                let leases = pool.acquire(false, true, &project, repo.as_deref()).await?;
+                let leases = pool
+                    .acquire(super::Slot::None, true, &project, repo.as_deref())
+                    .await?;
                 let wait = queued.elapsed();
                 run_job(&pool, &project, cmd, &leases, wait, true).await
             })) // TEMP(build-metrics): remove after 2027-01-06

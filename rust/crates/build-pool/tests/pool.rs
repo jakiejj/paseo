@@ -704,11 +704,38 @@ fn trunk_target_seeds_new_checkouts() {
     ]));
     assert!(ok && text.contains("Compiling seed-lib"), "{text}");
 
-    // A slot reuses its own workspace crates between recipes of an equal tree.
+    // Force the first build into slot 1. When both are free the same project
+    // should reuse that target, even though slot 0 comes first.
+    write(
+        p.root().join("limits.json"),
+        r#"{"slots":2,"heavy":1,"freeDiskGib":0,"freeMemoryMib":0}"#,
+    );
+    let hold = |slot: &str| {
+        let file = fs::File::open(p.root().join(slot).join("lock")).expect("slot lock");
+        file.try_lock().expect("idle slot");
+        file
+    };
     let recipe = || run(cmd(BIN, &one).args(["run", "app"]));
+    let zero = hold("slot-0");
     assert!(recipe().0);
+    drop(zero);
     let (ok, text) = recipe();
-    assert!(ok && text.contains("Fresh seed-lib"), "{text}");
+    assert!(
+        ok && text.contains("slot-1") && text.contains("Fresh seed-lib"),
+        "{text}"
+    );
+
+    // Bound the wait so a regression cannot block on our own lock.
+    let one_lock = hold("slot-1");
+    let mut fallback = Job::start(
+        cmd(BIN, &one)
+            .args(["run", "app"])
+            .stderr(p.log("fallback.log")),
+    );
+    assert!(fallback.wait().success());
+    drop(one_lock);
+    p.wait_log("fallback.log", "slot-0");
+    p.wait_log("fallback.log", "Compiling seed-lib");
 
     let log = fs::read_to_string(p.root().join("builds.jsonl")).expect("log");
     let seeds: Vec<_> = log
@@ -717,7 +744,7 @@ fn trunk_target_seeds_new_checkouts() {
         .collect();
     assert_eq!(
         serde_json::json!(seeds),
-        serde_json::json!([null, "hit", "hit", "off", null, null])
+        serde_json::json!([null, "hit", "hit", "off", null, null, null])
     );
     // Every job says what it ran and where, so the log can be grouped by checkout and command.
     for line in log.lines() {
@@ -921,5 +948,40 @@ esac"#,
     land()?;
     assert_eq!(edit(&a, "landed")?, 6);
     assert_eq!(edit(&b, "branch 2")?, 6);
+
+    // A merge resolution can be on disk before Git records it in the index.
+    let manifest = "app/package.json";
+    fs::write(a.join(manifest), r#"{"name":"resolved"}"#)?;
+    let stages = r#"
+        base=$(git rev-parse HEAD:app/package.json)
+        {
+            printf '0 %s\tapp/package.json\n' "$base"
+            printf '100644 %s 1\tapp/package.json\n' "$base"
+            printf '100644 %s 2\tapp/package.json\n' "$(git rev-parse HEAD:package.json)"
+            printf '100644 %s 3\tapp/package.json\n' "$(git rev-parse HEAD:paseo.json)"
+        } | git update-index --index-info
+        test "$(git ls-files -u -- app/package.json | wc -l)" -eq 3
+    "#;
+    assert!(
+        p.command("sh")
+            .current_dir(&a)
+            .args(["-ec", stages])
+            .status()?
+            .success()
+    );
+    assert!(start(&a).wait().success());
+    assert_eq!(count()?, 7);
+    assert!(
+        p.command("git")
+            .current_dir(&a)
+            .args(["add", manifest])
+            .status()?
+            .success()
+    );
+    assert!(start(&a).wait().success());
+    assert_eq!(count()?, 7);
+    fs::write(a.join(manifest), r#"{"name":"edited"}"#)?;
+    assert!(start(&a).wait().success());
+    assert_eq!(count()?, 8);
     Ok(())
 }
