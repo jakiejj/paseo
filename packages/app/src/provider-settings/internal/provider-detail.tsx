@@ -25,7 +25,6 @@ import {
   type DetailPresence,
 } from "./detail-sections";
 import { AdvancedSection } from "./advanced-section";
-import { InstanceIdentity } from "./instance-identity";
 import { readMissingSecret, readSettingValues } from "./instance-settings";
 import {
   useProviderConfigActions,
@@ -69,6 +68,10 @@ export interface ProviderDetailState {
   // FORK(provider-refresh-error): a failed Check again is shown. Upstream: ignored.
   /** Why this page's last Check again failed, or null. */
   checkError: string | null;
+  /** The sheet that renames the provider. Each opening is counted, so it starts a fresh form. */
+  renameSheet: { visible: boolean; opening: number };
+  startRenaming: () => void;
+  stopRenaming: () => void;
 }
 
 /**
@@ -91,6 +94,15 @@ export function useProviderDetail({
   const { canRemove, remove, removing, setEnabled, togglingProviderId } =
     useProviderConfigActions(serverId);
   const installation = useProviderInstallation({ serverId, provider, visible: true });
+  const [renameSheet, setRenameSheet] = useState({ visible: false, opening: 0 });
+  const startRenaming = useCallback(
+    () => setRenameSheet(({ opening }) => ({ visible: true, opening: opening + 1 })),
+    [],
+  );
+  const stopRenaming = useCallback(
+    () => setRenameSheet(({ opening }) => ({ visible: false, opening })),
+    [],
+  );
   const presence = readDetailPresence({ provider, connected, entries, error, removing });
   const shown = presence.kind === "found" ? presence.entry : null;
   const label = shown?.label ?? provider;
@@ -127,6 +139,9 @@ export function useProviderDetail({
     checking: isRefreshing || installation.refreshing,
     checkAgain,
     checkError,
+    renameSheet,
+    startRenaming,
+    stopRenaming,
   };
 }
 
@@ -167,7 +182,7 @@ export function readProviderView({
 }
 
 /**
- * Everything about one provider under its header: an instance's name, its settings and sign-in, its
+ * Everything about one provider under its header: an instance's settings and sign-in, its
  * installation, what it launches, then its custom models and the models it reports. The page and
  * the sheet frame the same body.
  *
@@ -194,7 +209,6 @@ function AccountDetail({ serverId, detail }: ProviderDetailProps) {
 
   return (
     <View testID="provider-detail">
-      {instances && entry.extends ? <InstanceIdentity serverId={serverId} entry={entry} /> : null}
       {instances ? <InstanceSetup serverId={serverId} entry={entry} /> : null}
       <ProviderAuthentication serverId={serverId} entry={entry} />
       <ProviderInstallationSection

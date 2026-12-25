@@ -4403,7 +4403,8 @@ export const en = {
         notSet: "Not set",
         settings: "Settings",
         name: "Name",
-        description: "Description",
+        description: "Description for agents",
+        renameProvider: "Rename provider",
         optional: "Optional",
         namePlaceholder: "e.g. {{baseLabel}} (Work)",
         defaultMode: "Default",
@@ -4437,6 +4438,8 @@ export const en = {
         menu: "{{name}} actions",
         checkAgain: "Check again",
         removing: "Removing...",
+        rename: "Rename",
+        renameNamed: "Rename {{name}}",
       },
       remove: {
         confirmTitle: "Remove {{name}}?",
