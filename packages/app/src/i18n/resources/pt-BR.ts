@@ -3674,7 +3674,7 @@ export const ptBR: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "Preto puro",
-          auto: "Sistema",
+          system: "Sistema",
         },
       },
       detailLevel: {

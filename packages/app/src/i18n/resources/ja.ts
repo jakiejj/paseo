@@ -3657,7 +3657,7 @@ export const ja: TranslationResources = {
           ghostty: "Ghostty",
           nikus: "Nikus",
           pureBlack: "ピュアブラック",
-          auto: "システム",
+          system: "システム",
         },
       },
       detailLevel: {

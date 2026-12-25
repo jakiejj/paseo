@@ -179,6 +179,7 @@ import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
+import { PluginCodeBlockSurface } from "@/plugins/code-block-renderers";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -364,6 +365,22 @@ const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
 
 const EMPTY_STREAM_HEAD: StreamItem[] = [];
 
+/**
+ * Where the stream's code blocks are. A read-only stream is a provider subagent's transcript,
+ * whose ID names no agent, so its blocks are only in the workspace.
+ */
+function codeBlockPlace({
+  agentId,
+  context,
+  workspace,
+  readOnly,
+}: Pick<AgentStreamViewProps, "agentId" | "context" | "workspace" | "readOnly">) {
+  return {
+    workspaceId: context.workspaceId ?? workspace?.workspaceId,
+    agentId: readOnly ? undefined : agentId,
+  };
+}
+
 function useRetainedValue<T>(value: T, active: boolean): T {
   const retainedRef = useRef(value);
   if (active) {
@@ -537,6 +554,24 @@ function useQuoteSelection(
       });
     },
     [agentId, serverId, quoteClient, isTurnActive, behavior, canQueue, sendBehavior],
+  );
+}
+
+function StreamExpansionProvider({
+  toolCalls,
+  userMessages,
+  children,
+}: {
+  toolCalls: ComponentProps<typeof ToolCallExpansionContext.Provider>["value"];
+  userMessages: ComponentProps<typeof UserMessageExpansionContext.Provider>["value"];
+  children: ReactNode;
+}) {
+  return (
+    <ToolCallExpansionContext.Provider value={toolCalls}>
+      <UserMessageExpansionContext.Provider value={userMessages}>
+        {children}
+      </UserMessageExpansionContext.Provider>
+    </ToolCallExpansionContext.Provider>
   );
 }
 
@@ -1636,28 +1671,34 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       ],
     );
     return (
-      <ChatFind
-        agentId={agentId}
+      <PluginCodeBlockSurface
         serverId={resolvedServerId}
-        epoch={timelineEpoch}
-        rewindSeq={timelineRewindSeq}
-        items={findItems}
-        viewportRef={viewportRef}
-        revealLoadedMessage={revealLoadedMessage}
-        visibleMessageIds={mountedMessageIds}
+        {...codeBlockPlace({ agentId, context, workspace, readOnly })}
       >
-        <ToolCallSheetProvider>
-          {rustBranching.sheet}
-          <QuoteRepliesContext.Provider value={quoteReplies}>
-            <AssistantSelectionCopySurface
-              serverId={resolvedServerId}
-              style={stylesheet.container}
-              onQuote={readOnly ? undefined : quoteSelection}
-              onReact={reactToReply ?? undefined}
-            >
-              <MessageOuterSpacingProvider disableOuterSpacing>
-                <ToolCallExpansionContext.Provider value={toolCallExpansion}>
-                  <UserMessageExpansionContext.Provider value={userMessageExpansion}>
+        <ChatFind
+          agentId={agentId}
+          serverId={resolvedServerId}
+          epoch={timelineEpoch}
+          rewindSeq={timelineRewindSeq}
+          items={findItems}
+          viewportRef={viewportRef}
+          revealLoadedMessage={revealLoadedMessage}
+          visibleMessageIds={mountedMessageIds}
+        >
+          <ToolCallSheetProvider>
+            {rustBranching.sheet}
+            <QuoteRepliesContext.Provider value={quoteReplies}>
+              <AssistantSelectionCopySurface
+                serverId={resolvedServerId}
+                style={stylesheet.container}
+                onQuote={readOnly ? undefined : quoteSelection}
+                onReact={reactToReply ?? undefined}
+              >
+                <MessageOuterSpacingProvider disableOuterSpacing>
+                  <StreamExpansionProvider
+                    toolCalls={toolCallExpansion}
+                    userMessages={userMessageExpansion}
+                  >
                     {streamRenderStrategy.render({
                       readingRowReplacements: presentation.readingRowReplacements,
                       agentId,
@@ -1693,31 +1734,31 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       outlineInset,
                       bottomOverlayInset,
                     })}
-                  </UserMessageExpansionContext.Provider>
-                </ToolCallExpansionContext.Provider>
-              </MessageOuterSpacingProvider>
-              {outlineInset > 0 && outlinePrompts.length >= 2 ? (
-                <ChatOutlineRail
-                  prompts={outlinePrompts}
-                  activePrompt={chatOutline.activePrompt}
-                  onJumpToPrompt={chatOutline.jumpToPrompt}
+                  </StreamExpansionProvider>
+                </MessageOuterSpacingProvider>
+                {outlineInset > 0 && outlinePrompts.length >= 2 ? (
+                  <ChatOutlineRail
+                    prompts={outlinePrompts}
+                    activePrompt={chatOutline.activePrompt}
+                    onJumpToPrompt={chatOutline.jumpToPrompt}
+                  />
+                ) : null}
+                <PinnedPrompt
+                  controller={pinnedPrompt}
+                  contentMaxWidth={contentMaxWidth}
+                  onJump={jumpToPinnedPrompt}
                 />
-              ) : null}
-              <PinnedPrompt
-                controller={pinnedPrompt}
-                contentMaxWidth={contentMaxWidth}
-                onJump={jumpToPinnedPrompt}
-              />
-              <ScrollToBottomButton
-                nearBottom={nearBottom}
-                isTimelineDetached={isTimelineDetached}
-                bottomOffset={scrollToBottomOffset}
-                onPress={scrollToBottom}
-              />
-            </AssistantSelectionCopySurface>
-          </QuoteRepliesContext.Provider>
-        </ToolCallSheetProvider>
-      </ChatFind>
+                <ScrollToBottomButton
+                  nearBottom={nearBottom}
+                  isTimelineDetached={isTimelineDetached}
+                  bottomOffset={scrollToBottomOffset}
+                  onPress={scrollToBottom}
+                />
+              </AssistantSelectionCopySurface>
+            </QuoteRepliesContext.Provider>
+          </ToolCallSheetProvider>
+        </ChatFind>
+      </PluginCodeBlockSurface>
     );
   },
 );
