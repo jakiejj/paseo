@@ -296,20 +296,25 @@ async fn both_answers_decide_how_the_turn_ends() -> anyhow::Result<()> {
         t.received(&["initial", "A"]).await?;
         let reasons = [initial, steer];
         t.respond(first, reasons[first])?;
-        t.respond(1 - first, reasons[1 - first])?;
-        let cancelled = reasons.contains(&"cancelled");
-        // Once the turn is known to end, B is not sent. agy may hand over before it says so.
-        if initial == "end_turn" && !cancelled {
+        // B goes out in the place of the answered prompt, unless that answer ends the turn: a
+        // token limit does for the turn's own prompt, not for a steer.
+        let ending = reasons[first] == "cancelled" || (first == 0 && initial == "max_tokens");
+        if !ending {
             t.received(&["initial", "A", "B"]).await?;
-            t.respond(2, "end_turn")?;
-            t.ends("end_turn").await?;
-            assert!(t.notices().await?.is_empty());
-        } else if initial == "max_tokens" {
-            t.ends(if cancelled { "cancelled" } else { "max_tokens" })
-                .await?;
-            assert_eq!(t.prompts().len(), 2);
-            assert_eq!(t.notices().await?, [UNSENT]);
         }
+        t.respond(1 - first, reasons[1 - first])?;
+        if !ending {
+            t.respond(2, "end_turn")?;
+        }
+        t.ends(if reasons.contains(&"cancelled") {
+            "cancelled"
+        } else {
+            initial
+        })
+        .await?;
+        assert_eq!(t.prompts().len(), if ending { 2 } else { 3 });
+        let expected: &[&str] = if ending { &[UNSENT] } else { &[] };
+        assert_eq!(t.notices().await?, expected);
         anyhow::Ok(())
     };
     let mut cases = vec![];
