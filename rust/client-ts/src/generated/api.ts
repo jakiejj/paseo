@@ -1295,7 +1295,7 @@ export interface Methods {
     params: T.SessionParams;
     result: T.Done;
   };
-  /** Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout. */
+  /** Archive a workspace you created on this host after archiving agents and stopping terminals. Publish jj changes first. Managed directories are removed. Confirm nonempty directory deletion with force only after user approval or when known disposable. */
   "workspace.archive": {
     params: T.ArchiveParams;
     result: T.Workspace;
@@ -1826,7 +1826,7 @@ export const METHODS: { readonly [K in keyof Methods]: MethodMeta } = {
   "voice.speak": { perm: "agent", mcp: true, doc: "Speak text to the user via daemon-managed voice output. Blocks until playback completes." },
   "voice.start": { perm: "client", mcp: false, doc: "Voice mode with an agent: stream microphone PCM on the returned channel; events carry speech state, transcripts and audio until voice.stop" },
   "voice.stop": { perm: "client", mcp: false, doc: "End a voice session; its voice.start call returns" },
-  "workspace.archive": { perm: "agent", mcp: true, doc: "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout." },
+  "workspace.archive": { perm: "agent", mcp: true, doc: "Archive a workspace you created on this host after archiving agents and stopping terminals. Publish jj changes first. Managed directories are removed. Confirm nonempty directory deletion with force only after user approval or when known disposable." },
   "workspace.archive.inspect": { perm: "client", mcp: false, doc: "Check running agents, managed checkouts and plugin warnings for a set of workspaces" },
   "workspace.archive.list": { perm: "client", mcp: false, doc: "Archived workspaces, latest archive first, each with the agent used last and the agents whose title matched `query`" },
   "workspace.cache_rules": { perm: "client", mcp: false, doc: "The effective workspace cache rules (docs/workspace-caches.md): the built-in and user layers, plus the project layer with `project_id`, and the layer each rule came from" },

@@ -786,6 +786,18 @@ async fn env_with_activity(
         );
         let a = agents.clone();
         reg.method(
+            "agent.get",
+            MethodOpts::internal("test double"),
+            move |_req, p: Value| {
+                let agent = paseo_core::lock(&a)
+                    .iter()
+                    .find(|x| x["id"] == p["id"])
+                    .cloned();
+                async move { agent.ok_or_else(|| ApiError::conflict("unknown agent")) }
+            },
+        );
+        let a = agents.clone();
+        reg.method(
             "agent.list",
             MethodOpts::internal("test double"),
             move |_req, p: Value| {
@@ -4050,5 +4062,129 @@ async fn agents_discover_and_create_workspaces_like_ts() -> anyhow::Result<()> {
     // An agent its home host cannot describe still gets its workspace.
     let w = create(remote("agt_gone"), "unknown").await?;
     assert!(w.get("background").is_none(), "{w}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn projectless_creator_archive_and_recovery() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (_, main) = e.open().await?;
+    let caller = |id| common::agent(&e, id, &main);
+    let w = e
+        .call_as(caller("creator"), "workspace.create", json!({}))
+        .await?;
+    let dir = Path::new(w["path"].as_str().unwrap());
+    let archive = |who, force: Option<bool>| {
+        e.call_as(
+            caller(who),
+            "workspace.archive",
+            json!({"id":w["id"],"force":force}),
+        )
+    };
+    jj(dir, &["git", "init", "--colocate"]);
+    reconcile::pass(&e.ctx).await?;
+    assert_eq!(
+        archive("other", Some(true)).await.unwrap_err().code,
+        "forbidden"
+    );
+    let check = e
+        .call(
+            "workspace.archive.inspect",
+            json!({"workspace_ids":[w["id"]]}),
+        )
+        .await?;
+    let warning = &check["results"][0]["warnings"][0];
+    assert_eq!(warning["code"], "directory.not_empty");
+    assert_eq!(
+        warning["params"]["entries"],
+        std::fs::read_dir(dir)?.count()
+    );
+    assert!(archive("creator", None).await.is_err());
+    assert!(archive("creator", Some(false)).await.is_err());
+    assert!(dir.join(".git").exists());
+    let mut child = fake_agent("child", &w["id"], "child", now_ms(), None);
+    child["background"] = json!(true);
+    add_agent(&agents, child);
+    assert!(archive("creator", Some(true)).await.is_err());
+    paseo_core::lock(&agents).clear();
+    archive("creator", Some(true)).await?;
+    assert!(!dir.exists());
+    let id = json!({"id":w["id"]});
+    let restored = e.call("workspace.unarchive", id).await?;
+    assert!(restored["jj"].is_null());
+    assert!(restored["local_checkout"].is_null());
+    assert_eq!(std::fs::read_dir(dir)?.count(), 0);
+    archive("creator", None).await?;
+    assert!(!dir.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn projectless_sweep_requires_archived_creator_and_empty_directory() -> anyhow::Result<()> {
+    let agents = FakeAgents::default();
+    let e = env_with_agents(agents.clone()).await?;
+    let (_, main) = e.open().await?;
+    let w = e
+        .call_as(
+            common::agent(&e, "creator", &main),
+            "workspace.create",
+            json!({}),
+        )
+        .await?;
+    let dir = Path::new(w["path"].as_str().unwrap());
+    let mut creator = fake_agent("creator", &json!(main), "creator", 1, None);
+    add_agent(&agents, creator.clone());
+    auto_archive::pass(&e.ctx).await?;
+    assert!(dir.exists());
+    creator["archived"] = json!(true);
+    creator["archived_at"] = json!(2);
+    paseo_core::lock(&agents)[0] = creator;
+    std::fs::write(dir.join("keep"), "work")?;
+    auto_archive::pass(&e.ctx).await?;
+    assert!(dir.join("keep").exists());
+    std::fs::remove_file(dir.join("keep"))?;
+    auto_archive::pass(&e.ctx).await?;
+    assert!(!dir.exists());
+    e.call("workspace.unarchive", json!({"id":w["id"]})).await?;
+    auto_archive::pass(&e.ctx).await?;
+    assert!(dir.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn projectless_legacy_and_late_writes_survive() -> anyhow::Result<()> {
+    let e = Setup::default().build().await?;
+    let w = e.call("workspace.create", json!({})).await?;
+    let row = store::workspace(&e.ctx, w["id"].as_str().unwrap()).await?;
+    let path = Path::new(&row.path);
+    archive::guard(&e.ctx, &row, Some(false)).await?;
+    std::fs::write(path.join("late"), "keep")?;
+    managed::dispose(&e.ctx, &row, false).await?;
+    assert!(path.join("late").exists());
+    e.call("workspace.archive", json!({"id":row.id})).await?;
+    assert!(path.join("late").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn projectless_replaced_root_is_never_removed_or_reopened() -> anyhow::Result<()> {
+    let e = Setup::default().build().await?;
+    let w = e.call("workspace.create", json!({})).await?;
+    let dir = Path::new(w["path"].as_str().unwrap());
+    let outside = tempfile::tempdir()?;
+    std::fs::write(outside.path().join("keep"), "work")?;
+    std::fs::remove_dir(dir)?;
+    std::os::unix::fs::symlink(outside.path(), dir)?;
+    e.call("workspace.archive", json!({"id":w["id"],"force":true}))
+        .await?;
+    assert!(dir.is_symlink());
+    assert!(outside.path().join("keep").exists());
+    assert!(
+        e.call("workspace.unarchive", json!({"id":w["id"]}))
+            .await
+            .is_err()
+    );
     Ok(())
 }

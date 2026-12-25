@@ -1396,7 +1396,7 @@ async fn check_agent_cleanup(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
     use paseo_core::agent_api::AgentApi;
     if setup::running(ctx, &w.id)?
         || !ctx
-            .agent_list(&Caller::Internal, Some(&w.id), Some(false))
+            .agent_list_with_background(&Caller::Internal, Some(&w.id), Some(false), true)
             .await?
             .is_empty()
     {
@@ -1409,6 +1409,14 @@ async fn check_agent_cleanup(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
         .await?;
     if terminals.iter().any(|t| t.running) {
         return Err(ApiError::conflict("Workspace still has running terminals"));
+    }
+    if managed::owned(w) {
+        if managed::disposable(ctx, w).await?.is_none() {
+            return Err(ApiError::conflict(
+                "Managed workspace is shared or its path changed",
+            ));
+        }
+        return Ok(());
     }
     verify_landed(ctx, w).await
 }
@@ -1502,13 +1510,14 @@ pub(crate) async fn archive_locked(
     {
         if host != &ctx.host_id
             || workspace_id == id
-            || before.kind != WorkspaceKind::Added
-            || !before.created_by_daemon
-            || before.jj.is_none()
-            || store::workspace(ctx, workspace_id).await?.project_id != before.project_id
+            || (!managed::owned(&before)
+                && (before.kind != WorkspaceKind::Added
+                    || !before.created_by_daemon
+                    || before.jj.is_none()
+                    || store::workspace(ctx, workspace_id).await?.project_id != before.project_id))
         {
             return Err(ApiError::forbidden(
-                "Agents can archive only a separate Paseo jj workspace in their own project on this host",
+                "Agents can archive only a separate managed directory or a jj workspace in their own project on this host",
             ));
         }
         if !store::created_by(ctx, id, &paseo_core::agent_ref(host, agent_id)).await? {
@@ -1536,14 +1545,27 @@ pub(crate) async fn archive_locked(
     {
         nested::guard(ctx, &before, caller).await?;
     }
-    if caller.is_agent() {
+    if caller.is_agent() && !managed::owned(&before) {
         check_agent_cleanup(ctx, &before).await?;
     }
+    // Agent MCP calls default to warning on data loss. Older devices that
+    // omit force may archive a record but never recursively delete its files.
+    let force = if caller.is_agent() && managed::owned(&before) {
+        Some(force.unwrap_or(false))
+    } else {
+        force
+    };
     archive::guard(ctx, &before, force).await?;
+    // A sweep must never stop agents or terminals that started during inspection.
+    let passive = caller.is_agent()
+        || (managed::owned(&before) && matches!(caller, Caller::Internal) && force == Some(false));
+    if passive && managed::owned(&before) {
+        check_agent_cleanup(ctx, &before).await?;
+    }
     let w = if before.archived {
         before
     } else {
-        let agents = if caller.is_agent() {
+        let agents = if passive {
             Vec::new()
         } else {
             live_agents(ctx, id).await
@@ -1556,7 +1578,7 @@ pub(crate) async fn archive_locked(
     };
     tracing::info!(workspace_id = %id, kind = ?w.kind, bookmark = ?w.bookmark, path = %w.path, "workspace archive started");
     setup::forget(ctx, id).await;
-    if !caller.is_agent() {
+    if !passive {
         for method in ["terminal.kill_workspace", "agent.archive_workspace"] {
             let done = if method == "agent.archive_workspace" {
                 // Through the agent interface, wherever this host's agents run.
@@ -1581,7 +1603,20 @@ pub(crate) async fn archive_locked(
         }
     }
     vcs::ops::forget_workspace(ctx, id).await;
-    if w.kind == WorkspaceKind::Added && w.created_by_daemon && !has_checkout_peer(ctx, &w).await? {
+    if managed::owned(&w) {
+        if passive {
+            check_agent_cleanup(ctx, &w).await?;
+        }
+        managed::dispose(
+            ctx,
+            &w,
+            force == Some(true) && !matches!(caller, Caller::Internal),
+        )
+        .await?;
+    } else if w.kind == WorkspaceKind::Added
+        && w.created_by_daemon
+        && !has_checkout_peer(ctx, &w).await?
+    {
         let project = store::project(ctx, &w.project_id).await?;
         if first && forgotten(&project, &w).await? {
             tracing::info!(workspace_id = %id, path = %w.path, "jj forgot the workspace outside Paseo; its directory stays until it is archived again");
@@ -1696,8 +1731,12 @@ enum WorkspaceRecoveryInspection {
 enum Recovery {
     /// Its directory is still there.
     InPlace,
+    RecreateManaged(PathBuf),
     /// Its daemon-made directory is gone: recreate the jj workspace on `change`.
-    Recreate { change: String, project: Project },
+    Recreate {
+        change: String,
+        project: Project,
+    },
     Blocked {
         reason: &'static str,
         message: String,
@@ -1706,6 +1745,16 @@ enum Recovery {
 
 async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> ApiResult<Recovery> {
     let dir = Path::new(&w.path);
+    if managed::owned(w) {
+        return match managed::root(ctx, w).await? {
+            Some(path) if !path.is_dir() => Ok(Recovery::RecreateManaged(path)),
+            Some(_) => Ok(Recovery::InPlace),
+            None => Ok(Recovery::Blocked {
+                reason: "directory_missing",
+                message: "Managed workspace path is no longer safe to reopen.".into(),
+            }),
+        };
+    }
     if !dir.is_dir() {
         if let (WorkspaceKind::Added, true, Some(wjj)) = (w.kind, w.created_by_daemon, &w.jj) {
             match store::project(ctx, &w.project_id).await {
@@ -1808,16 +1857,39 @@ async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> Api
         return Ok(w);
     }
     let record = store::archive_record(ctx, id).await?;
-    let recreated = match recovery(ctx, &w, &record).await? {
+    let recovery = recovery(ctx, &w, &record).await?;
+    let fresh_directory = matches!(recovery, Recovery::RecreateManaged(_));
+    let recreated = match recovery {
         Recovery::Blocked { message, .. } => return Err(ApiError::conflict(message)),
         Recovery::InPlace => None,
+        Recovery::RecreateManaged(path) => {
+            tokio::fs::create_dir_all(path)
+                .await
+                .map_err(|e| ApiError::from_io(&e))?;
+            None
+        }
         Recovery::Recreate { change, project } => {
             recreate(ctx, cfg, &w, &project, &change).await?;
             Some(project)
         }
     };
+    if managed::owned(&w) {
+        // Explicit recovery takes this directory out of orphan cleanup.
+        store::set_field(ctx, id, store::WsField::LastOpened(now_ms())).await?;
+    }
     let agents = archived_with(ctx, &w, &record).await;
-    let w = store::set_field(ctx, id, store::WsField::Unarchived).await?;
+    let mut w = store::set_field(ctx, id, store::WsField::Unarchived).await?;
+    if fresh_directory && (w.local_checkout.is_some() || w.jj.is_some()) {
+        w = store::set_field(
+            ctx,
+            id,
+            store::WsField::ManagedCheckout {
+                checkout: None,
+                jj: None,
+            },
+        )
+        .await?;
+    }
     drop(checkout);
     tracing::info!(workspace_id = %id, path = %w.path, recreated = recreated.is_some(), agents = agents.len(), "workspace unarchived");
     if let Some(project) = recreated {
@@ -2661,7 +2733,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.method(
         "workspace.archive",
         MethodOpts::agent(
-            "Archive a workspace. Agents may clean up only their own finished jj workspaces after publishing changes, archiving agents and stopping terminals. Runs teardown and removes the checkout.",
+            "Archive a workspace you created on this host after archiving agents and stopping terminals. Publish jj changes first. Managed directories are removed. Confirm nonempty directory deletion with force only after user approval or when known disposable.",
         ).permission(Permission::WorkspaceManage).mcp(),
         |req, p: archive::ArchiveParams| async move { archive_as(&req.ctx, &req.caller, &p.id,p.force).await },
     );

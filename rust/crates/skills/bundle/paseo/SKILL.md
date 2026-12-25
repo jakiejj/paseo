@@ -16,7 +16,7 @@ Every tool takes an optional `host`: the id of a cluster host. Omit it for this 
 - `list_workspaces` — every active workspace on a host, whoever made it. You may start agents in any of them, but use files and terminals only in your own, ones you created, and ones holding agents you started. Returns `{workspaces, totalCount, hasMore}`, 20 by default (`limit` up to 100); narrow with `query`, `projectId` or `cwd`.
 - `inspect_workspace` — one active workspace in full. Omit `workspaceId` for your own.
 - `workspace_create` — `{project_id, title?, on?, bookmark?}` creates a jj workspace starting on the revset `on` (default `trunk()`). Its bookmark, created on first push, defaults to the workspace's name. Default to your own project on this host. For another project or `host`, take `project_id` from a `projectId` in that host's `list_workspaces`. You can archive only workspaces in your own project on this host. Keep the returned workspace ID for cleanup.
-- `workspace_archive` — from your original workspace, pass `{id}` for a temporary workspace you created. Verify the changes landed and nobody needs the checkout. Leave blocked workspaces for review and report the reason.
+- `workspace_archive` — from your original workspace, pass `{id}` for a temporary workspace you created. Verify jj changes landed and nobody needs the checkout. Managed directories are deleted. For nonempty ones, confirm with `force: true` only with user approval or when the contents are known to be disposable. Leave blocked workspaces for review and report the reason.
 - `workspace_rename` — `{id, title}`.
 
 ## jj

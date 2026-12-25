@@ -13,7 +13,11 @@ pub(super) async fn contains(ctx: &Ctx, path: &Path) -> bool {
         .iter()
         .next()
         .and_then(|id| id.to_str())
-        .and_then(|id| id.strip_prefix("wks_"))
+        .is_some_and(valid_id)
+}
+
+fn valid_id(id: &str) -> bool {
+    id.strip_prefix("wks_")
         .is_some_and(|suffix| suffix.len() == 16 && suffix.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
@@ -117,4 +121,84 @@ pub(super) async fn create(ctx: &Ctx, caller: &Caller, input: Directory) -> ApiR
     })
     .await
     .map_err(internal)?
+}
+
+pub(super) fn owned(w: &Workspace) -> bool {
+    // Initializing jj inside the directory changes checkout metadata, not ownership.
+    w.created_by_daemon && w.project_id.is_empty() && w.kind == WorkspaceKind::Main
+}
+
+// Match resolveOwnedManagedWorkspaceRoot in the TS daemon. Never follow a
+// replacement symlink, even when the caller confirmed deletion.
+pub(super) async fn root(ctx: &Ctx, w: &Workspace) -> ApiResult<Option<PathBuf>> {
+    if !owned(w) || !valid_id(&w.id) {
+        return Ok(None);
+    }
+    let base = tokio::fs::canonicalize(&ctx.config.home)
+        .await
+        .map_err(|e| ApiError::from_io(&e))?
+        .join("workspaces");
+    let path = base.join(&w.id);
+    if path != Path::new(&w.path) {
+        return Ok(None);
+    }
+    for dir in [&base, &path] {
+        match tokio::fs::symlink_metadata(dir).await {
+            Ok(meta) if !meta.is_dir() => return Ok(None),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(ApiError::from_io(&e)),
+        }
+    }
+    Ok(Some(path))
+}
+
+pub(super) async fn disposable(ctx: &Ctx, w: &Workspace) -> ApiResult<Option<PathBuf>> {
+    let Some(path) = root(ctx, w).await? else {
+        return Ok(None);
+    };
+    if store::workspaces(ctx, None, Some(false))
+        .await?
+        .iter()
+        .any(|other| other.id != w.id && Path::new(&other.path).starts_with(&path))
+    {
+        return Ok(None);
+    }
+    Ok(Some(path))
+}
+
+pub(super) async fn entries(path: &Path) -> ApiResult<u64> {
+    let mut dir = match tokio::fs::read_dir(path).await {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(ApiError::from_io(&e)),
+    };
+    let mut n = 0;
+    while dir
+        .next_entry()
+        .await
+        .map_err(|e| ApiError::from_io(&e))?
+        .is_some()
+    {
+        n += 1;
+    }
+    Ok(n)
+}
+
+pub(super) async fn dispose(ctx: &Ctx, w: &Workspace, force: bool) -> ApiResult<()> {
+    let Some(path) = disposable(ctx, w).await? else {
+        return Ok(());
+    };
+    // rmdir atomically preserves anything written since inspection.
+    let result = if force {
+        tokio::fs::remove_dir_all(&path).await
+    } else {
+        tokio::fs::remove_dir(&path).await
+    };
+    if let Err(e) = result
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(workspace_id = %w.id, "archived managed directory retained: {e}");
+    }
+    Ok(())
 }

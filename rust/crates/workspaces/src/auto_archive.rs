@@ -1,7 +1,8 @@
 //! Archive an agent-created workspace once nothing in it is left to keep
 //! (`[workspaces] auto_archive_finished`, on by default).
 //!
-//! Finished means: no setup or running terminal, every agent in it archived or
+//! Managed directories must be empty and their creator archived.
+//! For jj, finished means: no setup or running terminal, every agent in it archived or
 //! closed, no nested checkout, and no change absent from trunk or a pushed
 //! bookmark ([`crate::verify_landed`]). A workspace that fails any of these
 //! stays in the sidebar, and the next check tries again. The check runs under
@@ -18,7 +19,9 @@ use paseo_protocol::types::{Terminal, Workspace, WorkspaceKind};
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{WorkspacesConfig, archive_locked, create_lock, nested, setup, store, verify_landed};
+use crate::{
+    WorkspacesConfig, archive_locked, create_lock, managed, nested, setup, store, verify_landed,
+};
 
 /// The sweep cadence. Matches the reconcile sweep.
 const EVERY: Duration = Duration::from_secs(5 * 60);
@@ -103,14 +106,12 @@ fn config(ctx: &Ctx) -> ApiResult<WorkspacesConfig> {
         .map_err(internal)
 }
 
-/// Active, daemon-made jj workspaces that an agent created. Favorites stay
-/// visible: a person starred them.
+/// Only hidden, unopened managed directories qualify for orphan cleanup.
 fn candidate(w: &Workspace) -> bool {
     !w.archived
         && !w.favorite
-        && w.kind == WorkspaceKind::Added
-        && w.created_by_daemon
-        && w.jj.is_some()
+        && ((w.kind == WorkspaceKind::Added && w.created_by_daemon && w.jj.is_some())
+            || (managed::owned(w) && w.hidden && w.last_opened_at.is_none()))
         && w.origin.as_ref().is_some_and(|o| o.kind == "agent")
 }
 
@@ -118,6 +119,41 @@ fn candidate(w: &Workspace) -> bool {
 async fn unfinished(ctx: &Ctx, w: &Workspace) -> ApiResult<Option<String>> {
     if setup::running(ctx, &w.id)? {
         return Ok(Some("setup is running".into()));
+    }
+    if managed::owned(w) {
+        let Some(path) = managed::root(ctx, w).await? else {
+            return Ok(Some("directory replaced".into()));
+        };
+        if managed::entries(&path).await? > 0 {
+            return Ok(Some("directory contains files".into()));
+        }
+        // No agent need ever have run inside an agent's temporary directory.
+        // Require positive evidence that the local creator has been archived.
+        let Some(owner) = w.origin.as_ref().and_then(|o| o.source_id.as_deref()) else {
+            return Ok(Some("unknown creator".into()));
+        };
+        let Some((host, id)) = owner.split_once('/') else {
+            return Ok(Some("unknown creator host".into()));
+        };
+        if host != ctx.host_id || !store::created_by(ctx, &w.id, owner).await? {
+            return Ok(Some("not a local creator".into()));
+        }
+        let creator = ctx.agent_get(&Caller::Internal, id).await?;
+        let quiet = config(ctx)?
+            .auto_archive_quiet_minutes
+            .saturating_mul(60_000);
+        if !creator.archived
+            || (now_ms()
+                .saturating_sub(creator.archived_at.unwrap_or(creator.updated_at))
+                .max(0) as u64)
+                < quiet
+        {
+            return Ok(Some("creator is active or recently archived".into()));
+        }
+        return Ok(crate::check_agent_cleanup(ctx, w)
+            .await
+            .err()
+            .map(|e| e.message));
     }
     // Archived agents count too: a workspace whose agents were all archived has had some.
     let agents = ctx.agent_list(&Caller::Internal, Some(&w.id), None).await?;
