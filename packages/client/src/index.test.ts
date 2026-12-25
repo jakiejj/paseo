@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   AgentProviderSwitchError,
   createPaseoApi,
@@ -167,6 +167,38 @@ function acknowledgeObservation(ws: FakeWebSocket, subscriptionId: string): void
       },
     }),
   );
+}
+
+/** Drops the connection and returns the next socket once the client asks for its events again. */
+async function reconnect(
+  client: PaseoClient,
+  ws: FakeWebSocket,
+  features: Record<string, boolean>,
+): Promise<FakeWebSocket> {
+  ws.readyState = 3;
+  ws.onclose?.({ code: 1006, reason: "Connection lost" });
+  const reconnecting = client.connect();
+  const next = FakeWebSocket.instances.at(-1)!;
+  next.open();
+  next.message(
+    sessionMessage({
+      type: "status",
+      payload: {
+        status: "server_info",
+        serverId: "srv_sdk_test",
+        hostname: null,
+        version: null,
+        features,
+      },
+    }),
+  );
+  await reconnecting;
+  await vi.waitFor(() =>
+    expect(parseSentSessionMessage(next.sent.at(-1))).toMatchObject({
+      type: "session.events.set_subscription.request",
+    }),
+  );
+  return next;
 }
 
 async function observeAgents(client: PaseoClient, ws: FakeWebSocket): Promise<string> {
@@ -676,21 +708,42 @@ function sentHello(ws: FakeWebSocket): { capabilities: Record<string, unknown> }
   return hello as { capabilities: Record<string, unknown> };
 }
 
-test("createPaseoClient asks for archive warnings unless the caller opts out", async () => {
+test("createPaseoClient asks for archive warnings and archived subagents unless the caller opts out", async () => {
+  const capabilities = [CLIENT_CAPS.workspaceArchiveWarnings, CLIENT_CAPS.providerSubagentArchive];
   const { ws } = await connectClient();
-  expect(sentHello(ws).capabilities[CLIENT_CAPS.workspaceArchiveWarnings]).toBe(true);
+  for (const capability of capabilities) {
+    expect(sentHello(ws).capabilities[capability]).toBe(true);
+  }
 
   const optedOut = createPaseoClient({
     url: "ws://daemon.test",
     webSocketFactory: (url) => new FakeWebSocket(url),
     reconnect: { enabled: false },
-    capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: false },
+    capabilities: Object.fromEntries(capabilities.map((capability) => [capability, false])),
   });
   void optedOut.connect().catch(() => undefined);
   const optedOutWs = FakeWebSocket.instances.at(-1)!;
   optedOutWs.open();
-  expect(sentHello(optedOutWs).capabilities[CLIENT_CAPS.workspaceArchiveWarnings]).toBe(false);
+  for (const capability of capabilities) {
+    expect(sentHello(optedOutWs).capabilities[capability]).toBe(false);
+  }
   await optedOut.close();
+});
+
+test("a routed host client asks for the same archive events as the origin client", async () => {
+  const { client, ws } = await connectClient({ connectedHosts: true, ownedSubscriptions: true });
+
+  const routed = client.hosts.client("srv_other");
+  routed.catch(() => undefined);
+  answer(ws, "hosts.route.open.response", { routeId: "route-1" });
+  await expect.poll(() => lastSent(ws).type).toBe("hosts.route.frame.request");
+
+  const hello = JSON.parse(String(lastSent(ws).data));
+  expect(hello.capabilities).toMatchObject({
+    [CLIENT_CAPS.workspaceArchiveWarnings]: true,
+    [CLIENT_CAPS.providerSubagentArchive]: true,
+  });
+  await client.close();
 });
 
 test("workspace archive sends force and returns the daemon's warnings", async () => {
@@ -2145,29 +2198,7 @@ test("background work subscriptions list the current work again after a reconnec
   answerBackgroundWorkList(ws, [SHELL_ITEM]);
   await vi.waitFor(() => expect(received).toEqual([[SHELL_ITEM]]));
 
-  ws.readyState = 3;
-  ws.onclose?.({ code: 1006, reason: "Connection lost" });
-  const reconnecting = client.connect();
-  const next = FakeWebSocket.instances[1];
-  next.open();
-  next.message(
-    sessionMessage({
-      type: "status",
-      payload: {
-        status: "server_info",
-        serverId: "srv_sdk_test",
-        hostname: null,
-        version: null,
-        features: BACKGROUND_WORK_FEATURES,
-      },
-    }),
-  );
-  await reconnecting;
-  await vi.waitFor(() =>
-    expect(parseSentSessionMessage(next.sent.at(-1))).toMatchObject({
-      type: "session.events.set_subscription.request",
-    }),
-  );
+  const next = await reconnect(client, ws, BACKGROUND_WORK_FEATURES);
   acknowledgeObservation(next, "background-work-second");
   answerBackgroundWorkList(next, []);
 
@@ -3121,5 +3152,335 @@ test("agent timeline listPrompts returns the prompt index without the wire envel
   });
 
   await expect(listed).resolves.toStrictEqual({ epoch: "epoch-1", prompts: [prompt] });
+  await client.close();
+});
+
+const gatedSdkCalls: Record<string, (client: PaseoClient) => unknown> = {
+  "agent.setMetadata": (c) => c.agents.ref("a").setMetadata({}),
+  "agent.send queued": (c) => c.agents.ref("a").send("hi", { activeTurnBehavior: "queue" }),
+  "agent.run queued": (c) => c.agents.ref("a").run("hi", { activeTurnBehavior: "queue" }),
+  "agent.respondToPermission and wait": (c) =>
+    c.agents
+      .ref("a")
+      .respondToPermission({ requestId: "r", response: { behavior: "allow" }, wait: true }),
+  "agent.unarchive": (c) => c.agents.ref("a").unarchive(),
+  "agent.applyConfig": (c) => c.agents.ref("a").applyConfig({ modeId: "plan" }),
+  "agent.rewind": (c) => c.agents.ref("a").rewind({ messageId: "m", mode: "files" }),
+  "agent.buildForkContext": (c) => c.agents.ref("a").buildForkContext(),
+  "agent.switchProvider": (c) =>
+    c.agents.ref("a").switchProvider({ provider: "claude", text: "go" }),
+  "agent.timeline.listPrompts": (c) => c.agents.ref("a").timeline.listPrompts(),
+  "agent.backgroundWork.list": (c) => c.agents.ref("a").backgroundWork.list(),
+  "agent.backgroundWork.stop": (c) =>
+    c.agents.ref("a").backgroundWork.stop({ ...SHELL_ITEM, canStop: true, stopToken: "t" }),
+  "agent.backgroundWork.subscribe": (c) => c.agents.ref("a").backgroundWork.subscribe(() => {}),
+  "agent.providerSubagents.list": (c) => c.agents.ref("a").providerSubagents.list(),
+  "agent.providerSubagents.archive": (c) => c.agents.ref("a").providerSubagents.archive(),
+  "agent.providerSubagents.timeline": (c) => c.agents.ref("a").providerSubagents.timeline("s"),
+  "agent.queue.list": (c) => c.agents.ref("a").queue.list(),
+  "agent.queue.withdraw": (c) => c.agents.ref("a").queue.withdraw("m"),
+  "agent.queue.promote": (c) => c.agents.ref("a").queue.promote("m", "steer"),
+  "agent.queue.subscribe": (c) => c.agents.ref("a").queue.subscribe(() => {}),
+  "workspace.setMetadata": (c) => c.workspaces.ref("w").setMetadata({}),
+  "workspace.setLabel": (c) => c.workspaces.ref("w").setLabel("x", { assigned: true }),
+  "workspace.terminals.create": (c) => c.workspaces.ref("w").terminals.create(),
+  "workspace.terminals.list": (c) => c.workspaces.ref("w").terminals.list(),
+  "terminals.list": (c) => c.terminals.list(),
+  "terminal.write": (c) => c.terminals.ref("t").write("text"),
+  "terminal.capture": (c) => c.terminals.ref("t").capture(),
+  "terminal.kill": (c) => c.terminals.ref("t").kill(),
+  "providers.listUsage": (c) => c.providers.listUsage(),
+};
+
+const lostClients: Record<string, () => Promise<PaseoClient>> = {
+  "before connecting": async () =>
+    createPaseoClient({
+      url: "ws://daemon.test",
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      reconnect: { enabled: false },
+    }),
+  "after losing the connection": async () => {
+    const { client, ws } = await connectClient({});
+    ws.onclose?.({ code: 1006, reason: "network lost" });
+    return client;
+  },
+};
+
+describe.each(Object.entries(lostClients))("SDK feature gates %s", (_state, createClient) => {
+  test.each(Object.entries(gatedSdkCalls))(
+    "%s reports the transport, not the host",
+    async (_name, call) => {
+      const client = await createClient();
+
+      await expect(async () => call(client)).rejects.toMatchObject({
+        message: "Transport not connected",
+        code: "DAEMON_CONNECTION_LOST",
+      });
+      await client.close();
+    },
+  );
+});
+
+const PROVIDER_SUBAGENT_FEATURES = {
+  ownedSubscriptions: true,
+  providerSubagents: true,
+  providerSubagentArchive: true,
+  projectedSubagentTimeline: true,
+};
+
+const SUBAGENT = {
+  id: "child-1",
+  parentAgentId: "agent_sdk",
+  provider: "claude",
+  title: "Researcher",
+  description: null,
+  status: "completed" as const,
+  createdAt: "2026-05-16T00:00:00.000Z",
+  updatedAt: "2026-05-16T01:00:00.000Z",
+  toolCallId: null,
+  archivedAt: null,
+};
+
+test("agent handle lists and archives provider subagents without the wire envelope", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const { providerSubagents } = client.agents.ref("agent_sdk");
+
+  const listed = providerSubagents.list();
+  expect(lastSent(ws)).toEqual({
+    type: "agent.provider_subagents.list.request",
+    parentAgentId: "agent_sdk",
+    requestId: expect.any(String),
+  });
+  answer(ws, "agent.provider_subagents.list.response", {
+    parentAgentId: "agent_sdk",
+    subagents: [SUBAGENT],
+    error: null,
+  });
+  await expect(listed).resolves.toStrictEqual({ subagents: [SUBAGENT] });
+
+  const withArchived = providerSubagents.list({ includeArchived: true, requestId: "list-1" });
+  expect(lastSent(ws)).toMatchObject({ includeArchived: true, requestId: "list-1" });
+  answer(ws, "agent.provider_subagents.list.response", {
+    parentAgentId: "agent_sdk",
+    subagents: [],
+    error: null,
+  });
+  await expect(withArchived).resolves.toStrictEqual({ subagents: [] });
+
+  const archived = providerSubagents.archive({
+    subagentIds: ["child-1", "child-2"],
+    parentSubagentId: null,
+  });
+  expect(lastSent(ws)).toMatchObject({
+    type: "agent.provider_subagents.archive.request",
+    parentAgentId: "agent_sdk",
+    subagentIds: ["child-1", "child-2"],
+    parentSubagentId: null,
+  });
+  const result = {
+    archived: [{ subagentId: "child-1", archivedAt: "2026-05-16T02:00:00.000Z" }],
+    skippedIds: ["child-2"],
+  };
+  answer(ws, "agent.provider_subagents.archive.response", {
+    parentAgentId: "agent_sdk",
+    ...result,
+    error: null,
+  });
+  await expect(archived).resolves.toStrictEqual(result);
+
+  const failed = providerSubagents.list();
+  answer(ws, "agent.provider_subagents.list.response", {
+    parentAgentId: "agent_sdk",
+    subagents: [],
+    error: "Agent not found",
+  });
+  await expect(failed).rejects.toThrow("Agent not found");
+  await client.close();
+});
+
+test("agent handle reads a provider subagent timeline page", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const { providerSubagents } = client.agents.ref("agent_sdk");
+  const cursor = { epoch: "epoch-1", seq: 4 };
+
+  const read = providerSubagents.timeline("child-1", { direction: "before", cursor, limit: 20 });
+  expect(lastSent(ws)).toMatchObject({
+    type: "agent.provider_subagents.timeline.get.request",
+    parentAgentId: "agent_sdk",
+    subagentId: "child-1",
+    direction: "before",
+    cursor,
+    limit: 20,
+  });
+  const page = {
+    parentAgentId: "agent_sdk",
+    subagentId: "child-1",
+    provider: "claude",
+    direction: "before",
+    epoch: "epoch-1",
+    reset: false,
+    staleCursor: false,
+    gap: false,
+    window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+    hasOlder: false,
+    hasNewer: true,
+    rows: [
+      {
+        item: { type: "assistant_message", text: "Findings" },
+        timestamp: "2026-05-16T00:00:00.000Z",
+        seq: 3,
+      },
+    ],
+  };
+  answer(ws, "agent.provider_subagents.timeline.get.response", { ...page, error: null });
+  await expect(read).resolves.toStrictEqual(page);
+  await client.close();
+});
+
+test("agent handle delivers live events for its own provider subagents", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const events: unknown[] = [];
+  const push = (payload: object) =>
+    ws.message(
+      sessionMessage({
+        type: "agent.provider_subagents.update",
+        payload: { subscriptionId: "subagents-1", ...payload },
+      }),
+    );
+
+  const subscription = client.agents
+    .ref("agent_sdk")
+    .providerSubagents.subscribe((event) => events.push(event));
+  expect(lastSent(ws)).toMatchObject({
+    type: "session.events.set_subscription.request",
+    events: ["agent.provider_subagents.update"],
+  });
+  acknowledgeObservation(ws, "subagents-1");
+  await subscription.ready;
+
+  const timeline = {
+    subagentId: "child-1",
+    provider: "claude",
+    item: { type: "assistant_message", text: "Findings" },
+    timestamp: "2026-05-16T00:00:00.000Z",
+    seq: 1,
+    epoch: "epoch-1",
+  };
+  push({ kind: "upsert", subagent: { ...SUBAGENT, parentAgentId: "agent_other" } });
+  push({ kind: "timeline", parentAgentId: "agent_other", ...timeline });
+  push({ kind: "remove", parentAgentId: "agent_other", subagentId: "child-1" });
+  push({ kind: "upsert", subagent: SUBAGENT });
+  push({ kind: "timeline", parentAgentId: "agent_sdk", ...timeline });
+  push({ kind: "remove", parentAgentId: "agent_sdk", subagentId: "child-1" });
+
+  expect(events).toStrictEqual([
+    { type: "upsert", subagent: SUBAGENT },
+    { type: "timeline", ...timeline },
+    { type: "remove", subagentId: "child-1" },
+  ]);
+
+  await subscription.release();
+  push({ kind: "upsert", subagent: SUBAGENT });
+  expect(events).toHaveLength(3);
+  await client.close();
+});
+
+test("provider subagent subscriptions report when live delivery is restored", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const events: unknown[] = [];
+
+  client.agents.ref("agent_sdk").providerSubagents.subscribe((event) => events.push(event));
+  acknowledgeObservation(ws, "subagents-first");
+
+  const next = await reconnect(client, ws, PROVIDER_SUBAGENT_FEATURES);
+  expect(events).toEqual([]);
+  acknowledgeObservation(next, "subagents-second");
+
+  await vi.waitFor(() => expect(events).toStrictEqual([{ type: "subscription_restored" }]));
+  await client.close();
+});
+
+test("provider subagent subscriptions report a refused subscription as an error event", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const events: unknown[] = [];
+
+  const subscription = client.agents
+    .ref("agent_sdk")
+    .providerSubagents.subscribe((event) => events.push(event));
+  answer(ws, "rpc_error", {
+    requestType: "session.events.set_subscription.request",
+    error: "Not authorized",
+  });
+
+  await expect(subscription.ready).rejects.toThrow("Not authorized");
+  expect(events).toStrictEqual([
+    { type: "error", error: expect.stringContaining("Not authorized") },
+  ]);
+  await client.close();
+});
+
+test("disposing the API releases provider subagent subscriptions silently", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  const events: unknown[] = [];
+  const { providerSubagents } = client.agents.ref("agent_sdk");
+  const established = providerSubagents.subscribe((event) => events.push(event));
+  acknowledgeObservation(ws, "subagents-1");
+  await established.ready;
+  providerSubagents.subscribe((event) => events.push(event));
+  const framesBefore = ws.sent.length;
+
+  // The host accepts the second subscription only after disposal has started.
+  const disposed = client.dispose();
+  acknowledgeObservation(ws, "subagents-2");
+  await disposed;
+  for (const subscriptionId of ["subagents-1", "subagents-2"]) {
+    ws.message(
+      sessionMessage({
+        type: "agent.provider_subagents.update",
+        payload: { subscriptionId, kind: "upsert", subagent: SUBAGENT },
+      }),
+    );
+  }
+
+  expect(events).toEqual([]);
+  expect(ws.sent.slice(framesBefore).map((frame) => parseSentSessionMessage(frame))).toMatchObject([
+    { type: "subscription.release.request", subscriptionId: "subagents-1" },
+    { type: "subscription.release.request", subscriptionId: "subagents-2" },
+  ]);
+  await client.close();
+});
+
+test("provider subagent subscriptions made while disconnected wait for the host", async () => {
+  const { client, ws } = await connectClient(PROVIDER_SUBAGENT_FEATURES);
+  ws.onclose?.({ code: 1006, reason: "Connection lost" });
+
+  expect(() => client.agents.ref("agent_sdk").providerSubagents.subscribe(() => {})).not.toThrow();
+  await client.close();
+});
+
+test("provider subagent methods name the host feature an older daemon lacks", async () => {
+  const { client, ws } = await connectClient({ ownedSubscriptions: true });
+  const { providerSubagents } = client.agents.ref("agent_sdk");
+  const framesBefore = ws.sent.length;
+  const cases: [string, () => Promise<unknown>][] = [
+    ["providerSubagents", () => providerSubagents.list()],
+    ["providerSubagentArchive", () => providerSubagents.archive()],
+    ["projectedSubagentTimeline", () => providerSubagents.timeline("child-1")],
+    ["providerSubagents", async () => providerSubagents.subscribe(() => {})],
+  ];
+
+  for (const [feature, call] of cases) {
+    const error = await call().catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(HostFeatureUnsupportedError);
+    expect(error).toMatchObject({ feature, message: expect.stringMatching(/^Update the/) });
+  }
+  expect(ws.sent).toHaveLength(framesBefore);
+
+  const { client: partial } = await connectClient({ providerSubagents: true });
+  await expect(
+    partial.agents.ref("agent_sdk").providerSubagents.list({ includeArchived: true }),
+  ).rejects.toMatchObject({ feature: "providerSubagentArchive" });
+
+  await partial.close();
   await client.close();
 });

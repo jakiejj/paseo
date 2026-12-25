@@ -53,7 +53,7 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
-import { ProviderList } from "@/provider-settings";
+import { ProviderList, type AddProvider } from "@/provider-settings";
 import { HostUsageSection } from "@/usage";
 import { RustDaemonSection } from "@/rust-host/daemon-section";
 import { NtfyNotificationsSection } from "@/rust-host/ntfy-section";
@@ -393,10 +393,12 @@ export function HostWorkspacesPage({ serverId }: { serverId: string }) {
 
 export function HostProvidersPage({
   serverId,
+  addProvider,
   selectedProviderId,
   onOpenProvider,
 }: {
   serverId: string;
+  addProvider: AddProvider;
   selectedProviderId: string | null;
   onOpenProvider: (providerId: string) => void;
 }) {
@@ -410,6 +412,7 @@ export function HostProvidersPage({
     <View>
       <ProviderList
         serverId={serverId}
+        addProvider={addProvider}
         selectedProviderId={selectedProviderId}
         onOpenProvider={onOpenProvider}
       />
