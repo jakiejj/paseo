@@ -93,7 +93,7 @@ test("applies the content font size to an already-open chat", async ({ page }) =
     await agent.client.waitForFinish(agent.agentId, 30_000);
     await openAgentRoute(page, agent);
 
-    const userText = page.getByText(prompt, { exact: true });
+    const userText = page.getByTestId("user-message").getByText(prompt, { exact: true });
     const assistantText = page.getByTestId("assistant-message").first().locator("p").first();
     const initialSize = await test.step("Read both messages at the default size", async () => {
       await expect(userText).toBeVisible();

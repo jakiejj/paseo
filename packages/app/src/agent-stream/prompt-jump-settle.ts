@@ -1,3 +1,5 @@
+import { PINNED_PROMPT_CLEARANCE_PX } from "./pinned-prompt/model";
+
 interface PromptJumpScrollMetrics {
   clientHeight: number;
   scrollHeight: number;
@@ -14,28 +16,34 @@ export interface PromptJumpSettleViewport {
 
 export interface PromptJumpSettleController {
   start(messageId: string): void;
+  /** Older rows arrived, so a jump that stopped at the start can finish. */
+  resume(): void;
   cancel(): void;
+  /** Whether a jump is moving the timeline. One stopped at the start is not. */
   isActive(): boolean;
 }
 
-const POSITION_TOLERANCE_PX = 1;
+/** Scroll offsets snap to device pixels, so a jump can land this far off its position. */
+export const POSITION_TOLERANCE_PX = 1;
 const REQUIRED_STABLE_FRAMES = 2;
 const FRAME_BUDGET = 24;
-export const PROMPT_JUMP_TOP_INSET_PX = 8;
 
 function distanceFromLandingPosition(targetTop: number, containerTop: number): number {
-  return targetTop - containerTop - PROMPT_JUMP_TOP_INSET_PX;
+  return targetTop - containerTop - PINNED_PROMPT_CLEARANCE_PX;
 }
 
 export function createPromptJumpSettleController(input: {
   viewport: PromptJumpSettleViewport;
   requestFrame: (callback: () => void) => number;
   cancelFrame: (frameId: number) => void;
+  /** The target is the first loaded row, so nothing above it can bring it down to its landing. */
+  onStoppedAtStart: () => void;
 }): PromptJumpSettleController {
   let activeMessageId: string | null = null;
   let frameId: number | null = null;
   let sampledFrames = 0;
   let stableFrames = 0;
+  let isStoppedAtStart = false;
   let unsubscribeFromUserIntent: (() => void) | null = null;
 
   function finish(): void {
@@ -45,6 +53,7 @@ export function createPromptJumpSettleController(input: {
     frameId = null;
     sampledFrames = 0;
     stableFrames = 0;
+    isStoppedAtStart = false;
     unsubscribeFromUserIntent = null;
   }
 
@@ -86,6 +95,11 @@ export function createPromptJumpSettleController(input: {
           finish();
           return;
         }
+        if (remainingDelta < -POSITION_TOLERANCE_PX && after.scrollTop <= 0) {
+          isStoppedAtStart = true;
+          input.onStoppedAtStart();
+          return;
+        }
       }
     }
 
@@ -103,9 +117,15 @@ export function createPromptJumpSettleController(input: {
       unsubscribeFromUserIntent = input.viewport.subscribeToUserIntent(finish);
       scheduleNextFrame();
     },
+    resume() {
+      if (!isStoppedAtStart) return;
+      isStoppedAtStart = false;
+      sampledFrames = 0;
+      scheduleNextFrame();
+    },
     cancel: finish,
     isActive() {
-      return activeMessageId !== null;
+      return activeMessageId !== null && !isStoppedAtStart;
     },
   };
 }

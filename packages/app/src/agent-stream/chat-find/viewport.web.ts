@@ -1,6 +1,10 @@
+import { PINNED_PROMPT_CLEARANCE_PX } from "../pinned-prompt/model";
 import type { ChatFindOperations } from "./model";
 import type { ChatFindProps } from "./types";
 import { findMessageMatches, findMessageRows, findRenderedMatches } from "./ranges.web";
+
+// Above the widget, and between it and the match it lands on.
+const WIDGET_GAP_PX = 8;
 
 interface ViewportInput {
   getBindings(): Pick<ChatFindProps, "viewportRef" | "revealLoadedMessage" | "visibleMessageIds">;
@@ -90,7 +94,15 @@ export function createFindViewport({
               const widget = getRoot()?.querySelector<HTMLElement>(
                 '[data-chat-find-widget="true"]',
               );
-              const clearance = widget ? widget.getBoundingClientRect().height + 8 : 0;
+              // A jump clears the pinned prompt. The widget sits over it and can reach lower.
+              const clearance = widget
+                ? Math.max(
+                    0,
+                    WIDGET_GAP_PX * 2 +
+                      widget.getBoundingClientRect().height -
+                      PINNED_PROMPT_CLEARANCE_PX,
+                  )
+                : 0;
               return selected.getBoundingClientRect().top - clearance;
             },
           });

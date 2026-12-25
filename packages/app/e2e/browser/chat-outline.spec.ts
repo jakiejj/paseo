@@ -39,6 +39,7 @@ import {
 import { openAgentChat } from "../support/helpers/mock-agent";
 import {
   expectTimelineAtMaximumScrollWithPromptVisible,
+  expectTimelineAtStartWithPromptVisible,
   expectTimelinePromptNotMounted,
   expectTimelinePromptLandedBelowTop,
   expectTimelinePromptVisible,
@@ -234,7 +235,7 @@ test.describe("desktop chat outline", () => {
       await expectTimelinePromptNotMounted(page, agent.oldestPrompt);
 
       await pressEnterOnFocusedPrompt(page);
-      await expectTimelinePromptLandedBelowTop(page, agent.oldestPrompt);
+      await expectTimelineAtStartWithPromptVisible(page, agent.oldestPrompt);
       await expectActiveChatOutlinePrompt(page, 1);
     });
 

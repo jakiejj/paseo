@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform, Text, View, type FocusEvent } from "react-native";
-import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
+import { Platform, StyleSheet as RNStyleSheet, Text, View, type FocusEvent } from "react-native";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import ArrowUp from "lucide-react-native/icons/arrow-up";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
@@ -29,13 +35,19 @@ const CloseIcon = withUnistyles(ChevronUp, mutedIcon);
 const fadeIn = Platform.OS === "android" ? undefined : FadeIn.duration(150);
 const fadeOut = Platform.OS === "android" ? undefined : FadeOut.duration(150);
 
+// Lower fills let a line of chat text behind the bar run into the prompt's own.
+const DIMMED_FILL_OPACITY = 0.85;
+const DIMMED_CONTENT_OPACITY = 0.7;
+const SOLIDIFY_MS = 120;
+const DIM_MS = 300;
+
 interface PinnedPromptProps {
   controller: PinnedPromptController;
   contentMaxWidth: number | undefined;
   onJump: (messageId: string) => void;
 }
 
-/** The prompt the reader is under, floated over the timeline while they scroll. */
+/** The prompt the reader is under, floated over the top of the timeline. */
 export function PinnedPrompt({ controller, contentMaxWidth, onJump }: PinnedPromptProps) {
   const prompt = useSyncExternalStore(controller.subscribe, controller.get, controller.get);
   const topInset = useStreamTopOverlayInset();
@@ -47,17 +59,24 @@ export function PinnedPrompt({ controller, contentMaxWidth, onJump }: PinnedProm
   if (!prompt) return null;
   return (
     <View style={positionStyle} dataSet={CHAT_COLUMN_RAIL_DATASET} pointerEvents="box-none">
-      <Animated.View
-        entering={fadeIn}
-        exiting={fadeOut}
-        style={columnStyle}
-        pointerEvents="box-none"
-      >
-        <View style={styles.backdrop} pointerEvents="none" />
-        <PinnedPromptCard prompt={prompt} controller={controller} onJump={onJump} />
-      </Animated.View>
+      <View style={columnStyle} pointerEvents="box-none">
+        <Animated.View entering={fadeIn} exiting={fadeOut} pointerEvents="box-none">
+          <PinnedPromptCard prompt={prompt} controller={controller} onJump={onJump} />
+        </Animated.View>
+      </View>
     </View>
   );
+}
+
+/** Fades one layer of the bar to `dimmedOpacity` while it is dimmed. */
+function useDimStyle(isDimmed: boolean, dimmedOpacity: number) {
+  const target = isDimmed ? dimmedOpacity : 1;
+  const opacity = useSharedValue(target);
+  useEffect(() => {
+    opacity.value = withTiming(target, { duration: isDimmed ? DIM_MS : SOLIDIFY_MS });
+  }, [isDimmed, opacity, target]);
+  // The dependency lets web builds without the worklets plugin subscribe to the shared value.
+  return useAnimatedStyle(() => ({ opacity: opacity.value }), [opacity]);
 }
 
 // A mouse click leaves focus on the button, which would keep the prompt up after the pointer goes.
@@ -77,10 +96,19 @@ function PinnedPromptCard({
   onJump: (messageId: string) => void;
 }) {
   const { t } = useTranslation();
+  const isDimmed = useSyncExternalStore(
+    controller.subscribe,
+    controller.isDimmed,
+    controller.isDimmed,
+  );
+  const fillStyle = useDimStyle(isDimmed, DIMMED_FILL_OPACITY);
+  const contentStyle = useDimStyle(isDimmed, DIMMED_CONTENT_OPACITY);
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const [openPromptId, setOpenPromptId] = useState<string | null>(null);
   const isOpen = openPromptId === prompt.id;
+  // Another prompt took the bar over, so scrolling back does not open the first one again.
+  if (openPromptId !== null && !isOpen) setOpenPromptId(null);
 
   const isHeld = isHovered || isFocused || isOpen;
   useEffect(() => {
@@ -114,6 +142,10 @@ function PinnedPromptCard({
       onPointerLeave={handlePointerLeave}
       testID="pinned-prompt"
     >
+      <Animated.View style={[layout.fill, fillStyle]} pointerEvents="none">
+        <View style={styles.backdrop} />
+        <View style={styles.surface} />
+      </Animated.View>
       {isOpen ? (
         <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
           <Text style={styles.bodyText} selectable testID="pinned-prompt-body">
@@ -121,39 +153,47 @@ function PinnedPromptCard({
           </Text>
         </ScrollView>
       ) : null}
-      <View style={styles.bar}>
-        <PressHighlight
-          style={styles.jump}
-          highlightStyle={styles.active}
-          onPress={handleJump}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
-          accessibilityRole="button"
-          accessibilityLabel={`${t("agentStream.goToPrompt")}: ${line}`}
-          testID="pinned-prompt-jump"
-        >
-          <JumpIcon />
-          <Text style={isOpen ? styles.mutedLine : styles.line} numberOfLines={1}>
-            {isOpen ? t("agentStream.goToPrompt") : line}
-          </Text>
-          <Text style={styles.time}>{time}</Text>
-        </PressHighlight>
-        {text ? (
-          <ToolbarButton
-            label={t(isOpen ? "turnSummary.showLess" : "turnSummary.showMore")}
-            onPress={handleToggle}
+      <Animated.View style={contentStyle}>
+        <View style={styles.bar}>
+          <PressHighlight
+            style={styles.jump}
+            highlightStyle={styles.active}
+            onPress={handleJump}
             onFocus={handleFocus}
             onBlur={handleBlur}
-            style={styles.toggle}
-            testID="pinned-prompt-toggle"
+            accessibilityRole="button"
+            accessibilityLabel={`${t("agentStream.goToPrompt")}: ${line}`}
+            testID="pinned-prompt-jump"
           >
-            <ToggleIcon />
-          </ToolbarButton>
-        ) : null}
-      </View>
+            <JumpIcon />
+            <Text style={isOpen ? styles.mutedLine : styles.line} numberOfLines={1}>
+              {isOpen ? t("agentStream.goToPrompt") : line}
+            </Text>
+            <Text style={styles.time}>{time}</Text>
+          </PressHighlight>
+          {text ? (
+            <ToolbarButton
+              label={t(isOpen ? "turnSummary.showLess" : "turnSummary.showMore")}
+              onPress={handleToggle}
+              onFocus={handleFocus}
+              onBlur={handleBlur}
+              style={styles.toggle}
+              testID="pinned-prompt-toggle"
+            >
+              <ToggleIcon />
+            </ToolbarButton>
+          ) : null}
+        </View>
+      </Animated.View>
     </View>
   );
 }
+
+// Plain React Native styles: Reanimated animates these nodes, which must not carry theme-driven
+// Unistyles (docs/unistyles.md).
+const layout = RNStyleSheet.create({
+  fill: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
+});
 
 const styles = StyleSheet.create((theme) => ({
   position: {
@@ -167,16 +207,21 @@ const styles = StyleSheet.create((theme) => ({
     width: "100%",
     paddingTop: theme.spacing[2],
   },
+  // Keeps the content inside the surface's border.
+  card: {
+    padding: theme.borderWidth[1],
+  },
   // Covers the strip of timeline between the top edge and the card.
   backdrop: {
     position: "absolute",
-    top: 0,
+    top: -theme.spacing[2],
     left: 0,
     right: 0,
     height: theme.spacing[6],
     backgroundColor: theme.colors.surface0,
   },
-  card: {
+  surface: {
+    flex: 1,
     backgroundColor: theme.colors.surface2,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.borderAccent,

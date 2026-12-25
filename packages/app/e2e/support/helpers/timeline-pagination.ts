@@ -1,4 +1,5 @@
 import { expect, type Locator, type TestInfo, type Page } from "@playwright/test";
+import { PINNED_PROMPT_CLEARANCE_PX } from "../../../src/agent-stream/pinned-prompt/model";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { readReplicaCache } from "./replica-cache-storage";
 import {
@@ -268,9 +269,20 @@ export async function expectTimelinePromptLandedBelowTop(
         promptRow.boundingBox(),
       ]);
       if (!timelineBox || !promptBox) return Number.POSITIVE_INFINITY;
-      return Math.abs(promptBox.y - timelineBox.y - 8);
+      return Math.abs(promptBox.y - timelineBox.y - PINNED_PROMPT_CLEARANCE_PX);
     })
     .toBeLessThanOrEqual(2);
+}
+
+/** The chat's first prompt has nothing above it to scroll, so a jump to it stops at the start. */
+export async function expectTimelineAtStartWithPromptVisible(
+  page: Page,
+  prompt: string,
+): Promise<void> {
+  const timeline = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  await expect(timeline.getByText(prompt, { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect.poll(() => timeline.evaluate((element) => element.scrollTop)).toBe(0);
+  await expect(page.getByTestId("pinned-prompt")).toHaveCount(0);
 }
 
 export async function expectTimelinePromptPositionPreserved(

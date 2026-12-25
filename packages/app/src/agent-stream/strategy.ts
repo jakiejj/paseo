@@ -1,7 +1,6 @@
 import type { ComponentType, ReactElement, ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import { getAssistantReply, type StreamItem } from "@/types/stream";
-import type { VisibleRows } from "./pinned-prompt/model";
 import type { ReadingRowReplacements } from "./reading-anchor";
 import { continuesResponse } from "./turn-membership";
 import type { StreamHistoryBoundary, StreamRenderSegments } from "./model";
@@ -108,8 +107,11 @@ export interface StreamRenderInput {
   // The history row under the top of the viewport, for surfaces that mark where the reader
   // is in the transcript. Only the web viewport measures it today.
   onReadingPositionChange?: (rowId: string | null) => void;
-  /** The rows on screen, reported on every scroll and, on web, after layout changes. */
-  onVisibleRowsChange?: (rows: VisibleRows | null) => void;
+  /**
+   * The last row that starts above `PINNED_PROMPT_LINE_PX`, or null while none does. Reported on
+   * every scroll and layout change.
+   */
+  onTopRowChange?: (rowId: string | null) => void;
   onNearHistoryStart: () => Promise<boolean>;
   isLoadingOlderHistory: boolean;
   hasOlderHistory: boolean;

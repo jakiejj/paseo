@@ -134,6 +134,7 @@ user action and owns its pending state: `retrying` is a status the sync model pu
 boolean, so the button reports in-flight and the callout returns to `error` when the attempt fails.
 
 Reaching the history-start threshold loads one older page and preserves the visible content anchor.
+A jump to the first loaded row reaches it too, and finishes its landing when the page arrives.
 Cursor progress does not trigger another page. The user must leave and return to the threshold unless
 the anchored page still leaves the viewport at history start, as with short or compacted content; in
 that case pagination continues as one loading operation until the page fills the viewport or history

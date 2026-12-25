@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StreamItem, UserMessageItem } from "@/types/stream";
 import {
   createPinnedPromptController,
-  findVisibleRows,
+  findLastRowAbove,
   indexPromptRows,
-  PINNED_PROMPT_LINGER_MS,
+  PINNED_PROMPT_SOLID_MS,
   resolvePinnedPrompt,
 } from "./model";
 
@@ -25,67 +25,60 @@ const thought = (id: string): StreamItem => ({
 
 describe("resolvePinnedPrompt", () => {
   const history = indexPromptRows([
+    thought("start"),
     prompt("p1"),
     thought("a"),
-    thought("b"),
     prompt("p2"),
-    thought("c"),
+    thought("b"),
   ]);
-  const liveHead = indexPromptRows([thought("d"), prompt("p3"), thought("e")]);
-  const pinned = (first: string, last: string) =>
-    resolvePinnedPrompt({ history, liveHead, visible: { first, last } })?.id ?? null;
+  const liveHead = indexPromptRows([thought("c"), prompt("p3"), thought("d")]);
+  const pinned = (topRowId: string | null) => {
+    const resolved = resolvePinnedPrompt({ history, liveHead, topRowId });
+    return resolved && resolved.id;
+  };
 
-  it("pins the last prompt above the rows on screen", () => {
-    expect(pinned("a", "b")).toBe("p1");
-    expect(pinned("c", "c")).toBe("p2");
-    expect(pinned("e", "e")).toBe("p3");
+  it("pins the last prompt at or above the top row", () => {
+    expect(pinned("p1")).toBe("p1");
+    expect(pinned("a")).toBe("p1");
+    expect(pinned("p2")).toBe("p2");
+    expect(pinned("b")).toBe("p2");
+    expect(pinned("d")).toBe("p3");
   });
 
   it("finds a history prompt from the live head", () => {
-    expect(pinned("d", "d")).toBe("p2");
-    expect(pinned("c", "d")).toBe("p2");
+    expect(pinned("c")).toBe("p2");
   });
 
-  it("pins nothing while a prompt is on screen", () => {
-    expect(pinned("p1", "a")).toBeNull();
-    expect(pinned("b", "p2")).toBeNull();
-    expect(pinned("p2", "c")).toBeNull();
-    expect(pinned("d", "e")).toBeNull();
+  it("pins nothing with no prompt above", () => {
+    expect(pinned("start")).toBeNull();
+    expect(pinned(null)).toBeNull();
   });
 
-  it("pins nothing without a prompt above or for unknown rows", () => {
-    const promptless = indexPromptRows([thought("x"), thought("y")]);
-    expect(
-      resolvePinnedPrompt({ history: promptless, liveHead, visible: { first: "y", last: "y" } }),
-    ).toBeNull();
-    expect(pinned("gone", "c")).toBeNull();
-    expect(resolvePinnedPrompt({ history, liveHead, visible: null })).toBeNull();
+  it("leaves the choice open for a row that left the timeline", () => {
+    expect(pinned("gone")).toBeUndefined();
   });
 });
 
-describe("findVisibleRows", () => {
+describe("findLastRowAbove", () => {
   const rows = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
-  const find = (viewportTop: number, viewportBottom: number) =>
-    findVisibleRows({
-      rows,
-      startIndex: 0,
-      topOf: (index) => index * 100,
-      viewportTop,
-      viewportBottom,
-    });
+  const find = (startIndex: number, line: number) =>
+    findLastRowAbove({ rows, startIndex, topOf: (index) => index * 100, line });
 
-  it("returns the first and last row on screen", () => {
-    expect(find(50, 250)).toEqual({ first: "a", last: "c" });
-    expect(find(120, 200)).toEqual({ first: "b", last: "b" });
-    expect(find(350, 900)).toEqual({ first: "d", last: "d" });
+  it("finds the last row that starts above the line from any row", () => {
+    for (const startIndex of [0, 1, 2, 3]) {
+      expect(find(startIndex, 50)).toBe("a");
+      expect(find(startIndex, 201)).toBe("c");
+      expect(find(startIndex, 900)).toBe("d");
+    }
   });
 
-  it("drops a row with only a sliver left at the top", () => {
-    expect(find(95, 180)).toEqual({ first: "b", last: "b" });
+  it("leaves out a row that starts on the line", () => {
+    expect(find(0, 200)).toBe("b");
+    expect(find(0, 0)).toBeNull();
   });
 });
 
-describe("pinned prompt visibility", () => {
+describe("pinned prompt", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
@@ -95,39 +88,46 @@ describe("pinned prompt visibility", () => {
     controller.noteScroll({ offsetY: 500, contentHeight: 2000, viewportHeight: 500 });
     return {
       controller,
-      shown: () => controller.get()?.id ?? null,
+      isDimmed: () => controller.isDimmed(),
       scrollTo: (offsetY: number, contentHeight = 2000) =>
         controller.noteScroll({ offsetY, contentHeight, viewportHeight: 500 }),
     };
   }
 
-  it("shows while the reader scrolls and hides after they stop", () => {
-    const { shown, scrollTo } = mount();
-    expect(shown()).toBeNull();
+  it("stays up, dimmed, while the reader is not scrolling", () => {
+    const { controller, isDimmed } = mount();
+    vi.advanceTimersByTime(PINNED_PROMPT_SOLID_MS * 10);
+    expect(controller.get()?.id).toBe("p1");
+    expect(isDimmed()).toBe(true);
+  });
+
+  it("turns solid while the reader scrolls and dims after they stop", () => {
+    const { controller, isDimmed, scrollTo } = mount();
     scrollTo(400);
-    expect(shown()).toBe("p1");
-    vi.advanceTimersByTime(PINNED_PROMPT_LINGER_MS - 1);
+    expect(isDimmed()).toBe(false);
+    vi.advanceTimersByTime(PINNED_PROMPT_SOLID_MS - 1);
     scrollTo(300);
-    vi.advanceTimersByTime(PINNED_PROMPT_LINGER_MS - 1);
-    expect(shown()).toBe("p1");
+    vi.advanceTimersByTime(PINNED_PROMPT_SOLID_MS - 1);
+    expect(isDimmed()).toBe(false);
     vi.advanceTimersByTime(1);
-    expect(shown()).toBeNull();
+    expect(isDimmed()).toBe(true);
+    expect(controller.get()?.id).toBe("p1");
   });
 
-  it("stays while held and hides after release", () => {
-    const { controller, shown, scrollTo } = mount();
-    scrollTo(400);
+  it("is solid while held and dims after release", () => {
+    const { controller, isDimmed } = mount();
     controller.setHeld(true);
-    vi.advanceTimersByTime(PINNED_PROMPT_LINGER_MS * 3);
-    expect(shown()).toBe("p1");
+    vi.advanceTimersByTime(PINNED_PROMPT_SOLID_MS * 3);
+    expect(isDimmed()).toBe(false);
     controller.setHeld(false);
-    vi.advanceTimersByTime(PINNED_PROMPT_LINGER_MS);
-    expect(shown()).toBeNull();
+    expect(isDimmed()).toBe(false);
+    vi.advanceTimersByTime(PINNED_PROMPT_SOLID_MS);
+    expect(isDimmed()).toBe(true);
   });
 
-  it("ignores output scrolling the timeline and history landing above", () => {
-    const { shown, scrollTo } = mount();
+  it("stays dimmed while output scrolls the timeline", () => {
+    const { isDimmed, scrollTo } = mount();
     scrollTo(600, 2100);
-    expect(shown()).toBeNull();
+    expect(isDimmed()).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { PINNED_PROMPT_CLEARANCE_PX as LANDING_TOP } from "./pinned-prompt/model";
 import {
   createPromptJumpSettleController,
   type PromptJumpSettleViewport,
@@ -14,6 +15,8 @@ interface FakeFrameScheduler {
 interface FakeViewport extends PromptJumpSettleViewport {
   emitUserIntent(): void;
   setTargetTop(itemId: string, top: number | null): void;
+  /** Adds rows above the viewport, which keeps what it shows in place. */
+  prependRows(height: number): void;
   scrollWrites(): number[];
   requestedTargets(): string[];
 }
@@ -56,7 +59,7 @@ function createFakeViewport(input?: {
   const scrollWrites: number[] = [];
   const userIntentListeners = new Set<() => void>();
   const clientHeight = input?.clientHeight ?? 100;
-  const scrollHeight = input?.scrollHeight ?? 1_000;
+  let scrollHeight = input?.scrollHeight ?? 1_000;
   let scrollTop = input?.scrollTop ?? 100;
   return {
     findTargetTop(itemId) {
@@ -93,6 +96,10 @@ function createFakeViewport(input?: {
         targets.set(itemId, top);
       }
     },
+    prependRows(height) {
+      scrollHeight += height;
+      scrollTop += height;
+    },
     scrollWrites() {
       return scrollWrites;
     },
@@ -102,11 +109,16 @@ function createFakeViewport(input?: {
   };
 }
 
-function createController(viewport: FakeViewport, frames: FakeFrameScheduler) {
+function createController(
+  viewport: FakeViewport,
+  frames: FakeFrameScheduler,
+  onStoppedAtStart: () => void = () => {},
+) {
   return createPromptJumpSettleController({
     viewport,
     requestFrame: frames.requestFrame,
     cancelFrame: frames.cancelFrame,
+    onStoppedAtStart,
   });
 }
 
@@ -115,11 +127,11 @@ describe("prompt jump settle", () => {
     const frames = createFakeFrameScheduler();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
-    viewport.setTargetTop("target", 48);
+    viewport.setTargetTop("target", LANDING_TOP + 40);
 
     controller.start("target");
     frames.runNextFrame();
-    viewport.setTargetTop("target", 28);
+    viewport.setTargetTop("target", LANDING_TOP + 20);
     frames.runNextFrame();
 
     expect(viewport.scrollWrites()).toEqual([140, 160]);
@@ -129,7 +141,7 @@ describe("prompt jump settle", () => {
     const frames = createFakeFrameScheduler();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
-    viewport.setTargetTop("target", 8);
+    viewport.setTargetTop("target", LANDING_TOP);
 
     controller.start("target");
     frames.runNextFrame();
@@ -142,7 +154,7 @@ describe("prompt jump settle", () => {
     const frames = createFakeFrameScheduler();
     const viewport = createFakeViewport({ clientHeight: 100, scrollHeight: 220, scrollTop: 100 });
     const controller = createController(viewport, frames);
-    viewport.setTargetTop("target", 50);
+    viewport.setTargetTop("target", LANDING_TOP + 42);
 
     controller.start("target");
     frames.runNextFrame();
@@ -151,6 +163,41 @@ describe("prompt jump settle", () => {
       active: false,
       writes: [120],
     });
+  });
+
+  it("stops at the first loaded row and lands once older rows arrive above it", () => {
+    const frames = createFakeFrameScheduler();
+    const viewport = createFakeViewport({ scrollTop: 10 });
+    const onStoppedAtStart = vi.fn();
+    const controller = createController(viewport, frames, onStoppedAtStart);
+    viewport.setTargetTop("first", LANDING_TOP - 24);
+
+    controller.start("first");
+    frames.runNextFrame();
+    expect(onStoppedAtStart).toHaveBeenCalledOnce();
+    expect({ active: controller.isActive(), frames: frames.pendingFrames() }).toEqual({
+      active: false,
+      frames: 0,
+    });
+
+    viewport.prependRows(400);
+    controller.resume();
+    frames.runNextFrame();
+    expect(viewport.findTargetTop("first")).toBe(LANDING_TOP);
+  });
+
+  it("leaves a stopped jump where it is when the reader scrolls before older rows arrive", () => {
+    const frames = createFakeFrameScheduler();
+    const viewport = createFakeViewport({ scrollTop: 0 });
+    const controller = createController(viewport, frames);
+    viewport.setTargetTop("first", LANDING_TOP - 14);
+
+    controller.start("first");
+    frames.runNextFrame();
+    viewport.emitUserIntent();
+    controller.resume();
+
+    expect(frames.pendingFrames()).toBe(0);
   });
 
   it("aborts on user intent", () => {
@@ -182,7 +229,7 @@ describe("prompt jump settle", () => {
     const frames = createFakeFrameScheduler();
     const viewport = createFakeViewport();
     const controller = createController(viewport, frames);
-    viewport.setTargetTop("new", 8);
+    viewport.setTargetTop("new", LANDING_TOP);
 
     controller.start("old");
     controller.start("new");

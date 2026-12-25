@@ -1449,31 +1449,61 @@ describe("AgentStreamView pinned prompt", () => {
   }
 
   const pinned = () => page.getByTestId("pinned-prompt");
+  const prompts = () =>
+    [...container.querySelectorAll<HTMLElement>('[data-testid="user-message"]')].map((row) =>
+      row.getBoundingClientRect(),
+    );
+  const barBottom = () => pinned().element().getBoundingClientRect().bottom;
+  /** The bar's fill, which lets the timeline show through while it is dimmed. */
+  const fillOpacity = () => Number(getComputedStyle(pinned().element().firstElementChild!).opacity);
 
-  it("shows the prompt above while scrolling and hides once scrolling stops", async () => {
+  it("names the prompt above without scrolling, solid only while the reader scrolls", async () => {
     const scrollUp = await mountLongChat();
-    await expect.element(pinned()).not.toBeInTheDocument();
+    await expect.element(pinned()).toHaveTextContent("Add retry to the upload step. Give up");
+    await expect.poll(fillOpacity).toBeLessThan(1);
 
     await scrollUp(300);
+    await expect.poll(fillOpacity).toBe(1);
 
-    await expect.element(pinned()).toHaveTextContent("Add retry to the upload step. Give up");
-    await expect.element(pinned(), { timeout: 4000 }).not.toBeInTheDocument();
+    await expect.poll(fillOpacity, { timeout: 4000 }).toBeLessThan(1);
+    await expect.element(pinned()).toBeVisible();
   });
 
-  it("stays under the pointer, opens in place and jumps to the prompt", async () => {
+  it("names the prompt above while a later prompt is on screen", async () => {
+    const scrollUp = await mountLongChat();
+    // Up until the second prompt is well below the bar, with the first turn's reply above it.
+    const secondPrompt = () => prompts().at(-1)!;
+    await scrollUp(barBottom() + 100 - secondPrompt().top);
+
+    expect(secondPrompt().top).toBeGreaterThan(barBottom());
+    await expect.element(page.getByText("Give up after ten minutes.")).toBeInViewport();
+    await expect.element(pinned()).toHaveTextContent("Fix the sidebar");
+  });
+
+  it("does not cover the first prompt at the start of the chat", async () => {
+    const scrollUp = await mountLongChat();
+    await scrollUp(100_000);
+    await expect.element(pinned()).not.toBeInTheDocument();
+  });
+
+  it("opens in place, then jumps clear of the prompt it names next", async () => {
     const scrollUp = await mountLongChat();
     await scrollUp(300);
-    await pinned().hover();
-    await act(() => new Promise((resolve) => setTimeout(resolve, 2000)));
-    await expect.element(pinned()).toBeVisible();
-
     await page.getByTestId("pinned-prompt-toggle").click();
     await expect
       .element(page.getByTestId("pinned-prompt-body"))
       .toHaveTextContent("Give up after ten minutes.");
 
     await page.getByTestId("pinned-prompt-jump").click();
-    await expect.element(pinned()).not.toBeInTheDocument();
+
+    await expect.element(pinned()).toHaveTextContent("Fix the sidebar");
+    await expect.element(page.getByTestId("pinned-prompt-body")).not.toBeInTheDocument();
     await expect.element(page.getByText("Give up after ten minutes.")).toBeInViewport();
+    await expect.poll(() => prompts().at(-1)!.top - barBottom()).toBeGreaterThanOrEqual(8);
+
+    // The same spot walks back to the prompt before, which has none above it.
+    await page.getByTestId("pinned-prompt-jump").click();
+    await expect.element(pinned()).not.toBeInTheDocument();
+    await expect.element(page.getByText("Fix the sidebar")).toBeInViewport();
   });
 });

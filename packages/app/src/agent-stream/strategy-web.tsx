@@ -26,6 +26,8 @@ import type { Theme } from "@/styles/theme";
 import { WEB_SCROLLBAR_SIZE_PX } from "@/styles/web-scrollbar";
 import { DomOverlayScrollbar } from "@/components/ui/overlay-scrollbar/dom-overlay-scrollbar";
 import { estimateStreamItemHeight } from "./web-virtualization";
+import { PINNED_PROMPT_CLEARANCE_PX, PINNED_PROMPT_LINE_PX } from "./pinned-prompt/model";
+import { POSITION_TOLERANCE_PX } from "./prompt-jump-settle";
 import { createReadingAnchor } from "./reading-anchor";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
@@ -474,7 +476,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onReadingPositionChange,
-    onVisibleRowsChange,
+    onTopRowChange,
     onScrollSample,
     onNearHistoryStart,
     isLoadingOlderHistory,
@@ -948,7 +950,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   }, [cancelPendingStickToBottom, scheduleStickToBottom, scrollMessagesToBottom]);
 
   // Rows are laid out in DOM order, virtualized block first, so the first row whose bottom
-  // clears the reading line is the one the reader is looking at.
+  // clears the reading line is the one the reader is looking at. The line is as far down as a
+  // jump can land, so the prompt it goes to is the one that counts.
   const reportReadingPosition = useStableEvent(() => {
     if (!isActiveRef.current) {
       return;
@@ -957,18 +960,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const contentNode = contentRef.current;
     if (!scrollContainer || !contentNode) {
       onReadingPositionChange?.(null);
-      onVisibleRowsChange?.(null);
+      onTopRowChange?.(null);
       return;
     }
     if (!hasLayoutBox(scrollContainer)) {
       return;
     }
-    const { scrollTop, clientHeight } = scrollContainer;
-    const first = readingAnchor.getReadingRowId(scrollTop);
-    onReadingPositionChange?.(first);
-    if (!onVisibleRowsChange) return;
-    const last = readingAnchor.getLastVisibleRowId(scrollTop + clientHeight);
-    onVisibleRowsChange(first !== null && last !== null ? { first, last } : null);
+    const { scrollTop } = scrollContainer;
+    const readingLine = scrollTop + PINNED_PROMPT_CLEARANCE_PX + POSITION_TOLERANCE_PX;
+    onReadingPositionChange?.(readingAnchor.getRowIdAt(readingLine));
+    onTopRowChange?.(readingAnchor.getLastRowIdAbove(scrollTop + PINNED_PROMPT_LINE_PX));
   });
 
   const updateScrollMetrics = useCallback(() => {
@@ -992,6 +993,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     cancelPendingStickToBottom,
     setFollowOutput,
     onNearBottomChange,
+    onStoppedAtStart: rearmHistoryStartFromUserIntent,
+    olderHistoryProgressKey,
   });
   isJumpSettlingRef.current = isJumpSettling;
 

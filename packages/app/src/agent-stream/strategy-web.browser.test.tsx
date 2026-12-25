@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_CONTENT_MAX_WIDTH } from "@/styles/theme";
 import type { StreamItem } from "@/types/stream";
+import { PINNED_PROMPT_CLEARANCE_PX } from "./pinned-prompt/model";
 import type { DisclosureTriggerEdge, StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { createWebStreamStrategy } from "./strategy-web";
 
@@ -15,6 +16,9 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const VIEWPORT_HEIGHT = 100;
 const ROW_HEIGHT = 40;
+// Tall enough that a row at the top edge holds the scroll offset and is also the row reported
+// as being read, which is the first one below the pinned prompt.
+const READING_ROW_HEIGHT = 80;
 
 // A row's height comes from its text, so a disclosure that opens or grows a row is a new item
 // for that row, as it is in the app.
@@ -231,6 +235,7 @@ function mountTimeline(
     ) => act(() => render(segments, overrides)),
     hold: (rowId: string, apply: () => void, triggerEdge: DisclosureTriggerEdge = "top") =>
       act(() => viewportRef.current!.holdRow(rowId, apply, triggerEdge)),
+    jump: (messageId: string) => act(() => viewportRef.current!.scrollToMessage!(messageId)),
     rowTop: (id: string) =>
       rowElement(id).getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top,
     rowBottom: (id: string) =>
@@ -464,6 +469,74 @@ describe("web history start", () => {
     await timeline.settle();
 
     expect(olderHistoryLoads).toBe(1);
+  });
+});
+
+describe("web prompt jump", () => {
+  it("reports the prompt it lands on when rows have fractional heights", async () => {
+    const reportedReadingIds: (string | null)[] = [];
+    const timeline = mountTimeline(
+      Array.from({ length: 40 }, (_, index) => row(index, 40.37)),
+      {
+        viewportHeight: 300,
+        onReadingPositionChange: (rowId) => {
+          reportedReadingIds.push(rowId);
+        },
+      },
+    );
+    await timeline.settle(8);
+
+    for (const id of ["message-20", "message-17", "message-14", "message-11", "message-8"]) {
+      timeline.jump(id);
+      await timeline.settle(8);
+      expect(reportedReadingIds.at(-1)).toBe(id);
+    }
+  });
+
+  it("loads older history when it stops at the first loaded row, and lands once that arrives", async () => {
+    const onNearHistoryStart = vi.fn(async () => true);
+    const loaded = Array.from({ length: 20 }, (_, index) => row(20 + index, 40));
+    const timeline = mountTimeline(loaded, {
+      viewportHeight: 200,
+      olderHistory: { onNearHistoryStart, hasOlderHistory: true, olderHistoryProgressKey: "tail" },
+    });
+    await timeline.settle(8);
+
+    timeline.jump("message-20");
+    await timeline.settle(8);
+    expect(timeline.scrollTop()).toBe(0);
+    expect(onNearHistoryStart).toHaveBeenCalledOnce();
+
+    timeline.render(
+      { historyMounted: [...Array.from({ length: 20 }, (_, index) => row(index, 40)), ...loaded] },
+      { olderHistoryProgressKey: "older" },
+    );
+    await timeline.settle(8);
+    expect(timeline.rowTop("message-20")).toBe(PINNED_PROMPT_CLEARANCE_PX);
+    expect(onNearHistoryStart).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the reader's place when they scroll before older history arrives", async () => {
+    const onNearHistoryStart = vi.fn(async () => true);
+    const loaded = Array.from({ length: 20 }, (_, index) => row(20 + index, 40));
+    const timeline = mountTimeline(loaded, {
+      viewportHeight: 200,
+      olderHistory: { onNearHistoryStart, hasOlderHistory: true, olderHistoryProgressKey: "tail" },
+    });
+    await timeline.settle(8);
+
+    timeline.jump("message-20");
+    await timeline.settle(8);
+    timeline.scrollUp(-100);
+    await timeline.settle();
+    const readingTop = timeline.rowTop("message-23");
+
+    timeline.render(
+      { historyMounted: [...Array.from({ length: 20 }, (_, index) => row(index, 40)), ...loaded] },
+      { olderHistoryProgressKey: "older" },
+    );
+    await timeline.settle(8);
+    expect(timeline.rowTop("message-23")).toBe(readingTop);
   });
 });
 
@@ -718,8 +791,9 @@ describe("web virtualizer reconcile stability", () => {
     async (lane) => {
       const items: StreamItem[] = [
         ...Array.from({ length: 10 }, (_, index) => row(index, 40)),
-        pluginRow(10, 40, "dynamic-anchor"),
-        ...Array.from({ length: 9 }, (_, index) => row(11 + index, 40)),
+        pluginRow(10, READING_ROW_HEIGHT, "dynamic-anchor"),
+        row(11, READING_ROW_HEIGHT),
+        ...Array.from({ length: 8 }, (_, index) => row(12 + index, 40)),
       ];
       const splitSegments = (source: StreamItem[]) => {
         if (lane === "liveHead") {
@@ -754,7 +828,7 @@ describe("web virtualizer reconcile stability", () => {
         },
       });
       await timeline.settle(8);
-      timeline.scrollUp(216);
+      timeline.scrollUp(296);
       await timeline.settle(8);
 
       expect(reportedReadingIds.at(-1)).toBe("dynamic-anchor-10");
@@ -781,8 +855,9 @@ describe("web virtualizer reconcile stability", () => {
     async (lane) => {
       const items: StreamItem[] = [
         ...Array.from({ length: 10 }, (_, index) => row(index, 40)),
-        pluginRow(10, 40, "same-commit-anchor"),
-        ...Array.from({ length: 9 }, (_, index) => row(11 + index, 40)),
+        pluginRow(10, READING_ROW_HEIGHT, "same-commit-anchor"),
+        row(11, READING_ROW_HEIGHT),
+        ...Array.from({ length: 8 }, (_, index) => row(12 + index, 40)),
       ];
       const splitSegments = (source: StreamItem[]) => {
         if (lane === "liveHead") {
@@ -817,7 +892,7 @@ describe("web virtualizer reconcile stability", () => {
         },
       });
       await timeline.settle(8);
-      timeline.scrollUp(216);
+      timeline.scrollUp(296);
       await timeline.settle(8);
 
       expect(reportedReadingIds.at(-1)).toBe("same-commit-anchor-10");
@@ -839,8 +914,8 @@ describe("web virtualizer reconcile stability", () => {
   it("keeps the next visible virtualized row mounted and anchored when a hidden virtual anchor shifts past the viewport window", async () => {
     const virtualized: StreamItem[] = [
       ...Array.from({ length: 100 }, (_, index) => thoughtRow(index, 40)),
-      pluginRow(100, 40, "cross-window-anchor"),
-      row(101, 40),
+      pluginRow(100, READING_ROW_HEIGHT, "cross-window-anchor"),
+      row(101, READING_ROW_HEIGHT),
       ...Array.from({ length: 38 }, (_, index) => thoughtRow(102 + index, 40)),
     ];
     const mounted = Array.from({ length: 10 }, (_, index) => row(140 + index, 40));
@@ -853,7 +928,7 @@ describe("web virtualizer reconcile stability", () => {
       },
     });
     await timeline.settle(8);
-    timeline.scrollUp(1776);
+    timeline.scrollUp(1856);
     await timeline.settle(8);
     timeline.scrollUp(40);
     await timeline.settle(8);
@@ -904,7 +979,9 @@ describe("web virtualizer reconcile stability", () => {
   });
 
   it("ignores layout and reading reports while an active viewport is hidden by an ancestor display:none", async () => {
-    const mounted = Array.from({ length: 30 }, (_, index) => row(index, 40));
+    const mounted = Array.from({ length: 30 }, (_, index) =>
+      row(index, index === 10 ? READING_ROW_HEIGHT : 40),
+    );
     const reportedReadingIds: (string | null)[] = [];
     const timeline = mountTimeline(mounted, {
       viewportHeight: 200,
@@ -913,7 +990,7 @@ describe("web virtualizer reconcile stability", () => {
       },
     });
     await timeline.settle(8);
-    timeline.scrollUp(616);
+    timeline.scrollUp(656);
     await timeline.settle(8);
 
     expect(reportedReadingIds.at(-1)).toBe("message-10");
