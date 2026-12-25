@@ -6,6 +6,7 @@ pub(crate) use npm::interactive;
 pub use npm::restore_new_workspace;
 use serde::Deserialize;
 use std::{
+    collections::HashMap,
     ffi::{OsStr, OsString},
     fs::{self, File},
     io,
@@ -145,10 +146,65 @@ async fn restore(entry: &Path, root: &Path, leases: &[Lease]) -> Result<()> {
     result
 }
 
+/// In a snapshot whose inputs matched the trunk when it was last used.
+const TRUNK: &str = "trunk";
+
+/// Whether these inputs are the trunk's too, so checkouts of the trunk use the same snapshot.
+fn matches_trunk(repo: &Path, root: &Path, inputs: &[PathBuf]) -> Result<bool> {
+    let Some(trunk) = crate::trunk(repo)? else {
+        return Ok(false);
+    };
+    let tree = output(crate::git(repo)?.args(["ls-tree", "-r", "-z", "--full-tree", &trunk]))?;
+    let blobs: HashMap<_, _> = tree
+        .split('\0')
+        .filter_map(|line| line.split_once('\t'))
+        .filter_map(|(meta, path)| Some((Path::new(path), meta.split(' ').nth(2)?)))
+        .collect();
+    let mut hash = crate::git(repo)?;
+    hash.args(["hash-object", "--no-filters", "--"])
+        .args(inputs);
+    let hashes = output(&mut hash)?;
+    let mut hashes = hashes.lines();
+    for input in inputs {
+        let hash = hashes.next().context("missing input hash")?;
+        if blobs.get(input.strip_prefix(root)?) != Some(&hash) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Best effort: without the mark the snapshot only rotates sooner.
+fn mark_trunk(snapshot: &Path, repo: &Path, root: &Path, inputs: &[PathBuf]) {
+    if matches_trunk(repo, root, inputs).unwrap_or(false) {
+        let _ = fs::write(snapshot.join(TRUNK), "");
+    }
+}
+
+/// Snapshots to drop when `entry` is new. The trunk's goes last: new checkouts start from it,
+/// while a branch that changes its lockfile often would otherwise fill every place.
+fn outdated(base: &Path, entry: &Path, keep: usize) -> Result<Vec<PathBuf>> {
+    let time = |path: &Path| path.metadata().and_then(|m| m.modified()).ok();
+    let mut old: Vec<_> = fs::read_dir(base)?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p != entry && p.join("paths.json").is_file())
+        .collect();
+    old.sort_by_key(|p| std::cmp::Reverse(time(p)));
+    if !entry.join(TRUNK).exists()
+        && let Some(trunk) = (0..old.len())
+            .filter(|i| old[*i].join(TRUNK).exists())
+            .max_by_key(|i| time(&old[*i].join(TRUNK)))
+    {
+        old[..=trunk].rotate_right(1);
+    }
+    Ok(old.split_off(old.len().min(keep - 1)))
+}
+
 async fn publish(
     entry: &Path,
     root: &Path,
     paths: &[PathBuf],
+    trunk: bool,
     keep: usize,
     leases: &[Lease],
 ) -> Result<()> {
@@ -178,14 +234,12 @@ async fn publish(
         tmp.path().join("paths.json"),
         serde_json::to_vec(&relative)?,
     )?;
+    if trunk {
+        fs::write(tmp.path().join(TRUNK), "")?;
+    }
     fs::rename(tmp.path(), entry)?;
-    let mut old: Vec<_> = fs::read_dir(base)?
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path() != entry && e.path().join("paths.json").is_file())
-        .collect();
-    old.sort_by_key(|e| std::cmp::Reverse(e.metadata().and_then(|m| m.modified()).ok()));
-    for e in old.into_iter().skip(keep - 1) {
-        fs::remove_dir_all(e.path())?;
+    for path in outdated(base, entry, keep)? {
+        fs::remove_dir_all(path)?;
     }
     Ok(())
 }
@@ -331,7 +385,7 @@ impl Install {
         root: &Path,
         dir: &Path,
         mut inputs: Vec<PathBuf>,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, Vec<PathBuf>)> {
         if self.manager == "npm" {
             drop_separate_projects(dir, &mut inputs)?;
         }
@@ -373,7 +427,7 @@ impl Install {
                 parts.push(fs::read(config)?);
             }
         }
-        for file in inputs {
+        for file in &inputs {
             parts.push(
                 file.strip_prefix(root)?
                     .as_os_str()
@@ -388,13 +442,14 @@ impl Install {
             self.manager.as_bytes(),
         ]);
         let key = digest(parts);
-        Ok(pool.root.join("cache").join(namespace).join(key))
+        Ok((pool.root.join("cache").join(namespace).join(key), inputs))
     }
 
     pub async fn apply(
         &self,
         pool: &Pool,
         leases: &[Lease],
+        repo: &Path,
         root: &Path,
         project: &str,
     ) -> Result<i32> {
@@ -433,7 +488,7 @@ impl Install {
         let mut inputs = vec![];
         let mut before = vec![];
         files(&dir, &mut before, &mut inputs)?;
-        let entry = self.entry(pool, project, root, &dir, inputs)?;
+        let (entry, inputs) = self.entry(pool, project, root, &dir, inputs)?;
         let key = entry
             .file_name()
             .and_then(OsStr::to_str)
@@ -454,6 +509,7 @@ impl Install {
             if entry.exists() {
                 match restore(&entry, root, leases).await {
                     Ok(()) => {
+                        mark_trunk(&entry, repo, root, &inputs);
                         eprintln!(
                             "build pool: {} {} cache hit {}",
                             self.dir,
@@ -482,7 +538,9 @@ impl Install {
             let mut dirs = vec![];
             files(&dir, &mut dirs, &mut vec![])?;
             dirs.retain(|p| !before.contains(p));
-            if let Err(e) = publish(&entry, root, &dirs, pool.limits.generations, leases).await {
+            let trunk = matches_trunk(repo, root, &inputs).unwrap_or(false);
+            let keep = pool.limits.generations;
+            if let Err(e) = publish(&entry, root, &dirs, trunk, keep, leases).await {
                 if interrupted(&e) {
                     return Ok(130);
                 }

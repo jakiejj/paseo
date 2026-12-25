@@ -5,6 +5,9 @@ import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
+import { useKeyedState } from "@/hooks/use-keyed-state";
+import { MoveWorkspaceSheet } from "@/rust-v2/move-workspace-sheet";
+import type { TopicSource } from "@/subscriptions/source";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
 import {
   SidebarWorkspaceContextMenu,
@@ -290,6 +293,12 @@ function SidebarWorkspaceRowInner({
   isDragging,
   dragHandleProps,
 }: SidebarWorkspaceRowInnerProps) {
+  // The hover button unmounts when its menu closes. Both menus open the sheet on the row.
+  const [moveSource, setMoveSource] = useKeyedState<TopicSource | null>(
+    workspace.workspaceKey,
+    null,
+  );
+  const closeMove = useCallback(() => setMoveSource(null), [setMoveSource]);
   const selected = useIsSidebarRowSelected(workspace.workspaceKey);
   const shortcutNumber = useSidebarRowShortcut(workspace.workspaceKey);
   const showShortcutBadge = shortcutNumber !== null;
@@ -400,6 +409,7 @@ function SidebarWorkspaceRowInner({
               workspaceKey={workspace.workspaceKey}
               onCopyPath={onCopyPath}
               onCopyBranchName={onCopyBranchName}
+              onMove={setMoveSource}
               onRename={onRename}
               onMarkAsRead={onMarkAsRead}
               onMarkAsUnread={onMarkAsUnread}
@@ -461,6 +471,7 @@ function SidebarWorkspaceRowInner({
                     onTogglePin={onTogglePin}
                     onCopyPath={onCopyPath}
                     onCopyBranchName={onCopyBranchName}
+                    onMove={setMoveSource}
                     onRename={onRename}
                     onMarkAsRead={onMarkAsRead}
                     onMarkAsUnread={onMarkAsUnread}
@@ -476,6 +487,14 @@ function SidebarWorkspaceRowInner({
               </SidebarWorkspaceRowContent>
               {feedback}
             </SidebarWorkspaceContextMenu>
+            {moveSource ? (
+              <MoveWorkspaceSheet
+                serverId={workspace.serverId}
+                workspaceId={workspace.workspaceId}
+                source={moveSource}
+                onClose={closeMove}
+              />
+            ) : null}
           </View>
         );
       }}
@@ -497,6 +516,7 @@ function SidebarWorkspaceActionSlot({
   onTogglePin,
   onCopyPath,
   onCopyBranchName,
+  onMove,
   onRename,
   onMarkAsRead,
   onMarkAsUnread,
@@ -521,6 +541,7 @@ function SidebarWorkspaceActionSlot({
   onTogglePin?: () => void;
   onCopyPath?: () => void;
   onCopyBranchName?: () => void;
+  onMove: (source: TopicSource) => void;
   onRename?: () => void;
   onMarkAsRead?: () => void;
   onMarkAsUnread?: () => void;
@@ -558,6 +579,7 @@ function SidebarWorkspaceActionSlot({
             workspaceLabels={workspace.labels}
             onCopyPath={onCopyPath}
             onCopyBranchName={onCopyBranchName}
+            onMove={onMove}
             onRename={onRename}
             onMarkAsRead={onMarkAsRead}
             onMarkAsUnread={onMarkAsUnread}

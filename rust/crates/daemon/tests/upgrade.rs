@@ -205,6 +205,8 @@ fn main() -> ExitCode {
         #[cfg(all(unix, feature = "holder-fixture"))]
         ("holder_runtime_follows_plugin_settings", 26),
         #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
+        ("holder_fixture_routed_switch_approval", 43),
+        #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
         ("holder_fixture_routed_agent_scope_and_handoff", 36),
         #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
         ("holder_fixture_routed_failover", 38),
@@ -295,6 +297,8 @@ fn main() -> ExitCode {
                 25 => holder_methods::serves_the_daemon_methods().await,
                 #[cfg(all(unix, feature = "holder-fixture"))]
                 26 => holder_plugins::follows_plugin_settings().await,
+                #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
+                43 => holder_routed::routed_switch_approval().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]
                 36 => holder_routed::routed_agent_scope_and_handoff().await,
                 #[cfg(all(unix, feature = "holder-fixture", feature = "cluster"))]

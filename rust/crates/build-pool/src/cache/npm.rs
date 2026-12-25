@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, os::unix::ffi::OsStrExt};
 
 struct Checkout {
     entry: PathBuf,
+    inputs: Vec<PathBuf>,
     modules: BTreeSet<PathBuf>,
 }
 
@@ -85,8 +86,12 @@ impl Checkout {
                 modules.insert(Path::new(rel).join("node_modules"));
             }
         }
-        let entry = install.entry(pool, project, root, root, inputs)?;
-        Ok(Self { entry, modules })
+        let (entry, inputs) = install.entry(pool, project, root, root, inputs)?;
+        Ok(Self {
+            entry,
+            inputs,
+            modules,
+        })
     }
 
     fn writer(&self) -> PathBuf {
@@ -159,7 +164,9 @@ impl Checkout {
                 }
             }
         }
-        result
+        result?;
+        mark_trunk(&self.entry, root, root, &self.inputs);
+        Ok(())
     }
 }
 
@@ -240,6 +247,7 @@ pub(crate) async fn interactive(
             &checkout.entry,
             &root,
             &dirs,
+            matches_trunk(&root, &root, &checkout.inputs).unwrap_or(false),
             pool.limits.generations,
             leases,
         )

@@ -344,7 +344,7 @@ The guard does not fetch. A remote bookmark that moved since jj last saw it fail
 
 To rewrite a protected bookmark on purpose, pass `--paseo-allow-rewrite` to the shim, which removes it before running jj, or `allow_rewrite: true` to `jj_git_push`.
 
-The `git` shim passes read-only subcommands to the real git: `status`, `diff`, `log`, `show`, `blame`, `grep`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `for-each-ref`, `describe`, `check-ignore`, `remote` (no args, `-v`, `get-url`), `config --get`/`--list`, `worktree list`, `version` and `help`. Everything else exits 1 with a one-line jj equivalent ("Use `jj git push -b <bookmark>`"). It applies only in jj projects; elsewhere it passes through.
+The `git` shim passes read-only subcommands to the real git: `status`, `diff`, `log`, `show`, `blame`, `grep`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `merge-base`, `for-each-ref`, `describe`, `check-ignore`, `remote` (no args, `-v`, `get-url`), `config --get`/`--list`, `worktree list`, `version` and `help`. Everything else exits 1 with a one-line jj equivalent ("Use `jj git push -b <bookmark>`"). It applies only in jj projects; elsewhere it passes through. `git init <dir>` and `git clone <repo> <dir>` also run when `<dir>`, with symlinks and `..` resolved, is outside every jj workspace and every repository's storage, because tests make temporary repositories. An option the shim does not know, or a `GIT_DIR` in the environment, keeps the refusal: it could name another place to write.
 
 The shims are guidance, not a sandbox: an agent can call `/usr/bin/git`. They exist so the easy path is the right one, and so jj commands in one working copy never overlap.
 

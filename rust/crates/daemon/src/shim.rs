@@ -576,7 +576,9 @@ fn git_main(args: &[OsString], cwd: &Path) -> i32 {
     let mut cmd = Command::new(&real);
     cmd.args(args);
     if workspace_root(&start).is_some() {
-        if let Err(msg) = git_verdict(&parsed) {
+        if let Err(msg) = git_verdict(&parsed)
+            && !creates_repo_outside(&parsed, &start)
+        {
             eprintln!("{msg}");
             return 1;
         }
@@ -592,6 +594,8 @@ pub struct GitArgs {
     pub dir: Option<String>,
     pub sub: Option<String>,
     pub rest: Vec<String>,
+    /// Global options that can send git's writes somewhere else.
+    pub redirected: bool,
 }
 
 impl GitArgs {
@@ -600,12 +604,33 @@ impl GitArgs {
         let mut it = args.iter().map(AsRef::as_ref);
         while let Some(a) = it.next() {
             match a {
-                "-C" => out.dir = it.next().map(String::from),
-                "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env"
-                | "--exec-path" => {
-                    if a != "--exec-path" {
-                        it.next();
+                // git applies each `-C` to the directory the last one gave.
+                "-C" => {
+                    if let Some(d) = it.next() {
+                        let from = PathBuf::from(out.dir.take().unwrap_or_default());
+                        out.dir = Some(from.join(d).to_string_lossy().into_owned());
                     }
+                }
+                "-c" => {
+                    let key = it.next().unwrap_or_default().to_ascii_lowercase();
+                    out.redirected |= !["init.", "user.", "advice."]
+                        .iter()
+                        .any(|p| key.starts_with(p));
+                }
+                "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
+                    it.next();
+                    out.redirected = true;
+                }
+                _ if [
+                    "--git-dir=",
+                    "--work-tree=",
+                    "--namespace=",
+                    "--config-env=",
+                ]
+                .iter()
+                .any(|p| a.starts_with(p)) =>
+                {
+                    out.redirected = true;
                 }
                 _ if a.starts_with('-') => {}
                 _ => {
@@ -708,12 +733,101 @@ pub fn git_verdict(args: &GitArgs) -> Result<(), String> {
         "branch" => "Use `jj bookmark list` / `jj bookmark set <name> -r <change>`",
         "tag" => "Use `jj tag list`",
         "clean" => "Use `jj restore` to drop changes to tracked files",
-        "init" | "clone" | "worktree" => "Paseo manages repositories and workspaces; ask the user",
+        "init" | "clone" => {
+            "Paseo manages repositories and workspaces. Name a folder outside them, or ask the user"
+        }
+        "worktree" => "Paseo manages repositories and workspaces; ask the user",
         _ => "Use the jj equivalent, or ask the user",
     };
     Err(format!(
         "Paseo refused `git {sub}` in this jj workspace. {instead}."
     ))
+}
+
+/// `git init <dir>` or `git clone <repo> <dir>` that makes a repository away from
+/// every jj workspace and managed repository, as a test's temporary one is.
+/// Options this does not know may name another place to write, so they fail.
+fn creates_repo_outside(args: &GitArgs, start: &Path) -> bool {
+    const REDIRECTS: &[&str] = &[
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_INDEX_FILE",
+    ];
+    if args.redirected || REDIRECTS.iter().any(|v| std::env::var_os(v).is_some()) {
+        return false;
+    }
+    let (flags, valued, dir_at): (&[&str], &[&str], usize) = match args.sub.as_deref() {
+        Some("init") => (
+            &["-q", "--quiet", "--bare", "--shared", "--template="],
+            &["-b", "--initial-branch", "--object-format", "--ref-format"],
+            0,
+        ),
+        Some("clone") => (
+            &[
+                "-q",
+                "--quiet",
+                "-v",
+                "--verbose",
+                "--progress",
+                "-n",
+                "--no-checkout",
+                "--bare",
+                "--mirror",
+                "-l",
+                "--local",
+                "--no-local",
+                "--no-hardlinks",
+                "--no-tags",
+                "--single-branch",
+                "--no-single-branch",
+            ],
+            &["-b", "--branch", "--depth", "-o", "--origin", "--filter"],
+            1,
+        ),
+        _ => return false,
+    };
+    let mut positional = Vec::new();
+    let mut it = args.rest.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        if a == "--" {
+            positional.extend(it.by_ref());
+        } else if !a.starts_with('-') {
+            positional.push(a);
+        } else if valued.contains(&a) {
+            it.next();
+        } else if !flags.contains(&a)
+            && !a
+                .split_once('=')
+                .is_some_and(|(name, _)| name.starts_with("--") && valued.contains(&name))
+        {
+            return false;
+        }
+    }
+    positional.len() == dir_at + 1
+        && resolve_new(&start.join(positional[dir_at])).is_some_and(|dir| !is_managed(&dir))
+}
+
+/// `path` without symlinks or `..`, though its last folders may not exist yet.
+/// `None` when that cannot be told.
+fn resolve_new(path: &Path) -> Option<PathBuf> {
+    match path.canonicalize() {
+        Ok(real) => Some(real),
+        // A dangling link: git would write to wherever it points.
+        Err(_) if path.symlink_metadata().is_ok() => None,
+        Err(_) => Some(resolve_new(path.parent()?)?.join(path.file_name()?)),
+    }
+}
+
+/// In a jj workspace, or in the storage of a repository.
+fn is_managed(dir: &Path) -> bool {
+    workspace_root(dir).is_some()
+        || dir.ancestors().any(|d| {
+            d.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(".git") || n.eq_ignore_ascii_case(".jj"))
+                || (d.join("HEAD").is_file() && d.join("objects").is_dir())
+        })
 }
 
 // ------------------------------------------------------------------ common
@@ -899,6 +1013,91 @@ mod tests {
             let err = git(line).expect_err(line);
             assert!(err.contains(hint), "{line}: {err}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_makes_repositories_only_outside_managed_ones() -> std::io::Result<()> {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().canonicalize()?;
+        let (ws, out) = (root.join("ws"), root.join("out"));
+        for d in [
+            "ws/.jj",
+            "ws/.git",
+            "ws/sub",
+            "other/.jj",
+            "out",
+            "bare/objects",
+            "plain/.git",
+        ] {
+            std::fs::create_dir_all(root.join(d))?;
+        }
+        std::fs::write(root.join("bare/HEAD"), "")?;
+        symlink(&ws, out.join("into-ws"))?;
+        symlink(ws.join("missing"), out.join("dangling"))?;
+        symlink(&out, ws.join("escape"))?;
+        let allows = |line: &str| {
+            let line = line.replace("OUT", &out.to_string_lossy());
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let args = GitArgs::parse(&words);
+            let start = args
+                .dir
+                .as_deref()
+                .map_or_else(|| ws.clone(), |d| ws.join(d));
+            assert!(git_verdict(&args).is_err(), "{line} needs the target check");
+            creates_repo_outside(&args, &start)
+        };
+        for line in [
+            "init OUT",
+            "init --quiet OUT/new/deep",
+            "init -q --bare -b main OUT/new",
+            "init --initial-branch=main ../out/new",
+            "init --template= -- OUT/new",
+            "init escape/new",
+            "-c init.defaultBranch=main init OUT/new",
+            "-C sub init ../../out/new",
+            "-C sub -C .. init ../out/new",
+            "clone . OUT/new",
+            "clone --depth 1 --branch=main https://example.com/a.git OUT/new",
+        ] {
+            assert!(allows(line), "{line} should pass");
+        }
+        for line in [
+            "init",
+            "init .",
+            "init sub/new",
+            "init OUT/../ws/new",
+            "init OUT/into-ws/new",
+            "init OUT/dangling",
+            "init OUT/dangling/new",
+            "init OUT/missing/../new",
+            "init ../other/new",
+            "init .git/new",
+            "init ../plain/.git/new",
+            "init ../plain/.GIT/new",
+            "init ../bare",
+            "init ../bare/new",
+            "init OUT/a OUT/b",
+            "init --separate-git-dir sub OUT/new",
+            "init --separate-git-dir=sub OUT/new",
+            "init --template=sub OUT/new",
+            "--git-dir sub init OUT/new",
+            "--git-dir=sub init OUT/new",
+            "--work-tree=sub init OUT/new",
+            "-c core.worktree=sub init OUT/new",
+            "-C ../out -C ../ws init new",
+            "clone https://example.com/a.git",
+            "clone https://example.com/a.git sub/new",
+            "clone --separate-git-dir=sub . OUT/new",
+            "clone -c core.worktree=sub . OUT/new",
+            "worktree add OUT/new",
+            "commit -m OUT/new",
+            "push OUT/new",
+        ] {
+            assert!(!allows(line), "{line} should be refused");
+        }
+        Ok(())
     }
 
     #[test]

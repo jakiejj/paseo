@@ -3126,7 +3126,15 @@ bash "$1" "$2" run
     const bundles = join(root, "first", ".paseo-rs/ci/mac-bundles");
     assert.equal(tick("m2", "routed"), revision);
     assert.ok(!existsSync(join(root, "routed", "ssh")));
+    const state = join(root, "second", "ci");
+    mkdirSync(join(state, "pull-aaaaaaaaa/x"), { recursive: true });
+    mkdirSync(join(state, "lock"));
+    writeFileSync(join(state, "lock/pid"), String(process.pid));
+    assert.equal(tick("m2", "second"), "");
+    assert.ok(existsSync(join(state, "pull-aaaaaaaaa")), "a run in progress keeps its bundle");
+    rmSync(join(state, "lock"), { recursive: true });
     assert.match(tick("m2", "second"), /pull-123456789\/x\/Paseo RS\.app$/);
+    assert.ok(!existsSync(join(state, "pull-aaaaaaaaa")), "the next run removes leftovers");
     const calls = readFileSync(join(root, "second", "ssh"), "utf8");
     assert.match(calls, /-F \/dev\/null -b 10\.0\.0\.12 -o HostName=10\.0\.0\.11/);
     assert.doesNotMatch(calls, /bakery|latest/);
