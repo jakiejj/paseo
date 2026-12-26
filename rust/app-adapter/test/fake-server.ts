@@ -268,7 +268,7 @@ export class FakeDaemon {
               JSON.stringify({
                 err: {
                   code: "unauthorized",
-                  message: "Invitation was already used or cancelled",
+                  message: "Invite was already used or cancelled",
                   data: { reason: "invite_used" },
                 },
               }),

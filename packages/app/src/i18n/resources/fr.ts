@@ -2163,7 +2163,7 @@ export const fr: TranslationResources = {
       npm: {
         install: "Installez Paseo sur votre ordinateur",
         start: "Lancez-le",
-        getPairingLink: "Activez le relais pour obtenir un lien d’association",
+        getPairingLink: "Activez le relais pour obtenir un lien d’invitation",
         getQrCode: "Activez le relais pour obtenir un code QR",
       },
       docker: {
@@ -2364,12 +2364,12 @@ export const fr: TranslationResources = {
       title: "Accès",
       passwordLabel: "Mot de passe de l’hôte",
       passwordOff: "Désactivé",
-      passwordNotSetHint: "Toute personne disposant d’un lien d’association peut se connecter",
+      passwordNotSetHint: "Toute personne pouvant joindre cet hôte peut se connecter",
       passwordOn: "Activé",
       passwordSetHint: "Requis pour les connexions distantes",
       passwordEnvHint: "Défini par PASEO_PASSWORD",
       yourAccountTitle: "Votre compte",
-      sharedTitle: "Accès partagé",
+      sharedTitle: "Personnes",
       enableLabel: "Contrôle d'accès",
       enableHint: "Les appareils doivent s’authentifier pour se connecter",
       enableWithPasswordHint: "Invitez des personnes sur cet hôte",
@@ -2386,8 +2386,10 @@ export const fr: TranslationResources = {
       online: "En ligne",
       revoke: "Révoquer",
       signOut: "Déconnecter",
+      signingOut: "Déconnexion...",
       signOutTitle: "Déconnecter {{name}}",
       remove: "Retirer",
+      removing: "Retrait...",
       removeTitle: "Retirer {{name}}",
       connectAnotherDevice: "Connecter un autre appareil",
       inviteSomeone: "Inviter quelqu'un",
@@ -2408,6 +2410,8 @@ export const fr: TranslationResources = {
       changeBusy: "Une autre modification est en cours d’enregistrement. Réessayez.",
       changeConnectionLost:
         "La connexion a été interrompue. Paseo n’a pas pu confirmer que la modification a été effectuée.",
+      signOutError: "Impossible de déconnecter",
+      removeError: "Impossible de retirer",
       revokeError: "Impossible de révoquer",
     },
     accessControl: {
@@ -2479,7 +2483,7 @@ export const fr: TranslationResources = {
           "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation. Cet appareil se connecte en tant que {{name}}.",
       },
       removeWarning:
-        "Toute personne disposant d’un lien d’association ou d’un accès réseau pourra se connecter sans mot de passe.",
+        "Toute personne pouvant joindre cet hôte pourra se connecter sans mot de passe.",
       disconnected: "Déconnectés jusqu’à leur prochaine connexion",
       fields: {
         current: "Mot de passe actuel",
@@ -2551,13 +2555,13 @@ export const fr: TranslationResources = {
       mobile: "Mobile",
       hub: "Hub",
       plugin: "Plugin",
-      client: "Client",
+      client: "Appareil",
       host: "Hôte",
     },
     auth: {
       localMachine: "Machine locale",
       password: "Mot de passe",
-      openAccess: "Accès ouvert",
+      openAccess: "Aucune authentification requise",
       hub: "Hub",
     },
     details: {
@@ -2604,8 +2608,8 @@ export const fr: TranslationResources = {
         "Cet hôte nécessite une méthode de connexion non prise en charge par cette version de Paseo.",
     },
     pairingRequired: {
-      title: "Appairage requis",
-      description: "Associez de nouveau cet appareil à l'hôte pour vous connecter.",
+      title: "Invitation requise",
+      description: "Demandez une nouvelle invitation à un propriétaire pour vous connecter.",
     },
     inviteRequired: {
       title: "Invitation requise",
@@ -2650,7 +2654,7 @@ export const fr: TranslationResources = {
     shortStatus: {
       passwordRequired: "Mot de passe requis",
       updateRequired: "Mise à jour requise",
-      pairingRequired: "Appairage requis",
+      pairingRequired: "Invitation requise",
       inviteRequired: "Invitation requise",
       accessRevoked: "Accès révoqué",
       refused: "Refusé",
@@ -2733,7 +2737,7 @@ export const fr: TranslationResources = {
         description: "Connexion chiffrée via le relais.",
       },
       pasteLink: {
-        title: "Coller le lien d’association",
+        title: "Coller le lien d’invitation",
         description: "Connexion chiffrée via le relais.",
       },
     },
@@ -2750,7 +2754,7 @@ export const fr: TranslationResources = {
       modes: {
         form: "Formulaire",
         uri: "URI",
-        uriOnlyLink: "Les liens d’association ne fonctionnent qu’en URI",
+        uriOnlyLink: "Les liens d’invitation ne fonctionnent qu’en URI",
       },
       passwordVisibility: {
         show: "Afficher le mot de passe",
@@ -2808,7 +2812,7 @@ export const fr: TranslationResources = {
       helper: "Connectez-vous à un daemon Paseo qui tourne sur l’hôte distant.",
       fields: {
         target: "Hôte SSH",
-        password: "Mot de passe du daemon",
+        password: "Mot de passe de l’hôte",
         optional: "Facultatif",
       },
       passwordVisibility: {
@@ -2882,23 +2886,23 @@ export const fr: TranslationResources = {
       },
     },
     link: {
-      title: "Coller le lien d’association",
-      helper: "Collez le lien d’association fourni par votre serveur.",
-      label: "Lien d’association",
+      title: "Coller le lien d’invitation",
+      helper: "Collez le lien d’invitation fourni par votre hôte.",
+      label: "Lien d’invitation",
       errors: {
-        required: "Collez un lien d’association (.../#offer=...)",
+        required: "Collez un lien d’invitation (.../#offer=...)",
         missingOffer: "Le lien doit contenir #offer=...",
         emptyOffer: "Le contenu de l’offre est vide",
-        invalid: "Lien d’association invalide",
-        unableToPair: "Impossible d’associer l’hôte",
+        invalid: "Lien d’invitation invalide",
+        unableToPair: "Impossible de se connecter à l’hôte",
       },
       alert: {
-        failedTitle: "Échec de l’association",
+        failedTitle: "Échec de la connexion",
       },
       actions: {
         cancel: "Annuler",
-        pair: "Associer",
-        pairing: "Association…",
+        pair: "Se connecter",
+        pairing: "Connexion…",
       },
     },
     scan: {
@@ -2909,18 +2913,18 @@ export const fr: TranslationResources = {
       backToSettings: "Retour aux paramètres",
       cameraPermissionTitle: "Autorisation de la caméra",
       cameraPermissionBody:
-        "Autorisez l’accès à la caméra pour scanner le code QR d’association affiché par votre daemon.",
+        "Autorisez l’accès à la caméra pour scanner le code QR affiché par votre hôte.",
       grantPermission: "Accorder l’autorisation",
-      unableToPair: "Impossible d’associer l’hôte",
+      unableToPair: "Impossible de se connecter à l’hôte",
       errorTitle: "Erreur",
     },
     device: {
-      loadingOffer: "Chargement de l’offre d’association…",
-      failedToLoadOffer: "Impossible de charger l’offre d’association.",
-      relayDisabled: "Le relais n’est pas activé. Activez-le pour associer un appareil.",
+      loadingOffer: "Chargement du lien de connexion…",
+      failedToLoadOffer: "Impossible de charger le lien de connexion.",
+      relayDisabled: "Le relais n’est pas activé. Activez-le pour connecter un appareil.",
       enableTitle: "Activer le relais ?",
       enableDescription:
-        "Le relais permet à cet appareil de se connecter depuis n’importe où. Le trafic d’association est chiffré de bout en bout.",
+        "Le relais permet à cet appareil de se connecter depuis n’importe où. Le trafic est chiffré de bout en bout.",
       relayDocs: "Fonctionnement du relais",
       relayDocsAccessibility: "Découvrir le fonctionnement du relais Paseo",
       enableRelay: "Activer le relais",
@@ -2931,14 +2935,14 @@ export const fr: TranslationResources = {
       tailscaleDocs: "Configurer Tailscale",
       tailscaleDocsAccessibility: "Lire comment se connecter via Tailscale",
       updateRequired: "Mettez à jour l’hôte pour activer le relais depuis Paseo Desktop.",
-      unavailable: "Offre d’association indisponible.",
+      unavailable: "Lien de connexion indisponible.",
       hint: "Scannez ce code QR avec Paseo sur votre téléphone, ou copiez le lien ci-dessous.",
       securityWarning:
-        "Traitez ce lien d’association comme un mot de passe. Toute personne qui le possède peut accéder à ce daemon.",
+        "Traitez ce lien comme un mot de passe. Toute personne qui le possède peut accéder à cet hôte.",
       passwordProtected:
         "Mot de passe requis. Les appareils qui scannent ce code devront saisir le mot de passe de cet hôte.",
       qrUnavailable: "Code QR indisponible.",
-      qrAccessibility: "Code QR d’association",
+      qrAccessibility: "Code QR de connexion",
       retry: "Réessayer",
       copy: "Copier",
       copied: "Copié",

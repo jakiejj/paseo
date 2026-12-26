@@ -2123,7 +2123,7 @@ export const ptBR: TranslationResources = {
       npm: {
         install: "Instale o Paseo no seu computador",
         start: "Inicie",
-        getPairingLink: "Ative o relay para obter um link de pareamento",
+        getPairingLink: "Ative o relay para obter um link de convite",
         getQrCode: "Ative o relay para obter um QR code",
       },
       docker: {
@@ -2320,12 +2320,12 @@ export const ptBR: TranslationResources = {
       title: "Acesso",
       passwordLabel: "Senha do host",
       passwordOff: "Desativada",
-      passwordNotSetHint: "Qualquer pessoa com um link de pareamento pode conectar",
+      passwordNotSetHint: "Qualquer pessoa que alcance este host pode conectar",
       passwordOn: "Ativada",
       passwordSetHint: "Obrigatória para conexões remotas",
       passwordEnvHint: "Definida por PASEO_PASSWORD",
       yourAccountTitle: "Sua conta",
-      sharedTitle: "Acesso compartilhado",
+      sharedTitle: "Pessoas",
       enableLabel: "Controle de acesso",
       enableHint: "Os dispositivos precisam entrar para conectar",
       enableWithPasswordHint: "Convide pessoas para este host",
@@ -2342,8 +2342,10 @@ export const ptBR: TranslationResources = {
       online: "Online",
       revoke: "Revogar",
       signOut: "Desconectar",
+      signingOut: "Desconectando...",
       signOutTitle: "Desconectar {{name}}",
       remove: "Remover",
+      removing: "Removendo...",
       removeTitle: "Remover {{name}}",
       connectAnotherDevice: "Conectar outro dispositivo",
       inviteSomeone: "Convidar alguém",
@@ -2364,6 +2366,8 @@ export const ptBR: TranslationResources = {
       changeBusy: "Outra alteração ainda está sendo salva. Tente novamente.",
       changeConnectionLost:
         "A conexão foi perdida. O Paseo não conseguiu confirmar que a alteração foi feita.",
+      signOutError: "Não foi possível desconectar",
+      removeError: "Não foi possível remover",
       revokeError: "Não foi possível revogar",
     },
     accessControl: {
@@ -2431,8 +2435,7 @@ export const ptBR: TranslationResources = {
         removeKeepsAccessControlAndSignsIn:
           "O controle de acesso continua ativado. Novos dispositivos precisarão de um convite. Este dispositivo entra como {{name}}.",
       },
-      removeWarning:
-        "Qualquer pessoa com um link de pareamento ou acesso à rede poderá conectar sem senha.",
+      removeWarning: "Qualquer pessoa que alcance este host poderá conectar sem senha.",
       disconnected: "Desconectados até entrarem",
       fields: {
         current: "Senha atual",
@@ -2504,13 +2507,13 @@ export const ptBR: TranslationResources = {
       mobile: "Celular",
       hub: "Hub",
       plugin: "Plugin",
-      client: "Cliente",
+      client: "Dispositivo",
       host: "Host",
     },
     auth: {
       localMachine: "Máquina local",
       password: "Senha",
-      openAccess: "Acesso aberto",
+      openAccess: "Não é preciso entrar",
       hub: "Hub",
     },
     details: {
@@ -2557,8 +2560,8 @@ export const ptBR: TranslationResources = {
         "Este host requer um método de login não suportado por esta versão do Paseo.",
     },
     pairingRequired: {
-      title: "Pareamento necessário",
-      description: "Pareie este dispositivo novamente com o host para conectar.",
+      title: "Convite necessário",
+      description: "Peça um novo convite a um proprietário para conectar.",
     },
     inviteRequired: {
       title: "Convite necessário",
@@ -2600,7 +2603,7 @@ export const ptBR: TranslationResources = {
     shortStatus: {
       passwordRequired: "Senha necessária",
       updateRequired: "Atualização necessária",
-      pairingRequired: "Pareamento necessário",
+      pairingRequired: "Convite necessário",
       inviteRequired: "Convite necessário",
       accessRevoked: "Acesso revogado",
       refused: "Recusado",
@@ -2683,7 +2686,7 @@ export const ptBR: TranslationResources = {
         description: "Conexão relay criptografada.",
       },
       pasteLink: {
-        title: "Colar link de pareamento",
+        title: "Colar link de convite",
         description: "Conexão relay criptografada.",
       },
     },
@@ -2700,7 +2703,7 @@ export const ptBR: TranslationResources = {
       modes: {
         form: "Formulário",
         uri: "URI",
-        uriOnlyLink: "Links de pareamento só funcionam como URI",
+        uriOnlyLink: "Links de convite só funcionam como URI",
       },
       passwordVisibility: {
         show: "Mostrar senha",
@@ -2758,7 +2761,7 @@ export const ptBR: TranslationResources = {
       helper: "Conecte-se a um daemon Paseo no host remoto.",
       fields: {
         target: "Host SSH",
-        password: "Senha do daemon",
+        password: "Senha do host",
         optional: "Opcional",
       },
       passwordVisibility: {
@@ -2831,23 +2834,23 @@ export const ptBR: TranslationResources = {
       },
     },
     link: {
-      title: "Colar link de pareamento",
-      helper: "Cole o link de pareamento do seu servidor.",
-      label: "Link de pareamento",
+      title: "Colar link de convite",
+      helper: "Cole o link de convite do seu host.",
+      label: "Link de convite",
       errors: {
-        required: "Cole um link de pareamento (.../#offer=...)",
+        required: "Cole um link de convite (.../#offer=...)",
         missingOffer: "O link deve incluir #offer=...",
         emptyOffer: "O payload da oferta está vazio",
-        invalid: "Link de pareamento inválido",
-        unableToPair: "Não foi possível parear host",
+        invalid: "Link de convite inválido",
+        unableToPair: "Não foi possível conectar ao host",
       },
       alert: {
-        failedTitle: "Falha no pareamento",
+        failedTitle: "Falha na conexão",
       },
       actions: {
         cancel: "Cancelar",
-        pair: "Parear",
-        pairing: "Pareando...",
+        pair: "Conectar",
+        pairing: "Conectando...",
       },
     },
     scan: {
@@ -2857,19 +2860,18 @@ export const ptBR: TranslationResources = {
         'Escanear QR não é compatível com a build web. Use "Colar link" em vez disso.',
       backToSettings: "Voltar para Configurações",
       cameraPermissionTitle: "Permissão da câmera",
-      cameraPermissionBody:
-        "Permita acesso à câmera para escanear o QR code de pareamento do daemon.",
+      cameraPermissionBody: "Permita acesso à câmera para escanear o QR code do seu host.",
       grantPermission: "Conceder permissão",
-      unableToPair: "Não foi possível parear host",
+      unableToPair: "Não foi possível conectar ao host",
       errorTitle: "Erro",
     },
     device: {
-      loadingOffer: "Carregando oferta de pareamento...",
-      failedToLoadOffer: "Falha ao carregar oferta de pareamento.",
-      relayDisabled: "Relay não está ativado. Ative o relay para parear um dispositivo.",
+      loadingOffer: "Carregando link de conexão...",
+      failedToLoadOffer: "Falha ao carregar link de conexão.",
+      relayDisabled: "Relay não está ativado. Ative o relay para conectar um dispositivo.",
       enableTitle: "Ativar o relay?",
       enableDescription:
-        "O relay permite conectar este dispositivo de qualquer lugar. O tráfego de pareamento é criptografado de ponta a ponta.",
+        "O relay permite conectar este dispositivo de qualquer lugar. O tráfego é criptografado de ponta a ponta.",
       relayDocs: "Como o relay funciona",
       relayDocsAccessibility: "Leia como o relay do Paseo funciona",
       enableRelay: "Ativar relay",
@@ -2880,14 +2882,14 @@ export const ptBR: TranslationResources = {
       tailscaleDocs: "Configurar Tailscale",
       tailscaleDocsAccessibility: "Ler como conectar pelo Tailscale",
       updateRequired: "Atualize o host para ativar o relay pelo Paseo Desktop.",
-      unavailable: "Oferta de pareamento indisponível.",
+      unavailable: "Link de conexão indisponível.",
       hint: "Escaneie este QR code com o Paseo no seu celular ou copie o link abaixo.",
       securityWarning:
-        "Trate este link de pareamento como uma senha. Qualquer pessoa com o link pode acessar este daemon.",
+        "Trate este link como uma senha. Qualquer pessoa com o link pode acessar este host.",
       passwordProtected:
         "Senha obrigatória. Os dispositivos que escanearem este código precisarão inserir a senha deste host.",
       qrUnavailable: "QR code indisponível.",
-      qrAccessibility: "Código QR de pareamento",
+      qrAccessibility: "Código QR de conexão",
       retry: "Tentar novamente",
       copy: "Copiar",
       copied: "Copiado",

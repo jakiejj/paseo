@@ -213,8 +213,8 @@ pub(crate) fn claim(
     secret: &str,
     now: i64,
 ) -> anyhow::Result<Result<Grant, InviteRejected>> {
-    let invalid = || InviteRejected::new("invalid_invite", "Invitation is invalid");
-    let used = || InviteRejected::new("invite_used", "Invitation was already used or cancelled");
+    let invalid = || InviteRejected::new("invalid_invite", "Invite is invalid");
+    let used = || InviteRejected::new("invite_used", "Invite was already used or cancelled");
     let found = c
         .query_row(&format!("{SELECT} WHERE hash=?1"), [hash(secret)], row)
         .optional()?;
@@ -227,7 +227,7 @@ pub(crate) fn claim(
     if inv.expires_at <= now {
         return Ok(Err(InviteRejected::new(
             "invite_expired",
-            "Invitation has expired",
+            "Invite has expired",
         )));
     }
     let consumed = c.execute(
@@ -259,7 +259,7 @@ pub(crate) fn claim(
             if permissions.is_empty() {
                 return Ok(Err(InviteRejected::new(
                     "invalid_invite",
-                    "Invitation has no valid permissions",
+                    "Invite has no valid permissions",
                 )));
             }
             let label = inv
@@ -279,7 +279,7 @@ pub(crate) fn claim(
 fn issuer_lost() -> InviteRejected {
     InviteRejected::new(
         "invalid_invite",
-        "Invitation issuer is no longer authorized to grant this access",
+        "Invite issuer is no longer authorized to grant this access",
     )
 }
 
@@ -301,9 +301,7 @@ async fn create(ctx: &Ctx, caller: &Caller, p: CreateParams) -> ApiResult<Create
     let (account, label, permissions) = match p.target_kind {
         TargetKind::ExistingAccount => {
             let id = p.target_account_id.ok_or_else(|| {
-                ApiError::bad_request(
-                    "targetAccountId is required for existing_account invitations",
-                )
+                ApiError::bad_request("targetAccountId is required for existing_account invites")
             })?;
             let target = live_account(ctx, &id).await?;
             actor.require_owner_to_touch_owner(&target.id)?;
@@ -318,13 +316,13 @@ async fn create(ctx: &Ctx, caller: &Caller, p: CreateParams) -> ApiResult<Create
         TargetKind::NewAccount => {
             if label.is_empty() {
                 return Err(ApiError::bad_request(
-                    "targetLabel is required for new_account invitations",
+                    "targetLabel is required for new_account invites",
                 ));
             }
             let requested = p.target_permissions.unwrap_or_default();
             if requested.is_empty() || requested.len() > 32 {
                 return Err(ApiError::bad_request(
-                    "targetPermissions must list 1 to 32 permissions for new_account invitations",
+                    "targetPermissions must list 1 to 32 permissions for new_account invites",
                 ));
             }
             let requested: PermissionSet = requested.into_iter().collect();

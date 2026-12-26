@@ -22,7 +22,7 @@ test("a new user in the browser installs Paseo and connects", async ({ page, con
     await expectInstallSteps(page, "npm", [
       "Install Paseo on your computer",
       "Start it",
-      "Enable the relay to get a pairing link",
+      "Enable the relay to get an invite link",
     ]);
     await expectConnectButtons(page, BROWSER_CONNECTIONS);
     expect(await copyInstallCommand(page, "npm", 1)).toBe("npm install -g @getpaseo/cli");
