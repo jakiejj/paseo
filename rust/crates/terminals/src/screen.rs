@@ -321,13 +321,12 @@ fn nz(n: u16) -> NonZeroU16 {
 }
 
 fn alt_enter(bytes: &[u8]) -> Option<(usize, usize)> {
-    [&b"\x1b[?1049h"[..], b"\x1b[?1047h", b"\x1b[?47h"]
-        .iter()
-        .filter_map(|seq| {
-            let at = bytes.windows(seq.len()).position(|w| w == *seq)?;
-            Some((at, seq.len()))
-        })
-        .min()
+    memchr::memchr_iter(0x1b, bytes).find_map(|at| {
+        [&b"\x1b[?1049h"[..], b"\x1b[?1047h", b"\x1b[?47h"]
+            .iter()
+            .find(|seq| bytes[at..].starts_with(seq))
+            .map(|seq| (at, seq.len()))
+    })
 }
 
 fn line_index(n: Option<i64>, total: usize, default: usize) -> usize {

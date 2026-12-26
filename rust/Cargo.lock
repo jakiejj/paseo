@@ -3081,6 +3081,7 @@ dependencies = [
  "filedescriptor",
  "futures",
  "jiff",
+ "memchr",
  "nix 0.32.0",
  "paseo-core",
  "portable-pty",

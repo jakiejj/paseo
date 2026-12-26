@@ -108,6 +108,15 @@ async fn change_log_size(ctx: &Ctx, agent_id: &str) -> anyhow::Result<(i64, i64)
         .await
 }
 
+fn assert_cut_at_the_item_budget(text: &str) {
+    assert!(text.ends_with("…[truncated]"));
+    assert!(
+        (250_000..256 * 1024).contains(&text.len()),
+        "{}",
+        text.len()
+    );
+}
+
 #[tokio::test]
 async fn long_stream_keeps_the_change_log_linear() -> anyhow::Result<()> {
     let e = env().await?;
@@ -116,8 +125,9 @@ async fn long_stream_keeps_the_change_log_linear() -> anyhow::Result<()> {
     let items = e.items(&a.id).await?;
     let msg = of_kind(&items, TimelineKind::AssistantMessage);
     assert_eq!(msg.len(), 1);
-    let text_len = msg[0].data["text"].as_str().unwrap_or_default().len() as i64;
-    assert_eq!(text_len, 300_000);
+    let text = msg[0].data["text"].as_str().unwrap_or_default();
+    assert_cut_at_the_item_budget(text);
+    let text_len = text.len() as i64;
     let (rows, bytes) = change_log_size(&e.ctx, &a.id).await?;
     eprintln!("long stream: {rows} change rows, {bytes} bytes for {text_len} bytes of text");
     assert_eq!(rows as usize, items.len(), "one change row per item");
@@ -174,7 +184,7 @@ async fn long_stream_sends_appends_linear_in_the_text() -> anyhow::Result<()> {
     let items = e.items(&a.id).await?;
     let msg = &of_kind(&items, TimelineKind::AssistantMessage)[0];
     let text = msg.data["text"].as_str().unwrap_or_default();
-    assert_eq!(text.len(), 300_000);
+    assert_cut_at_the_item_budget(text);
     assert_eq!(texts.get(&msg.id).map(String::as_str), Some(text));
     eprintln!("long stream: {bytes} bytes in {appends} appends and {upserts} upserts");
     assert!(appends > 10, "{appends} appends");

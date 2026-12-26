@@ -19,6 +19,7 @@ use crate::holder_proto::{
     self as proto, Created, DATA_BYTES, Event, Hello, Op, PROTOCOL, RING_BYTES, ReadStart, Size,
     TermEntry,
 };
+use crate::output::{FLUSH_BYTES, WINDOW};
 use crate::{procs, reader};
 
 const KILL_GRACE: Duration = Duration::from_secs(3);
@@ -28,6 +29,8 @@ const IDLE_START: Duration = Duration::from_secs(30);
 pub const LINGER: Duration = Duration::from_secs(10);
 
 const CHECK_EVERY: Duration = Duration::from_millis(500);
+
+const FLOOD_CHUNK: usize = 1024;
 
 pub async fn run(socket: &Path, linger: Duration) -> anyhow::Result<()> {
     if let Err(e) = nix::unistd::setsid() {
@@ -203,14 +206,28 @@ impl Ring {
         let data = &data[data.len().saturating_sub(RING_BYTES)..];
         let over = (self.buf.len() + data.len()).saturating_sub(RING_BYTES);
         self.buf.drain(..over);
-        self.buf.extend(data);
+        self.buf.extend(data.iter());
+    }
+
+    fn send_now(&self, pos: u64) -> bool {
+        self.end.saturating_sub(pos) >= FLUSH_BYTES as u64
+            || self.eof
+            || self.exit.is_some()
+            || self.forgotten
     }
 
     fn read(&self, from: u64, max: usize) -> (u64, Vec<u8>) {
         let from = from.clamp(self.start(), self.end);
         let skip = (from - self.start()) as usize;
         let n = (self.buf.len() - skip).min(max);
-        (from, self.buf.range(skip..skip + n).copied().collect())
+        let (head, tail) = self.buf.as_slices();
+        let mut out = Vec::with_capacity(n);
+        if skip < head.len() {
+            out.extend_from_slice(&head[skip..head.len().min(skip + n)]);
+        }
+        let at = skip.saturating_sub(head.len());
+        out.extend_from_slice(&tail[at..at + n - out.len()]);
+        (from, out)
     }
 }
 
@@ -594,8 +611,15 @@ async fn stream(t: Arc<HTerm>, req: Value, from: u64, out: Out) {
     }
     let mut pos = start;
     let mut exit_sent = false;
+    let mut flooding_since: Option<tokio::time::Instant> = None;
     loop {
         changed.borrow_and_update();
+        if let Some(due) = flooding_since.map(|t| t + WINDOW)
+            && !lock(&t.ring).send_now(pos)
+        {
+            let filled = changed.wait_for(|_| lock(&t.ring).send_now(pos));
+            let _ = tokio::time::timeout_at(due, filled).await;
+        }
         let (at, chunk, exit, eof, forgotten) = {
             let r = lock(&t.ring);
             let (at, chunk) = r.read(pos, DATA_BYTES);
@@ -603,6 +627,7 @@ async fn stream(t: Arc<HTerm>, req: Value, from: u64, out: Out) {
         };
         let ev = if !chunk.is_empty() && !forgotten {
             pos = at + chunk.len() as u64;
+            flooding_since = (chunk.len() >= FLOOD_CHUNK).then(tokio::time::Instant::now);
             Some((Event::Data { offset: at }, Bytes::from(chunk)))
         } else if let Some((exit_code, signal)) = exit.filter(|_| !exit_sent && !forgotten) {
             exit_sent = true;
@@ -682,5 +707,11 @@ mod tests {
         assert_eq!(r.end, 5 + RING_BYTES as u64);
         let (at, chunk) = r.read(0, 3);
         assert_eq!((at, chunk.as_slice()), (5, &b"xxx"[..]));
+        r.push(b"abcdef");
+        let end = r.end;
+        assert_eq!(r.read(end - 8, 100), (end - 8, b"xxabcdef".to_vec()));
+        assert_eq!(r.read(end - 8, 4), (end - 8, b"xxab".to_vec()));
+        assert_eq!(r.read(end - 4, 100), (end - 4, b"cdef".to_vec()));
+        assert_eq!(r.read(end, 100), (end, vec![]));
     }
 }

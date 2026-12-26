@@ -1,6 +1,9 @@
 # vt100 0.18.1 from crates.io, patched by Paseo: emoji grapheme clusters
 # (ZWJ sequences, skin tones, flags) take one cell as xterm's
 # addon-unicode-graphemes lays them out. See WrappedScreen::text in src/screen.rs.
+# Printable ASCII takes a fast path (Screen::ascii_text), and an emoji widened in
+# the last column no longer panics or loses its text when the screen scrolls.
+# Run its tests here with `cargo test --lib`.
 [package]
 edition = "2024"
 rust-version = "1.85"

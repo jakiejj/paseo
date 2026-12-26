@@ -88,6 +88,7 @@ pub struct Timeline {
     agent_id: String,
     next_index: u64,
     open: Option<Open>,
+    watched: bool,
     tools: HashMap<String, TimelineItem>,
     plan: Option<TimelineItem>,
     names: HashMap<String, String>,
@@ -114,6 +115,7 @@ impl Timeline {
             agent_id: agent_id.into(),
             next_index,
             open: None,
+            watched: true,
             tools: HashMap::new(),
             plan: None,
             names: HashMap::new(),
@@ -183,6 +185,10 @@ impl Timeline {
         self.open.as_ref().map(|o| &o.item)
     }
 
+    pub fn set_watched(&mut self, watched: bool) {
+        self.watched = watched;
+    }
+
     pub fn has_dirty(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.dirty)
     }
@@ -194,15 +200,18 @@ impl Timeline {
         if !o.dirty {
             return vec![];
         }
+        let persist = now.duration_since(o.last_persist) >= PERSIST_EVERY;
+        if !persist && !self.watched {
+            return vec![];
+        }
         o.dirty = false;
         o.last_emit = now;
-        let persist = now.duration_since(o.last_persist) >= PERSIST_EVERY;
         if persist {
             o.last_persist = now;
         }
         vec![Effect {
             item: o.item.clone(),
-            emit: true,
+            emit: self.watched,
             persist,
         }]
     }
@@ -344,7 +353,7 @@ impl Timeline {
                     Some(Value::String(cur)) => cur.push_str(&text),
                     _ => o.item.data["text"] = Value::String(text),
                 }
-                let emit = now.duration_since(o.last_emit) >= EMIT_EVERY;
+                let emit = self.watched && now.duration_since(o.last_emit) >= EMIT_EVERY;
                 let persist = now.duration_since(o.last_persist) >= PERSIST_EVERY;
                 if emit {
                     o.last_emit = now;
@@ -1393,6 +1402,38 @@ mod tests {
         assert_eq!(e[0].item.data["text"], "Hello!");
         assert_eq!(e[1].item.kind, TimelineKind::Thought);
         assert_eq!(e[1].item.index, 1);
+    }
+
+    #[test]
+    fn unwatched_text_is_only_copied_to_be_saved() {
+        let mut tl = Timeline::new("agt_1", 0);
+        let start = Instant::now();
+        tl.apply(&chunk("agent_message_chunk", "a"), start);
+        tl.set_watched(false);
+        let later = start + EMIT_EVERY;
+        assert!(
+            tl.apply(&chunk("agent_message_chunk", "b"), later)
+                .is_empty()
+        );
+        assert!(tl.flush(later + EMIT_EVERY).is_empty());
+        assert!(tl.has_dirty(), "still to be saved");
+        let e = tl.flush(start + PERSIST_EVERY);
+        assert_eq!(e.len(), 1);
+        assert!(e[0].persist && !e[0].emit);
+        assert_eq!(e[0].item.data["text"], "ab");
+
+        tl.apply(&chunk("agent_message_chunk", "c"), start + PERSIST_EVERY);
+        assert_eq!(
+            tl.open_item().map(|i| i.data["text"].clone()),
+            Some(json!("abc"))
+        );
+        tl.set_watched(true);
+        let e = tl.apply(
+            &chunk("agent_message_chunk", "d"),
+            start + PERSIST_EVERY + EMIT_EVERY,
+        );
+        assert!(e[0].emit && !e[0].persist);
+        assert_eq!(e[0].item.data["text"], "abcd");
     }
 
     #[test]

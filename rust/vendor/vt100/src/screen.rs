@@ -394,7 +394,10 @@ impl Screen {
     /// `formatted` the "basic" format (text and SGR only); each formatted
     /// row starts from default attributes and ends with a reset when it
     /// changed them.
-    pub fn all_rows(&self, formatted: bool) -> impl Iterator<Item = String> + '_ {
+    pub fn all_rows(
+        &self,
+        formatted: bool,
+    ) -> impl Iterator<Item = String> + '_ {
         let cols = self.grid().size().cols();
         self.grid().all_rows().map(move |row| {
             let mut contents = String::new();
@@ -402,7 +405,8 @@ impl Screen {
                 let default = crate::attrs::Attrs::default();
                 let mut attrs = default;
                 // Writing to a `String` cannot fail.
-                let _ = row.write_contents_formatted_basic(&mut contents, &mut attrs);
+                let _ = row
+                    .write_contents_formatted_basic(&mut contents, &mut attrs);
                 if attrs != default {
                     default.write_escape_code_diff(&mut contents, &attrs);
                 }
@@ -475,11 +479,9 @@ impl Screen {
             crate::term::HideCursor::new(self.hide_cursor())
                 .write_buf(contents);
         }
-        let prev_attrs = self.grid().write_contents_diff(
-            contents,
-            prev.grid(),
-            prev.attrs,
-        );
+        let prev_attrs =
+            self.grid()
+                .write_contents_diff(contents, prev.grid(), prev.attrs);
         self.attrs.write_escape_code_diff(contents, &prev_attrs);
     }
 
@@ -559,11 +561,8 @@ impl Screen {
             MouseProtocolEncoding::Default,
         )
         .write_buf(contents);
-        crate::term::CursorStyle::new(
-            self.cursor_style,
-            CursorStyle::Default,
-        )
-        .write_buf(contents);
+        crate::term::CursorStyle::new(self.cursor_style, CursorStyle::Default)
+            .write_buf(contents);
     }
 
     /// Returns terminal escape sequences sufficient to change the previous
@@ -593,8 +592,7 @@ impl Screen {
             )
             .write_buf(contents);
         }
-        if self.mode(MODE_BRACKETED_PASTE) != prev.mode(MODE_BRACKETED_PASTE)
-        {
+        if self.mode(MODE_BRACKETED_PASTE) != prev.mode(MODE_BRACKETED_PASTE) {
             crate::term::BracketedPaste::new(self.mode(MODE_BRACKETED_PASTE))
                 .write_buf(contents);
         }
@@ -639,10 +637,8 @@ impl Screen {
 
     fn write_attributes_formatted(&self, contents: &mut String) {
         crate::term::ClearAttrs.write_buf(contents);
-        self.attrs.write_escape_code_diff(
-            contents,
-            &crate::attrs::Attrs::default(),
-        );
+        self.attrs
+            .write_escape_code_diff(contents, &crate::attrs::Attrs::default());
     }
 
     /// Returns the current cursor position of the terminal.
@@ -875,6 +871,38 @@ impl Screen {
 
     // determine the width of the character we're about to draw, and whether
     // it makes sense to even attempt to draw a character of that width.
+    // Paseo patch: draws `c` where no line wrap is due. False leaves the screen
+    // untouched for `any_text`.
+    fn ascii_text(&mut self, c: char) -> bool {
+        let attrs = self.attrs;
+        let grid = self.grid_mut();
+        let pos = grid.pos();
+        if pos.col >= grid.size().cols() {
+            return false;
+        }
+        let Some(row) = grid.drawing_row_mut(pos.row) else {
+            return false;
+        };
+        let Some(cell) = row.get_mut(pos.col) else {
+            return false;
+        };
+        let was_wide = cell.is_wide();
+        cell.set_ascii(c as u8, attrs);
+        if pos.col > 0
+            && let Some(prev) = row.get_mut(pos.col - 1)
+            && prev.is_wide()
+        {
+            prev.clear(*prev.attrs());
+        }
+        if was_wide && let Some(next) = row.get_mut(pos.col + 1) {
+            next.set(' ', attrs);
+        }
+        grid.col_inc(1);
+        self.last_text = Some(c);
+        self.last_char = Some(c);
+        true
+    }
+
     fn calculate_width(&self, c: char) -> Option<u16> {
         let pos = self.grid().pos();
         let size = self.grid().size();
@@ -993,27 +1021,28 @@ impl Screen {
     // if we already have a character in a cell, but adding a continuation
     // character widened the cell off the end of the row, we need to move the
     // base character to the beginning of the next row
+    // Paseo patch: `contents` was read before the wrap, which may have scrolled
+    // the old cell up a row.
     fn wrap_widened_cell(
         &mut self,
-        old_pos: crate::grid::Pos,
+        contents: &str,
+        old_col: u16,
         new_pos: crate::grid::Pos,
     ) {
         if new_pos.col == 0 {
             let attrs = self.attrs;
-            let contents = self
-                .grid()
-                .drawing_cell(old_pos)
-                .unwrap()
-                .contents()
-                .to_string();
-            self.grid_mut()
-                .drawing_cell_mut(new_pos)
-                .unwrap()
-                .set_contents(&contents, attrs);
-            self.grid_mut()
-                .drawing_cell_mut(old_pos)
-                .unwrap()
-                .clear(attrs);
+            if let Some(cell) = self.grid_mut().drawing_cell_mut(new_pos) {
+                cell.set_contents(contents, attrs);
+            }
+            if new_pos.row > 0
+                && let Some(cell) =
+                    self.grid_mut().drawing_cell_mut(crate::grid::Pos {
+                        row: new_pos.row - 1,
+                        col: old_col,
+                    })
+            {
+                cell.clear(attrs);
+            }
             self.grid_mut().col_inc(2);
         } else {
             self.grid_mut().col_inc(1);
@@ -1047,45 +1076,39 @@ impl Screen {
         }
 
         if cell_was_wide && !cell_is_wide {
-            let next_cell = self
-                .grid_mut()
-                .drawing_cell_mut(crate::grid::Pos {
+            // Paseo patch: a wide cell in the last column has none after it.
+            if let Some(next_cell) =
+                self.grid_mut().drawing_cell_mut(crate::grid::Pos {
                     row: base_pos.row,
                     col: base_pos.col + 1,
                 })
-                // base_pos.row is assumed valid, and this cell previously
-                // was wide, so there must have been a continuation cell
-                // after it.
-                .unwrap();
-            next_cell.set(' ', attrs);
+            {
+                next_cell.set(' ', attrs);
+            }
         }
 
         if !cell_was_wide && cell_is_wide {
-            let next_cell = self
-                .grid_mut()
-                .drawing_cell_mut(crate::grid::Pos {
+            // Paseo patch: on a one-column screen there is no cell after it.
+            let Some(next_cell) =
+                self.grid_mut().drawing_cell_mut(crate::grid::Pos {
                     row: base_pos.row,
                     col: base_pos.col + 1,
                 })
-                // base_pos.row is assumed valid, and the cell at base_pos
-                // has become wide, so it must have a cell after it (if it
-                // didn't, we would have wrapped earlier when widening the
-                // cell).
-                .unwrap();
+            else {
+                return;
+            };
             let next_cell_was_wide = next_cell.is_wide();
             next_cell.clear(crate::attrs::Attrs::default());
             next_cell.set_wide_continuation(true);
             if next_cell_was_wide {
-                let next_next_cell = self
-                    .grid_mut()
-                    .drawing_cell_mut(crate::grid::Pos {
+                if let Some(next_next_cell) =
+                    self.grid_mut().drawing_cell_mut(crate::grid::Pos {
                         row: base_pos.row,
                         col: base_pos.col + 2,
                     })
-                    // the cell at base_pos.col + 1 was previously wide, so
-                    // it must have had a continuation cell after it.
-                    .unwrap();
-                next_next_cell.clear(attrs);
+                {
+                    next_next_cell.clear(attrs);
+                }
                 if base_pos.col + 2 == size.cols() - 1 {
                     self.grid_mut()
                         .drawing_row_mut(base_pos.row)
@@ -1149,6 +1172,15 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
     }
 
     pub fn text(&mut self, c: char) {
+        // Paseo patch: almost all output is printable ASCII, which never joins
+        // a cluster and is always one column wide.
+        if matches!(c, ' '..='~') && self.screen.ascii_text(c) {
+            return;
+        }
+        self.any_text(c);
+    }
+
+    fn any_text(&mut self, c: char) {
         let screen = &mut self.screen;
         let pos = screen.grid().pos();
         let attrs = screen.attrs;
@@ -1192,13 +1224,16 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
             // returned early if pos.col == 0.
             base_pos = crate::grid::Pos {
                 row: pos.row,
-                col: pos.col - 1,
+                // Paseo patch: a widened cell on a one-column screen leaves the
+                // cursor past the end.
+                col: pos.col.min(screen.grid().size().cols()) - 1,
             };
-            if screen
-                .grid_mut()
-                .drawing_cell_mut(base_pos)
-                .unwrap()
-                .is_wide_continuation()
+            if base_pos.col > 0
+                && screen
+                    .grid_mut()
+                    .drawing_cell_mut(base_pos)
+                    .unwrap()
+                    .is_wide_continuation()
             {
                 // pos.row is valid, since it comes directly from
                 // self.grid().pos() which we assume to always have a
@@ -1208,7 +1243,7 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 // the first half of the wide character before it.
                 base_pos = crate::grid::Pos {
                     row: pos.row,
-                    col: pos.col - 2,
+                    col: base_pos.col - 1,
                 };
             }
             cell_was_wide =
@@ -1219,15 +1254,17 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
                 .drawing_cell_mut(base_pos)
                 .unwrap()
                 .append(c);
-            let cell_is_wide =
-                screen.grid().drawing_cell(base_pos).unwrap().is_wide();
-            if !cell_was_wide && cell_is_wide {
+            let cell = screen.grid().drawing_cell(base_pos).unwrap();
+            let cell_is_wide = cell.is_wide();
+            let contents = (!cell_was_wide && cell_is_wide)
+                .then(|| cell.contents().to_string());
+            if let Some(contents) = contents {
                 let on_row = Self::on_row(screen, &mut self.callbacks);
                 screen.grid_mut().col_wrap(1, false, on_row);
                 // col_wrap always leaves self.grid().pos() on a valid cell,
                 // so .drawing_cell(new_pos).unwrap() will always be valid.
                 let new_pos = screen.grid().pos();
-                screen.wrap_widened_cell(base_pos, new_pos);
+                screen.wrap_widened_cell(&contents, base_pos.col, new_pos);
                 if new_pos.col == 0 {
                     base_pos = new_pos;
                 }
@@ -1670,6 +1707,84 @@ impl<CB: crate::Callbacks> WrappedScreen<CB> {
         self.screen
             .grid_mut()
             .set_scroll_region(top - 1, bottom - 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{string::String, vec::Vec};
+
+    fn state(p: &crate::Parser) -> (String, String, (u16, u16), Vec<bool>) {
+        let s = p.screen();
+        (
+            s.contents_formatted(),
+            s.contents(),
+            s.cursor_position(),
+            (0..6).map(|r| s.row_wrapped(r)).collect(),
+        )
+    }
+
+    #[test]
+    fn an_emoji_widened_at_the_end_of_the_last_row_moves_down_whole() {
+        let nz = |n| core::num::NonZeroU16::new(n).unwrap();
+        let mut p = crate::Parser::new(nz(2), nz(4), 20);
+        p.process("\r\nabc\u{2764}\u{fe0f}d".as_bytes());
+        assert_eq!(p.screen().contents(), "abc\n\u{2764}\u{fe0f}d");
+        assert!(!p.screen().cell(0, 3).unwrap().is_wide());
+        assert_eq!(p.screen().cursor_position(), (1, 3));
+    }
+
+    #[test]
+    fn ascii_draws_what_the_general_path_draws() {
+        let pieces: [&str; 22] = [
+            "a",
+            "Z",
+            "~",
+            " ",
+            "0",
+            "#",
+            "hello world",
+            "\u{4f60}\u{597d}",
+            "\u{1f600}",
+            "\u{1f469}\u{200d}",
+            "\u{1f1e6}",
+            "e\u{301}",
+            "\u{2764}\u{fe0f}",
+            "\r",
+            "\n",
+            "\u{8}",
+            "\t",
+            "\x1b[31m",
+            "\x1b[0m",
+            "\x1b[3;9H",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+        ];
+        let nz = |n| core::num::NonZeroU16::new(n).unwrap();
+        for cols in [1, 2, 3, 11] {
+            let mut fast = crate::Parser::new(nz(6), nz(cols), 20);
+            let mut general = crate::Parser::new(nz(6), nz(cols), 20);
+            let mut seed = 0x2545_f491_u32;
+            for step in 0..20_000 {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                let piece = pieces[seed as usize % pieces.len()];
+                fast.process(piece.as_bytes());
+                if piece.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+                    for c in piece.chars() {
+                        general.screen.any_text(c);
+                    }
+                } else {
+                    general.process(piece.as_bytes());
+                }
+                assert_eq!(
+                    state(&fast),
+                    state(&general),
+                    "{cols} cols, step {step}, {piece:?}"
+                );
+            }
+        }
     }
 }
 
