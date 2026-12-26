@@ -21,9 +21,11 @@ function findEarlierHistoryWindowStart(input: {
       minMountedCount: getMountedRecentStreamItems(),
     });
   }
+  // The row before the message comes along, so a jump has room to land clear of the pinned prompt
+  // and the prompt before it is there to be pinned.
   return findMountedWindowStart({
     items: input.items.slice(0, targetStart + 1),
-    minMountedCount: 1,
+    minMountedCount: 2,
   });
 }
 
@@ -90,7 +92,8 @@ export function useStreamHistoryWindow(input: {
   const revealLoadedHistory = useCallback(
     (itemId?: string): boolean => {
       const targetIndex = itemId ? findMessageRowIndex(items, itemId) : -1;
-      if (start === 0 || (itemId !== undefined && (targetIndex < 0 || targetIndex >= start))) {
+      // The window's first row counts as unrevealed: the row before it is still missing.
+      if (start === 0 || (itemId !== undefined && (targetIndex < 0 || targetIndex > start))) {
         return false;
       }
       const nextStart = findEarlierHistoryWindowStart({ items, start, itemId });

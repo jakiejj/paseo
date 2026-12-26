@@ -1,105 +1,85 @@
 import { resolveReaderMovement, type TimelineScrollSample } from "@/composer/auto-hide/model";
 import type { StreamItem, UserMessageItem } from "@/types/stream";
 
-/** How long the pinned prompt stays after the reader stops scrolling. */
-export const PINNED_PROMPT_LINGER_MS = 1500;
+/** How long the pinned prompt stays solid after the reader stops scrolling. */
+export const PINNED_PROMPT_SOLID_MS = 1500;
 
 /** How long a prompt stays tinted after a jump to it. */
 export const PROMPT_LANDING_MS = 1200;
 
-// A row must keep this much on screen to count as visible, as the web reading line does.
-const VISIBLE_ROW_MIN_PX = 8;
+/**
+ * A prompt is pinned once its row starts this close to the top edge, as its first line goes under
+ * the bar. The first row rests at least 32 below the edge, so the start of a chat never pins its
+ * first prompt over itself.
+ */
+export const PINNED_PROMPT_LINE_PX = 30;
 
-/** The first and last timeline rows on screen. */
-export interface VisibleRows {
-  first: string;
-  last: string;
-}
+/** Room for the closed bar and a gap under it. A jump lands this far down, clear of the bar. */
+export const PINNED_PROMPT_CLEARANCE_PX = 62;
 
 /**
- * Finds the rows on screen in a list that knows its row tops, walking from a row at or above the
- * viewport. `viewportTop` and `viewportBottom` share the row tops' coordinates.
+ * Finds the last row that starts above `line`, in a list that knows its row tops, walking from a
+ * row near it. `line` shares the row tops' coordinates.
  */
-export function findVisibleRows(input: {
+export function findLastRowAbove(input: {
   rows: readonly { id: string }[];
   startIndex: number;
   topOf: (index: number) => number | undefined;
-  viewportTop: number;
-  viewportBottom: number;
-}): VisibleRows | null {
-  const { rows, topOf, viewportTop, viewportBottom } = input;
-  let first = input.startIndex;
-  while (first + 1 < rows.length) {
-    const bottom = topOf(first + 1);
-    if (bottom === undefined || bottom > viewportTop + VISIBLE_ROW_MIN_PX) break;
-    first += 1;
-  }
-  let last = first;
-  while (last + 1 < rows.length) {
-    const top = topOf(last + 1);
-    if (top === undefined || top >= viewportBottom) break;
-    last += 1;
-  }
-  const firstRow = rows[first];
-  const lastRow = rows[last];
-  return firstRow && lastRow ? { first: firstRow.id, last: lastRow.id } : null;
+  line: number;
+}): string | null {
+  const { rows, topOf, line } = input;
+  const isAbove = (index: number) => {
+    const top = topOf(index);
+    return top !== undefined && top < line;
+  };
+  let index = input.startIndex;
+  while (index >= 0 && !isAbove(index)) index -= 1;
+  while (index + 1 < rows.length && isAbove(index + 1)) index += 1;
+  return rows[index]?.id ?? null;
 }
 
 /** Answers "which prompt is at or above this row" without walking a long turn on every scroll. */
 export interface PromptRows {
-  indexOf: (rowId: string) => number | undefined;
-  promptAtOrBefore: (index: number) => UserMessageItem | null;
-  length: number;
+  /** Each row's prompt, or null for a row above the first one. */
+  promptByRowId: ReadonlyMap<string, UserMessageItem | null>;
+  lastPrompt: UserMessageItem | null;
 }
 
 export function indexPromptRows(rows: readonly StreamItem[]): PromptRows {
-  const indexById = new Map<string, number>();
-  const prompts: (UserMessageItem | null)[] = [];
-  let latest: UserMessageItem | null = null;
-  rows.forEach((row, index) => {
-    if (row.kind === "user_message") latest = row;
-    indexById.set(row.id, index);
-    prompts.push(latest);
-  });
-  return {
-    indexOf: (rowId) => indexById.get(rowId),
-    promptAtOrBefore: (index) => prompts[index] ?? null,
-    length: rows.length,
-  };
+  const promptByRowId = new Map<string, UserMessageItem | null>();
+  let lastPrompt: UserMessageItem | null = null;
+  for (const row of rows) {
+    if (row.kind === "user_message") lastPrompt = row;
+    promptByRowId.set(row.id, lastPrompt);
+  }
+  return { promptByRowId, lastPrompt };
 }
 
-/** The last prompt above the viewport, or null while any prompt is on screen. */
+/**
+ * The last prompt that has gone under the top edge, whether or not a later one is on screen.
+ * Undefined when the row has left the timeline: the viewport reports another one next.
+ */
 export function resolvePinnedPrompt(input: {
   history: PromptRows;
   liveHead: PromptRows;
-  visible: VisibleRows | null;
-}): UserMessageItem | null {
-  const { history, liveHead, visible } = input;
-  if (!visible) return null;
-  const locate = (rowId: string) => {
-    const historyIndex = history.indexOf(rowId);
-    if (historyIndex !== undefined) return historyIndex;
-    const liveIndex = liveHead.indexOf(rowId);
-    return liveIndex === undefined ? undefined : history.length + liveIndex;
-  };
-  const promptAt = (index: number) =>
-    (index >= history.length ? liveHead.promptAtOrBefore(index - history.length) : null) ??
-    history.promptAtOrBefore(Math.min(index, history.length - 1));
-  const first = locate(visible.first);
-  const last = locate(visible.last);
-  if (first === undefined || last === undefined || first === 0) return null;
-  const above = promptAt(first - 1);
-  // A prompt on screen is a later one than the prompt above the first visible row.
-  return above !== null && promptAt(last)?.id === above.id ? above : null;
+  topRowId: string | null;
+}): UserMessageItem | null | undefined {
+  const { history, liveHead, topRowId } = input;
+  if (topRowId === null) return null;
+  const inLiveHead = liveHead.promptByRowId.get(topRowId);
+  if (inLiveHead === undefined) return history.promptByRowId.get(topRowId);
+  return inLiveHead ?? history.lastPrompt;
 }
 
 export interface PinnedPromptController {
   subscribe: (listener: () => void) => () => void;
-  /** The prompt to show now, or null. */
+  /** The prompt the reader is under, or null with none above. */
   get: () => UserMessageItem | null;
+  /** The reader has left the bar alone, so it lets the timeline show through. */
+  isDimmed: () => boolean;
   setPrompt: (prompt: UserMessageItem | null) => void;
   noteScroll: (sample: TimelineScrollSample) => void;
-  /** Hover, keyboard focus or an open prompt keeps it on screen. */
+  /** Hover, keyboard focus or an open prompt keeps it solid. */
   setHeld: (held: boolean) => void;
   /** Marks the prompt a jump goes to. */
   land: (messageId: string) => void;
@@ -108,16 +88,15 @@ export interface PinnedPromptController {
 }
 
 /**
- * Shows the prompt while the reader scrolls and hides it once they stop. Output that scrolls the
- * timeline while it follows the end is not the reader scrolling, so it shows nothing.
+ * Keeps the prompt up, solid while the reader scrolls and dimmed once they stop. Output that
+ * scrolls the timeline while it follows the end is not the reader scrolling, so it stays dimmed.
  */
 export function createPinnedPromptController(): PinnedPromptController {
   const listeners = new Set<() => void>();
   let prompt: UserMessageItem | null = null;
-  let awake = false;
   let held = false;
-  let shown: UserMessageItem | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let dimmed = true;
+  let dimTimer: ReturnType<typeof setTimeout> | null = null;
   let landed: string | null = null;
   let landingTimer: ReturnType<typeof setTimeout> | null = null;
   let last: { offsetY: number; endDistance: number } | null = null;
@@ -125,30 +104,25 @@ export function createPinnedPromptController(): PinnedPromptController {
   const notify = () => {
     for (const listener of listeners) listener();
   };
-  const publish = () => {
-    const next = awake ? prompt : null;
-    if (next === shown) return;
-    shown = next;
-    notify();
-  };
   const setLanded = (messageId: string | null) => {
     if (landingTimer !== null) clearTimeout(landingTimer);
     landingTimer = null;
     landed = messageId;
     notify();
   };
-  const clearTimer = () => {
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
+  const setDimmed = (next: boolean) => {
+    if (dimmed === next) return;
+    dimmed = next;
+    notify();
   };
-  const restartTimer = () => {
-    clearTimer();
-    if (!awake || held) return;
-    timer = setTimeout(() => {
-      timer = null;
-      awake = false;
-      publish();
-    }, PINNED_PROMPT_LINGER_MS);
+  const clearDimTimer = () => {
+    if (dimTimer !== null) clearTimeout(dimTimer);
+    dimTimer = null;
+  };
+  const solidify = () => {
+    clearDimTimer();
+    if (!held) dimTimer = setTimeout(() => setDimmed(true), PINNED_PROMPT_SOLID_MS);
+    setDimmed(false);
   };
 
   return {
@@ -158,10 +132,12 @@ export function createPinnedPromptController(): PinnedPromptController {
         listeners.delete(listener);
       };
     },
-    get: () => shown,
+    get: () => prompt,
+    isDimmed: () => dimmed,
     setPrompt(next) {
+      if (prompt === next) return;
       prompt = next;
-      publish();
+      notify();
     },
     noteScroll(sample) {
       const endDistance = sample.contentHeight - sample.viewportHeight - sample.offsetY;
@@ -172,15 +148,12 @@ export function createPinnedPromptController(): PinnedPromptController {
         offsetDelta: sample.offsetY - previous.offsetY,
         endDistanceDelta: endDistance - previous.endDistance,
       });
-      if (movement === 0) return;
-      awake = true;
-      restartTimer();
-      publish();
+      if (movement !== 0) solidify();
     },
     setHeld(next) {
       if (held === next) return;
       held = next;
-      restartTimer();
+      solidify();
     },
     land(messageId) {
       setLanded(messageId);
@@ -190,8 +163,8 @@ export function createPinnedPromptController(): PinnedPromptController {
     dispose() {
       if (landingTimer !== null) clearTimeout(landingTimer);
       landed = null;
-      clearTimer();
-      awake = false;
+      clearDimTimer();
+      dimmed = true;
       held = false;
     },
   };

@@ -1,6 +1,7 @@
 import { chmod, readFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test as base, type Page } from "../support/fixtures";
+import { projectEquivalenceViewKey } from "../support/helpers/project-view-key";
 import { connectSeedClient, seedWorkspace } from "../support/helpers/seed-client";
 import {
   blockPaseoConfigWrites,
@@ -210,13 +211,13 @@ test.describe("Projects settings", () => {
     } finally {
       if (projectViewKey) {
         const project = (await client.listProjects()).projects.find(
-          (entry) => entry.projectKey === projectViewKey,
+          (entry) => projectEquivalenceViewKey(entry.projectKey!) === projectViewKey,
         );
         expect(project).toBeDefined();
         await client.removeProject(project!.projectId);
         expect(
-          (await client.listProjects()).projects.map((entry) => entry.projectKey),
-        ).not.toContain(projectViewKey);
+          (await client.listProjects()).projects.map((entry) => entry.projectId),
+        ).not.toContain(project!.projectId);
       }
       await client.close().catch(() => undefined);
       await repo.cleanup().catch(() => undefined);

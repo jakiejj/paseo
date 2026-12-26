@@ -123,7 +123,6 @@ import {
   createPinnedPromptController,
   indexPromptRows,
   resolvePinnedPrompt,
-  type VisibleRows,
 } from "./pinned-prompt/model";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
@@ -1481,7 +1480,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       chatOutline.reportReadingPosition(row?.item.timelineCursor?.seq ?? null);
     });
 
-    const visibleRowsRef = useRef<VisibleRows | null>(null);
+    const topRowIdRef = useRef<string | null>(null);
     const historyPromptRows = useMemo(
       () => indexPromptRows(baseRenderModel.history),
       [baseRenderModel.history],
@@ -1491,16 +1490,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [baseRenderModel.segments.liveHead],
     );
     const updatePinnedPrompt = useStableEvent(() => {
-      pinnedPrompt.setPrompt(
-        resolvePinnedPrompt({
-          history: historyPromptRows,
-          liveHead: livePromptRows,
-          visible: visibleRowsRef.current,
-        }),
-      );
+      const prompt = resolvePinnedPrompt({
+        history: historyPromptRows,
+        liveHead: livePromptRows,
+        topRowId: topRowIdRef.current,
+      });
+      if (prompt !== undefined) pinnedPrompt.setPrompt(prompt);
     });
-    const handleVisibleRowsChange = useStableEvent((rows: VisibleRows | null) => {
-      visibleRowsRef.current = rows;
+    const handleTopRowChange = useStableEvent((rowId: string | null) => {
+      topRowIdRef.current = rowId;
       updatePinnedPrompt();
     });
     useEffect(updatePinnedPrompt, [historyPromptRows, livePromptRows, updatePinnedPrompt]);
@@ -1748,7 +1746,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       onNearBottomChange: nearBottom.set,
                       onScrollSample: handleScrollSample,
                       onReadingPositionChange: handleReadingPositionChange,
-                      onVisibleRowsChange: handleVisibleRowsChange,
+                      onTopRowChange: handleTopRowChange,
                       onNearHistoryStart: loadOlder,
                       isLoadingOlderHistory: isLoadingOlder,
                       hasOlderHistory: hasOlder,

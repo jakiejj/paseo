@@ -9,8 +9,8 @@ interface RowGeometry {
 const edgeOf = (row: RowGeometry, edge: DisclosureTriggerEdge) =>
   edge === "top" ? row.top : row.top + row.height;
 
-// A row must clear the reading line before the next row takes ownership.
-const READING_POSITION_OFFSET_PX = 8;
+// A row must clear this line before the next row takes ownership of the scroll offset.
+const ANCHOR_LINE_PX = 8;
 export interface ReadingRowReplacements {
   get(id: string): string | undefined;
 }
@@ -72,8 +72,8 @@ export function createReadingAnchor() {
   } | null = null;
   const anchorTop = (row: RowGeometry) => ({ id: row.id, edge: "top" as const, position: row.top });
   let geometry: readonly RowGeometry[] = [];
-  const readingRow = (scrollTop: number) =>
-    geometry.find((row) => row.top + row.height > scrollTop + READING_POSITION_OFFSET_PX);
+  const rowAt = (line: number) => geometry.find((row) => row.top + row.height > line);
+  const readingRow = (scrollTop: number) => rowAt(scrollTop + ANCHOR_LINE_PX);
   const getRowId = (replacements = NO_REPLACEMENTS) =>
     anchor ? (replacements.get(anchor.id) ?? anchor.id) : null;
   const project = (
@@ -94,10 +94,8 @@ export function createReadingAnchor() {
   };
   return {
     getRowId,
-    getReadingRowId: (scrollTop: number) =>
-      readingRow(scrollTop)?.id ?? geometry.at(-1)?.id ?? null,
-    getLastVisibleRowId: (viewportBottom: number) =>
-      geometry.findLast((row) => row.top < viewportBottom)?.id ?? null,
+    getRowIdAt: (line: number) => rowAt(line)?.id ?? geometry.at(-1)?.id ?? null,
+    getLastRowIdAbove: (line: number) => geometry.findLast((row) => row.top < line)?.id ?? null,
     project,
     reset() {
       anchor = null;

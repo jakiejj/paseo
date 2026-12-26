@@ -73,7 +73,11 @@ import {
 } from "./history-start-pagination";
 import { useHistoryStartPagination } from "./use-history-start-pagination";
 import { nativeHistoryStartGeometry } from "./native-history-start-geometry";
-import { findVisibleRows } from "./pinned-prompt/model";
+import {
+  findLastRowAbove,
+  PINNED_PROMPT_CLEARANCE_PX,
+  PINNED_PROMPT_LINE_PX,
+} from "./pinned-prompt/model";
 import { useStreamTopOverlayInset } from "./top-overlay";
 import {
   createHistoryStartSettleScheduler,
@@ -217,7 +221,7 @@ function NativeStreamViewport(
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onScrollSample,
-    onVisibleRowsChange,
+    onTopRowChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
     hasOlderHistory,
@@ -397,11 +401,15 @@ function NativeStreamViewport(
     if (!scheduler) {
       scheduler = createHistoryStartSettleScheduler({
         settleFrames: HISTORY_START_SETTLE_FRAMES,
-        requestFrame: requestAnimationFrame,
-        cancelFrame: cancelAnimationFrame,
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (frame) => cancelAnimationFrame(frame),
         isSettling: () => isHistoryStartSettling(),
         isLoading: () => getHistoryStartPaginationInput().isLoadingOlderHistory,
-        onSettle: () => historyStartPagination.settle(),
+        onSettle: () => {
+          const outcome = historyStartPagination.settle();
+          finishStoppedJump();
+          return outcome;
+        },
       });
       historyStartSettleSchedulerRef.current = scheduler;
     }
@@ -620,20 +628,34 @@ function NativeStreamViewport(
     };
   }, [clearPendingUserScrollEnd, disposeHistoryStart, evaluateHistoryStart]);
 
-  // Brings a message near the top of the viewport and stops following output, as web's jump does.
+  // Brings a message to the top of the viewport, clear of the header and the pinned prompt, and
+  // stops following output, as web's jump does.
   const quoteFrame = useRef<number | null>(null);
   const cancelQuoteScroll = useCallback(() => {
     if (quoteFrame.current !== null) cancelAnimationFrame(quoteFrame.current);
     quoteFrame.current = null;
   }, []);
   useEffect(() => cancelQuoteScroll, [cancelQuoteScroll]);
+  const landingTop = topOverlayInset + PINNED_PROMPT_CLEARANCE_PX;
+  const findMessageRow = (messageId: string) =>
+    rows.findIndex((row) => getStreamItemMessageId(row) === messageId);
+  // A jump to the first loaded row stops at the start, short of its landing. It asks for older
+  // rows and finishes once they are above it, unless the reader scrolls first.
+  const jumpStoppedAtStartRef = useRef<string | null>(null);
   const scrollToMessage = useStableEvent(
     (messageId: string, occurrence?: ScrollToMessageOccurrence) => {
       cancelQuoteScroll();
-      const index = rows.findIndex((row) => getStreamItemMessageId(row) === messageId);
+      const index = findMessageRow(messageId);
       if (index < 0) return;
       bottomAnchorController.detachByUser();
-      void listRef.current?.scrollToIndex({ index, animated: !occurrence, viewPosition: 0.2 });
+      void listRef.current?.scrollToIndex({
+        index,
+        animated: !occurrence,
+        viewPosition: 0,
+        viewOffset: landingTop,
+      });
+      jumpStoppedAtStartRef.current = index === 0 && !occurrence ? messageId : null;
+      if (index === 0) historyStartPagination.rearm();
       if (!occurrence) return;
       // LegendList must mount the row and native markdown must measure the span first.
       let frames = 0;
@@ -646,7 +668,7 @@ function NativeStreamViewport(
           if (++frames < 45) quoteFrame.current = requestAnimationFrame(align);
           return;
         }
-        const y = streamViewportMetricsRef.current.offsetY + top - bounds.top - bounds.height * 0.2;
+        const y = streamViewportMetricsRef.current.offsetY + top - bounds.top - landingTop;
         const scroll = listRef.current?.getNativeScrollRef() as ScrollView | undefined;
         listRef.current?.cancelScroll();
         scroll?.scrollTo({ y: Math.max(0, y), animated: true });
@@ -654,6 +676,19 @@ function NativeStreamViewport(
       quoteFrame.current = requestAnimationFrame(align);
     },
   );
+  // Runs once an older page has settled, with its rows measured and the reader's place kept.
+  const finishStoppedJump = useStableEvent(() => {
+    const messageId = jumpStoppedAtStartRef.current;
+    const index = messageId === null ? -1 : findMessageRow(messageId);
+    if (index <= 0) return;
+    jumpStoppedAtStartRef.current = null;
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: false,
+      viewPosition: 0,
+      viewOffset: landingTop,
+    });
+  });
 
   useEffect(() => {
     const handle: StreamViewportHandle = {
@@ -769,27 +804,26 @@ function NativeStreamViewport(
     lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
   }, [disclosureHold, isEndPinned, readingRowReplacements, rowIndexById, rows]);
 
-  const reportVisibleRows = useStableEvent((viewportHeight: number) => {
+  const reportTopRow = useStableEvent(() => {
     const list = listRef.current;
-    if (!onVisibleRowsChange || !list || !isListPlacedRef.current) return;
+    if (!onTopRowChange || !list || !isListPlacedRef.current) return;
     // The anchor's offset is the viewport top in row coordinates, with list padding and header out.
     const anchor = list.anchorVisibleContent({ hold: false });
     const startIndex = anchor && rowIndexById.get(anchor.key);
     const { positionAtIndex } = list.getState();
     const anchorTop = startIndex === undefined ? undefined : positionAtIndex(startIndex);
     if (!anchor || startIndex === undefined || anchorTop === undefined) {
-      onVisibleRowsChange(null);
+      onTopRowChange(null);
       return;
     }
-    const top = anchorTop + anchor.offset;
-    onVisibleRowsChange(
-      findVisibleRows({
+    // The floating header covers the rows under it.
+    const top = anchorTop + anchor.offset + topOverlayInset;
+    onTopRowChange(
+      findLastRowAbove({
         rows,
         startIndex,
         topOf: positionAtIndex,
-        // The floating header covers the rows under it.
-        viewportTop: top + topOverlayInset,
-        viewportBottom: top + viewportHeight,
+        line: top + PINNED_PROMPT_LINE_PX,
       }),
     );
   });
@@ -814,7 +848,7 @@ function NativeStreamViewport(
     if (!isEndPinnedRef.current && isListPlacedRef.current) {
       lastReadingAnchorRef.current = listRef.current?.anchorVisibleContent({ hold: false }) ?? null;
     }
-    reportVisibleRows(layoutMeasurement.height);
+    reportTopRow();
     onScrollSample?.({
       offsetY: contentOffset.y,
       contentHeight: contentSize.height,
@@ -851,6 +885,7 @@ function NativeStreamViewport(
 
   const handleScrollBeginDrag = useStableEvent((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     cancelQuoteScroll();
+    jumpStoppedAtStartRef.current = null;
     finishInitialFill();
     clearPendingUserScrollEnd();
     isUserScrollActiveRef.current = true;
@@ -943,6 +978,7 @@ function NativeStreamViewport(
     };
     endHold?.distance.noteContentSize(streamViewportMetricsRef.current);
     bottomAnchorController.handleContentSizeChange();
+    reportTopRow();
     // Content growing below a detached viewport moves the end away without a scroll event.
     if (
       bottomAnchorController.mode === "detached" &&
@@ -976,6 +1012,7 @@ function NativeStreamViewport(
       contentMeasuredForKey: "native-virtualized",
     };
     bottomAnchorController.handleContentSizeChange();
+    reportTopRow();
     evaluateHistoryStart();
     // Report readiness immediately when the list finishes placing rows so compact switches lift
     // their cover without waiting on extra layout-effect commits.

@@ -131,7 +131,34 @@ describe("useStreamHistoryWindow", () => {
     expect(result.current.start).toBe(4);
   });
 
-  it("does not claim to reveal a missing or already-visible item", () => {
+  it("reveals the turn before a prompt along with it", () => {
+    Object.defineProperty(globalThis, "__PASEO_E2E_WEB_MOUNTED_RECENT_STREAM_ITEMS", {
+      value: 2,
+      configurable: true,
+    });
+    const items = Array.from({ length: 4 }, (_, turn) => [
+      message(`u${turn}`, "user_message"),
+      message(`a${turn}`, "assistant_message"),
+    ]).flat();
+    const { result } = renderHook(() =>
+      useStreamHistoryWindow({ items, loadRemoteOlder: vi.fn() }),
+    );
+
+    expect(items[result.current.start]?.id).toBe("u3");
+    act(() => {
+      expect(result.current.revealLoadedHistory("u2")).toBe(true);
+    });
+    expect(items[result.current.start]?.id).toBe("u1");
+
+    // The first row of the window has nothing above it either.
+    act(() => {
+      expect(result.current.revealLoadedHistory("u1")).toBe(true);
+    });
+    expect(items[result.current.start]?.id).toBe("u0");
+    expect(result.current.revealLoadedHistory("u0")).toBe(false);
+  });
+
+  it("does not claim to reveal a missing item or one with a visible row above it", () => {
     Object.defineProperty(globalThis, "__PASEO_E2E_WEB_MOUNTED_RECENT_STREAM_ITEMS", {
       value: 2,
       configurable: true,
@@ -149,6 +176,6 @@ describe("useStreamHistoryWindow", () => {
     );
 
     expect(result.current.revealLoadedHistory("missing")).toBe(false);
-    expect(result.current.revealLoadedHistory("u2")).toBe(false);
+    expect(result.current.revealLoadedHistory("a2")).toBe(false);
   });
 });

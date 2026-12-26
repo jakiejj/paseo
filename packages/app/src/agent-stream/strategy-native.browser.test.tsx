@@ -13,7 +13,7 @@ import { createManualAfterPaintScheduler } from "@/test/after-paint";
 import type { StreamItem } from "@/types/stream";
 import { EndPinnedScrollView, type EndPinMode } from "./native-end-pin";
 import { useIsNearBottom, useNearBottom } from "./near-bottom";
-import type { VisibleRows } from "./pinned-prompt/model";
+import { PINNED_PROMPT_CLEARANCE_PX, PINNED_PROMPT_LINE_PX } from "./pinned-prompt/model";
 import type { StreamRenderInput, StreamViewportHandle } from "./strategy";
 import { computeEstimatedNativeListSize, createNativeStreamStrategy } from "./strategy-native";
 import { StreamTopOverlayProvider } from "./top-overlay";
@@ -609,13 +609,15 @@ describe("NativeStreamViewport", () => {
     expect(button()).toBeNull();
   });
 
-  it("reports the rows on screen below the floating header", async () => {
+  it("reports the row under the floating header and lands a jump clear of the pinned prompt", async () => {
     const strategy = createNativeStreamStrategy();
-    const visibleRows: (VisibleRows | null)[] = [];
+    const headerHeight = 40;
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const topRows: (string | null)[] = [];
     await act(async () => {
       root.render(
         <Shell>
-          <StreamTopOverlayProvider value={40}>
+          <StreamTopOverlayProvider value={headerHeight}>
             <View style={SHORT_VIEWPORT_STYLE}>
               {strategy.render({
                 agentId: "agent",
@@ -627,11 +629,11 @@ describe("NativeStreamViewport", () => {
                   renderLiveAuxiliary: () => null,
                 },
                 listEmptyComponent: null,
-                viewportRef: createRef<StreamViewportHandle | null>(),
+                viewportRef,
                 routeBottomAnchorRequest: null,
                 isAuthoritativeHistoryReady: true,
                 onNearBottomChange: () => {},
-                onVisibleRowsChange: (rows) => visibleRows.push(rows),
+                onTopRowChange: (rowId) => topRows.push(rowId),
                 onNearHistoryStart: loadNoHistory,
                 isLoadingOlderHistory: false,
                 hasOlderHistory: false,
@@ -653,23 +655,96 @@ describe("NativeStreamViewport", () => {
       .poll(() => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop)
       .toBeLessThanOrEqual(1);
 
+    const headerBottom = () => scroller.getBoundingClientRect().top + headerHeight;
+    const rowTop = (id: string) =>
+      host.querySelector(`[data-testid="native-row-${id}"]`)!.getBoundingClientRect().top;
+    const topRow = () =>
+      [...host.querySelectorAll<HTMLElement>('[data-testid^="native-row-"]')]
+        .map((row) => ({ id: row.dataset.testid!.slice(11), top: row.getBoundingClientRect().top }))
+        .filter(({ top }) => top < headerBottom() + PINNED_PROMPT_LINE_PX)
+        .toSorted((a, b) => a.top - b.top)
+        .at(-1)?.id;
+    // Placing the list at its end sends no scroll event.
+    await expect.poll(() => topRows.at(-1)).toBe(topRow());
+    const atEnd = topRow();
+
     await act(async () => {
       scroller.scrollTop = 400;
       await nextFrame();
     });
+    await expect.poll(() => topRows.at(-1)).toBe(topRow());
+    expect(topRow()).not.toBe(atEnd);
 
-    // The header covers the top 40 of the viewport, and a row needs more than 8 left below it.
-    const onScreen = () => {
-      const viewport = scroller.getBoundingClientRect();
-      const ids = [...host.querySelectorAll<HTMLElement>('[data-testid^="native-row-"]')]
-        .map((row) => ({ id: row.dataset.testid!.slice(11), rect: row.getBoundingClientRect() }))
-        .filter(({ rect }) => rect.bottom > viewport.top + 48 && rect.top < viewport.bottom)
-        .toSorted((a, b) => a.rect.top - b.rect.top)
-        .map(({ id }) => id);
-      return { first: ids[0], last: ids.at(-1) };
-    };
-    await expect.poll(() => visibleRows.at(-1)).toEqual(onScreen());
-    expect(onScreen()).not.toEqual({ first: "msg-38", last: "msg-39" });
+    await act(async () => {
+      scroller.scrollTop = 0;
+      await nextFrame();
+    });
+    // The first row rests under the header with nothing above it.
+    await expect.poll(() => topRows.at(-1)).toBeNull();
+
+    act(() => viewportRef.current!.scrollToMessage!("msg-20"));
+    await expect
+      .poll(() => Math.abs(rowTop("msg-20") - headerBottom() - PINNED_PROMPT_CLEARANCE_PX))
+      .toBeLessThanOrEqual(1);
+    await expect.poll(() => topRows.at(-1)).not.toBe("msg-20");
+  });
+
+  it("loads older history when a jump stops at the first loaded row, and lands once that arrives", async () => {
+    const strategy = createNativeStreamStrategy();
+    const viewportRef = createRef<StreamViewportHandle | null>();
+    const onNearHistoryStart = vi.fn(loadNoHistory);
+    const all = makeRows(SHORT_ROW_COUNT);
+    const render = (rows: StreamItem[], olderHistoryProgressKey: string) =>
+      act(async () => {
+        root.render(
+          <Shell>
+            <View style={SHORT_VIEWPORT_STYLE}>
+              {strategy.render({
+                agentId: "agent",
+                ...mountedHistory(rows),
+                renderers: {
+                  renderHistoryVirtualizedRow: () => null,
+                  renderHistoryMountedRow: renderShortRow,
+                  renderLiveHeadRow: renderShortRow,
+                  renderLiveAuxiliary: () => null,
+                },
+                listEmptyComponent: null,
+                viewportRef,
+                routeBottomAnchorRequest: null,
+                isAuthoritativeHistoryReady: true,
+                onNearBottomChange: () => {},
+                onNearHistoryStart,
+                isLoadingOlderHistory: false,
+                hasOlderHistory: true,
+                olderHistoryProgressKey,
+                scrollEnabled: true,
+                listStyle: FILL,
+                baseListContentContainerStyle: undefined,
+                forwardListContentContainerStyle: undefined,
+                contentMaxWidth: undefined,
+              })}
+            </View>
+          </Shell>,
+        );
+      });
+    await render(all.slice(20), "tail");
+    const scroller = host.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    await expect
+      .poll(() => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop)
+      .toBeLessThanOrEqual(1);
+    const rowTop = (id: string) =>
+      host.querySelector(`[data-testid="native-row-${id}"]`)!.getBoundingClientRect().top -
+      scroller.getBoundingClientRect().top;
+
+    act(() => viewportRef.current!.scrollToMessage!("msg-20"));
+    await expect.poll(() => onNearHistoryStart.mock.calls.length).toBe(1);
+    await expect.poll(() => scroller.scrollTop).toBe(0);
+    expect(rowTop("msg-20")).toBeLessThan(PINNED_PROMPT_CLEARANCE_PX);
+
+    await render(all, "older");
+    await expect
+      .poll(() => Math.abs(rowTop("msg-20") - PINNED_PROMPT_CLEARANCE_PX))
+      .toBeLessThanOrEqual(1);
   });
 
   function observePinIdTransitions() {

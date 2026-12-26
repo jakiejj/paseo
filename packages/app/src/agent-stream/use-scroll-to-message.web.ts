@@ -1,8 +1,10 @@
 import type React from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
-import { createPromptJumpSettleController, PROMPT_JUMP_TOP_INSET_PX } from "./prompt-jump-settle";
+import { PINNED_PROMPT_CLEARANCE_PX } from "./pinned-prompt/model";
+import { createPromptJumpSettleController } from "./prompt-jump-settle";
 import type { ScrollToMessageOccurrence } from "./strategy";
 
 interface UseScrollToMessageInput {
@@ -13,6 +15,10 @@ interface UseScrollToMessageInput {
   cancelPendingStickToBottom: () => void;
   setFollowOutput: (value: boolean) => boolean;
   onNearBottomChange: (value: boolean) => void;
+  /** A jump reached the first loaded row, short of its landing. */
+  onStoppedAtStart: () => void;
+  /** Changes when older rows are added. */
+  olderHistoryProgressKey: string | null;
 }
 
 const SCROLL_AFFECTING_KEYS = new Set([
@@ -33,7 +39,10 @@ export function useScrollToMessage({
   cancelPendingStickToBottom,
   setFollowOutput,
   onNearBottomChange,
+  onStoppedAtStart,
+  olderHistoryProgressKey,
 }: UseScrollToMessageInput) {
+  const handleStoppedAtStart = useStableEvent(onStoppedAtStart);
   const occurrenceRef = useRef<ScrollToMessageOccurrence | undefined>(undefined);
   const removeAbortListener = useRef<(() => void) | null>(null);
   const settleController = useMemo(
@@ -84,8 +93,9 @@ export function useScrollToMessage({
         },
         requestFrame: (callback) => window.requestAnimationFrame(callback),
         cancelFrame: (frameId) => window.cancelAnimationFrame(frameId),
+        onStoppedAtStart: handleStoppedAtStart,
       }),
-    [scrollContainerRef],
+    [handleStoppedAtStart, scrollContainerRef],
   );
 
   useEffect(
@@ -100,6 +110,9 @@ export function useScrollToMessage({
       settleController.cancel();
     }
   }, [active, settleController]);
+  useLayoutEffect(() => {
+    settleController.resume();
+  }, [olderHistoryProgressKey, settleController]);
 
   const scrollToMessage = useCallback(
     (messageId: string, occurrence?: ScrollToMessageOccurrence) => {
@@ -121,7 +134,7 @@ export function useScrollToMessage({
         const delta =
           mounted.getBoundingClientRect().top -
           container.getBoundingClientRect().top -
-          PROMPT_JUMP_TOP_INSET_PX;
+          PINNED_PROMPT_CLEARANCE_PX;
         container.scrollTop += delta;
         settleController.start(messageId);
         onNearBottomChange(false);

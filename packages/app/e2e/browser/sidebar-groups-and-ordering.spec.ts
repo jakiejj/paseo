@@ -363,7 +363,7 @@ async function runProjectAndPinnedReorderJourney(page: Page): Promise<void> {
       const secondProjectTestId = `sidebar-project-row-${projectEquivalenceViewKey(secondProject.projectKey)}`;
       await quickDragFirstRowAfterSecond(
         page,
-        `[data-testid="${firstProjectTestId}"], [data-testid="${secondProjectTestId}"]`,
+        `[data-testid=${JSON.stringify(firstProjectTestId)}], [data-testid=${JSON.stringify(secondProjectTestId)}]`,
         [secondProjectTestId, firstProjectTestId],
       );
 

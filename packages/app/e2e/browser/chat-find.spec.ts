@@ -392,10 +392,11 @@ async function openChatWithVirtualizedTallMessage(page: Page): Promise<MockAgent
       await agent.client.waitForFinish(agent.agentId, 15_000);
     }
     await openAgentRoute(page, agent);
+    const prompts = page.getByTestId("user-message");
     await expect(
-      page.getByText(`Prompt number ${VIRTUALIZED_TURN_COUNT - 1}`, { exact: true }),
+      prompts.getByText(`Prompt number ${VIRTUALIZED_TURN_COUNT - 1}`, { exact: true }),
     ).toBeVisible();
-    await expect(page.getByText("Prompt number 0", { exact: true })).toHaveCount(0);
+    await expect(prompts.getByText("Prompt number 0", { exact: true })).toHaveCount(0);
     return agent;
   } catch (error) {
     await agent.cleanup();

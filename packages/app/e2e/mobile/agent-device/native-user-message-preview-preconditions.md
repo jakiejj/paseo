@@ -3,8 +3,9 @@
 Open a chat with a user message containing 16 newline-separated lines of
 `Preview line N`, with N from 1 to 16. Scroll the message into view on a
 phone-sized Android emulator or iOS simulator. Its text must exceed the 240-point preview cap,
-while its expanded bubble and toggle fit in the chat viewport. Close any other
-expanded messages so the toggle labels identify this message.
+while its expanded bubble and toggle fit in the chat viewport. Make it the
+chat's first prompt, because the pinned prompt bar has the same toggle labels,
+and close any other expanded messages.
 
 Replay `native-user-message-preview.android.ad` or
 `native-user-message-preview.ios.ad` through the existing mobile runner or
