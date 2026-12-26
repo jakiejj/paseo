@@ -460,6 +460,29 @@ describe("store timeline owner", () => {
     expect(session().agentHistorySyncGeneration.get("a1")).toBe(session().historySyncGeneration);
   });
 
+  it("finds the prompt of the turn a page was cut inside, without loading it", async () => {
+    const pages: Record<string, Page> = {
+      latest: { items: [assistant(400), user(450), assistant(451)], has_more: true },
+      400: { items: [assistant(200), assistant(399)], has_more: true },
+      200: { items: [user(5, "the long turn"), assistant(6), assistant(199)], has_more: true },
+    };
+    const host = createSource((params) => pages[String(params.before ?? "latest")] ?? NO_PAGE);
+    subscriptions.setSource(serverId, host.source);
+    owner?.replaceVisibleAgentIds("pane", ["a1"]);
+    await vi.waitFor(() => expect(host.subs).toHaveLength(1));
+    host.open().handlers.snapshot([], { resumed: false });
+    frame();
+
+    expect(await owner?.findPromptBefore("a1", 400)).toMatchObject({
+      id: "it_5",
+      text: "the long turn",
+      timelineCursor: { seq: 5 },
+    });
+    frame();
+    expect(ids(tail())).toEqual(["it_400", "it_450", "it_451"]);
+    expect(await owner?.findPromptBefore("a1", 5)).toBeNull();
+  });
+
   it("indexes prompts and finds text across pages the chat has not loaded", async () => {
     const host = createSource((params) =>
       params.before === undefined

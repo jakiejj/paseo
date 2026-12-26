@@ -125,11 +125,12 @@ import {
   indexPromptRows,
   resolvePinnedPrompt,
 } from "./pinned-prompt/model";
+import { createUnloadedPromptLookup } from "./pinned-prompt/unloaded-prompt";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
 import { CHAT_COLUMN_RAIL_DATASET, useChatOutlineRail } from "@/chat-rail";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
+import { planTimelinePromptJump, planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
   CompletedTurnFooterRow,
   TurnFooter,
@@ -1483,14 +1484,36 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => indexPromptRows(baseRenderModel.segments.liveHead),
       [baseRenderModel.segments.liveHead],
     );
+    const loadedStartSeq = useSessionStore(
+      (state) => state.sessions[resolvedServerId]?.agentTimelineCursor.get(agentId)?.startSeq,
+    );
     const updatePinnedPrompt = useStableEvent(() => {
-      const prompt = resolvePinnedPrompt({
+      let prompt = resolvePinnedPrompt({
         history: historyPromptRows,
         liveHead: livePromptRows,
         topRowId: topRowIdRef.current,
       });
+      // The loaded rows can start inside a turn, with its prompt still on the host.
+      if (
+        prompt === null &&
+        topRowIdRef.current !== null &&
+        !historyPagination &&
+        remoteHasOlder &&
+        loadedStartSeq !== undefined
+      ) {
+        prompt = unloadedPrompt.get(loadedStartSeq);
+      }
       if (prompt !== undefined) pinnedPrompt.setPrompt(prompt);
     });
+    const unloadedPrompt = useMemo(
+      () =>
+        createUnloadedPromptLookup({
+          find: (seq) =>
+            getHostRuntimeStore().findAgentPromptBefore(resolvedServerId, agentId, seq),
+          onSettled: updatePinnedPrompt,
+        }),
+      [agentId, resolvedServerId, updatePinnedPrompt],
+    );
     const handleTopRowChange = useStableEvent((rowId: string | null) => {
       topRowIdRef.current = rowId;
       updatePinnedPrompt();
@@ -1639,10 +1662,32 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         viewportRef.current?.scrollToMessage?.(target, occurrence);
       },
     );
+    // The pinned prompt can be one the chat has not loaded: load back to it, then jump.
+    const [pendingPromptJump, setPendingPromptJump] = useState<string | null>(null);
     const jumpToPinnedPrompt = useStableEvent((messageId: string) => {
+      const cursor = pinnedPrompt.get()?.timelineCursor;
+      if (cursor && loadedStartSeq !== undefined && cursor.seq < loadedStartSeq) {
+        setPendingPromptJump(messageId);
+        getHostRuntimeStore()
+          .fetchAgentTimeline(resolvedServerId, agentId, planTimelinePromptJump(cursor))
+          .catch((error: unknown) => {
+            console.warn("[Timeline] failed to load the pinned prompt", error);
+            setPendingPromptJump(null);
+            handleTimelineHistoryLoadError();
+          });
+        return;
+      }
+      setPendingPromptJump(null);
       pinnedPrompt.land(messageId);
       jumpToMessage(messageId);
     });
+    useEffect(() => {
+      if (pendingPromptJump === null) return;
+      if (!findItems.some((item) => item.id === pendingPromptJump)) return;
+      setPendingPromptJump(null);
+      pinnedPrompt.land(pendingPromptJump);
+      jumpToMessage(pendingPromptJump);
+    }, [findItems, jumpToMessage, pendingPromptJump, pinnedPrompt]);
     const jumpToReply = useStableEvent((answered: QuoteJumpTarget) => {
       if (!answered.responseId) return;
       setOriginal(null);

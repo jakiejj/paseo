@@ -13,6 +13,7 @@ import {
   loadOlderTimelinePage,
   prependTimelinePage,
   readTimelinePage,
+  TIMELINE_PAGE_LIMIT,
   TIMELINE_PAGE_MAX,
   type AgentTimeline,
   type AgentTimelineParams,
@@ -444,6 +445,28 @@ class StoreTimelineOwnerImpl implements StoreTimelineOwner {
       prompts: timelinePrompts(items),
       error: null,
     };
+  }
+
+  async findPromptBefore(agentId: string, seq: number): Promise<UserMessageItem | null> {
+    const { host } = this.hold(agentId);
+    let before = seq;
+    let limit = TIMELINE_PAGE_LIMIT;
+    for (;;) {
+      const source = subscriptions.getSource(host);
+      if (!source) throw new Error("Host disconnected");
+      const page = await readTimelinePage(source, agentId, before, limit);
+      const callerName = source.callerName?.() ?? null;
+      // Notices are user messages on the wire too, but their rows are tool calls.
+      const prompt = toTimelineRows(page.items, "", { callerName }).tail.findLast(
+        (row): row is UserMessageItem => row.kind === "user_message",
+      );
+      if (prompt) return prompt;
+      const first = page.items[0];
+      if (!page.has_more || !first) return null;
+      before = first.index;
+      // The turn is a long one: take fewer, larger steps.
+      limit = TIMELINE_PAGE_MAX;
+    }
   }
 
   async searchTimeline(agentId: string, query: string): Promise<AgentTimelineSearchPayload> {

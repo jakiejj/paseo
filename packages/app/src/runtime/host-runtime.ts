@@ -176,6 +176,7 @@ import {
 } from "@/timeline/viewed-timeline-sync";
 import { createStoreTimelineOwner } from "@/timeline/store-timeline-owner";
 import type { StoreTimelineOwner } from "@/timeline/store-timeline-owner-contract";
+import type { UserMessageItem } from "@/types/stream";
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
@@ -4610,6 +4611,18 @@ export class HostRuntimeStore {
     const client = this.getClient(serverId);
     if (!client) throw new Error(i18n.t("common.errors.hostNotConnected"));
     return client.listAgentTimelinePrompts(agentId);
+  }
+
+  /**
+   * The last prompt before `seq`, for a chat whose loaded rows start inside a turn. Only the Rust
+   * daemon cuts pages there; the TypeScript daemon sends whole turns.
+   */
+  async findAgentPromptBefore(
+    serverId: string,
+    agentId: string,
+    seq: number,
+  ): Promise<UserMessageItem | null> {
+    return (await this.storeTimelineOwner(serverId)?.findPromptBefore(agentId, seq)) ?? null;
   }
 
   /** Chat find's search: the store's timeline on Rust builds, the daemon elsewhere. */

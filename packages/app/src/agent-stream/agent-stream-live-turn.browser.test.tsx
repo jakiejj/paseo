@@ -32,7 +32,11 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { APP_SETTINGS_QUERY_KEY } from "@/hooks/use-settings/storage";
 import { DEFAULT_APP_SETTINGS, type ChatDisplay } from "@/hooks/use-settings";
-import { HostRuntimeStoreProvider, type HostRuntimeStore } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  HostRuntimeStoreProvider,
+  type HostRuntimeStore,
+} from "@/runtime/host-runtime";
 import { connectHostRuntime, createConnectedHostClient } from "@/test/connected-host";
 import { releasable } from "@/test/releasable";
 
@@ -1479,6 +1483,64 @@ describe("AgentStreamView pinned prompt", () => {
     expect(secondPrompt().top).toBeGreaterThan(barBottom());
     await expect.element(page.getByText("Give up after ten minutes.")).toBeInViewport();
     await expect.element(pinned()).toHaveTextContent("Fix the sidebar");
+  });
+
+  it("names a prompt the chat has not loaded, and loads back to it on a jump", async () => {
+    const agentId = "agent-pinned-cut";
+    const at = (item: StreamItem, seq: number): StreamItem => ({
+      ...item,
+      timelineCursor: { epoch: "rs", seq, anchorSeq: seq },
+    });
+    // The Rust daemon cuts pages by row count, so the oldest one can start inside a long turn.
+    const cut = [
+      at(reply("a1", "turn-1", 60), 200),
+      at({ ...userPrompt("u2", LONG_PROMPT), turnId: "turn-2" }, 201),
+      at(reply("a2", "turn-2", 50), 202),
+    ];
+    const prompt = at(userPrompt("u1", "Fix the sidebar"), 5) as UserMessageItem;
+    const whole = [at(reply("a0", "turn-0", 20), 4), prompt, ...cut];
+    const load = (items: StreamItem[], older: "available" | "none") =>
+      useSessionStore.getState().applyAgentTimelineResponseState("host-a", agentId, {
+        items,
+        head: [],
+        range: { epoch: "rs", startSeq: items[0]!.timelineCursor!.seq, endSeq: 202 },
+        older,
+        newer: false,
+        synchronized: true,
+        acknowledgedClientMessageIds: [],
+      });
+    const runtime = getHostRuntimeStore();
+    const find = vi.spyOn(runtime, "findAgentPromptBefore").mockResolvedValue(prompt);
+    const fetch = vi.spyOn(runtime, "fetchAgentTimeline").mockImplementation(async () => {
+      load(whole, "none");
+      root.render(streamTree(<AgentStreamView {...baseProps(agentId, whole, [], false)} />));
+      return {} as Awaited<ReturnType<typeof runtime.fetchAgentTimeline>>;
+    });
+    useSessionStore.getState().initializeSession("host-a", null, 0);
+    try {
+      load(cut, "available");
+      mountStream(<AgentStreamView {...baseProps(agentId, cut, [], false)} />);
+      await act(() => nextAnimationFrames(12));
+      const scroll = container.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+      await act(async () => {
+        scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+        scroll.scrollTop = 400;
+        await nextAnimationFrames();
+      });
+
+      await expect.element(pinned()).toHaveTextContent("Fix the sidebar");
+      expect(find.mock.calls).toEqual([["host-a", agentId, 200]]);
+
+      await page.getByTestId("pinned-prompt-jump").click();
+      await expect
+        .element(page.getByTestId("user-message").getByText("Fix the sidebar"))
+        .toBeInViewport();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      find.mockRestore();
+      fetch.mockRestore();
+      useSessionStore.getState().clearSession("host-a");
+    }
   });
 
   it("does not cover the first prompt at the start of the chat", async () => {

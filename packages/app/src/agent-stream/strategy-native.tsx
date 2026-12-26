@@ -813,7 +813,8 @@ function NativeStreamViewport(
     const { positionAtIndex } = list.getState();
     const anchorTop = startIndex === undefined ? undefined : positionAtIndex(startIndex);
     if (!anchor || startIndex === undefined || anchorTop === undefined) {
-      onTopRowChange(null);
+      // Not measured yet says nothing about which row is on top, so the last answer stands.
+      if (rows.length === 0) onTopRowChange(null);
       return;
     }
     // The floating header covers the rows under it.

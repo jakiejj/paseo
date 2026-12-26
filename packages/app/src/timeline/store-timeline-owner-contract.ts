@@ -3,6 +3,7 @@ import type {
   AgentTimelineSearchPayload,
   DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
+import type { UserMessageItem } from "@/types/stream";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 
 export type TimelineFetchRequest = Parameters<DaemonClient["fetchAgentTimeline"]>[1];
@@ -22,6 +23,8 @@ export interface StoreTimelineOwner extends ViewedTimelineOwner {
   fetchTimeline(agentId: string, request: TimelineFetchRequest): Promise<TimelineFetchResult>;
   /** The chat outline's prompts, every user message the agent has, oldest first. */
   listPrompts(agentId: string): Promise<AgentTimelinePromptIndexPayload>;
+  /** The last prompt before `seq`, read without adding rows to the chat; null with none. */
+  findPromptBefore(agentId: string, seq: number): Promise<UserMessageItem | null>;
   /** Chat find's locations over the whole timeline, oldest first, in one page. */
   searchTimeline(agentId: string, query: string): Promise<AgentTimelineSearchPayload>;
 }
