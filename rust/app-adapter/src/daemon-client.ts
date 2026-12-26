@@ -856,6 +856,10 @@ function providerFeatures(capabilities: HostInfoResult["capabilities"]) {
   };
 }
 
+function offline(): DaemonConnectionError {
+  return new DaemonConnectionError("Transport not connected");
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -1240,6 +1244,16 @@ class AdapterDaemonClient {
   assertOpen(): void {
     if (!this.disposed) return;
     throw new DaemonConnectionError(this.closedMessage ?? "Daemon client is disposed");
+  }
+
+  /**
+   * What the connected host supports. Throws while there is none: nothing is known about it, so a
+   * caller must not tell the user to update it (TS #14910).
+   */
+  hostFeatures(): ServerInfoStatusPayload["features"] {
+    this.assertOpen();
+    if (!this.serverInfo || this.getConnectionState().status !== "connected") throw offline();
+    return this.serverInfo.features;
   }
 
   /** The host advertises background workspaces and agents (`features.backgroundWorkspaces`). */
@@ -2625,7 +2639,7 @@ class AdapterDaemonClient {
   private requireMcpServer(oauth = false): void {
     const features = this.serverInfo?.features;
     if (!features?.mcpServer || (oauth && !features.mcpServerOAuth)) {
-      throw notSupported(oauth ? "MCP server sign-in" : "MCP server");
+      throw this.unsupported(oauth ? "MCP server sign-in" : "MCP server");
     }
   }
 
@@ -3003,7 +3017,7 @@ class AdapterDaemonClient {
     options?: { requestId?: string },
   ): Promise<ProviderUpdatesSnapshot> {
     const requestId = this.requestId(options?.requestId);
-    if (!this.tracksProviderUpdates(provider)) throw notSupported("Tracking provider updates");
+    if (!this.tracksProviderUpdates(provider)) throw this.unsupported("Tracking provider updates");
     try {
       const update = await this.call<CliUpdate>("provider.installation.update.start", { provider });
       return { provider, update: toInstallationUpdate(update), error: null, requestId };
@@ -3879,7 +3893,7 @@ class AdapterDaemonClient {
       const edited = Object.keys(edit).length > 0;
       const other = Object.values(rest).some((value) => value !== undefined);
       if (other || (edited ? !this.hostHasProviderAccounts() : typeof on !== "boolean")) {
-        throw notSupported("Changing these provider settings");
+        throw this.unsupported("Changing these provider settings");
       }
       if (typeof on === "boolean") enabled[id] = on;
       if (edited) edits[id] = edit;
@@ -3907,7 +3921,7 @@ class AdapterDaemonClient {
     options?: { requestId?: string },
   ): ReturnType<OldDaemonClient["setProviderInstanceSecrets"]> {
     const result = { provider, requestId: this.requestId(options?.requestId) };
-    if (!this.hostHasProviderAccounts()) throw notSupported("Provider account secrets");
+    if (!this.hostHasProviderAccounts()) throw this.unsupported("Provider account secrets");
     try {
       const { secret_status } = await this.call<
         Methods["provider.instances.secrets.set"]["result"]
@@ -3957,6 +3971,11 @@ class AdapterDaemonClient {
     registry?: readonly string[];
   }): Promise<void> {
     await this.conn.call("usage.features.record", payload, { host: this.host });
+  }
+
+  /** The refusal of a capability gate; see `hostFeatures`. */
+  private unsupported(what: string): Error {
+    return this.getConnectionState().status === "connected" ? notSupported(what) : offline();
   }
 
   private hostHasIdleCleanup(): boolean {
@@ -4174,7 +4193,7 @@ class AdapterDaemonClient {
     requestId?: string;
   }): Promise<{ requestId: string; relayEnabled: boolean; url: string }> {
     const requestId = this.requestId(options?.requestId);
-    if (!this.hostHasRelay()) throw notSupported("Relay pairing");
+    if (!this.hostHasRelay()) throw this.unsupported("Relay pairing");
     if (!(await this.getRelayStatus()).enabled) return { requestId, relayEnabled: false, url: "" };
     const { url } = await this.createRelayOffer({ expiresInMs: UNUSED_OFFER_TTL_MS });
     const offer = parseConnectionOfferFromUrl(url);
@@ -4371,7 +4390,7 @@ class AdapterDaemonClient {
   async refreshProvidersSnapshot(
     options: { cwd?: string; providers?: string[]; requestId?: string } = {},
   ) {
-    if (!this.hostHasProviderSettings()) throw notSupported("Refreshing provider models");
+    if (!this.hostHasProviderSettings()) throw this.unsupported("Refreshing provider models");
     for (const id of options.providers ?? [...this.probeErrors.keys()]) this.probeErrors.delete(id);
     const [only, ...others] = options.providers ?? [];
     const account =
@@ -4761,18 +4780,18 @@ class AdapterDaemonClient {
   }
 
   async listLocalSpeechModels(_requestId?: string): Promise<LocalSpeechModel[]> {
-    if (!this.hostHasSpeech()) throw notSupported("Local speech models");
+    if (!this.hostHasSpeech()) throw this.unsupported("Local speech models");
     const r = await this.call<{ models: LocalSpeechModel[] }>("speech.local_models.list", {});
     return r.models;
   }
 
   async downloadLocalSpeechModel(modelId: string, _requestId?: string): Promise<void> {
-    if (!this.hostHasSpeech()) throw notSupported("Local speech models");
+    if (!this.hostHasSpeech()) throw this.unsupported("Local speech models");
     await this.call("speech.local_models.download", { modelId });
   }
 
   async deleteLocalSpeechModel(modelId: string, _requestId?: string): Promise<void> {
-    if (!this.hostHasSpeech()) throw notSupported("Local speech models");
+    if (!this.hostHasSpeech()) throw this.unsupported("Local speech models");
     await this.call("speech.local_models.delete", { modelId });
   }
 

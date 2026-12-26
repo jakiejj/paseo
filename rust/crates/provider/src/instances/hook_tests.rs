@@ -238,7 +238,7 @@ async fn an_api_key_and_endpoint_work_with_every_folder() {
                 settings[p.key] = json!({"mode": mode, "path": fixture.user_home()});
             }
             let port = fixture.port(settings, &[]);
-            assert!(error(&port).await.to_string().contains("apiKey"));
+            assert!(error(&port).await.to_string().contains("missing its API key"));
             port.set_secrets(&secret("apiKey", "sk-test"))
                 .await
                 .unwrap();
@@ -348,7 +348,7 @@ async fn a_claude_oauth_instance_launches_with_its_token_only() {
     port.set_secrets(&secret("apiKey", "sk-left-over"))
         .await
         .unwrap();
-    assert!(error(&port).await.to_string().contains("oauthToken"));
+    assert!(error(&port).await.to_string().contains("missing its OAuth token"));
     port.set_secrets(&secret("oauthToken", "sk-oauth"))
         .await
         .unwrap();

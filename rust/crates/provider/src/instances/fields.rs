@@ -208,8 +208,8 @@ pub fn visible_secrets(
         .collect()
 }
 
-/// The visible required secret fields that have no value. An instance cannot run while there is
-/// one.
+/// The labels of the visible required secret fields that have no value. An instance cannot run
+/// while there is one.
 pub fn missing_required_secrets(
     fields: &[ConfigField],
     settings: &Map<String, Value>,
@@ -219,8 +219,18 @@ pub fn missing_required_secrets(
         .into_iter()
         .filter(|f| f.kind == FieldKind::Secret && f.required == Some(true))
         .filter(|f| stored_secret(secrets, &f.key).is_none())
-        .map(|f| f.key.clone())
+        .map(|f| f.label.clone())
         .collect()
+}
+
+/// What the user reads when a launch is refused. Every surface shows this text as it is.
+pub fn missing_secrets_message(provider: &str, labels: &[String]) -> String {
+    let missing = match labels {
+        [rest @ .., last] if rest.len() > 1 => format!("{}, and {last}", rest.join(", ")),
+        labels => labels.join(" and "),
+    };
+    let pronoun = if labels.len() == 1 { "it" } else { "them" };
+    format!("{provider} is missing its {missing}. Add {pronoun} in the provider's settings.")
 }
 
 #[cfg(test)]
@@ -303,7 +313,24 @@ mod tests {
         assert!(visible_secrets(&fields, &Map::new(), &stored).is_empty());
         assert_eq!(
             missing_required_secrets(&fields, &Map::new(), &stored),
-            ["shown", "constructor"]
+            ["Shown", "Named like a property"]
         );
+    }
+
+    #[test]
+    fn a_refused_launch_names_the_provider_and_its_fields() {
+        let message = |labels: &[&str]| {
+            let labels: Vec<_> = labels.iter().map(|l| l.to_string()).collect();
+            missing_secrets_message("Work", &labels)
+        };
+        assert_eq!(
+            message(&["API key"]),
+            "Work is missing its API key. Add it in the provider's settings."
+        );
+        assert_eq!(
+            message(&["API key", "Token"]),
+            "Work is missing its API key and Token. Add them in the provider's settings."
+        );
+        assert!(message(&["A", "B", "C"]).contains("its A, B, and C. Add them"));
     }
 }

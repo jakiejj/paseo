@@ -355,6 +355,7 @@ fn paginate(items: Items, agent_id: &str, id: &str, page: Page) -> SubagentTimel
             created_at: at,
             rev: None,
         })
+        .map(crate::timeline::bounded)
         .collect();
     SubagentTimeline {
         descriptor: None,

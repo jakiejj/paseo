@@ -10,8 +10,8 @@ use paseo_core::lock;
 use serde_json::{Map, Value};
 
 use super::fields::{
-    ConfigField, FieldKind, SettingsSnapshot, missing_required_secrets, public_settings,
-    visible_secrets,
+    ConfigField, FieldKind, SettingsSnapshot, missing_required_secrets, missing_secrets_message,
+    public_settings, visible_secrets,
 };
 use super::home::{DirectoryChoice, DirectoryMode, ResolvedDirectory, resolve_choice};
 use super::sign_in::format_command;
@@ -46,6 +46,7 @@ struct Pending {
 
 struct Inner {
     id: String,
+    label: Mutex<String>,
     base: String,
     settings: Map<String, Value>,
     env: BTreeMap<String, String>,
@@ -76,6 +77,7 @@ impl InstancePort {
         let managed_dir = storage.directory_path(id)?.to_string_lossy().into_owned();
         Ok(Self(Arc::new(Inner {
             id: id.to_owned(),
+            label: Mutex::new(id.to_owned()),
             base: base.to_owned(),
             settings,
             env,
@@ -96,6 +98,11 @@ impl InstancePort {
         env: &BTreeMap<String, String>,
     ) -> bool {
         self.0.base == base && self.0.settings == *settings && self.0.env == *env
+    }
+
+    /// The provider's name as settings show it, for messages. A rename keeps the port.
+    pub fn set_label(&self, label: &str) {
+        *lock(&self.0.label) = label.to_owned();
     }
 
     pub fn base(&self) -> &str {
@@ -321,10 +328,9 @@ impl Inner {
         if missing.is_empty() {
             return Ok(());
         }
-        Err(InstanceError::configuration(format!(
-            "Provider \"{}\" is missing required secrets: {}.",
-            self.id,
-            missing.join(", ")
+        Err(InstanceError::configuration(missing_secrets_message(
+            &lock(&self.label),
+            &missing,
         )))
     }
 

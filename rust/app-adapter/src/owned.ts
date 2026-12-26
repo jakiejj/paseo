@@ -36,6 +36,10 @@ export function createOwned<T>(
   });
   // A rejected `ready` nobody awaits must not crash the app.
   ready.catch(() => undefined);
+  let settleClosed!: () => void;
+  const closed = new Promise<void>((res) => {
+    settleClosed = res;
+  });
 
   const release = async () => {
     if (released) return;
@@ -45,7 +49,11 @@ export function createOwned<T>(
       settled = true;
       reject(new Error("Subscription released"));
     }
-    await onRelease();
+    try {
+      await onRelease();
+    } finally {
+      settleClosed();
+    }
   };
   signal?.addEventListener("abort", () => void release(), { once: true });
 
@@ -54,6 +62,7 @@ export function createOwned<T>(
       return released ? null : id;
     },
     ready,
+    closed,
     subscribe(observer) {
       observers.add(observer);
       if (current) observer.snapshot(current);

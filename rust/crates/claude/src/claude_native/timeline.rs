@@ -4,7 +4,6 @@
 
 mod assembler;
 mod images;
-mod limit;
 mod noise;
 mod replay;
 mod task_state;

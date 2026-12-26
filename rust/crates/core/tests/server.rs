@@ -3260,6 +3260,11 @@ fn scope_context() -> anyhow::Result<Ctx> {
             .permission(paseo_core::Permission::WorkspaceRead),
         |_req, _: Value| async move { Ok(json!([{"workspace_id":"w1"},{"workspace_id":"w2"}])) },
     );
+    reg.method(
+        "usage.list",
+        paseo_core::MethodOpts::client("test usage").permission(paseo_core::Permission::DaemonRead),
+        |_req, p: Value| async move { Ok(p) },
+    );
     ctx.install_registry(reg);
     Ok(ctx)
 }
@@ -3356,6 +3361,15 @@ async fn session_scope_checks_agent_workspace_before_dispatch_and_filters_lists(
                 .await,
         )?;
     }
+    // An agent's usage is as private as the agent; the host's own reports are not scoped.
+    for params in [
+        json!({}),
+        json!({"agent_id":null}),
+        json!({"agent_id":"w1"}),
+    ] {
+        owner.call("usage.list", params).await?;
+    }
+    forbidden(owner.call("usage.list", json!({"agent_id":"w2"})).await)?;
     assert_eq!(
         owner.call("agent.list", json!({})).await?,
         json!([{"workspace_id":"w1"}])

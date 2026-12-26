@@ -185,12 +185,12 @@ impl SessionScope {
             | "agent.wait"
             | "agent.permissions"
             | "agent.interrupt" => {
-                agent = Box::pin(ctx.call_internal::<crate::agent_api::AgentView>(
-                    "agent.get",
-                    json!({"id":field("id")?}),
-                ))
-                .await
-                .map_err(|_| denied())?;
+                agent = agent_of(ctx, field("id")?).await.ok_or_else(denied)?;
+                &agent.workspace_id
+            }
+            // The reports themselves are the host's, but an agent's are chosen by its login.
+            "usage.list" if !params["agent_id"].is_null() => {
+                agent = agent_of(ctx, field("agent_id")?).await.ok_or_else(denied)?;
                 &agent.workspace_id
             }
             _ if Self::unrestricted(permission) => return Ok(()),
@@ -283,4 +283,11 @@ impl SessionScope {
             .is_none_or(|ids| ids.contains(&ws.project_id))
             && self.allows_path(Some(&ws.path))
     }
+}
+
+/// The agent, with the daemon's own authority: the caller checks its workspace.
+async fn agent_of(ctx: &Ctx, id: &str) -> Option<crate::agent_api::AgentView> {
+    Box::pin(ctx.call_internal("agent.get", json!({"id": id})))
+        .await
+        .ok()
 }

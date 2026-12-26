@@ -16,6 +16,7 @@ use paseo_plugin::{
     McpToolIdentity, ProviderPlugin, ToolCall, ToolCallContext, parse_mcp_tool_name,
 };
 use paseo_protocol::types::{TimelineItem, TimelineKind};
+use paseo_provider::limit;
 use serde_json::{Map, Value, json};
 
 /// The 60ms assistant-text window of spec 2.2 (`docs/agent-stream-performance.md`).
@@ -37,6 +38,57 @@ impl Effect {
             persist: true,
         }
     }
+}
+
+/// The binary block (an image) of a tool result, by its MIME field.
+fn is_binary(block: &Map<String, Value>) -> bool {
+    ["mimeType", "mime_type", "media_type"]
+        .iter()
+        .any(|key| block.get(*key).is_some_and(Value::is_string))
+        && block.get("data").is_some_and(Value::is_string)
+}
+
+/// Part of an image is useless to every reader, so it goes whole when its item is cut.
+fn drop_binaries(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(drop_binaries),
+        Value::Object(map) if is_binary(map) => {
+            map.insert("data".into(), json!("…[truncated]"));
+        }
+        Value::Object(map) => map.values_mut().for_each(drop_binaries),
+        _ => {}
+    }
+}
+
+/// `item` small enough to send and store, as TS bounds what enters its timeline
+/// (`limitAgentTimelineItemContent`). A tool call has two parts, each with TS's budget for a tool
+/// call: the `detail` clients show, and the adapter's own fields it was read from.
+pub fn bounded(mut item: TimelineItem) -> TimelineItem {
+    if item.kind == TimelineKind::ToolCall {
+        if limit::limit_to(&item.data, limit::TOOL_CALL_BUDGET).is_none() {
+            return item;
+        }
+        drop_binaries(&mut item.data);
+        let detail = item.data.as_object_mut().and_then(|d| d.remove("detail"));
+        let fit = |v: Value| limit::limit_to(&v, limit::TOOL_CALL_BUDGET).unwrap_or(v);
+        item.data = fit(item.data);
+        if let Some(detail) = detail {
+            item.data["detail"] = fit(detail);
+        }
+    } else if matches!(
+        item.kind,
+        TimelineKind::AssistantMessage | TimelineKind::Thought
+    ) {
+        // Room for the item's other fields, which are short.
+        let budget = limit::ITEM_BUDGET - 1024;
+        let text = item.data["text"].as_str();
+        if let Some(cut) = text.and_then(|text| limit::limit_streamed(text, budget)) {
+            item.data["text"] = json!(cut);
+        }
+    } else if let Some(data) = limit::limit_to(&item.data, limit::ITEM_BUDGET) {
+        item.data = data;
+    }
+    item
 }
 
 #[derive(Debug)]
@@ -1191,6 +1243,48 @@ mod tests {
         fn include_tool_call(&self, call: &ToolCall<'_>) -> bool {
             !call.id.starts_with("relayed:")
         }
+    }
+
+    #[test]
+    fn a_large_tool_call_keeps_what_clients_show_and_drops_images_whole() {
+        let mut tl = Timeline::new("a", 0);
+        let output = "中".repeat(100_000);
+        let update = json!({"sessionUpdate": "tool_call", "toolCallId": "t", "title": "cat x",
+            "kind": "execute", "status": "completed", "rawInput": {"command": "cat x"},
+            "rawOutput": [{"type": "image", "source": {"type": "base64",
+                "media_type": "image/png", "data": "A".repeat(200_000)}}],
+            "content": [{"type": "content", "content": {"type": "text", "text": output}}]});
+        let whole = tl.apply(&update, Instant::now()).pop().unwrap().item;
+        assert_eq!(whole.data["detail"]["output"], output);
+        let item = bounded(whole.clone());
+        let size = |v: &Value| v.to_string().len();
+        assert!(size(&item.data) < 129 * 1024, "{}", size(&item.data));
+        let detail = &item.data["detail"];
+        assert_eq!(detail["command"], "cat x");
+        let shown = detail["output"].as_str().unwrap();
+        assert!(shown.len() > 60 * 1024 && shown.contains("…[truncated "));
+        assert_eq!(item.data["output"][0]["source"]["data"], "…[truncated]");
+        assert_eq!(item.data["tool_call_id"], "t");
+        assert_eq!(bounded(item.clone()), item);
+
+        let small = tl.push(TimelineKind::Thought, text("hm"), true).pop();
+        let small = small.unwrap().item;
+        assert_eq!(bounded(small.clone()), small);
+    }
+
+    #[test]
+    fn a_long_reply_stops_growing_at_its_limit() {
+        let mut tl = Timeline::new("a", 0);
+        let mut seen = vec![];
+        for _ in 0..4 {
+            let chunk = json!({"sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "é".repeat(50_000)}});
+            tl.apply(&chunk, Instant::now());
+            seen.push(bounded(tl.open_item().unwrap().clone()).data["text"].clone());
+        }
+        let last = seen[3].as_str().unwrap();
+        assert!(last.ends_with("…[truncated]") && last.len() <= 256 * 1024);
+        assert!(last.starts_with(seen[1].as_str().unwrap()) && seen[2] == seen[3]);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! ([`Providers::set_plugins`]); a running adapter keeps going, and the next
 //! launch uses the new list.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -94,6 +95,9 @@ pub struct ProviderConfig {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub name: Option<String>,
+    /// Position in every provider list, lowest first, ahead of the providers without one.
+    #[serde(default)]
+    pub order: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -194,6 +198,9 @@ pub(crate) struct Provider {
     pub(crate) error: Option<String>,
     /// The account it launches with, when the provider declares settings.
     pub(crate) instance: Option<InstancePort>,
+    order: Option<f64>,
+    /// Its index in every listing ([`listing_order`]).
+    place: usize,
 }
 
 impl Provider {
@@ -301,6 +308,7 @@ fn configured(id: &str, p: ProviderConfig, builtin: Option<Provider>) -> anyhow:
         plugin,
         native,
         enabled_by_default,
+        order: p.order,
         ..Provider::default()
     })
 }
@@ -324,6 +332,7 @@ fn derived(
         extends: Some(extends.to_owned()),
         description: p.description,
         enabled_by_default: true,
+        order: p.order,
         ..Provider::default()
     };
     let Some(base) = list.get(extends).filter(|base| base.is_base()) else {
@@ -402,6 +411,8 @@ pub(crate) fn build(
     plugins: &[Arc<dyn ProviderPlugin>],
 ) -> anyhow::Result<BTreeMap<String, Provider>> {
     let mut list = BTreeMap::new();
+    // `list` is sorted by id. These are its ids as they are registered.
+    let mut registered: Vec<String> = vec![];
     let configured_providers = &crate::instances::merge(configured_providers, saved);
     // A custom command has always spoken ACP unless explicitly marked native.
     let native_by_default = |id: &str| {
@@ -433,6 +444,9 @@ pub(crate) fn build(
             }
             _ => (plugin.launches(), Adapter::Acp),
         };
+        if !registered.iter().any(|id| id == plugin.id()) {
+            registered.push(plugin.id().to_string());
+        }
         list.insert(
             plugin.id().to_string(),
             Provider {
@@ -461,6 +475,9 @@ pub(crate) fn build(
         if builtin.is_none() && saved.contains_key(id) && p.command.is_none() {
             continue;
         }
+        if builtin.is_none() {
+            registered.push(id.clone());
+        }
         let provider = configured(id, p.clone(), builtin)?;
         list.insert(id.clone(), provider);
     }
@@ -484,6 +501,7 @@ pub(crate) fn build(
                 name: p.name.clone().unwrap_or_else(|| id.clone()),
                 extends: Some(extends.clone()),
                 enabled_by_default: true,
+                order: p.order,
                 error: Some(e.to_string()),
                 ..Provider::default()
             });
@@ -494,8 +512,41 @@ pub(crate) fn build(
             accounts.insert(id.clone(), account);
         }
     }
+    registered.extend(accounts.keys().cloned());
     list.extend(accounts);
+    for (place, id) in listing_order(&registered, &list).into_iter().enumerate() {
+        if let Some(provider) = list.get_mut(&id) {
+            provider.place = place;
+        }
+    }
     Ok(list)
+}
+
+/// Port of `providerOrder` (provider-order.ts): the providers with an `order` first, lowest first,
+/// then the rest as registered, except that an account follows the provider it extends and the
+/// accounts already listed after that one.
+fn listing_order(registered: &[String], list: &BTreeMap<String, Provider>) -> Vec<String> {
+    let order = |id: &String| list.get(id).and_then(|p| p.order);
+    let extends = |id: &String| list.get(id).and_then(|p| p.extends.as_ref());
+    let (mut listed, rest): (Vec<_>, Vec<_>) = registered
+        .iter()
+        .cloned()
+        .partition(|id| order(id).is_some());
+    listed.sort_by(|a, b| order(a).partial_cmp(&order(b)).unwrap_or(Ordering::Equal));
+    for id in rest {
+        let original =
+            extends(&id).and_then(|base| Some((base, listed.iter().position(|l| l == base)?)));
+        let Some((base, at)) = original else {
+            listed.push(id);
+            continue;
+        };
+        let after = listed[at + 1..]
+            .iter()
+            .take_while(|l| extends(l) == Some(base))
+            .count();
+        listed.insert(at + 1 + after, id);
+    }
+    listed
 }
 
 fn read_set(ctx: &Ctx, key: &str) -> anyhow::Result<BTreeSet<String>> {
@@ -991,7 +1042,9 @@ impl Providers {
     /// run concurrently; plugins cache what is slow).
     pub async fn list(&self) -> Vec<ProviderInfo> {
         let list = self.current();
-        let statuses = futures::future::join_all(list.iter().map(|(id, p)| async move {
+        let mut listed: Vec<_> = list.iter().collect();
+        listed.sort_by_key(|(_, p)| p.place);
+        let statuses = futures::future::join_all(listed.into_iter().map(|(id, p)| async move {
             let installed = p.candidates.iter().find(|l| which(&l.command).is_some());
             let mut config_error = p.error.clone();
             let mut launch = installed.cloned();

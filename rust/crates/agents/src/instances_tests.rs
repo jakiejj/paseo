@@ -293,7 +293,7 @@ async fn a_secret_reaches_the_launch_and_nothing_that_is_returned() -> anyhow::R
         host.config_error("codex-api")
             .await
             .unwrap()
-            .contains("apiKey")
+            .contains("missing its API key")
     );
     assert!(!host.providers.account_launches().await[0].ready);
 
@@ -341,5 +341,46 @@ async fn accounts_that_share_a_folder_share_its_sessions() -> anyhow::Result<()>
     let off = BTreeMap::from([("a-same".to_owned(), false)]);
     host.providers.set_enabled(&host.ctx, off).await?;
     assert_eq!(host.providers.stores()["a-same"], "claude");
+    Ok(())
+}
+
+/// TS "Provider lists follow your order, with duplicates after their original".
+#[tokio::test]
+async fn providers_are_listed_in_their_order_and_accounts_after_their_original()
+-> anyhow::Result<()> {
+    let account = |id: &str, base: &str, more: &str| {
+        format!("[agents.providers.{id}]\nextends = '{base}'\nname = '{id}'\n{more}\n")
+    };
+    let listed = async |config: String| -> anyhow::Result<Vec<String>> {
+        let host = Host::new(&config)?;
+        let list = host.providers.list().await;
+        Ok(list.into_iter().map(|p| p.id).collect())
+    };
+    let custom = "[agents.providers.aider]\ncommand = 'aider'\n";
+    let accounts = account("a-codex", "codex", "") + &account("b-claude", "claude", "");
+    assert_eq!(
+        listed(format!(
+            "{custom}{accounts}{}",
+            account("c-claude", "claude", "")
+        ))
+        .await?,
+        [
+            "claude", "b-claude", "c-claude", "codex", "a-codex", "aider"
+        ]
+    );
+    // An account with its own place leaves its original. Its siblings stay.
+    // `Host::new` ends its own config inside codex's table.
+    let placed = account("c-claude", "claude", "order = 1");
+    assert_eq!(
+        listed(format!("order = 0.5\n{custom}{accounts}{placed}")).await?,
+        [
+            "codex", "a-codex", "c-claude", "claude", "b-claude", "aider"
+        ]
+    );
+    // One whose original is gone is still listed.
+    assert_eq!(
+        listed(account("lost", "nowhere", "")).await?,
+        ["claude", "codex", "lost"]
+    );
     Ok(())
 }

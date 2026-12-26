@@ -6,6 +6,7 @@ use super::super::notification::{self, Envelope};
 use super::super::tool_detail::Detail;
 use super::*;
 use crate::sessions::user_prompt_text;
+use paseo_provider::limit;
 
 impl Timeline {
     /// The updates for one transcript record. A subagent's records, and the notifications that

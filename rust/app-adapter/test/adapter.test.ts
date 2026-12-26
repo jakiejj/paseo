@@ -448,6 +448,27 @@ describe("connection", () => {
     expect(c.authFailureReason).toBeNull();
   });
 
+  // TS #14910.
+  it("reports a missing connection instead of a missing host feature", async () => {
+    const c = client({ reconnect: { enabled: false } });
+    const gated = () => c.refreshProvidersSnapshot({ cwd: "/repo" });
+    const offline = { code: "DAEMON_CONNECTION_LOST" };
+    await expect(gated()).rejects.toMatchObject(offline);
+    await expect(c.getMcpServerStatus()).rejects.toMatchObject(offline);
+    expect(() => c.hostFeatures()).toThrow("Transport not connected");
+
+    daemon.methods.set("host.info", () => ({
+      id: "host-a",
+      name: "laptop",
+      version: "0.1.0",
+      protocol: 1,
+      capabilities: [],
+    }));
+    await c.connect();
+    await expect(gated()).rejects.toMatchObject({ code: "unsupported" });
+    expect(c.hostFeatures()).toEqual(c.getLastServerInfoMessage()?.features);
+  });
+
   it("connects with the local credential, which wins over the password", async () => {
     let reads = 0;
     const c = client({
@@ -1270,7 +1291,6 @@ describe("calls", () => {
     const failure = { code: "unsupported" };
     await expect(c.setAgentModel("agent", null)).rejects.toMatchObject(failure);
     await expect(c.sendHostFrame("route", "data")).rejects.toMatchObject(failure);
-    await expect(c.getMcpServerStatus()).rejects.toMatchObject(failure);
     expect(() => c.agentQueue("agent")).toThrow(/not supported by this host/);
     expect(() =>
       c.sendHeartbeat({

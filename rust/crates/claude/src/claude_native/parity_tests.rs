@@ -101,6 +101,9 @@ macro_rules! cases {
 //   answer. The normalizer folds that frame into the next prompt's.
 // - cancel_subagent: the runtime is idle once Claude finished the turn it was told to stop.
 // - crash_mid_turn, crash_plan: nothing runs once Claude is gone, so the runtime is idle.
+// Those of its fe8ba9f23:
+// - resume_oversized, resume_long_records: an item's limit counts the bytes of its JSON, not
+//   UTF-16 units, so long items are cut elsewhere. `paseo_provider::limit` tests the cuts.
 cases! {
     claude_native_parity_autonomous_cancel: [],
     claude_native_parity_autonomous_prompt: [Timeline, Work],
@@ -136,11 +139,11 @@ cases! {
     claude_native_parity_plan_approve: [],
     claude_native_parity_plan_reject: [],
     claude_native_parity_question: [],
-    claude_native_parity_resume_oversized: [],
+    claude_native_parity_resume_oversized: [Timeline],
     claude_native_parity_resume_todos: [],
     claude_native_parity_resume_images: [],
     claude_native_parity_resume_handback: [],
-    claude_native_parity_resume_long_records: [],
+    claude_native_parity_resume_long_records: [Timeline],
     claude_native_parity_resume_unreadable: [],
     claude_native_parity_resume_transcript: [],
     claude_native_parity_resume_with_children: [],

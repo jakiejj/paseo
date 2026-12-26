@@ -195,10 +195,11 @@ async fn a_required_secret_gates_the_launch_until_it_is_stored() {
     let hooks = Arc::<Hooks>::default();
     let port = home.port("claude", json!({"credentialSource": "api_key"}), &hooks);
     let error = port.resolve_runtime().await.err().unwrap();
-    assert!(is_configuration(
-        &error,
-        "missing required secrets: apiKey."
-    ));
+    assert!(is_configuration(&error, "is missing its API key. Add it"));
+    // A rename keeps the port, so the name is read when the launch is refused.
+    port.set_label("Work");
+    let error = port.resolve_runtime().await.err().unwrap();
+    assert!(is_configuration(&error, "Work is missing its API key."));
     assert_eq!(hooks.resolves.load(Ordering::SeqCst), 0);
 
     let status = port.set_secrets(&key(Some("sk-1"))).await.unwrap();
@@ -216,7 +217,7 @@ async fn a_required_secret_gates_the_launch_until_it_is_stored() {
     let status = port.set_secrets(&key(None)).await.unwrap();
     assert_eq!(status, BTreeMap::from([("apiKey".into(), false)]));
     let error = port.resolve_runtime().await.err().unwrap();
-    assert!(is_configuration(&error, "apiKey"));
+    assert!(is_configuration(&error, "Work is missing its API key."));
 
     // Cleanup then gets an empty result, and the resolve hook does not run.
     let resolves = hooks.resolves.load(Ordering::SeqCst);

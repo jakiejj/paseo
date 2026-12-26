@@ -39,7 +39,7 @@ use crate::providers::{AgentsConfig, Catalog, Choice, Providers};
 use crate::seed::{RewindResult, RewindUndone};
 use crate::store;
 pub(crate) use crate::store::{Options as SessionOptions, Page};
-use crate::timeline::{EMIT_EVERY, Effect, Timeline, text};
+use crate::timeline::{EMIT_EVERY, Effect, Timeline, bounded, text};
 use crate::tool_policy;
 use paseo_provider::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use paseo_provider::elicitation;
@@ -1343,7 +1343,8 @@ impl AgentRt {
         }
         let mut durable = vec![];
         let mut live = vec![];
-        for e in effects {
+        for mut e in effects {
+            e.item = bounded(e.item);
             // An update to a tool already running at report time does not
             // count as new work (TS ReportTracker).
             if !st.reported_to.is_empty()
@@ -5121,7 +5122,7 @@ impl AgentRt {
             let st = self.st.lock().await;
             let open = st.tl.open_item().map(|o| TimelineItem {
                 rev: Some(st.rev),
-                ..o.clone()
+                ..bounded(o.clone())
             });
             (st.agent.id.clone(), open)
         };

@@ -167,6 +167,9 @@ export function createPaseoApi(
       ref: unavailable("agents.ref"),
       create: rejected("agents.create"),
       subscribe: unavailable("agents.subscribe"),
+      subscribeAttention: unavailable("agents.subscribeAttention"),
+      listRecentProviderSessions: rejected("agents.listRecentProviderSessions"),
+      import: rejected("agents.import"),
     },
     terminals: {
       list: rejected("terminals.list"),
@@ -179,6 +182,14 @@ export function createPaseoApi(
     },
     workspaces: {
       list: rejected("workspaces.list"),
+      listArchived: rejected("workspaces.listArchived"),
+      labels: {
+        list: rejected("workspaces.labels.list"),
+        update: rejected("workspaces.labels.update"),
+        inspectDelete: rejected("workspaces.labels.inspectDelete"),
+        delete: rejected("workspaces.labels.delete"),
+        subscribe: unavailable("workspaces.labels.subscribe"),
+      },
       ref: unavailable("workspaces.ref"),
       open: rejected("workspaces.open"),
       create: rejected("workspaces.create"),
@@ -215,6 +226,18 @@ export function createPaseoApi(
       diagnostic: (...args) => client.getProviderDiagnostic(...args),
       listUsage: rejected("providers.listUsage"),
       subscribe: unavailable("providers.subscribe"),
+    },
+    usage: { list: rejected("usage.list") },
+    schedules: {
+      list: rejected("schedules.list"),
+      inspect: rejected("schedules.inspect"),
+      logs: rejected("schedules.logs"),
+      create: rejected("schedules.create"),
+      update: rejected("schedules.update"),
+      pause: rejected("schedules.pause"),
+      resume: rejected("schedules.resume"),
+      delete: rejected("schedules.delete"),
+      runOnce: rejected("schedules.runOnce"),
     },
     config: {
       get: (...args) => client.getDaemonConfig(...args),

@@ -212,6 +212,9 @@ impl Providers {
                     Some(port)
                 }
             };
+            if let Some(port) = &provider.instance {
+                port.set_label(&provider.name);
+            }
         }
         Ok(list)
     }
