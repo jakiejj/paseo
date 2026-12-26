@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from "vites
 import {
   DaemonAuthenticationError,
   DaemonClient,
+  DictationStreamError,
   type ImplementedClientMethod,
   ProjectAddError,
 } from "../src/daemon-client";
@@ -2457,6 +2458,49 @@ describe("terminals and uploads", () => {
       { dictationId: "x", ackSeq: 0 },
       { dictationId: "x", ackSeq: 1 },
     ]);
+  });
+});
+
+describe("dictation errors", () => {
+  it("rejects a chunk the connection could not send, so the app replays the clip", async () => {
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
+    const c = client();
+    await c.connect();
+    await c.startDictationStream("x", "audio/webm");
+    await c.close();
+    const error = await c.sendDictationStreamChunk("x", 0, "YWJj", "audio/webm").catch((e) => e);
+    expect(error).toBeInstanceOf(DictationStreamError);
+    expect(error.retryable).toBe(true);
+  });
+
+  it("says whether sending the same clip again can help", async () => {
+    const c = client();
+    await c.connect();
+    daemon.methods.set("dictation.start", () => {
+      throw new FakeError("failed_precondition", "Dictation is off");
+    });
+    const off = await c.startDictationStream("x", "audio/webm").catch((e) => e);
+    expect(off).toBeInstanceOf(DictationStreamError);
+    expect([off.message, off.retryable]).toEqual(["Dictation is off", false]);
+
+    daemon.methods.set("dictation.start", () => ({ session: "d1", channel: 7 }));
+    daemon.methods.set("dictation.finish", () => {
+      throw new FakeError("unavailable", "transcription failed");
+    });
+    await c.startDictationStream("y", "audio/webm");
+    const failed = await c.finishDictationStream("y", 0).catch((e) => e);
+    expect([failed.message, failed.retryable]).toEqual(["transcription failed", true]);
+  });
+
+  it("times out a start within the app's limit", async () => {
+    daemon.methods.set("dictation.start", () => new Promise(() => {}));
+    const c = client();
+    await c.connect();
+    const error = await c
+      .startDictationStream("x", "audio/webm", { timeoutMs: 50 })
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(DictationStreamError);
+    expect(error.retryable).toBe(true);
   });
 });
 

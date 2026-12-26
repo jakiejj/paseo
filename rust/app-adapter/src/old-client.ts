@@ -2,7 +2,7 @@
 // drop-in for it, so the app must see the same signatures. Members the adapter
 // implements are typed by the adapter; every other member keeps the old
 // signature and fails at runtime with "not supported by this host"
-// (./unsupported). Type-only: nothing from packages/client is bundled.
+// (./unsupported). Type-only: nothing is bundled through this file.
 
 export type {
   AgentForkContextOptions,

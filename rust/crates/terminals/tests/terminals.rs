@@ -2275,6 +2275,50 @@ async fn raw_post(url: &str, body: &str, headers: &str) -> anyhow::Result<u16> {
     Ok(out.split(' ').nth(1).unwrap_or_default().parse()?)
 }
 
+/// The app shows a terminal under its own id before the host answers.
+#[tokio::test]
+async fn a_client_chooses_a_new_terminals_id() -> anyhow::Result<()> {
+    let (dir, ctx) = setup().await?;
+    let create = |id: &str| {
+        let params = json!({"workspaceId": "wks_1", "cwd": dir.path(), "requestId": "r",
+            "command": "cat", "terminalId": id});
+        call(&ctx, "terminal.session.create", params)
+    };
+    // Two creates at once: one gets the id, the other is told that it is taken.
+    let (a, b) = tokio::join!(
+        create("trm_0123456789abcdef"),
+        create("trm_0123456789abcdef")
+    );
+    let (made, refused) = match (a?, b?) {
+        (a, b) if a["error"].is_null() => (a, b),
+        (a, b) => (b, a),
+    };
+    assert_eq!(made["terminal"]["id"], "trm_0123456789abcdef", "{made}");
+    assert_eq!(refused["error"], "terminal_id_in_use", "{refused}");
+    assert_eq!(
+        create("trm_0123456789abcdef").await?["error"],
+        "terminal_id_in_use"
+    );
+    for bad in ["", "a b", "../x", "térm", &"x".repeat(257)] {
+        let r = create(bad).await?;
+        assert!(
+            r["terminal"].is_null() && r["error"].is_string(),
+            "{bad}: {r}"
+        );
+    }
+    let list = call(&ctx, "terminal.list", json!({})).await?;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    // A failed create and a closed terminal free their ids.
+    let missing = json!({"workspaceId": "wks_1", "cwd": dir.path(), "requestId": "r",
+        "command": "/nonexistent-paseo-test-executable", "terminalId": "trm_again"});
+    assert!(call(&ctx, "terminal.session.create", missing).await?["error"].is_string());
+    assert!(create("trm_again").await?["error"].is_null());
+    let close = json!({"requestId": "c", "terminalId": "trm_again"});
+    call(&ctx, "terminal.session.close", close).await?;
+    assert!(create("trm_again").await?["error"].is_null());
+    Ok(())
+}
+
 #[tokio::test]
 async fn shared_terminal_session_launch_and_close() -> anyhow::Result<()> {
     let (dir, ctx) = setup().await?;

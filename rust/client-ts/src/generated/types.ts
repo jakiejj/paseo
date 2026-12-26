@@ -1257,6 +1257,11 @@ export interface CreateTerminal {
   name?: string | null;
   requestId: string;
   size?: TerminalSize | null;
+  /**
+   * The new terminal's id, so the client can show it before the answer: 1 to 256 of
+   * `A-Z a-z 0-9 _ -`. A taken one is answered with the error `terminal_id_in_use`.
+   */
+  terminalId?: string | null;
   workspaceId?: string | null;
 }
 

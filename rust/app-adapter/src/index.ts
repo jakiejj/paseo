@@ -13,6 +13,7 @@ export {
   DaemonClient,
   DaemonConnectionError,
   DaemonRpcError,
+  DictationStreamError,
   ProjectAddError,
   ProjectRemoveBlockedError,
   getDaemonAuthFailureReason,
@@ -57,7 +58,17 @@ export {
   ARCHIVE_HEAD_LIMIT,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
 } from "@getpaseo/protocol/sync/resources";
+// The app keys and folds every synced resource with these, also on a host without sync. They are
+// pure and import only types, so they are shared instead of copied.
+export { createCollectionReducer } from "../../../packages/client/src/sync/collection-reducer";
+export {
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+  parseSyncPartitionKey,
+} from "../../../packages/client/src/sync/partition-codec";
 
 // Upstream exposes avatars only on DaemonClient.
 export type PaseoApi = UpstreamApi & {

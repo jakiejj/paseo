@@ -182,6 +182,50 @@ export class DaemonRpcError extends Error {
   }
 }
 
+/** The host's sentence and its error code, for logs and diagnostic reports. */
+export function describeDaemonRpcError(error: DaemonRpcError): string {
+  return [error.message, error.code && `code=${error.code}`].filter(Boolean).join(" ");
+}
+
+export interface DictationStreamErrorOptions {
+  retryable: boolean;
+  reasonCode?: string;
+  missingModelIds?: string[];
+  cause?: unknown;
+}
+
+/** A failed dictation stream. The app replays its recording unless `retryable` is false. */
+export class DictationStreamError extends Error {
+  readonly retryable: boolean;
+  readonly reasonCode?: string;
+  readonly missingModelIds?: string[];
+
+  constructor(message: string, options: DictationStreamErrorOptions) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = "DictationStreamError";
+    this.retryable = options.retryable;
+    if (options.reasonCode !== undefined) this.reasonCode = options.reasonCode;
+    if (options.missingModelIds !== undefined) this.missingModelIds = [...options.missingModelIds];
+  }
+}
+
+/** Refusals that sending the same recording again cannot change, such as dictation being off. */
+const FINAL_DICTATION_CODES = new Set(["failed_precondition", "bad_request", "unsupported"]);
+
+export function toDictationStreamError(error: unknown): unknown {
+  if (error instanceof DaemonConnectionError) {
+    return new DictationStreamError(error.message, { retryable: true, cause: error });
+  }
+  if (error instanceof DaemonRpcError) {
+    return new DictationStreamError(error.message, {
+      retryable: !FINAL_DICTATION_CODES.has(error.code),
+      reasonCode: error.code,
+      cause: error,
+    });
+  }
+  return error;
+}
+
 /** The old client's provider switch failure. The Rust daemon has no provider switch, so the
  * adapter never throws it; the app imports it for `instanceof` checks. */
 export class AgentProviderSwitchError extends Error {

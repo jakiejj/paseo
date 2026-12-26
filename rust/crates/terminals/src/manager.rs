@@ -3,7 +3,7 @@
 //! daemon keeps the emulator, titles and activity, and the `terminals` table
 //! ([`crate::store`]) so a restarted daemon can put them back.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -108,6 +108,8 @@ pub enum ResizeIntent {
 
 /// What to run in a new terminal.
 pub struct Spec {
+    /// The id a client chose; `None` picks one.
+    pub(crate) id: Option<String>,
     pub(crate) palette: Option<(String, Palette)>,
     pub workspace_id: String,
     pub program: String,
@@ -127,6 +129,18 @@ pub struct Spec {
     /// The account of whoever opened it ([`paseo_core::Caller::grant_account`]):
     /// revoking it, or taking its `workspace.write`, stops the terminal.
     pub account: Option<String>,
+}
+
+/// An id being created with, free again when dropped.
+struct ReservedId {
+    id: String,
+    manager: Arc<Manager>,
+}
+
+impl Drop for ReservedId {
+    fn drop(&mut self) {
+        lock(&self.manager.creating).remove(&self.id);
+    }
 }
 
 /// Input for the pty, acknowledged once written when `ack` is set.
@@ -542,6 +556,8 @@ pub struct Manager {
     pub cfg: TerminalsConfig,
     rt: tokio::runtime::Handle,
     terms: Mutex<HashMap<String, Arc<Term>>>,
+    /// Ids of terminals being created ([`Manager::reserve_id`]).
+    creating: Mutex<HashSet<String>>,
     /// Last change seq when this daemon started: a `terminals` resume from
     /// before it gets a fresh snapshot (the recovered terminals are re-announced).
     boot_seq: u64,
@@ -618,6 +634,7 @@ impl Manager {
             cfg,
             rt: tokio::runtime::Handle::current(),
             terms: Mutex::new(HashMap::new()),
+            creating: Mutex::new(HashSet::new()),
             holder,
             holders: Mutex::new(Vec::new()),
             starting: tokio::sync::Mutex::new(()),
@@ -949,6 +966,21 @@ impl Manager {
         v
     }
 
+    /// Take an id for a new terminal. A client's id may name a terminal that runs or is still
+    /// being created; that is refused, since a second create would take it over.
+    fn reserve_id(self: &Arc<Self>, chosen: Option<String>) -> ApiResult<ReservedId> {
+        let id = chosen.unwrap_or_else(|| new_id("trm"));
+        let mut creating = lock(&self.creating);
+        if lock(&self.terms).contains_key(&id) || !creating.insert(id.clone()) {
+            // The app compares this message (`create_terminal_response.error`).
+            return Err(ApiError::conflict("terminal_id_in_use"));
+        }
+        Ok(ReservedId {
+            id,
+            manager: self.clone(),
+        })
+    }
+
     pub async fn spawn(self: &Arc<Self>, spec: Spec) -> ApiResult<Terminal> {
         if !spec.cwd.is_dir() {
             return Err(ApiError::bad_request(format!(
@@ -956,8 +988,10 @@ impl Manager {
                 spec.cwd.display()
             )));
         }
+        // Held until this returns: by then the terminal is in `terms`, or its create failed.
+        let reserved = self.reserve_id(spec.id)?;
+        let id = reserved.id.clone();
         let holder = self.current_holder().await?;
-        let id = new_id("trm");
         let mut env = BTreeMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".into(), "truecolor".into());

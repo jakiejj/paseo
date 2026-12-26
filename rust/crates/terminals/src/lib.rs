@@ -266,6 +266,7 @@ async fn create(
     caller: &paseo_core::Caller,
     p: CreateParams,
     palette: Option<(String, screen::Palette)>,
+    id: Option<String>,
 ) -> ApiResult<(Terminal, String)> {
     let (workspace_id, cwd) =
         workspace::resolve(m, caller, p.workspace_id.as_deref(), p.cwd.as_deref()).await?;
@@ -296,6 +297,7 @@ async fn create(
     let launch_dir = cwd.to_string_lossy().into_owned();
     let term = m
         .spawn(Spec {
+            id,
             workspace_id,
             palette,
             cwd,
@@ -338,6 +340,7 @@ async fn script_start(
     let (program, args) = script_shell(script.command());
     let t = m
         .spawn(Spec {
+            id: None,
             workspace_id: p.workspace_id.clone(),
             program,
             args,
@@ -404,7 +407,7 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         .mcp(),
         move |req, p: CreateParams| {
             let m = mm.clone();
-            async move { create(&m, &req.caller, p, None).await.map(|(t,_)| t) }
+            async move { create(&m, &req.caller, p, None, None).await.map(|(t,_)| t) }
         },
     );
     let mm = m.clone();

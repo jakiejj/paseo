@@ -11,6 +11,8 @@ function unsupportedMember(name: string): (...args: unknown[]) => unknown {
   switch (name) {
     // This shared fire-and-forget callback cannot surface a failed promise.
     case "sendBrowserAutomationExecuteResponse":
+    // The app calls this when the signed-in account changes. RS has no synced partitions to reset.
+    case "resetSyncPartitions":
       return () => undefined;
     case "sendHeartbeat":
     case "agentQueue":
@@ -21,6 +23,7 @@ function unsupportedMember(name: string): (...args: unknown[]) => unknown {
     case "onAgentAttentionRequired":
     case "onTerminalStreamEvent":
     case "subscribeAgentTimeline":
+    case "fetchAgentTimelinePages":
       return () => {
         throw notSupported(name);
       };

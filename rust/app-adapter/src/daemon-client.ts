@@ -97,10 +97,13 @@ import {
   type DaemonHelloRejection,
   DaemonHelloRejectedError,
   DaemonRpcError,
+  describeDaemonRpcError,
+  DictationStreamError,
   getDaemonAuthFailureReason,
   getDaemonHelloRejection,
   normalizeHelloRejection,
   notSupported,
+  toDictationStreamError,
 } from "./errors";
 import {
   optionControls,
@@ -185,6 +188,8 @@ export {
   type DaemonHelloRejection,
   DaemonHelloRejectedError,
   DaemonRpcError,
+  describeDaemonRpcError,
+  DictationStreamError,
   getDaemonAuthFailureReason,
   getDaemonHelloRejection,
   normalizeHelloRejection,
@@ -482,6 +487,11 @@ function mcpServerFeatures(capabilities: readonly string[]): {
 } {
   if (!capabilities.includes("mcp_server")) return {};
   return { mcpServer: true, mcpServerOAuth: capabilities.includes("mcp_server_oauth") };
+}
+
+/** A new terminal takes the id the app chose, so its tab opens before the host answers. */
+function terminalFeatures(capabilities: readonly string[]): { terminalCreateWithId?: true } {
+  return capabilities.includes("terminal_create_with_id") ? { terminalCreateWithId: true } : {};
 }
 
 /** `background_workspaces` covers background workspaces and background agents together. */
@@ -880,6 +890,21 @@ interface DictationStartResult {
   session: string;
   channel: number;
   preview?: boolean;
+}
+
+interface StartDictationStreamOptions {
+  timeoutMs?: number;
+}
+
+const DICTATION_START_TIMEOUT_MS = 30_000;
+/**
+ * The host transcribes the whole clip in this call and limits that work by the clip's length. The
+ * app repeats a clip that timed out, so giving up early would only transcribe it again.
+ */
+const DICTATION_FINISH_TIMEOUT_MS = 30 * 60_000;
+
+function unknownDictation(dictationId: string): DictationStreamError {
+  return new DictationStreamError(`No dictation stream ${dictationId}`, { retryable: true });
 }
 
 interface DictationSession {
@@ -1346,6 +1371,7 @@ class AdapterDaemonClient {
         // "All changes" (trunk vs the working copy); see view-models/git-diff.ts jjDiffParams.
         checkoutDiffAll: true,
         terminalCollection: true,
+        ...terminalFeatures(info.capabilities),
         // The pane reads `terminal.output` itself (terminal-stream-controller.rust.ts); it
         // refuses to attach without this flag.
         "terminal-restore-modes": true,
@@ -4811,11 +4837,16 @@ class AdapterDaemonClient {
 
   // ---------------------------------------------------------------- dictation
 
-  async startDictationStream(dictationId: string, format: string): Promise<void> {
-    const started = this.callEntry<DictationStartResult>("dictation.start", {
-      mime: format,
-      preview: true,
-    });
+  async startDictationStream(
+    dictationId: string,
+    format: string,
+    options?: StartDictationStreamOptions,
+  ): Promise<void> {
+    const started = this.conn.call<DictationStartResult>(
+      "dictation.start",
+      { mime: format, preview: true },
+      { timeoutMs: options?.timeoutMs ?? DICTATION_START_TIMEOUT_MS },
+    );
     // Chunks are chained on this promise so uploads keep their order.
     started.catch(() => undefined);
     const stream: DictationSession = { chain: started, previewAbort: new AbortController() };
@@ -4825,7 +4856,7 @@ class AdapterDaemonClient {
       if (result.preview) this.scheduleDictationPreview(dictationId, stream, result.session, 2_500);
     } catch (error) {
       if (this.dictation.get(dictationId) === stream) this.dictation.delete(dictationId);
-      throw error;
+      throw toDictationStreamError(error);
     }
   }
 
@@ -4868,15 +4899,27 @@ class AdapterDaemonClient {
     return stream;
   }
 
-  sendDictationStreamChunk(dictationId: string, seq: number, audio: string, _format: string): void {
+  /** Rejects when the chunk could not be sent, so the app starts the clip over. */
+  async sendDictationStreamChunk(
+    dictationId: string,
+    seq: number,
+    audio: string,
+    _format: string,
+  ): Promise<void> {
     const s = this.dictation.get(dictationId);
-    if (!s) throw new DaemonRpcError("not_found", `No dictation stream ${dictationId}`);
-    s.chain = s.chain.then((started) => {
+    if (!s) throw unknownDictation(dictationId);
+    const sent = s.chain.then((started) => {
       this.conn.upload(started.channel, decodeBase64(audio), false);
       // The app waits for an ack per chunk before it finishes the clip.
       this.dispatch({ type: "dictation_stream_ack", payload: { dictationId, ackSeq: seq } });
       return started;
     });
+    s.chain = sent;
+    try {
+      await sent;
+    } catch (error) {
+      throw toDictationStreamError(error);
+    }
   }
 
   async finishDictationStream(
@@ -4884,13 +4927,19 @@ class AdapterDaemonClient {
     _finalSeq: number,
   ): Promise<{ dictationId: string; text: string }> {
     const s = this.takeDictationStream(dictationId);
-    if (!s) throw new DaemonRpcError("not_found", `No dictation stream ${dictationId}`);
-    const started = await s.chain;
-    this.conn.upload(started.channel, new Uint8Array(0), true);
-    const r = await this.callEntry<{ text: string }>("dictation.finish", {
-      session: started.session,
-    });
-    return { dictationId, text: r.text };
+    if (!s) throw unknownDictation(dictationId);
+    try {
+      const started = await s.chain;
+      this.conn.upload(started.channel, new Uint8Array(0), true);
+      const r = await this.conn.call<{ text: string }>(
+        "dictation.finish",
+        { session: started.session },
+        { timeoutMs: DICTATION_FINISH_TIMEOUT_MS },
+      );
+      return { dictationId, text: r.text };
+    } catch (error) {
+      throw toDictationStreamError(error);
+    }
   }
 
   cancelDictationStream(dictationId: string): void {

@@ -22,6 +22,17 @@ struct CreateTerminal {
     size: Option<TerminalSize>,
     default_colors: Option<Colors>,
     client: Option<String>,
+    /// The new terminal's id, so the client can show it before the answer: 1 to 256 of
+    /// `A-Z a-z 0-9 _ -`. A taken one is answered with the error `terminal_id_in_use`.
+    terminal_id: Option<String>,
+}
+
+fn check_id(id: String) -> ApiResult<String> {
+    let safe = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
+    if id.is_empty() || id.len() > 256 || !id.bytes().all(safe) {
+        return Err(ApiError::bad_request("terminalId is not a valid id"));
+    }
+    Ok(id)
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -81,6 +92,7 @@ async fn launch(
             rows: p.size.map(|s| s.rows),
         },
         palette,
+        p.terminal_id.map(check_id).transpose()?,
     )
     .await
 }
@@ -128,6 +140,7 @@ struct TerminalPalette {
 
 pub(super) fn register(reg: &mut Registry, manager: &Arc<Manager>) {
     reg.capability("terminal_session_commands");
+    reg.capability("terminal_create_with_id");
     let mm = manager.clone();
     reg.method(
         "terminal.session.create",
