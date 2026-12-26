@@ -9,7 +9,7 @@ import {
   SettingsSwitch,
 } from "@/components/settings";
 import { Button } from "@/components/ui/button";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { canManageAccess } from "@/devices/can-manage-access";
 import {
   useHostMutations,
@@ -64,7 +64,7 @@ export function RelayRows({ serverId, client }: { serverId: string; client: Rust
   const permissions = useSessionStore((state) => state.sessions[serverId]?.serverInfo?.permissions);
   const connectedThroughRelay =
     useHostRuntimeSnapshot(serverId)?.activeConnection?.type === "relay";
-  const status = useFetchQuery({
+  const status = useLocalQuery({
     queryKey,
     queryFn: () => client.getRelayStatus(),
     // The host's own link to the relay comes and goes.

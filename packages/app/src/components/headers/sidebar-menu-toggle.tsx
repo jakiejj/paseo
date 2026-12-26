@@ -14,8 +14,9 @@ import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/util
 import { useEffectiveOverlay, useLeadingPresentation } from "@/shell-layout/provider";
 import {
   extraMutedIconColorMapping,
-  iconButtonChromeGlyphSize,
   mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeScope,
 } from "@/components/ui/icon-button-chrome";
 import {
   NavigationHistoryButtons,
@@ -25,6 +26,7 @@ import { isSettingsPathname } from "@/navigation/history/model";
 import { exitSettingsNow } from "@/navigation/history/runtime";
 import { useShortcutKeys } from "@/keyboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { ToolbarPill } from "@/components/ui/toolbar-chrome";
 
 const ThemedPanelLeft = withUnistyles(PanelLeft);
 const ThemedArrowUp = withUnistyles(ArrowUp);
@@ -34,6 +36,9 @@ const NO_SHORTCUT_KEYS: ShortcutKey[] = [];
 interface SidebarMenuToggleProps {
   style?: StyleProp<ViewStyle>;
   tooltipSide?: "left" | "right" | "top" | "bottom";
+  /** Wraps the rendered wide toggle in a 48pt `ToolbarPill` on touch (omits the pill when hidden). */
+  pill?: boolean;
+  pillTestID?: string;
   testID?: string;
   nativeID?: string;
 }
@@ -73,6 +78,8 @@ function SidebarMenuToggleButton({
   dataSet?: Record<string, string>;
 }) {
   const { t } = useTranslation();
+  const chromeScope = useIconButtonChromeScope();
+  const glyphSize = useIconButtonChromeGlyphSize("large");
   const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
   const toggleAgentListForLayout = usePanelStore((state) => state.toggleAgentListForLayout);
   const toggleShortcutKeys = useMemo(
@@ -85,6 +92,7 @@ function SidebarMenuToggleButton({
   }, [toggleAgentListForLayout, isMobile]);
 
   const accessibilityState = useMemo(() => ({ expanded: isOpen }), [isOpen]);
+  const useExtraMuted = extraMutedIdleIcon && chromeScope !== "pill";
 
   return (
     <HeaderToggleButton
@@ -102,11 +110,11 @@ function SidebarMenuToggleButton({
       accessibilityState={accessibilityState}
     >
       {isMobile ? (
-        <MobileMenuIcon extraMuted={extraMutedIdleIcon} />
+        <MobileMenuIcon extraMuted={useExtraMuted} />
       ) : (
         <ThemedPanelLeft
-          size={iconButtonChromeGlyphSize("large")}
-          uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
+          size={glyphSize}
+          uniProps={useExtraMuted ? extraMutedIconColorMapping : mutedIconColorMapping}
         />
       )}
     </HeaderToggleButton>
@@ -129,6 +137,7 @@ export function ExitSettingsButton({
   const { t } = useTranslation();
   const exitKeys = useShortcutKeys("paseo/settings.toggle")?.[0] ?? NO_SHORTCUT_KEYS;
   const label = t("shell.navigation.exitSettings");
+  const glyphSize = useIconButtonChromeGlyphSize("large");
   return (
     <HeaderToggleButton
       onPress={exitSettingsNow}
@@ -143,7 +152,7 @@ export function ExitSettingsButton({
       accessibilityLabel={label}
     >
       <ThemedArrowUp
-        size={iconButtonChromeGlyphSize("large")}
+        size={glyphSize}
         strokeWidth={1.5}
         uniProps={extraMutedIdleIcon ? extraMutedIconColorMapping : mutedIconColorMapping}
       />
@@ -151,22 +160,51 @@ export function ExitSettingsButton({
   );
 }
 
-export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
-  const isMobile = useIsCompactFormFactor();
+export type WideSidebarMenuToggleSlot = "hidden" | "placeholder" | "button";
+
+/**
+ * Single source of truth for what `SidebarMenuToggle` renders on wide layouts so callers budgeting
+ * top-row width never drift from corner ownership, window-control obstruction, or overlay state.
+ */
+export function useWideSidebarMenuToggleSlot(): WideSidebarMenuToggleSlot {
   const ownsTopLeft = useOwnsWindowChromeCorner("top-left");
   const hasTopLeftWindowControls = useHasWindowChromeObstruction("top-left");
   const leftSidebarPresentation = useLeadingPresentation();
   const isOverlayOpen = useEffectiveOverlay() === "leading";
+
+  if (!ownsTopLeft) {
+    return "hidden";
+  }
+  // Without left window controls, the sidebar's own top bar owns the toggle while docked or open.
+  if (!hasTopLeftWindowControls && leftSidebarPresentation === "dock") {
+    return "hidden";
+  }
+  if (hasTopLeftWindowControls || (leftSidebarPresentation === "overlay" && isOverlayOpen)) {
+    return "placeholder";
+  }
+  return "button";
+}
+
+export function SidebarMenuToggle({
+  style,
+  pill = false,
+  pillTestID = "header-sidebar-pill",
+  ...props
+}: SidebarMenuToggleProps = {}) {
+  const isMobile = useIsCompactFormFactor();
+  const chromeScope = useIconButtonChromeScope();
+  const wideSlot = useWideSidebarMenuToggleSlot();
+  const inPill = chromeScope === "pill";
   const resolvedStyle = useMemo(
-    () => [isMobile ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
-    [isMobile, style],
+    () => [isMobile || inPill ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
+    [inPill, isMobile, style],
   );
   const placeholderStyle = useMemo(
     () => [headerIconSlotStyle.slot, resolvedStyle],
     [resolvedStyle],
   );
 
-  if (!isMobile && !ownsTopLeft) {
+  if (!isMobile && wideSlot === "hidden") {
     return null;
   }
 
@@ -174,15 +212,7 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
     return <SidebarMenuToggleButton {...props} isMobile resolvedStyle={resolvedStyle} />;
   }
 
-  // Without left window controls, the sidebar's own top bar owns the toggle while docked or open.
-  if (!isMobile && !hasTopLeftWindowControls && leftSidebarPresentation === "dock") {
-    return null;
-  }
-
-  if (
-    !isMobile &&
-    (hasTopLeftWindowControls || (leftSidebarPresentation === "overlay" && isOverlayOpen))
-  ) {
+  if (wideSlot === "placeholder") {
     return (
       <View pointerEvents="none" style={styles.desktopRow}>
         <View style={placeholderStyle}>
@@ -193,17 +223,29 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
     );
   }
 
-  return (
+  const button = (
     <View style={styles.desktopRow}>
       <SidebarMenuToggleButton {...props} isMobile={false} resolvedStyle={resolvedStyle} />
       <NavigationHistoryButtons tooltipSide={props.tooltipSide ?? "right"} />
     </View>
   );
+  if (pill) {
+    return (
+      <ToolbarPill floating={false} testID={pillTestID}>
+        {button}
+      </ToolbarPill>
+    );
+  }
+  return button;
 }
 
 export function WindowSidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = {}) {
   const inSettings = isSettingsPathname(usePathname());
-  const resolvedStyle = useMemo(() => [styles.leadingToggleWide, style], [style]);
+  const chromeScope = useIconButtonChromeScope();
+  const resolvedStyle = useMemo(
+    () => [chromeScope === "pill" ? styles.leadingToggleCompact : styles.leadingToggleWide, style],
+    [chromeScope, style],
+  );
   return (
     // The row sits outside a drag container, so its controls reserve their own no-drag area.
     <View style={styles.desktopRow} dataSet={WINDOW_NO_DRAG_DATASET}>

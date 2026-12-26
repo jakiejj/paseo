@@ -631,6 +631,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
         workspaceRequestReceipts: z.boolean().optional(),
         creationLifecycle: z.boolean().optional(),
+        // COMPAT(terminalCreateWithId): added in v0.23.0, remove gate after 2027-06-26.
+        terminalCreateWithId: z.boolean().optional(),
         // COMPAT(hubAgentRpc): added in v0.8.0; remove gate after 2027-03-05.
         hubAgentRpc: z.boolean().optional(),
         // COMPAT(pluginRequired): added in v0.20.4, remove gate after 2027-06-09 once daemon floor supports required plugins.
@@ -942,6 +944,10 @@ export const ServerInfoStatusPayloadSchema = z
         projectCustomIcon: z.boolean().optional(),
         // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
         unarchiveAgent: z.boolean().optional(),
+        // COMPAT(syncErrorCodes): added in v0.23.0, remove gate after 2027-06-26.
+        syncErrorCodes: z.boolean().optional(),
+        // COMPAT(liveHeartbeats): added in v0.23.0, remove gate after 2027-06-26.
+        liveHeartbeats: z.boolean().optional(),
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.

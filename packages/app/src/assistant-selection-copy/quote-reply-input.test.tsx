@@ -93,6 +93,9 @@ vi.mock("@/hooks/use-dictation", async () => {
     },
   };
 });
+vi.mock("@/hooks/use-settings", () => ({
+  useAppSettings: () => ({ settings: { muteAudioWhileDictating: true } }),
+}));
 vi.mock("@/hooks/use-is-dictation-ready", () => ({ useIsDictationReady: () => fake.ready }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => ({ isConnected: true }),

@@ -1,5 +1,6 @@
 import { Terminal } from "@xterm/headless";
 import { describe, expect, it } from "vitest";
+import type { TerminalReplayCommitResult } from "@/components/terminal-emulator-contract";
 import type { TopicHandlers, TopicSource } from "@/subscriptions/source";
 import {
   TerminalStreamController,
@@ -17,7 +18,11 @@ interface OpenSub {
 const encode = (text: string) => new TextEncoder().encode(text);
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 
-function setup(cursor: TerminalStreamCursor = { offset: null }, emulator?: Terminal) {
+function setup(
+  cursor: TerminalStreamCursor = { offset: null },
+  emulator?: Terminal,
+  commit: Promise<TerminalReplayCommitResult> = Promise.resolve("committed"),
+) {
   const subs: OpenSub[] = [];
   const source: TopicSource = {
     subscribe(topic, params, handlers, options) {
@@ -57,6 +62,7 @@ function setup(cursor: TerminalStreamCursor = { offset: null }, emulator?: Termi
       }
       if (event.type === "data") emulator?.write(event.data);
       replay.push(event.type === "data" ? `data:${decode(event.data)}` : event.type);
+      return event.type === "end" ? commit : undefined;
     },
     onExit: (terminalId) => exits.push(terminalId),
     onStatusChange: (status) => statuses.push(status),
@@ -67,18 +73,20 @@ function setup(cursor: TerminalStreamCursor = { offset: null }, emulator?: Termi
 }
 
 describe("TerminalStreamController (Rust)", () => {
-  it("replays a fresh snapshot, then counts output bytes into the cursor", () => {
+  it("replays a fresh snapshot, then counts output bytes into the cursor", async () => {
     const t = setup();
     t.controller.setTerminal({ terminalId: "t1" });
     expect(t.resizes).toEqual([
       { terminalId: "t1", message: { type: "resize", rows: 24, cols: 80, intent: "claim" } },
     ]);
     expect(t.last()).toMatchObject({ params: { id: "t1" }, from: undefined });
-    expect(t.statuses.at(-1)).toEqual({ terminalId: "t1", isAttaching: true, error: null });
+    expect(t.statuses.at(-1)).toEqual({ status: "attaching", terminalId: "t1" });
 
     t.last().handlers.snapshot({ cols: 80, rows: 24, replay: "$ " }, { resumed: false, seq: 100 });
     expect(t.replay).toEqual(["begin", "data:$ ", "end"]);
-    expect(t.statuses.at(-1)).toEqual({ terminalId: "t1", isAttaching: false, error: null });
+    expect(t.statuses.at(-1)).toEqual({ status: "attaching", terminalId: "t1" });
+    await Promise.resolve();
+    expect(t.statuses.at(-1)).toEqual({ status: "attached", terminalId: "t1" });
     expect(t.cursor.offset).toBe(100);
 
     t.last().handlers.binary?.(encode("ls\r\n"));
@@ -99,7 +107,7 @@ describe("TerminalStreamController (Rust)", () => {
     expect(next.last().from).toBe(5);
     next.last().handlers.snapshot(undefined, { resumed: true, seq: 5 });
     expect(next.replay).toEqual([]);
-    expect(next.statuses.at(-1)).toEqual({ terminalId: "t1", isAttaching: false, error: null });
+    expect(next.statuses.at(-1)).toEqual({ status: "attached", terminalId: "t1" });
     next.last().handlers.binary?.(encode(" world"));
     expect(next.output).toEqual([" world"]);
     expect(next.cursor.offset).toBe(11);
@@ -192,16 +200,20 @@ describe("TerminalStreamController (Rust)", () => {
     t.last().handlers.closed(Object.assign(new Error("gone"), { code: "not_found" }));
     expect(t.exits).toEqual(["t1"]);
     expect(t.cursor.offset).toBeNull();
-    expect(t.statuses.at(-1)).toEqual({
-      terminalId: "t1",
-      isAttaching: false,
-      error: "Terminal exited",
-    });
+    expect(t.statuses.at(-1)).toEqual({ status: "exited", terminalId: "t1" });
 
     t.controller.setTerminal({ terminalId: "t2" });
     t.last().handlers.closed(Object.assign(new Error("denied"), { code: "forbidden" }));
     expect(t.exits).toEqual(["t1"]);
-    expect(t.statuses.at(-1)).toEqual({ terminalId: "t2", isAttaching: false, error: "denied" });
+    expect(t.statuses.at(-1)).toEqual({ status: "failed", terminalId: "t2", error: "denied" });
+  });
+
+  it("stays attaching when the emulator discarded the replay", async () => {
+    const t = setup({ offset: null }, undefined, Promise.resolve("discarded"));
+    t.controller.setTerminal({ terminalId: "t1" });
+    t.last().handlers.snapshot({ replay: "$ " }, { resumed: false, seq: 2 });
+    await Promise.resolve();
+    expect(t.statuses.at(-1)).toEqual({ status: "attaching", terminalId: "t1" });
   });
 
   it("ignores a released stream and closes it when the terminal changes", () => {
@@ -214,6 +226,6 @@ describe("TerminalStreamController (Rust)", () => {
     expect(t.output).toEqual([]);
     t.controller.setTerminal({ terminalId: null });
     expect(t.last().closed).toBe(true);
-    expect(t.statuses.at(-1)).toEqual({ terminalId: null, isAttaching: false, error: null });
+    expect(t.statuses.at(-1)).toEqual({ status: "idle" });
   });
 });

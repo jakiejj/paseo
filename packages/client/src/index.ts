@@ -194,6 +194,7 @@ export type { PaseoRequestOptions };
 export {
   AgentProviderSwitchError,
   DaemonRpcError,
+  DictationStreamError,
   HostFeatureUnsupportedError,
   buildDeviceAuthTranscript,
   createMemoryDeviceKeyStore,
@@ -207,7 +208,9 @@ export {
   type AccessSessionEvictTarget,
   type DeviceKeypair,
   type DeviceKeyStore,
+  type DictationStreamErrorOptions,
   type PerDaemonDeviceKeys,
+  type StartDictationStreamOptions,
 } from "./daemon-client.js";
 export type {
   AccessAccountAvatarGetResponse,
@@ -241,6 +244,7 @@ export {
   ARCHIVE_HEAD_LIMIT,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
 } from "@getpaseo/protocol/sync/resources";
 export type {
   SyncCollectionDescriptor,
@@ -251,7 +255,13 @@ export type {
   SyncUpdatePayload,
 } from "@getpaseo/protocol/sync/descriptor";
 export {
+  type CollectionReducer,
   type CollectionState,
+  createCollectionReducer,
+  decodePersistedSyncState,
+  encodePersistedSyncState,
+  formatSyncPartitionKey,
+  parseSyncPartitionKey,
   type PersistedSyncState,
   type SyncBackoff,
   type SyncOptimisticHandle,
@@ -1816,8 +1826,8 @@ function createAgentHandleFactory(
           let lastReportedError: Error | null = null;
           const deliver = () => {
             const snapshot = store.getSnapshot();
-            if (snapshot.status === "error") {
-              if (snapshot.error && snapshot.error !== lastReportedError) {
+            if (snapshot.error) {
+              if (snapshot.error !== lastReportedError) {
                 lastReportedError = snapshot.error;
                 if (options?.onError) options.onError(snapshot.error);
                 else console.error("Agent queue subscription failed", snapshot.error);

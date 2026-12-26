@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
-import { useFetchQuery } from "@/data/query";
+import { useHostQuery } from "@/data/host-query";
 import { resolveAgentRoute, type AgentRouteLookup } from "@/navigation/agent-route-resolution";
 import { AgentRouteResolutionView } from "@/navigation/agent-route-resolution-view";
 import { backFromUnavailableHostRoute } from "@/navigation/history/runtime";
@@ -36,7 +36,6 @@ function HostAgentReadyRouteContent() {
   const serverId = readStringParam(params.serverId);
   const agentId = readStringParam(params.agentId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const client = runtimeSnapshot?.client ?? null;
   const connectionStatus = runtimeSnapshot?.connectionStatus ?? "connecting";
   const hostName = useHostDisplayName(serverId);
   const agentWorkspaceId = useSessionStore((state) => {
@@ -51,19 +50,11 @@ function HostAgentReadyRouteContent() {
       .prepareAgentRoute(serverId, agentId)
       .catch(() => undefined);
   }, [agentId, agentWorkspaceId, serverId]);
-  const shouldLookupAgent = canLookupAgentRoute({
+  const shouldLookupAgent = Boolean(serverId && agentId && !agentWorkspaceId);
+  const lookupQuery = useHostQuery({
     serverId,
-    agentId,
-    hasClient: client !== null,
-    connectionStatus,
-    agentWorkspaceId,
-  });
-  const lookupQuery = useFetchQuery({
-    queryKey: ["agentRouteResolution", serverId, agentId, runtimeSnapshot?.clientGeneration ?? 0],
-    queryFn: async () => {
-      if (!client) {
-        throw new Error("Target host client is unavailable");
-      }
+    queryKey: ["agentRouteResolution", serverId, agentId],
+    read: async (client) => {
       const result = await client.fetchAgent({ agentId });
       return result?.agent?.workspaceId ?? null;
     },
@@ -162,22 +153,6 @@ function HostAgentReadyRouteContent() {
 
 function readStringParam(value: string | undefined): string {
   return typeof value === "string" ? value : "";
-}
-
-function canLookupAgentRoute(input: {
-  serverId: string;
-  agentId: string;
-  hasClient: boolean;
-  connectionStatus: string;
-  agentWorkspaceId: string | null;
-}): boolean {
-  return Boolean(
-    input.serverId &&
-    input.agentId &&
-    input.hasClient &&
-    input.connectionStatus === "online" &&
-    !input.agentWorkspaceId,
-  );
 }
 
 function resolveAgentRouteNavigationKey(

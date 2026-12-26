@@ -1,11 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo } from "react";
 import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
+import { useHostQuery } from "@/data/host-query";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { readHostProjectConfig } from "@/project-config/operations";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useDeferredActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import {
   buildWorktreeSetupCalloutPolicy,
@@ -14,15 +13,13 @@ import {
 } from "./worktree-setup-callout-policy";
 
 export function WorktreeSetupCalloutSource() {
-  const selection = useActiveWorkspaceSelection();
+  const selection = useDeferredActiveWorkspaceSelection();
   const selectedWorkspaceProject = useWorkspaceFields(
     selection?.serverId ?? null,
     selection?.workspaceId ?? null,
     (workspace) => selectActiveGitWorkspaceProject(selection?.serverId ?? "", workspace),
   );
   const activeProject = selectedWorkspaceProject;
-  const client = useHostRuntimeClient(activeProject?.serverId ?? "");
-  const isConnected = useHostRuntimeIsConnected(activeProject?.serverId ?? "");
   const callouts = useSidebarCallouts();
   const router = useRouter();
   const openProjectSettings = useStableEvent(() => {
@@ -32,15 +29,19 @@ export function WorktreeSetupCalloutSource() {
     router.navigate(buildWorktreeSetupCalloutPolicy(activeProject).projectSettingsRoute);
   });
 
-  const readQuery = useQuery({
+  const readQuery = useHostQuery({
+    serverId: activeProject?.serverId,
     queryKey: ["project-config", activeProject?.serverId ?? "", activeProject?.repoRoot ?? ""],
-    queryFn: () => {
-      if (!client || !activeProject) {
+    read: (hostClient) => {
+      if (!activeProject) {
         throw new Error("Project config query requires an active git workspace");
       }
-      return readHostProjectConfig(client, activeProject.repoRoot);
+      return readHostProjectConfig(hostClient, activeProject.repoRoot);
     },
-    enabled: Boolean(client && isConnected && activeProject),
+    enabled: Boolean(activeProject),
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     retry: false,
   });
 

@@ -1,7 +1,7 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsRow } from "@/components/settings";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useRustSource } from "@/rust-v2/source";
 import { formatMessageTimestamp } from "@/utils/time";
@@ -29,7 +29,7 @@ export function AgentHolderUpdateCard({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const connected = useHostRuntimeIsConnected(serverId);
   const source = useRustSource(serverId);
-  const status = useFetchQuery({
+  const status = useLocalQuery({
     queryKey: ["rust-host-holder-status", serverId],
     queryFn: async () =>
       HolderStatusSchema.parse(

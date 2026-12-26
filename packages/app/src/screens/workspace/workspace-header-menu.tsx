@@ -1,5 +1,5 @@
 import type { WorkspaceCompactHeaderActions } from "./adaptive-workspace-chrome";
-import React, { useCallback, useMemo, type ReactElement } from "react";
+import React, { Fragment, useCallback, useMemo, type ReactElement } from "react";
 import { View } from "react-native";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -19,13 +19,20 @@ import {
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  type MenuPageDefinition,
 } from "@/components/ui/dropdown-menu";
 import {
   extraMutedIconColorMapping,
-  iconButtonChromeGlyphSize,
-  iconButtonChromeStyle,
+  mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
+  useIconButtonChromeHitSlop,
+  useIconButtonChromeScope,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { useWorkspaceGitMenuPage } from "@/git/workspace-actions";
+import { useVerticalBarOverflow } from "@/window-layout";
+import type { WorkspaceFileLocation } from "@/workspace/file-open";
+import { useWorkspaceOpenInEditorMenuPage } from "@/workspace/open-in-editor/button";
 import { useArchivedAgentsMenu } from "@/archived-agents";
 import { Shortcut } from "@/components/ui/shortcut";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
@@ -65,10 +72,12 @@ const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorM
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
+  const chromeScope = useIconButtonChromeScope();
+  const glyphSize = useIconButtonChromeGlyphSize("large");
   return (
     <ThemedEllipsis
-      size={iconButtonChromeGlyphSize("large")}
-      uniProps={extraMutedIconColorMapping}
+      size={glyphSize}
+      uniProps={chromeScope === "pill" ? mutedIconColorMapping : extraMutedIconColorMapping}
     />
   );
 }
@@ -170,50 +179,87 @@ function WorkspaceHeaderWorkspaceActionItems({
   );
 }
 
-function workspaceHeaderMenuButtonStyle({
-  hovered,
-  pressed,
-  open,
-}: {
-  hovered: boolean;
-  pressed: boolean;
-  open: boolean;
-}) {
-  return iconButtonChromeStyle({ size: "large", state: { hovered, pressed, open } });
+export interface WorkspaceHeaderCollapsedAccessories {
+  cwd: string | null;
+  projectId: string | null;
+  activeFile?: WorkspaceFileLocation | null;
+  scripts: UseWorkspaceScriptsMenuPagesInput;
 }
 
 /**
- * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
+ * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only,
+ * plus any labelled workspace accessories folded in on narrow wide-touch top rows.
  */
 export interface WorkspaceHeaderMenuDesktopProps extends WorkspaceHeaderWorkspaceActions {
   workspace: WorkspaceRef;
+  collapsedAccessories?: WorkspaceHeaderCollapsedAccessories | null;
 }
 
-export function WorkspaceHeaderMenuDesktop({
+function VerticalBarOverflowMenuSection() {
+  const overflowTriggers = useVerticalBarOverflow();
+  if (overflowTriggers.length === 0) return null;
+  return (
+    <>
+      {overflowTriggers.map((trigger) => (
+        <Fragment key={trigger.id}>{trigger.overflowMenuItem}</Fragment>
+      ))}
+      <DropdownMenuSeparator />
+    </>
+  );
+}
+
+function WorkspaceHeaderMenuDesktopFrame({
   workspace,
+  extraPages,
+  extraItems,
+  needsAttention = false,
   ...workspaceActions
-}: WorkspaceHeaderMenuDesktopProps) {
+}: WorkspaceHeaderWorkspaceActions & {
+  workspace: WorkspaceRef;
+  extraPages?: readonly MenuPageDefinition[];
+  extraItems?: ReactElement | null;
+  needsAttention?: boolean;
+}) {
   const { t } = useTranslation();
+  const [isOpen, setIsOpen] = useKeyedState(workspace.key, false);
+  const chromeScope = useIconButtonChromeScope();
+  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
   // FORK(rs-workspace-menu): RS rows (History, Pull request, Threads, Move to host) and their sheet.
   const rustMenu = useRustWorkspaceMenu(workspace.serverId, workspace.workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
+  const pages = useMemo(
+    () => (extraPages ? [...extraPages, ...archivedAgents.pages] : archivedAgents.pages),
+    [archivedAgents.pages, extraPages],
+  );
   return (
     <>
-      <DropdownMenu>
+      <DropdownMenu open={isOpen} onOpenChange={setIsOpen}>
         <DropdownMenuTrigger
           testID="workspace-header-menu-trigger"
-          style={workspaceHeaderMenuButtonStyle}
+          style={triggerStyle}
+          hitSlop={chromeHitSlop}
           accessibilityRole="button"
-          accessibilityLabel={t("workspace.header.actions.workspaceActions")}
+          accessibilityLabel={
+            needsAttention
+              ? t("workspace.header.actions.workspaceActionsUnhealthy")
+              : t("workspace.header.actions.workspaceActions")
+          }
         >
-          <WorkspaceHeaderMenuTriggerIcon />
+          {needsAttention ? (
+            <WorkspaceHeaderMenuAttentionTriggerIcon />
+          ) : (
+            <WorkspaceHeaderMenuTriggerIcon />
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent
-          align="start"
+          align={chromeScope === "pill" ? "end" : "start"}
           width={220}
           testID="workspace-header-menu"
-          pages={archivedAgents.pages}
+          pages={pages}
         >
+          <VerticalBarOverflowMenuSection />
+          {extraItems}
           {rustMenu.rows}
           <WorkspaceHeaderWorkspaceActionItems
             {...workspaceActions}
@@ -226,15 +272,80 @@ export function WorkspaceHeaderMenuDesktop({
   );
 }
 
+function WorkspaceHeaderMenuCollapsedDesktop({
+  workspace,
+  collapsedAccessories,
+  ...workspaceActions
+}: Omit<WorkspaceHeaderMenuDesktopProps, "collapsedAccessories"> & {
+  collapsedAccessories: WorkspaceHeaderCollapsedAccessories;
+}) {
+  const gitMenu = useWorkspaceGitMenuPage({
+    serverId: workspace.serverId,
+    workspaceId: workspace.workspaceId,
+    cwd: collapsedAccessories.cwd,
+  });
+  const openInEditorMenu = useWorkspaceOpenInEditorMenuPage({
+    serverId: workspace.serverId,
+    cwd: collapsedAccessories.cwd,
+    projectId: collapsedAccessories.projectId,
+    activeFile: collapsedAccessories.activeFile,
+  });
+  const scriptsMenu = useWorkspaceScriptsMenuPages(collapsedAccessories.scripts);
+  const pluginMenu = usePluginWorkspaceMenu(workspace.serverId, workspace.workspaceId);
+  const extraPages = useMemo(
+    () => [...gitMenu.pages, ...scriptsMenu.pages, ...pluginMenu.pages, ...openInEditorMenu.pages],
+    [gitMenu.pages, openInEditorMenu.pages, pluginMenu.pages, scriptsMenu.pages],
+  );
+  const hasAny = Boolean(
+    gitMenu.trigger ||
+    openInEditorMenu.trigger ||
+    scriptsMenu.trigger ||
+    pluginMenu.rows.length > 0,
+  );
+  const extraItems = hasAny ? (
+    <>
+      {gitMenu.trigger}
+      {scriptsMenu.trigger}
+      {pluginMenu.rows}
+      {openInEditorMenu.trigger}
+      <DropdownMenuSeparator />
+    </>
+  ) : null;
+  return (
+    <WorkspaceHeaderMenuDesktopFrame
+      workspace={workspace}
+      extraPages={extraPages}
+      extraItems={extraItems}
+      needsAttention={scriptsMenu.needsAttention}
+      {...workspaceActions}
+    />
+  );
+}
+
+export function WorkspaceHeaderMenuDesktop({
+  workspace,
+  collapsedAccessories,
+  ...workspaceActions
+}: WorkspaceHeaderMenuDesktopProps) {
+  if (collapsedAccessories) {
+    return (
+      <WorkspaceHeaderMenuCollapsedDesktop
+        workspace={workspace}
+        collapsedAccessories={collapsedAccessories}
+        {...workspaceActions}
+      />
+    );
+  }
+  return <WorkspaceHeaderMenuDesktopFrame workspace={workspace} {...workspaceActions} />;
+}
+
 interface HeaderMenuProfileItemProps {
   profile: TerminalProfile;
-  disabled: boolean;
   onCreateTerminalWithProfile: (profile: TerminalProfile) => void;
 }
 
 function HeaderMenuProfileItem({
   profile,
-  disabled,
   onCreateTerminalWithProfile,
 }: HeaderMenuProfileItemProps) {
   const handleSelect = useCallback(() => {
@@ -251,7 +362,7 @@ function HeaderMenuProfileItem({
   );
 
   return (
-    <DropdownMenuItem leading={leading} disabled={disabled} onSelect={handleSelect}>
+    <DropdownMenuItem leading={leading} onSelect={handleSelect}>
       {profile.name}
     </DropdownMenuItem>
   );
@@ -263,7 +374,6 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
   workspace: WorkspaceRef;
   scripts: UseWorkspaceScriptsMenuPagesInput;
   showCreateBrowserTab: boolean;
-  createTerminalDisabled: boolean;
   canReopenClosedTab: boolean;
   onReopenClosedTab: () => void;
   onCreateTerminal: (input: { profile: TerminalProfile; paneId?: string }) => void;
@@ -282,7 +392,6 @@ export function WorkspaceHeaderMenuMobile({
   workspace,
   scripts,
   showCreateBrowserTab,
-  createTerminalDisabled,
   canReopenClosedTab,
   onReopenClosedTab,
   onCreateTerminal,
@@ -306,6 +415,7 @@ export function WorkspaceHeaderMenuMobile({
   const { t } = useTranslation();
   const router = useRouter();
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const chromeHitSlop = useIconButtonChromeHitSlop("large");
   const { config } = useDaemonConfig(serverId);
   const profiles = useMemo(
     () => resolveTerminalProfiles(config?.terminalProfiles),
@@ -354,7 +464,7 @@ export function WorkspaceHeaderMenuMobile({
         <DropdownMenuTrigger
           testID="workspace-header-menu-trigger"
           style={triggerStyle}
-          hitSlop={COMPACT_HEADER_BUTTON_HIT_SLOP}
+          hitSlop={chromeHitSlop ?? COMPACT_HEADER_BUTTON_HIT_SLOP}
           accessibilityRole="button"
           accessibilityLabel={
             scriptsMenu.needsAttention
@@ -375,6 +485,7 @@ export function WorkspaceHeaderMenuMobile({
           pages={pages}
           sheetTitle={t("workspace.header.actions.workspaceActions")}
         >
+          <VerticalBarOverflowMenuSection />
           {onExitFocusMode ? (
             <DropdownMenuItem onSelect={onExitFocusMode}>
               {t("workspace.tabs.actions.exitFocusMode")}
@@ -432,7 +543,6 @@ export function WorkspaceHeaderMenuMobile({
             <HeaderMenuProfileItem
               key={profile.id}
               profile={profile}
-              disabled={createTerminalDisabled}
               onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
             />
           ))}

@@ -13,7 +13,7 @@ import { useTranslation } from "react-i18next";
 import { baseColors } from "@/styles/theme";
 import { VolumeMeter } from "./volume-meter";
 import { awaitsDictationDecision, type DictationStatus } from "@/hooks/use-dictation";
-import type { DictationEmptyReason } from "@/dictation/result";
+import type { TransportEmptyReason } from "@/dictation";
 
 interface DictationControlsProps {
   volume: number;
@@ -31,7 +31,7 @@ interface DictationControlsProps {
 const EMPTY_REASON_MESSAGE_KEYS = {
   "no-audio": "message.dictation.empty.noAudio",
   "no-transcript": "message.dictation.empty.noTranscript",
-} as const satisfies Record<DictationEmptyReason, string>;
+} as const satisfies Record<TransportEmptyReason, string>;
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -127,14 +127,10 @@ export function DictationControls({
       <DictationGradientBackground />
       <Pressable
         onPress={handleCancel}
-        disabled={actionsDisabled && !isFailed}
+        disabled={false}
         accessibilityRole="button"
         accessibilityLabel={t("message.dictation.cancel")}
-        style={[
-          recordingStyles.actionButton,
-          recordingStyles.cancelButton,
-          actionsDisabled && recordingStyles.buttonDisabled,
-        ]}
+        style={[recordingStyles.actionButton, recordingStyles.cancelButton]}
       >
         <CancelIcon strokeWidth={2.5} />
       </Pressable>
@@ -285,9 +281,6 @@ const recordingStyles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   actionButtonPrimary: { backgroundColor: theme.colors.accent },
-  buttonDisabled: {
-    opacity: 0.5,
-  },
   loadingContainer: {
     width: TOOLBAR_DISC_SIZE,
     height: TOOLBAR_DISC_SIZE,

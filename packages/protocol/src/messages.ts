@@ -2,6 +2,7 @@ import {
   AgentQueueCollection,
   ArchivedAgentHead,
   ArchivedWorkspaceHead,
+  LiveHeartbeatCollection,
 } from "./sync/resources.js";
 import {
   DAEMON_PERMISSIONS,
@@ -185,6 +186,7 @@ import {
   ChatReadResponseSchema,
   ChatWaitResponseSchema,
 } from "./chat/rpc-schemas.js";
+import { ScheduleSummarySchema } from "./schedule/types.js";
 import {
   ScheduleCreateRequestSchema,
   ScheduleListRequestSchema,
@@ -2087,11 +2089,13 @@ export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayload
 
 export { AgentQueueCollection };
 
+export const AgentQueueMetaSchema = z.object({ held: z.boolean() });
+
 const AgentQueueSyncSchemas = defineSyncCollectionSchemas({
   resource: AgentQueueCollection,
   args: z.object({ agentId: z.string() }),
   item: QueuedAgentMessagePayloadSchema,
-  meta: z.object({ held: z.boolean() }),
+  meta: AgentQueueMetaSchema,
 });
 
 export const AgentQueueSyncRequestMessageSchema = AgentQueueSyncSchemas.request;
@@ -2497,6 +2501,18 @@ const ArchivedAgentHeadSyncSchemas = defineSyncCollectionSchemas({
 export const ArchivedAgentHeadSyncRequestMessageSchema = ArchivedAgentHeadSyncSchemas.request;
 export const ArchivedAgentHeadSyncResponseMessageSchema = ArchivedAgentHeadSyncSchemas.response;
 export const ArchivedAgentHeadUpdateMessageSchema = ArchivedAgentHeadSyncSchemas.update;
+
+export { LiveHeartbeatCollection };
+
+const LiveHeartbeatSyncSchemas = defineSyncCollectionSchemas({
+  resource: LiveHeartbeatCollection,
+  args: z.object({}),
+  item: ScheduleSummarySchema,
+});
+
+export const LiveHeartbeatSyncRequestMessageSchema = LiveHeartbeatSyncSchemas.request;
+export const LiveHeartbeatSyncResponseMessageSchema = LiveHeartbeatSyncSchemas.response;
+export const LiveHeartbeatUpdateMessageSchema = LiveHeartbeatSyncSchemas.update;
 
 export const WorkspaceArchiveListResponseSchema = z.object({
   type: z.literal("workspace.archive.list.response"),
@@ -3420,6 +3436,14 @@ export const CreateTerminalRequestSchema = z.object({
   cwd: z.string(),
   workspaceId: z.string().optional(),
   name: z.string().optional(),
+  // The new terminal's id, chosen by the client so it can refer to the terminal before the host
+  // answers. Opaque; the charset keeps it safe in env vars, URLs and logs. Omitted by CLI/MCP/older
+  // clients, and the host picks one. A taken id is answered with error "terminal_id_in_use".
+  // Gate: server_info.features.terminalCreateWithId.
+  terminalId: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,256}$/)
+    .optional(),
   agentId: z.string().optional(),
   command: z.string().optional(),
   args: z.array(z.string()).optional(),
@@ -3944,6 +3968,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentQueueSyncRequestMessageSchema,
   ArchivedWorkspaceHeadSyncRequestMessageSchema,
   ArchivedAgentHeadSyncRequestMessageSchema,
+  LiveHeartbeatSyncRequestMessageSchema,
   AgentQueueWithdrawRequestMessageSchema,
   AgentQueuePromoteRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
@@ -4525,6 +4550,8 @@ export const AgentStreamMessageSchema = z.object({
     timestamp: z.string(),
     // Present for timeline events. Maps 1:1 to canonical in-memory timeline rows.
     seq: z.number().int().nonnegative().optional(),
+    // The seq where the row this event updates starts. Absent from hosts that do not send it.
+    seqStart: z.number().int().nonnegative().optional(),
     epoch: z.string().optional(),
   }),
 });
@@ -7945,6 +7972,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ArchivedWorkspaceHeadUpdateMessageSchema,
   ArchivedAgentHeadSyncResponseMessageSchema,
   ArchivedAgentHeadUpdateMessageSchema,
+  LiveHeartbeatSyncResponseMessageSchema,
+  LiveHeartbeatUpdateMessageSchema,
   SetAgentTimelineSubscriptionResponseMessageSchema,
   AgentAttentionRequiredMessageSchema,
   AgentForkContextResponseMessageSchema,

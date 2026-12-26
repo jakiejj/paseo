@@ -1,6 +1,5 @@
 export { ComposerDockBackground } from "./internal/background";
 export { ComposerFullscreenBody, ComposerFullscreenFooter } from "./internal/fullscreen";
-import { ScrollView } from "@/components/ui/scroll-view";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import {
   createContext,
@@ -65,44 +64,35 @@ export function ComposerDock({
     },
     [followsWidth],
   );
-  const body = centered ? (
-    <View ref={surfaceRef} style={styles.centered} onLayout={measureViewport}>
-      <View style={styles.form}>
-        <ScrollView style={styles.setup} keyboardShouldPersistTaps="handled">
-          {content}
-        </ScrollView>
-        <View
-          style={
-            fullscreen
-              ? [styles.fullscreenComposer, fullscreenFrame]
-              : [styles.centeredComposer, constraint]
-          }
-        >
-          {composer}
+  const inlineComposer = centered ? styles.centeredComposerContent : styles.composer;
+  const composerFill = fullscreen ? styles.fullscreenFill : inlineComposer;
+  return (
+    <ViewportHeightContext.Provider value={surfaceSize?.height}>
+      <View
+        ref={surfaceRef}
+        style={centered ? styles.centered : styles.surface}
+        onLayout={measureViewport}
+      >
+        <View style={centered ? styles.form : styles.surface}>
+          <View style={centered ? styles.setup : styles.content}>{content}</View>
+          <View
+            style={
+              fullscreen
+                ? [styles.fullscreenComposer, fullscreenFrame]
+                : [
+                    centered ? styles.centeredComposer : styles.composerSlot,
+                    !centered && isComposerFloating && styles.floatingComposer,
+                    constraint,
+                  ]
+            }
+          >
+            <ComposerAutoHideSlot fill={fullscreen}>
+              <View style={composerFill}>{composer}</View>
+            </ComposerAutoHideSlot>
+          </View>
         </View>
         {overlay}
       </View>
-    </View>
-  ) : (
-    <View ref={surfaceRef} style={styles.surface} onLayout={measureViewport}>
-      <View style={styles.content}>{content}</View>
-      <View
-        style={
-          fullscreen
-            ? [styles.fullscreenComposer, fullscreenFrame]
-            : [styles.composerSlot, isComposerFloating && styles.floatingComposer, constraint]
-        }
-      >
-        <ComposerAutoHideSlot fill={fullscreen}>
-          <View style={fullscreen ? styles.fullscreenFill : styles.composer}>{composer}</View>
-        </ComposerAutoHideSlot>
-      </View>
-      {overlay}
-    </View>
-  );
-  return (
-    <ViewportHeightContext.Provider value={surfaceSize?.height}>
-      {body}
     </ViewportHeightContext.Provider>
   );
 }
@@ -151,5 +141,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   form: { flexShrink: 1, width: "100%", maxWidth: theme.contentMaxWidth },
   centeredComposer: { flexShrink: 0 },
+  centeredComposerContent: { width: "100%", flexShrink: 1 },
   setup: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
 }));

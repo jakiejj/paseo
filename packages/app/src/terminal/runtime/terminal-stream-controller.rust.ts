@@ -8,6 +8,8 @@
 // Bytes go to the emulator as they arrive; nothing here buffers or coalesces them, so the latency and
 // backpressure rules in docs/terminal-performance.md stay with the daemon and the emulator.
 
+import type { TerminalReplayEvent } from "@getpaseo/client";
+import type { TerminalReplayCommitResult } from "@/components/terminal-emulator-contract";
 import { i18n } from "@/i18n/i18next";
 import { sendHostTerminalInput } from "@/terminal/commands";
 import { getTopicSource, type TopicHandle } from "@/subscriptions/source";
@@ -23,8 +25,6 @@ export type {
   TerminalStreamControllerStatus,
   TerminalStreamCursor,
 } from "./terminal-stream-controller";
-
-const TERMINAL_EXITED_ERROR = "Terminal exited";
 
 interface TerminalOutputSnapshot {
   cols?: number;
@@ -67,10 +67,10 @@ export class TerminalStreamController {
     this.terminalId = terminalId;
     this.close();
     if (!terminalId) {
-      this.options.onStatusChange?.({ terminalId: null, isAttaching: false, error: null });
+      this.options.onStatusChange?.({ status: "idle" });
       return;
     }
-    this.options.onStatusChange?.({ terminalId, isAttaching: true, error: null });
+    this.options.onStatusChange?.({ status: "attaching", terminalId });
     const source = getTopicSource(this.options.client);
     if (!source) {
       this.failAttach(terminalId, new Error("This host has no terminal stream"));
@@ -81,7 +81,7 @@ export class TerminalStreamController {
     const attached = () => {
       if (!attaching) return;
       attaching = false;
-      this.options.onStatusChange?.({ terminalId, isAttaching: false, error: null });
+      this.options.onStatusChange?.({ status: "attached", terminalId });
     };
     const current = () => !this.disposed && this.terminalId === terminalId;
     try {
@@ -94,7 +94,7 @@ export class TerminalStreamController {
           intent: "claim",
         });
       }
-      this.handle = source.subscribe(
+      const handle = source.subscribe(
         "terminal.output",
         { id: terminalId },
         {
@@ -110,8 +110,19 @@ export class TerminalStreamController {
                   data: new TextEncoder().encode(snapshot.replay),
                 });
               }
-              this.replay(terminalId, { type: "end" });
+              const committed = this.replay(terminalId, { type: "end" });
               cursor.offset = info.seq ?? null;
+              // Attached once the emulator shows the replay. One it discarded leaves this pending,
+              // like `terminal-stream-controller.ts`.
+              void committed?.then(
+                (result) => {
+                  if (result === "committed" && current() && this.handle === handle) attached();
+                  return result;
+                },
+                () => {},
+              );
+              if (!this.options.onReplay) attached();
+              return;
             }
             attached();
           },
@@ -130,13 +141,17 @@ export class TerminalStreamController {
         },
         cursor.offset !== null ? { from: cursor.offset } : undefined,
       );
+      this.handle = handle;
     } catch (error) {
       this.failAttach(terminalId, error);
     }
   }
 
-  private replay(terminalId: string, replay: import("@getpaseo/client").TerminalReplayEvent): void {
-    this.options.onReplay?.({ terminalId, replay });
+  private replay(
+    terminalId: string,
+    replay: TerminalReplayEvent,
+  ): Promise<TerminalReplayCommitResult> | void {
+    return this.options.onReplay?.({ terminalId, replay });
   }
 
   private failAttach(terminalId: string, error: unknown): void {
@@ -144,8 +159,8 @@ export class TerminalStreamController {
     // The emulator keeps its output, so the cursor stays for the next attach.
     this.close();
     this.options.onStatusChange?.({
+      status: "failed",
       terminalId,
-      isAttaching: false,
       error:
         error instanceof Error ? error.message : i18n.t("workspace.terminal.unableToSubscribe"),
     });
@@ -160,11 +175,7 @@ export class TerminalStreamController {
     this.options.onExit?.(input.terminalId);
     this.terminalId = null;
     this.close();
-    this.options.onStatusChange?.({
-      terminalId: input.terminalId,
-      isAttaching: false,
-      error: TERMINAL_EXITED_ERROR,
-    });
+    this.options.onStatusChange?.({ status: "exited", terminalId: input.terminalId });
   }
 
   dispose(): void {
@@ -174,6 +185,6 @@ export class TerminalStreamController {
     this.disposed = true;
     this.terminalId = null;
     this.close();
-    this.options.onStatusChange?.({ terminalId: null, isAttaching: false, error: null });
+    this.options.onStatusChange?.({ status: "idle" });
   }
 }

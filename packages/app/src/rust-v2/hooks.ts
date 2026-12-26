@@ -5,7 +5,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { z } from "zod";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { getRustHostClient } from "@/rust-host/client";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import type { TopicSource } from "@/subscriptions/source";
@@ -54,7 +54,7 @@ const NO_PARAMS = {};
 const okSchema = z.unknown();
 
 export function useRustHostCapabilities(serverId: string, source: TopicSource | null) {
-  const query = useFetchQuery({
+  const query = useLocalQuery({
     queryKey: ["rust-v2-host-info", serverId],
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -147,7 +147,7 @@ export function useJjLog(
 ) {
   const opId = useJjVersion(serverId, source, workspaceId);
   const { revset, limit, enabled = true } = options;
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: jjKey(serverId, workspaceId, opId, "log", revset ?? null, limit ?? null),
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -179,7 +179,7 @@ export function useJjDiff(
   input: JjDiffInput | null,
 ) {
   const opId = useJjVersion(serverId, source, workspaceId);
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: jjKey(serverId, workspaceId, opId, "diff", input),
     queryFn: () => {
       if (!source || !input) throw new Error("No Rust host source");
@@ -193,7 +193,7 @@ export function useJjDiff(
 
 export function useJjBookmarks(serverId: string, source: TopicSource | null, workspaceId: string) {
   const opId = useJjVersion(serverId, source, workspaceId);
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: jjKey(serverId, workspaceId, opId, "bookmarks"),
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -213,7 +213,7 @@ export function useJjOpLog(
   scope: "workspace" | "repo",
 ) {
   const opId = useJjVersion(serverId, source, workspaceId);
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: jjKey(serverId, workspaceId, opId, "op-log", scope),
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -239,7 +239,7 @@ export function useArchiveWarning(
 
 /** `jj.doctor`: jj and git on the host, and how each worktree root populates workspaces. */
 export function useJjDoctor(serverId: string, source: TopicSource | null, enabled: boolean) {
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: ["rust-v2-jj-doctor", serverId],
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -435,7 +435,7 @@ export function usePrDetails(
   target: { workspace: string; number: number; head_sha: string } | null,
   open: boolean,
 ) {
-  const autoMerge = useFetchQuery({
+  const autoMerge = useLocalQuery({
     queryKey: ["rust-pr-auto", serverId, target],
     dataShape: "value",
     staleTimeMs: 0,
@@ -505,7 +505,7 @@ export function useAgentTimelinePage(
   agentId: string | null,
   before?: number,
 ) {
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: ["rust-v2-timeline-page", serverId, agentId, before],
     queryFn: () => {
       if (!source || !agentId) throw new Error("No Rust host source");
@@ -535,7 +535,7 @@ export function useCloneProgress(
 // ---------------------------------------------------------------- pickers
 
 export function useRustProviders(serverId: string, source: TopicSource | null, enabled: boolean) {
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: ["rust-v2-providers", serverId],
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -548,7 +548,7 @@ export function useRustProviders(serverId: string, source: TopicSource | null, e
 }
 
 export function useRustWorkspaces(serverId: string, source: TopicSource | null, enabled: boolean) {
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: ["rust-v2-workspaces", serverId],
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -564,7 +564,7 @@ export function useRustWorkspaces(serverId: string, source: TopicSource | null, 
 export function useClusterHosts(serverId: string, enabled: boolean) {
   const client = useHostRuntimeClient(serverId);
   const rustHost = getRustHostClient(client);
-  return useFetchQuery({
+  return useLocalQuery({
     queryKey: ["rust-v2-cluster-hosts", serverId],
     queryFn: () => {
       if (!rustHost) throw new Error("No Rust host client");

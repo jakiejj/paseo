@@ -24,9 +24,13 @@ import { recordWorkspaceVisit } from "@/workspace-switcher/mru";
 // FORK(workspace-open-tracking): user workspace picks count as opens and can open on the driving tab.
 import { markUserWorkspaceSelection } from "./user-open";
 import { openTargetFor } from "./open-target";
-import { useActiveWorkspaceRef, useActiveWorkspaceSelection } from "@/navigation/route-location";
+import {
+  useActiveWorkspaceRef,
+  useActiveWorkspaceSelection,
+  useDeferredActiveWorkspaceSelection,
+} from "@/navigation/route-location";
 
-export { useActiveWorkspaceRef, useActiveWorkspaceSelection };
+export { useActiveWorkspaceRef, useActiveWorkspaceSelection, useDeferredActiveWorkspaceSelection };
 export type { ActiveWorkspaceSelection } from "@/stores/last-workspace-selection";
 export type { NavigateToWorkspaceInput } from "./navigation";
 

@@ -20,6 +20,8 @@ export interface CreateHostTerminalInput {
   cwd: string;
   /** Names the workspace directly; without it the host finds it from `cwd`. */
   workspaceId?: string;
+  /** The id the app chose for the terminal; the host picks one without it. */
+  terminalId?: string;
   name?: string;
   command?: string;
   args?: string[];
@@ -53,6 +55,7 @@ export async function createHostTerminal(
     ...(input.command !== undefined ? { command: input.command } : {}),
     ...(input.args !== undefined ? { args: input.args } : {}),
     ...(input.workspaceId !== undefined ? { workspaceId: input.workspaceId } : {}),
+    ...(input.terminalId !== undefined ? { terminalId: input.terminalId } : {}),
     ...(input.size !== undefined ? { size: input.size } : {}),
     ...(input.defaultColors !== undefined ? { defaultColors: input.defaultColors } : {}),
   });

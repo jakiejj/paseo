@@ -10,7 +10,7 @@ import { SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@/co
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
@@ -51,7 +51,7 @@ function NtfySettings({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const configQuery = useFetchQuery({
+  const configQuery = useLocalQuery({
     queryKey: ntfyConfigQueryKey(serverId),
     queryFn: () => client.getNotifyConfig(),
     dataShape: "value",
@@ -60,7 +60,7 @@ function NtfySettings({
   const config = configQuery.data;
   const topic = config?.topic ?? "";
   const server = config?.server ?? "";
-  const subscribeQuery = useFetchQuery({
+  const subscribeQuery = useLocalQuery({
     queryKey: ["rust-host-ntfy-subscribe-url", serverId, topic, server],
     queryFn: () => client.getNotifySubscribeUrl(),
     enabled: Boolean(config),
@@ -68,7 +68,7 @@ function NtfySettings({
     staleTimeMs: 5 * 60 * 1000,
   });
   const subscribeUrl = subscribeQuery.data?.url ?? "";
-  const qrQuery = useFetchQuery({
+  const qrQuery = useLocalQuery({
     queryKey: ["rust-host-ntfy-qr", subscribeUrl],
     queryFn: () =>
       QRCode.toString(subscribeUrl, { type: "svg", errorCorrectionLevel: "M", margin: 1 }),

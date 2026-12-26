@@ -11,11 +11,8 @@ import { useDictationPreview } from "@/dictation/use-dictation-preview";
 import { recordFeatureUse } from "@/feature-usage";
 import { awaitsDictationDecision, useDictation } from "@/hooks/use-dictation";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
-import {
-  useHostRuntimeAgentDirectoryStatus,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useAppSettings } from "@/hooks/use-settings";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
 import type { QuoteReplySendAction } from "./quote";
@@ -36,9 +33,8 @@ export function useQuoteReplyDictation({
 }) {
   const toast = useToast();
   const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
-  const isReady = useIsDictationReady({ serverId, isConnected, agentDirectoryStatus });
+  const isReady = useIsDictationReady({ serverId });
+  const { muteAudioWhileDictating } = useAppSettings().settings;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const unavailableMessage = resolveVoiceUnavailableMessage({ serverInfo, mode: "dictation" });
   const sendActionAfterTranscriptRef = useRef<QuoteReplySendAction | null>(null);
@@ -59,14 +55,12 @@ export function useQuoteReplyDictation({
   const canStart = useCallback(
     () =>
       computeCanStartDictation({
-        client,
         isReadyForDictation: isReady,
         disabled: false,
         dictationUnavailableMessage: unavailableMessage,
       }),
-    [client, isReady, unavailableMessage],
+    [isReady, unavailableMessage],
   );
-  const canConfirm = useCallback(() => client?.isConnected ?? false, [client]);
   const dictation = useDictation({
     // The input mounts fresh for each quote, so its target never changes while it records.
     targetKey: serverId,
@@ -74,8 +68,8 @@ export function useQuoteReplyDictation({
     onTranscript: handleTranscript,
     onError: handleError,
     canStart,
-    canConfirm,
     enableDuration: true,
+    muteAudioWhileDictating,
   });
   const { isRecording, isProcessing, status, clearStartError, startDictation, confirmDictation } =
     dictation;

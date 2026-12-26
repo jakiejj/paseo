@@ -1,9 +1,11 @@
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import * as Clipboard from "expo-clipboard";
 import { resolveTerminalProfileLaunch } from "@getpaseo/protocol/terminal-profiles";
 import { getIsElectron } from "@/constants/platform";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { queryClient } from "@/data/query-client";
 import { i18n } from "@/i18n/i18next";
+import { selectHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import {
   buildTerminalsQueryKey,
@@ -15,11 +17,13 @@ import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 // FORK(rs-terminals): RS builds list a created terminal in the held topic before create resolves.
 import { createHostTerminal, killHostTerminal } from "@/terminal/commands";
 import { killTerminal } from "@/terminal/kill-terminal";
+import { toErrorMessage } from "@/utils/error-messages";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import {
   closeWorkspacePane,
   closeWorkspaceTab,
   closeWorkspaceTabs,
+  registerWorkspacePendingTerminals,
   reopenClosedWorkspaceTab,
 } from "@/workspace-tabs/close";
 import { openExplorerSidebarView, toggleExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
@@ -36,6 +40,7 @@ const PRODUCTION_TAB_CLOSE_HOST = {
   closeTabs: closeWorkspaceTabs,
   closePane: closeWorkspacePane,
   reopenClosedTab: reopenClosedWorkspaceTab,
+  bindPendingTerminals: registerWorkspacePendingTerminals,
 };
 
 function scheduleAnimationFrame(callback: () => void): () => void {
@@ -120,27 +125,46 @@ const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = 
       throw new Error(result.error);
     }
   },
-  refreshTerminals: refreshTerminalList,
 };
 
 const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
-  async create({ serverId, workspaceId, directory, profile }) {
-    const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
-    const launch = profile ? resolveTerminalProfileLaunch(profile, "") : undefined;
-    // FORK(rs-terminals): create through the RS-aware helper so the new tab keeps its terminal.
-    const payload = await createHostTerminal(client, {
-      serverId,
-      cwd: directory,
-      workspaceId,
-      defaultColors: getActiveTerminalDefaultColors(),
-      ...(launch ? { name: launch.name, command: launch.command, args: launch.args } : {}),
-    });
-    // The daemon reports a failed spawn (e.g. a profile command that isn't installed) via
-    // payload.error with a null terminal. Surface it instead of treating the create as a no-op.
-    if (!payload.terminal && payload.error) {
-      throw new Error(payload.error);
+  // COMPAT(terminalCreateWithId): added in v0.23.0, remove after 2027-06-26 once all hosts support it.
+  supportsClientId(serverId) {
+    return selectHostFeature(useSessionStore.getState(), serverId, "terminalCreateWithId");
+  },
+  async create({ serverId, workspaceId, directory, terminalId, profile }) {
+    const client = getHostRuntimeStore().getClient(serverId);
+    if (!client) {
+      return { kind: "connectionLost" };
     }
-    return payload.terminal;
+    const launch = profile ? resolveTerminalProfileLaunch(profile, "") : undefined;
+    const defaultColors = getActiveTerminalDefaultColors();
+    try {
+      // FORK(rs-terminals): create through the RS-aware helper so the new tab keeps its terminal.
+      const payload = await createHostTerminal(client, {
+        serverId,
+        cwd: directory,
+        workspaceId,
+        defaultColors,
+        ...(terminalId ? { terminalId } : {}),
+        ...(launch ? { name: launch.name, command: launch.command, args: launch.args } : {}),
+      });
+      if (payload.terminal) {
+        return { kind: "created", terminal: payload.terminal };
+      }
+      if (payload.error === "terminal_id_in_use") {
+        return { kind: "inUse" };
+      }
+      if (payload.error) {
+        return { kind: "failed", reason: payload.error };
+      }
+      return { kind: "empty" };
+    } catch (error) {
+      if (error instanceof DaemonConnectionError && error.code === "DAEMON_CONNECTION_LOST") {
+        return { kind: "connectionLost" };
+      }
+      return { kind: "failed", reason: toErrorMessage(error) };
+    }
   },
   cacheCreated({ serverId, workspaceId, directory, terminal }) {
     const queryKey = buildTerminalsQueryKey(serverId, directory, workspaceId);
@@ -149,6 +173,7 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
     );
     void queryClient.invalidateQueries({ queryKey });
   },
+  refreshTerminals: refreshTerminalList,
   async kill({ serverId, terminalId }) {
     const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
     await killTerminal(client, terminalId);

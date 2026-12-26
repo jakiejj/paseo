@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { create } from "zustand";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { useRustHostFeature, type PermissionGrant } from "@/rust-host/client";
 import { useGrantClient } from "./host-client";
 
@@ -38,7 +38,7 @@ const NO_GRANTS: PermissionGrant[] = [];
 /** The live grants `agentId` holds; always empty on hosts without grants. */
 export function useAgentPermissionGrants(serverId: string, agentId: string) {
   const client = useGrantClient(serverId);
-  const query = useFetchQuery({
+  const query = useLocalQuery({
     queryKey: grantsQueryKey(serverId, agentId),
     queryFn: () => {
       if (!client) throw new Error("This host does not serve permission grants");

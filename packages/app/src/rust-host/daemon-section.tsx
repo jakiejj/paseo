@@ -7,7 +7,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@/components/setting
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { getRustHostClient, rustDaemonStatusQueryKey, type RustHostClient } from "./client";
@@ -57,7 +57,7 @@ function RustPluginManagementSection({
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const key = useMemo(() => ["rust-host-plugins", serverId] as const, [serverId]);
-  const plugins = useFetchQuery({
+  const plugins = useLocalQuery({
     queryKey: key,
     queryFn: () => client.listPlugins(),
     dataShape: "list",
@@ -178,13 +178,13 @@ const nativePluginStyles = StyleSheet.create((theme) => ({
 
 function RustDaemonStatusCard({ serverId, client }: { serverId: string; client: RustHostClient }) {
   const { t } = useTranslation();
-  const statusQuery = useFetchQuery({
+  const statusQuery = useLocalQuery({
     queryKey: rustDaemonStatusQueryKey(serverId),
     queryFn: () => client.getDaemonStatus(),
     dataShape: "value",
     staleTimeMs: 30_000,
   });
-  const clusterQuery = useFetchQuery({
+  const clusterQuery = useLocalQuery({
     queryKey: ["rust-host-cluster-hosts", serverId],
     queryFn: () => client.listClusterHosts(),
     dataShape: "value",
@@ -279,7 +279,7 @@ function groqKeyQueryKey(serverId: string) {
 function GroqKeyRow({ serverId, client }: { serverId: string; client: RustHostClient }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const statusQuery = useFetchQuery({
+  const statusQuery = useLocalQuery({
     queryKey: groqKeyQueryKey(serverId),
     queryFn: () => client.getGroqKeyStatus(),
     dataShape: "value",

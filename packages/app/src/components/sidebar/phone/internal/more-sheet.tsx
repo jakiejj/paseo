@@ -14,7 +14,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { SidebarHelpMenuItems } from "@/components/sidebar/sidebar-help-menu";
 import { DensityIcon } from "@/components/ui/density-icon";
 import {
-  iconButtonChromeHitSlop,
+  useIconButtonChromeHitSlop,
   type IconButtonChromeState,
 } from "@/components/ui/icon-button-chrome";
 import { foregroundIconColorMapping } from "@/components/ui/icon-color";
@@ -75,7 +75,7 @@ export function PhoneMoreSheet({
   place,
   actions,
   triggerStyle,
-  triggerHitSlop = iconButtonChromeHitSlop("floating"),
+  triggerHitSlop,
   glyphSize,
 }: {
   place: SidebarPlace<PluginSidebarNavItem<"footer">>;
@@ -87,6 +87,8 @@ export function PhoneMoreSheet({
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<View | null>(null);
+  const defaultHitSlop = useIconButtonChromeHitSlop("floating");
+  const resolvedHitSlop = triggerHitSlop ?? defaultHitSlop;
   const openUsage = useOpenSidebarUsage();
   const { inSidebar: usageInSidebar } = useUsageInSidebar();
   const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
@@ -128,7 +130,7 @@ export function PhoneMoreSheet({
       <DropdownMenuTrigger
         ref={triggerRef}
         style={triggerStyle}
-        hitSlop={triggerHitSlop}
+        hitSlop={resolvedHitSlop}
         accessibilityRole="button"
         accessibilityLabel={t("sidebar.actions.more")}
         testID="sidebar-more"

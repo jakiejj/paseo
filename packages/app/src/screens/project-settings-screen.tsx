@@ -4,7 +4,8 @@ import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useHostQuery } from "@/data/host-query";
 import equal from "fast-deep-equal";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Plus from "lucide-react-native/icons/plus";
@@ -291,9 +292,13 @@ function ProjectSettingsBody({
     [selectedHost.serverId, selectedHost.repoRoot],
   );
 
-  const readQuery = useQuery({
+  const readQuery = useHostQuery({
+    serverId: selectedHost.serverId,
     queryKey,
-    queryFn: () => readHostProjectConfig(client, selectedHost.repoRoot),
+    read: (hostClient) => readHostProjectConfig(hostClient, selectedHost.repoRoot),
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     retry: false,
   });
   const refetchProjectConfig = readQuery.refetch;
@@ -434,7 +439,7 @@ function ProjectDangerZone({ removing, onRemove }: { removing: boolean; onRemove
 }
 
 interface RenderContentInput {
-  readQuery: ReturnType<typeof useQuery<ReadProjectConfigData>>;
+  readQuery: UseQueryResult<ReadProjectConfigData>;
   loadedConfig: PaseoConfigRaw | null;
   loadedRevision: PaseoConfigRevision | null;
   hasUncommittedWorktreeSetupChanges: boolean;

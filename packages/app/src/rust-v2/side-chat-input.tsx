@@ -6,13 +6,10 @@ import { MessageInput, type AttachmentMenuItem } from "@/composer/input/input";
 import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
+import { useAppSettings } from "@/hooks/use-settings";
 import { DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 import { useEnclosingPaneFocus } from "@/panels/pane-context";
-import {
-  useHostRuntimeAgentDirectoryStatus,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { TopicSource } from "@/subscriptions/source";
 import { callRust } from "./source";
 import { sideChatSchema } from "./wire";
@@ -44,8 +41,8 @@ export function SideChatInput({ source, serverId, sideId, busy, onError }: SideC
   const sending = useRef(false);
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const agentDirectoryStatus = useHostRuntimeAgentDirectoryStatus(serverId);
-  const readyForDictation = useIsDictationReady({ serverId, isConnected, agentDirectoryStatus });
+  const readyForDictation = useIsDictationReady({ serverId });
+  const { muteAudioWhileDictating } = useAppSettings().settings;
   const paneFocus = useEnclosingPaneFocus();
   const send = useMutation({
     mutationFn: (question: string) =>
@@ -83,6 +80,7 @@ export function SideChatInput({ source, serverId, sideId, busy, onError }: SideC
           placeholder={t("rustV2.sideChat.placeholder")}
           client={client}
           voiceServerId={serverId}
+          muteAudioWhileDictating={muteAudioWhileDictating}
           isReadyForDictation={readyForDictation && !busy}
           disabled={send.isPending}
           isSubmitDisabled={busy || !isConnected}

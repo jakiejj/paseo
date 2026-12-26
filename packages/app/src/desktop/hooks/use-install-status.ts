@@ -1,5 +1,6 @@
 import { useCallback } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useLocalQuery } from "@/data/query";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/contexts/toast-context";
 import {
@@ -39,10 +40,13 @@ export function useCliInstall(): CliInstall {
   // A Rust-daemon build bundles the Rust `paseo`, which would shadow the TypeScript CLI.
   const available = shouldUseDesktopDaemon() && !isRustDaemonAdapterBuild;
 
-  const statusQuery = useQuery<InstallStatus, Error>({
+  const statusQuery = useLocalQuery<InstallStatus, Error>({
     queryKey: CLI_INSTALL_STATUS_QUERY_KEY,
     queryFn: getCliInstallStatus,
     enabled: available,
+    dataShape: "value",
+    staleTimeMs: "untilInvalidated",
+    refetchOnMount: false,
     retry: false,
   });
   const { data: installStatus, isLoading, refetch } = statusQuery;

@@ -872,6 +872,8 @@ export const ptBR: TranslationResources = {
       fileUploaded: "Arquivo enviado",
       pasteFileFailed: "Falha ao colar o arquivo: {{reason}}",
       uploadingFile: "Enviando arquivo…",
+      startFailedTitle: "Falha ao iniciar o terminal",
+      directoryUnavailable: "Diretório do workspace não encontrado.",
     },
     sheet: {
       openAsTab: "Abrir como aba",
@@ -1007,7 +1009,6 @@ export const ptBR: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "O caminho do workspace ainda não está disponível",
         branchNameUnavailable: "Nome da branch indisponível",
-        terminalQueued: "Preparando workspace, abrindo terminal quando estiver pronto...",
         workspacePathCopiedLabel: "Caminho do workspace",
         branchNameCopiedLabel: "Nome da branch",
       },
@@ -2042,6 +2043,7 @@ export const ptBR: TranslationResources = {
     chooseModelForCommands: "Selecione um modelo para ver os comandos",
   },
   loadOlderHistory: {
+    action: "Carregar anteriores",
     failed: "Não foi possível carregar o histórico mais antigo",
   },
   imageAttachmentPicker: {
@@ -2444,6 +2446,11 @@ export const ptBR: TranslationResources = {
         changedSignedOutOther: "Senha alterada. {{count}} outras sessões desconectadas.",
         removed: "Senha do host removida",
       },
+    },
+    offline: {
+      reconnecting: "Reconectando ao host...",
+      hostOffline: "O host está offline",
+      unavailable: "Conecte-se a este host para gerenciar dispositivos",
     },
     connected: {
       title: "Dispositivos",
@@ -3030,6 +3037,7 @@ export const ptBR: TranslationResources = {
   },
   turnSummary: {
     details: "Ver detalhes do turno",
+    partial: "Parcial",
     sentBy: "Enviado por {{name}}",
     showMore: "Mostrar mais",
     showLess: "Mostrar menos",
@@ -3406,6 +3414,7 @@ export const ptBR: TranslationResources = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "Compatível com OpenAI",
         groq: "Groq",
       },
       voice: "Voz",
@@ -3426,6 +3435,7 @@ export const ptBR: TranslationResources = {
         title: "Ditado",
         enabled: "Ditado",
         enabledHint: "Fale na caixa de mensagem em vez de digitar",
+        muteAudio: "Silenciar áudio durante o ditado",
       },
       voiceMode: {
         title: "Modo de voz",
@@ -3436,11 +3446,30 @@ export const ptBR: TranslationResources = {
       openai: {
         apiKey: "Chave de API",
         apiKeyHint: "Salva no host e nunca mostrada novamente.",
+        apiKeyOptionalHint: "Opcional. Salva no host e nunca mostrada novamente.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Opcional",
         savedKeyPlaceholder: "Salva",
+        clearKey: "Limpar",
+        keepKey: "Manter",
+        keyWillBeCleared: "A chave salva será limpa ao salvar.",
+        keyClearedForNewHost: "A chave salva será limpa para o novo servidor.",
+        modelSearchPlaceholder: "Buscar ou informar ID do modelo...",
+        voiceSearchPlaceholder: "Buscar ou informar ID da voz...",
+        customValuePrefix: "Usar",
         missingKey: "Chave de API ausente",
         baseUrl: "URL base",
         baseUrlHint: "Para servidores compatíveis com a OpenAI. Deixe vazio para usar a OpenAI.",
+        ttsBaseUrlHint: "URL do seu servidor de texto para fala compatível com a OpenAI.",
+        ttsBaseUrlRequiredHint: "Obrigatória",
+        ttsBaseUrlRequiredError: "Informe a URL de um servidor compatível com a OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "O endpoint hospedado de texto para fala da OpenAI foi descontinuado. Informe outra URL de servidor.",
+        ttsBaseUrlInvalidError: "Informe uma URL de servidor HTTP ou HTTPS válida.",
+        ttsDiscontinued:
+          "A OpenAI descontinuou o serviço de texto para fala em 6 de janeiro de 2027. Mude para Local ou informe a URL de um servidor compatível com a OpenAI.",
+        ttsDiscontinuedShort: "Descontinuado em 6 jan 2027",
+        ttsServerUrlRequiredSummary: "URL do servidor obrigatória",
       },
       groq: {
         apiKey: "Chave de API",
@@ -4115,6 +4144,7 @@ export const ptBR: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "Perfis de agente",
+        backToProfiles: "Voltar para perfis de agente",
         sectionDescription:
           "Salve configurações de agente para escolher rapidamente e para outros agentes usarem ao delegar trabalho",
         unavailable: "Conecte-se a este host para gerenciar perfis de agente",
@@ -4164,8 +4194,6 @@ export const ptBR: TranslationResources = {
         moveToTop: "Mover para o topo",
         profileActions: "Ações para {{name}}",
         reorderProfile: "Reordenar {{name}}",
-        previousProfile: "Perfil anterior",
-        nextProfile: "Próximo perfil",
         chooseModelPlaceholder: "Selecionar um modelo",
         searchModelsPlaceholder: "Buscar modelos",
         chooseModelSubtitle: "Selecionar um modelo",
@@ -4341,14 +4369,19 @@ export const ptBR: TranslationResources = {
       },
       providerDetails: "Detalhes do provedor {{name}}",
       enableProvider: "Ativar {{name}}",
+      reorderProvider: "Reordenar {{name}}",
       unavailable: "Conecte-se a este host para ver provedores",
       loading: "Carregando...",
       addErrorTitle: "Não foi possível adicionar provedor",
       updateErrorTitle: "Não foi possível atualizar provedor",
       instance: {
-        saveField: "Salvar {{label}}",
         clear: "Limpar",
         clearField: "Limpar {{label}}",
+        undo: "Desfazer",
+        undoClearField: "Desfazer limpeza de {{label}}",
+        discardTitle: "Descartar alterações?",
+        discardMessage: "Você tem alterações não salvas neste provedor.",
+        discardConfirm: "Descartar",
         notSet: "Não definido",
         settings: "Configurações",
         name: "Nome",

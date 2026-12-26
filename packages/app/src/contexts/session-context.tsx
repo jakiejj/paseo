@@ -32,11 +32,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useVoiceAudioEngineOptional, useVoiceRuntimeOptional } from "@/contexts/voice-context";
 import type { AudioPlaybackSource } from "@/audio";
-import {
-  selectAgentTimelineState,
-  toDaemonServerInfo,
-  useSessionStore,
-} from "@/stores/session-store";
+import { toDaemonServerInfo, useSessionStore } from "@/stores/session-store";
 import { afterPaintScheduler } from "@/utils/after-paint-scheduler";
 import { sendOsNotification } from "@/utils/os-notifications";
 import { getIsAppVisible } from "@/utils/app-visibility";
@@ -266,7 +262,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const setAgentInitializing = createSetAgentInitializing(serverId, setInitializingAgents);
     const onStream = (message: SessionOutboundMessage) => {
       if (message.type !== "agent_stream") return;
-      const { agentId, event, timestamp, seq, epoch } = message.payload;
+      const { agentId, event, timestamp, seq, seqStart, epoch } = message.payload;
       if (
         event.type === "turn_started" ||
         event.type === "turn_completed" ||
@@ -275,7 +271,13 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       ) {
         voiceRuntime?.onTurnEvent(serverId, agentId, event.type);
       }
-      sync.applyStreamEvent(agentId, { event, seq, epoch, timestamp: new Date(timestamp) });
+      sync.applyStreamEvent(agentId, {
+        event,
+        seq,
+        seqStart,
+        epoch,
+        timestamp: new Date(timestamp),
+      });
 
       // NOTE: We don't update lastActivityAt on every stream event to prevent
       // cascading rerenders. The agent_update handler updates agent.lastActivityAt
@@ -318,15 +320,6 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           },
         });
         return observation;
-      },
-      readCursor: (agentId) => {
-        const timeline = selectAgentTimelineState(
-          useSessionStore.getState().sessions[serverId],
-          agentId,
-        );
-        return timeline.status === "synced" && timeline.range
-          ? { epoch: timeline.range.epoch, endSeq: timeline.range.endSeq }
-          : undefined;
       },
       fetchPage: (agentId, request, options) =>
         fetchWithAgentInitialization({

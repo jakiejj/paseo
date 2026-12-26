@@ -30,8 +30,8 @@ interface PresentationInput {
   autoExpandReasoning?: boolean;
   /** User messages whose collapsed turn the reader opened. */
   expandedTurnHostIds: ReadonlySet<string>;
-  /** User messages whose turn ended with a tool call or group open and stays as it ran. */
-  unfoldedTurnHostIds?: ReadonlySet<string>;
+  /** Call IDs from turns that ended with a tool call or group open and stay as they ran. */
+  unfoldedCallIds?: ReadonlySet<string>;
   isTurnActive: boolean;
   activeTurnId?: string | null;
   hasPendingPermission?: boolean;
@@ -42,6 +42,8 @@ interface PresentationInput {
    */
   hiddenRowIds?: ReadonlySet<string>;
   quoteAnswerIds?: ReadonlySet<string>;
+  /** True when older rows exist above the loaded timeline. */
+  hasOlderHistory?: boolean;
 }
 
 const NO_HIDDEN_ROWS: ReadonlySet<string> = new Set();
@@ -114,7 +116,7 @@ const NO_COLLAPSED_TURNS: StreamPresentation["turns"] = collapseTurns({
   tail: [],
   isLatestTurnOpen: false,
   expandedHostIds: NO_HOSTS,
-  unfoldedHostIds: NO_HOSTS,
+  unfoldedCallIds: NO_HOSTS,
   getGroupedCalls: () => undefined,
   previousSummaryRowsByHostId: new Map(),
 });
@@ -195,8 +197,9 @@ export function createStreamPresentation() {
   let collapsedSource: StreamItem[] | undefined;
   let collapsedIsLatestTurnOpen = false;
   let collapsedQuoteAnswerIds: ReadonlySet<string> | undefined;
+  let collapsedHasOlderHistory = false;
   let collapsedExpandedHostIds: ReadonlySet<string> | undefined;
-  let collapsedUnfoldedHostIds: ReadonlySet<string> | undefined;
+  let collapsedUnfoldedCallIds: ReadonlySet<string> | undefined;
   let collapsed: TurnCollapse | undefined;
   const hideTailRows = createRowHider();
   const hideHeadRows = createRowHider();
@@ -261,20 +264,23 @@ export function createStreamPresentation() {
       input.isTurnActive,
       input.activeTurnId,
     );
+    const hasOlderHistory = Boolean(input.hasOlderHistory);
     if (
       !collapsed ||
       collapsedSource !== projection.tail ||
       collapsedIsLatestTurnOpen !== isLatestTurnOpen ||
       collapsedQuoteAnswerIds !== input.quoteAnswerIds ||
+      collapsedHasOlderHistory !== hasOlderHistory ||
       collapsedExpandedHostIds !== input.expandedTurnHostIds ||
-      collapsedUnfoldedHostIds !== (input.unfoldedTurnHostIds ?? NO_HOSTS)
+      collapsedUnfoldedCallIds !== (input.unfoldedCallIds ?? NO_HOSTS)
     ) {
       collapsed = collapseTurns({
         tail: projection.tail,
         quoteAnswerIds: input.quoteAnswerIds,
         isLatestTurnOpen,
+        hasOlderHistory,
         expandedHostIds: input.expandedTurnHostIds,
-        unfoldedHostIds: input.unfoldedTurnHostIds ?? NO_HOSTS,
+        unfoldedCallIds: input.unfoldedCallIds ?? NO_HOSTS,
         getGroupedCalls: (itemId) => projection.groupsByHostId.get(itemId)?.run.calls,
         previousSummaryRowsByHostId:
           collapsed?.summaryRowsByHostId ?? NO_COLLAPSED_TURNS.summaryRowsByHostId,
@@ -282,8 +288,9 @@ export function createStreamPresentation() {
       collapsedQuoteAnswerIds = input.quoteAnswerIds;
       collapsedSource = projection.tail;
       collapsedIsLatestTurnOpen = isLatestTurnOpen;
+      collapsedHasOlderHistory = hasOlderHistory;
       collapsedExpandedHostIds = input.expandedTurnHostIds;
-      collapsedUnfoldedHostIds = input.unfoldedTurnHostIds ?? NO_HOSTS;
+      collapsedUnfoldedCallIds = input.unfoldedCallIds ?? NO_HOSTS;
     }
     const { tail, ...turns } = collapsed;
     if (turns.nestedItemIds.size === 0) return { ...projection, tail, turns };
@@ -363,8 +370,8 @@ export function createStreamPresentation() {
           if (result.turns.nestedItemIds.has(id)) return undefined;
           const groupHost = liveGroupHosts.get(id) ?? retainedGroupHosts.get(id) ?? id;
           const host =
-            result.turns.hostIdByHiddenRowId.get(id) ??
-            result.turns.hostIdByHiddenRowId.get(groupHost) ??
+            result.turns.replacementRowIdByHiddenRowId.get(id) ??
+            result.turns.replacementRowIdByHiddenRowId.get(groupHost) ??
             (groupHost === id ? undefined : groupHost);
           // A folded turn's host can be a hidden quote reply; reading then resumes after it.
           return (

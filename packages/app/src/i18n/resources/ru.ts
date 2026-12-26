@@ -877,6 +877,8 @@ export const ru: TranslationResources = {
       fileUploaded: "Файл загружен",
       pasteFileFailed: "Не удалось вставить файл: {{reason}}",
       uploadingFile: "Загрузка файла…",
+      startFailedTitle: "Не удалось запустить терминал",
+      directoryUnavailable: "Каталог рабочего пространства не найден.",
     },
     sheet: {
       openAsTab: "Открыть во вкладке",
@@ -1013,8 +1015,6 @@ export const ru: TranslationResources = {
       toasts: {
         workspacePathUnavailable: "Путь к рабочему пространству пока недоступен.",
         branchNameUnavailable: "Имя ветки недоступно",
-        terminalQueued:
-          "Рабочее пространство подготавливается. Терминал откроется, когда оно будет готово...",
         workspacePathCopiedLabel: "Путь к рабочему пространству",
         branchNameCopiedLabel: "Имя ветки",
       },
@@ -2052,6 +2052,7 @@ export const ru: TranslationResources = {
     chooseModelForCommands: "Выберите модель, чтобы увидеть команды",
   },
   loadOlderHistory: {
+    action: "Загрузить ранее",
     failed: "Не удалось загрузить старую историю.",
   },
   imageAttachmentPicker: {
@@ -2460,6 +2461,11 @@ export const ru: TranslationResources = {
         changedSignedOutOther: "Пароль изменён. Завершено других сеансов: {{count}}.",
         removed: "Пароль хоста удалён",
       },
+    },
+    offline: {
+      reconnecting: "Повторное подключение к хосту...",
+      hostOffline: "Хост не в сети",
+      unavailable: "Подключитесь к этому хосту, чтобы управлять устройствами",
     },
     connected: {
       title: "Устройства",
@@ -3048,6 +3054,7 @@ export const ru: TranslationResources = {
   },
   turnSummary: {
     details: "Показать подробности хода",
+    partial: "Частично",
     sentBy: "Отправлено агентом {{name}}",
     showMore: "Показать больше",
     showLess: "Свернуть",
@@ -3462,6 +3469,7 @@ export const ru: TranslationResources = {
       providers: {
         local: "Локально",
         openai: "OpenAI",
+        openaiCompatible: "Совместимый с OpenAI",
         groq: "Groq",
       },
       voice: "Голос",
@@ -3482,6 +3490,7 @@ export const ru: TranslationResources = {
         title: "Диктовка",
         enabled: "Диктовка",
         enabledHint: "Говорите в поле сообщения вместо набора текста",
+        muteAudio: "Отключать звук во время диктовки",
       },
       voiceMode: {
         title: "Голосовой режим",
@@ -3492,12 +3501,31 @@ export const ru: TranslationResources = {
       openai: {
         apiKey: "API-ключ",
         apiKeyHint: "Хранится на хосте и больше не показывается.",
+        apiKeyOptionalHint: "Необязательно. Хранится на хосте и больше не показывается.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Необязательно",
         savedKeyPlaceholder: "Сохранён",
+        clearKey: "Очистить",
+        keepKey: "Оставить",
+        keyWillBeCleared: "Сохранённый ключ будет удалён при сохранении.",
+        keyClearedForNewHost: "Сохранённый ключ будет удалён для нового сервера.",
+        modelSearchPlaceholder: "Поиск или ввод ID модели...",
+        voiceSearchPlaceholder: "Поиск или ввод ID голоса...",
+        customValuePrefix: "Использовать",
         missingKey: "Нет API-ключа",
         baseUrl: "Базовый URL",
         baseUrlHint:
           "Для серверов, совместимых с OpenAI. Оставьте пустым, чтобы использовать OpenAI.",
+        ttsBaseUrlHint: "URL вашего сервера синтеза речи, совместимого с OpenAI.",
+        ttsBaseUrlRequiredHint: "Обязательно",
+        ttsBaseUrlRequiredError: "Введите URL сервера, совместимого с OpenAI.",
+        ttsBaseUrlDiscontinuedError:
+          "Облачный эндпоинт синтеза речи OpenAI отключён. Введите URL другого сервера.",
+        ttsBaseUrlInvalidError: "Введите корректный URL сервера HTTP или HTTPS.",
+        ttsDiscontinued:
+          "OpenAI прекратила работу синтеза речи 6 января 2027 года. Переключитесь на локальный режим или введите URL сервера, совместимого с OpenAI.",
+        ttsDiscontinuedShort: "Отключено 6 янв 2027",
+        ttsServerUrlRequiredSummary: "Требуется URL сервера",
       },
       groq: {
         apiKey: "API-ключ",
@@ -4187,6 +4215,7 @@ export const ru: TranslationResources = {
       },
       agentProfiles: {
         sectionTitle: "Профили агентов",
+        backToProfiles: "Назад к профилям агентов",
         sectionDescription:
           "Сохраняйте настройки агентов, чтобы быстро выбирать их и позволять агентам использовать их при делегировании задач",
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями агентов",
@@ -4236,8 +4265,6 @@ export const ru: TranslationResources = {
         moveToTop: "В начало списка",
         profileActions: "Действия для {{name}}",
         reorderProfile: "Изменить порядок {{name}}",
-        previousProfile: "Предыдущий профиль",
-        nextProfile: "Следующий профиль",
         chooseModelPlaceholder: "Выберите модель",
         searchModelsPlaceholder: "Поиск моделей",
         chooseModelSubtitle: "Выберите модель",
@@ -4412,14 +4439,19 @@ export const ru: TranslationResources = {
       },
       providerDetails: "Сведения о провайдере {{name}}",
       enableProvider: "Включить {{name}}",
+      reorderProvider: "Изменить порядок {{name}}",
       unavailable: "Подключитесь к этому хосту, чтобы увидеть провайдеров",
       loading: "Загрузка...",
       addErrorTitle: "Не удалось добавить провайдера",
       updateErrorTitle: "Не удалось обновить провайдера",
       instance: {
-        saveField: "Сохранить {{label}}",
         clear: "Очистить",
         clearField: "Очистить {{label}}",
+        undo: "Отменить",
+        undoClearField: "Отменить очистку {{label}}",
+        discardTitle: "Отменить изменения?",
+        discardMessage: "У этого провайдера есть несохранённые изменения.",
+        discardConfirm: "Отменить",
         notSet: "Не задано",
         settings: "Настройки",
         name: "Название",

@@ -5,6 +5,7 @@ import {
   AgentProviderSwitchError,
   createPaseoApi,
   createPaseoClient,
+  DictationStreamError,
   HostFeatureUnsupportedError,
 } from "./index.js";
 import {
@@ -2374,7 +2375,6 @@ const QUEUED_ITEM = {
 };
 
 async function answerQueueList(ws: FakeWebSocket, held: boolean, items: unknown[]): Promise<void> {
-  // The list consults the client's cache before it asks the host.
   const request = await vi.waitFor(() => {
     const sent = parseSentSessionMessage(ws.sent.at(-1));
     expect(sent).toEqual({
@@ -2453,6 +2453,31 @@ test("agent handles list, withdraw, and promote queue items", async () => {
     }),
   );
   await expect(promoted).resolves.toEqual({ promoted: false, reason: "already_dispatching" });
+  await client.close();
+});
+
+test("agent queue subscriptions report a failed read that is being retried", async () => {
+  const { client, ws } = await connectClient({ ...AGENT_QUEUE_FEATURES, syncErrorCodes: true });
+  const received: unknown[] = [];
+  const errors: string[] = [];
+  client.agents.ref("agent-a").queue.subscribe((state) => received.push(state), {
+    onError: (error) => errors.push(error.message),
+  });
+  const { requestId } = await vi.waitFor(() => {
+    const sent = parseSentSessionMessage(ws.sent.at(-1));
+    expect(sent).toMatchObject({ type: "agent.queue.sync.request" });
+    return sent;
+  });
+
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.sync.response",
+      payload: { requestId, error: "SQLITE_BUSY: database is locked" },
+    }),
+  );
+
+  await vi.waitFor(() => expect(errors).toEqual(["SQLITE_BUSY: database is locked"]));
+  expect(received).toEqual([]);
   await client.close();
 });
 
@@ -5097,4 +5122,27 @@ test("projects.remove without timeoutMs waits until the host answers", async () 
     vi.useRealTimers();
   }
   await client.close();
+});
+
+test("re-exports DictationStreamError with structured retry metadata", () => {
+  const missingModelIds = ["sherpa-en"];
+  const error = new DictationStreamError("Model missing", {
+    retryable: false,
+    reasonCode: "model_missing",
+    missingModelIds,
+  });
+  missingModelIds.push("mutated");
+
+  expect(error).toBeInstanceOf(Error);
+  expect(error).toBeInstanceOf(DictationStreamError);
+  expect(error.name).toBe("DictationStreamError");
+  expect(error.message).toBe("Model missing");
+  expect(error.retryable).toBe(false);
+  expect(error.reasonCode).toBe("model_missing");
+  expect(error.missingModelIds).toEqual(["sherpa-en"]);
+
+  const minimal = new DictationStreamError("Temporary outage", { retryable: true });
+  expect(minimal.retryable).toBe(true);
+  expect(minimal.reasonCode).toBeUndefined();
+  expect(minimal.missingModelIds).toBeUndefined();
 });

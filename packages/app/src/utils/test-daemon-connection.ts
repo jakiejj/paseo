@@ -227,6 +227,7 @@ interface ClientConfigOptions {
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  syncPersistence?: DaemonClientConfig["syncPersistence"];
   password?: string;
   invite?: string;
   /** Sign in with a key of this login's own, as an invitation always does. */
@@ -269,6 +270,7 @@ function buildBaseClientConfig(input: BaseClientConfigInput): Omit<DaemonClientC
     ...(options.acceptServerId ? { acceptServerId: options.acceptServerId } : {}),
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.trace ? { trace: options.trace } : {}),
+    ...(options.syncPersistence ? { syncPersistence: options.syncPersistence } : {}),
     createPluginClientBundleStore: options.createPluginClientBundleStore,
     ...(usesDesktopBridge && desktopTransportFactory
       ? { transportFactory: desktopTransportFactory }
@@ -464,6 +466,9 @@ interface ProbeOptions {
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
   createPluginClientBundleStore?: DaemonClientConfig["createPluginClientBundleStore"];
+  createSyncPersistence?: (
+    getServerId: () => string | undefined,
+  ) => DaemonClientConfig["syncPersistence"];
   /** Ends the sign-in, unless the host has admitted it. See `probeClient`. */
   signal?: AbortSignal;
 }
@@ -495,6 +500,9 @@ export async function connectToDaemon(
   const config = await buildClientConfig(connection, options?.serverId, options, deps);
   let serverId = options?.serverId;
   config.logger = deps.createLogger(() => serverId);
+  if (options?.createSyncPersistence) {
+    config.syncPersistence = options.createSyncPersistence(() => serverId);
+  }
   const timeoutMs = resolveTimeout(connection, options);
   const result = await connectAndProbe(config, timeoutMs, deps, options?.signal);
   serverId = result.serverId;

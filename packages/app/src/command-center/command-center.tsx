@@ -47,7 +47,6 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { resolveAgentLabel } from "@/agent-presentation";
 import {
   openArchivedWorkspace,
-  toArchiveErrorMessage,
   unarchiveWorkspace,
   useHoldArchivedWorkspaceHeads,
   useWorkspaceUnarchiving,
@@ -85,8 +84,13 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { Shortcut } from "@/components/ui/shortcut";
 import { FloatingBarRow } from "@/components/ui/floating-bar";
-import { FloatingButton } from "@/components/ui/floating-action-button";
+import {
+  mutedIconColorMapping,
+  useIconButtonChromeGlyphSize,
+} from "@/components/ui/icon-button-chrome";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { SearchField } from "@/components/ui/search-field";
+import { ToolbarChrome, ToolbarPill } from "@/components/ui/toolbar-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usesCompactBottomSheet } from "@/constants/presentation";
@@ -104,6 +108,7 @@ import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
+  useDeferredActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { ActionScope, useActionRegistry } from "@/actions";
 import {
@@ -164,6 +169,7 @@ import { useWorkspaceFileSearch } from "./workspace-file-search";
 import { timelineSearchAvailable, useTimelineSearch } from "@/timeline-search/use-timeline-search";
 import type { TimelineSearchHit } from "@/timeline-search/model";
 import { CommandCenterFullscreen } from "./fullscreen";
+import { toErrorMessage } from "@/utils/error-messages";
 
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
@@ -1351,7 +1357,7 @@ function ArchivedWorkspaceResultRow({
 
   const handleUnarchive = useCallback(() => {
     void unarchive().catch((error: unknown) => {
-      toast?.error(toArchiveErrorMessage(error));
+      toast?.error(toErrorMessage(error));
     });
   }, [toast, unarchive]);
 
@@ -1407,7 +1413,7 @@ function ArchivedAgentResultRow({
           },
         });
       } catch (error: unknown) {
-        toast?.error(toArchiveErrorMessage(error));
+        toast?.error(toErrorMessage(error));
       }
     })();
   }, [t, toast, unarchive]);
@@ -1955,7 +1961,7 @@ const TAB_PLACEHOLDER_KEYS = {
 } as const satisfies Record<CommandCenterTab, string>;
 
 function CommandCenterArchiveAgentHeadHold(): null {
-  const activeWorkspace = useActiveWorkspaceSelection();
+  const activeWorkspace = useDeferredActiveWorkspaceSelection();
   useHoldArchivedAgentHead(activeWorkspace);
   return null;
 }
@@ -2167,18 +2173,25 @@ function CommandCenterOpen({
     () =>
       state.activeSublist ? (
         <View style={styles.sublistBar} testID="command-center-sublist-header">
-          <Button
-            variant="ghost"
-            size="sm"
-            leftIcon={ArrowLeft}
-            onPress={state.exitSublist}
-            accessibilityHint={t("common.actions.back")}
-            testID="command-center-sublist-back"
-            style={styles.sublistBackButton}
-            textStyle={styles.sublistTitle}
-          >
-            {state.activeSublist.title}
-          </Button>
+          {showFullscreen ? (
+            <CommandCenterFullscreenSublistBack
+              title={state.activeSublist.title}
+              onBack={state.exitSublist}
+            />
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={ArrowLeft}
+              onPress={state.exitSublist}
+              accessibilityHint={t("common.actions.back")}
+              testID="command-center-sublist-back"
+              style={styles.sublistBackButton}
+              textStyle={styles.sublistTitle}
+            >
+              {state.activeSublist.title}
+            </Button>
+          )}
         </View>
       ) : (
         <CommandCenterTabPills
@@ -2428,6 +2441,52 @@ function CommandCenterSearchHeader({
   );
 }
 
+const ThemedCommandCenterArrowLeft = withUnistyles(ArrowLeft);
+const ThemedCommandCenterX = withUnistyles(X);
+
+function CommandCenterFullscreenSublistBack({
+  title,
+  onBack,
+}: {
+  title: string;
+  onBack: () => void;
+}) {
+  const { t } = useTranslation();
+  const glyphSize = useIconButtonChromeGlyphSize("large");
+  return (
+    <>
+      <ToolbarPill floating={false} testID="command-center-sublist-back-pill">
+        <ToolbarButton
+          size="large"
+          label={t("common.actions.back")}
+          onPress={onBack}
+          testID="command-center-sublist-back"
+        >
+          <ThemedCommandCenterArrowLeft size={glyphSize} uniProps={mutedIconColorMapping} />
+        </ToolbarButton>
+      </ToolbarPill>
+      <Text style={styles.fullscreenSublistTitle} numberOfLines={1}>
+        {title}
+      </Text>
+    </>
+  );
+}
+
+function CommandCenterFullscreenCloseButton({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const glyphSize = useIconButtonChromeGlyphSize("large");
+  return (
+    <ToolbarButton
+      size="large"
+      label={t("common.actions.close")}
+      onPress={onClose}
+      testID="command-center-close"
+    >
+      <ThemedCommandCenterX size={glyphSize} uniProps={mutedIconColorMapping} />
+    </ToolbarButton>
+  );
+}
+
 /**
  * The phone's search field and close button, floating above the keyboard. The tabs or the
  * sub-list's Back at the top name the scope, so the field only says Search.
@@ -2469,12 +2528,11 @@ function CommandCenterFullscreenField({
         autoFocus
         trailing={loadingIndicator}
       />
-      <FloatingButton
-        icon={X}
-        accessibilityLabel={t("common.actions.close")}
-        onPress={onClose}
-        testID="command-center-close"
-      />
+      <ToolbarChrome bareChromeScope="header-island">
+        <ToolbarPill testID="command-center-close-pill">
+          <CommandCenterFullscreenCloseButton onClose={onClose} />
+        </ToolbarPill>
+      </ToolbarChrome>
     </FloatingBarRow>
   );
 }
@@ -2540,6 +2598,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: CONTROL_HEIGHTS.sm,
     flexDirection: "row",
     alignItems: "center",
+    gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[4],
   },
   // Overhang into the bar's padding so the back arrow's ink lands on the content rail.
@@ -2548,6 +2607,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   sublistTitle: {
     color: theme.colors.foreground,
+  },
+  fullscreenSublistTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    flexShrink: 1,
+    minWidth: 0,
   },
   input: {
     fontSize: theme.fontSize.base,

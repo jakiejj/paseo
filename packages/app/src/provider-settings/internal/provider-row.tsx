@@ -24,6 +24,8 @@ export interface ProviderRowProps {
   menu: SettingsRowHeaderMenu | undefined;
   /** This provider's page is open beside the list. */
   selected?: boolean;
+  /** Set when the row can be dragged to another place in the list. */
+  reorder?: { dragging: boolean };
   onOpen: (provider: string) => void;
   onToggle: (enabled: boolean) => void;
 }
@@ -42,6 +44,7 @@ export function ProviderRow({
   checking,
   menu,
   selected = false,
+  reorder,
   onOpen,
   onToggle,
 }: ProviderRowProps) {
@@ -61,6 +64,14 @@ export function ProviderRow({
     ),
     [busy, enabled, label, onToggle, t],
   );
+  const handle = useMemo(
+    () =>
+      reorder && {
+        label: t("settings.providers.reorderProvider", { name: label }),
+        dragging: reorder.dragging,
+      },
+    [label, reorder, t],
+  );
   return (
     <SettingsItemRow
       leading={icon}
@@ -69,6 +80,7 @@ export function ProviderRow({
       hintStatus={hint.mark}
       control={toggle}
       menu={menu}
+      handle={handle}
       accessibilityLabel={t("settings.providers.providerDetails", { name: label })}
       onPress={handleOpen}
       selected={selected}

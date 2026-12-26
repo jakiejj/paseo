@@ -10,7 +10,7 @@ import { useDisclosureHold } from "@/agent-stream/disclosure";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Notification } from "@/components/message";
 import { Button } from "@/components/ui/button";
-import { useFetchQuery } from "@/data/query";
+import { useLocalQuery } from "@/data/query";
 import { useHostDisplayName } from "@/hosts/display-name";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import type { TopicSource } from "@/subscriptions/source";
@@ -47,7 +47,7 @@ export function SeededFromNotice({ serverId, agentId, item, seededFrom }: Seeded
   const isOtherHost = sourceHost !== serverId;
   const source = useRustSource(sourceHost);
   const record = useRustAgentRecord(sourceHost, source, ref.id || null);
-  const fetched = useFetchQuery({
+  const fetched = useLocalQuery({
     queryKey: ["rust-v2-agent", sourceHost, ref.id],
     queryFn: () => {
       if (!source) throw new Error("No Rust host source");
@@ -214,7 +214,7 @@ function SeededTranscript({
 }) {
   const { t } = useTranslation();
   // What was carried over never changes.
-  const conversation = useFetchQuery({
+  const conversation = useLocalQuery({
     queryKey: ["rust-v2-seeded-conversation", sourceHost, sourceAgentId, rev ?? null],
     queryFn: () => readSeededConversation(source, sourceAgentId, rev),
     dataShape: "value",

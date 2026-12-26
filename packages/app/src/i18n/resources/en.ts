@@ -866,6 +866,8 @@ export const en = {
       fileUploaded: "File uploaded",
       pasteFileFailed: "Failed to paste file: {{reason}}",
       uploadingFile: "Uploading file…",
+      startFailedTitle: "Terminal failed to start",
+      directoryUnavailable: "Workspace directory not found.",
     },
     sheet: {
       openAsTab: "Open as tab",
@@ -1000,7 +1002,6 @@ export const en = {
       toasts: {
         workspacePathUnavailable: "Workspace path is not available yet",
         branchNameUnavailable: "Branch name not available",
-        terminalQueued: "Preparing workspace, opening terminal when ready...",
         workspacePathCopiedLabel: "Workspace path",
         branchNameCopiedLabel: "Branch name",
       },
@@ -2035,6 +2036,7 @@ export const en = {
     chooseModelForCommands: "Select a model to see commands",
   },
   loadOlderHistory: {
+    action: "Load earlier",
     failed: "Couldn't load older history",
   },
   imageAttachmentPicker: {
@@ -2431,6 +2433,11 @@ export const en = {
         changedSignedOutOther: "Password changed. {{count}} others signed out.",
         removed: "Host password removed",
       },
+    },
+    offline: {
+      reconnecting: "Reconnecting to host...",
+      hostOffline: "Host is offline",
+      unavailable: "Connect to this host to manage devices",
     },
     connected: {
       title: "Devices",
@@ -3013,6 +3020,7 @@ export const en = {
   },
   turnSummary: {
     details: "View turn details",
+    partial: "Partial",
     sentBy: "Sent by {{name}}",
     showMore: "Show more",
     showLess: "Show less",
@@ -3517,6 +3525,7 @@ export const en = {
       providers: {
         local: "Local",
         openai: "OpenAI",
+        openaiCompatible: "OpenAI-compatible",
         groq: "Groq",
       },
       voice: "Voice",
@@ -3537,6 +3546,7 @@ export const en = {
         title: "Dictation",
         enabled: "Dictation",
         enabledHint: "Speak into the message box instead of typing",
+        muteAudio: "Mute audio while dictating",
       },
       voiceMode: {
         title: "Voice mode",
@@ -3547,11 +3557,30 @@ export const en = {
       openai: {
         apiKey: "API key",
         apiKeyHint: "Saved on the host and never shown again.",
+        apiKeyOptionalHint: "Optional. Saved on the host and never shown again.",
         keyPlaceholder: "sk-...",
+        optionalKeyPlaceholder: "Optional",
         savedKeyPlaceholder: "Saved",
+        clearKey: "Clear",
+        keepKey: "Keep",
+        keyWillBeCleared: "Saved key will be cleared when you save.",
+        keyClearedForNewHost: "Saved key will be cleared for the new server.",
+        modelSearchPlaceholder: "Search or enter model ID...",
+        voiceSearchPlaceholder: "Search or enter voice ID...",
+        customValuePrefix: "Use",
         missingKey: "API key missing",
         baseUrl: "Base URL",
         baseUrlHint: "For OpenAI-compatible servers. Leave empty to use OpenAI.",
+        ttsBaseUrlHint: "URL of your OpenAI-compatible text-to-speech server.",
+        ttsBaseUrlRequiredHint: "Required",
+        ttsBaseUrlRequiredError: "Enter an OpenAI-compatible server URL.",
+        ttsBaseUrlDiscontinuedError:
+          "OpenAI's hosted Text-to-Speech endpoint is discontinued. Enter another server URL.",
+        ttsBaseUrlInvalidError: "Enter a valid HTTP or HTTPS server URL.",
+        ttsDiscontinued:
+          "OpenAI discontinued Text-to-Speech on Jan 6, 2027. Switch to Local or enter an OpenAI-compatible server URL.",
+        ttsDiscontinuedShort: "Discontinued on Jan 6, 2027",
+        ttsServerUrlRequiredSummary: "Server URL required",
       },
       groq: {
         apiKey: "API key",
@@ -4228,6 +4257,7 @@ export const en = {
       },
       agentProfiles: {
         sectionTitle: "Agent profiles",
+        backToProfiles: "Back to agent profiles",
         sectionDescription:
           "Save agent settings that you can pick quickly and that agents can use to delegate work",
         unavailable: "Connect to this host to manage agent profiles",
@@ -4276,8 +4306,6 @@ export const en = {
         moveToTop: "Move to top",
         profileActions: "Actions for {{name}}",
         reorderProfile: "Reorder {{name}}",
-        previousProfile: "Previous profile",
-        nextProfile: "Next profile",
         chooseModelPlaceholder: "Select a model",
         searchModelsPlaceholder: "Search models",
         chooseModelSubtitle: "Select a model",
@@ -4450,14 +4478,19 @@ export const en = {
       },
       providerDetails: "{{name}} provider details",
       enableProvider: "Enable {{name}}",
+      reorderProvider: "Reorder {{name}}",
       unavailable: "Connect to this host to see providers",
       loading: "Loading...",
       addErrorTitle: "Unable to add provider",
       updateErrorTitle: "Unable to update provider",
       instance: {
-        saveField: "Save {{label}}",
         clear: "Clear",
         clearField: "Clear {{label}}",
+        undo: "Undo",
+        undoClearField: "Undo clearing {{label}}",
+        discardTitle: "Discard changes?",
+        discardMessage: "You have unsaved changes to this provider.",
+        discardConfirm: "Discard",
         notSet: "Not set",
         settings: "Settings",
         name: "Name",

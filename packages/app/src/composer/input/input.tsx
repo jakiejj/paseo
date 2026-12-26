@@ -186,7 +186,7 @@ export interface MessageInputProps {
   onPasteFiles?: (files: File[]) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
-  /** Dictation start gate from host runtime (socket connected + directory ready). */
+  /** Whether dictation is allowed by host config (false only when explicitly disabled). */
   isReadyForDictation?: boolean;
   placeholder?: string;
   autoFocus?: boolean;
@@ -209,6 +209,7 @@ export interface MessageInputProps {
    *  lives only in DEFAULT_CLIENT_SETTINGS. */
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
+  muteAudioWhileDictating: boolean;
   /** Callback for queue button when agent is running */
   onQueue?: (payload: MessagePayload) => void;
   /** Optional handler used when submit button is in loading state. */
@@ -1051,20 +1052,18 @@ function computeShouldShowDictationControls(
 
 function computeIsVoiceButtonEnabled({
   isReadyForDictation,
-  isConnected,
   disabled,
   isDictating,
   isDictationProcessing,
   dictationStatus,
 }: {
   isReadyForDictation: boolean | undefined;
-  isConnected: boolean;
   disabled: boolean;
   isDictating: boolean;
   isDictationProcessing: boolean;
   dictationStatus: DictationStatus;
 }): boolean {
-  const canStart = (isReadyForDictation ?? isConnected) && !disabled;
+  const canStart = isReadyForDictation !== false && !disabled;
   return (
     (isDictating || canStart) && !isDictationProcessing && !awaitsDictationDecision(dictationStatus)
   );
@@ -1145,6 +1144,7 @@ interface ResolvedMessageInputProps {
   isAgentRunning: boolean;
   defaultSendBehavior: "interrupt" | "steer" | "queue";
   sendShortcut: SendShortcut;
+  muteAudioWhileDictating: boolean;
   onQueue: ((payload: MessagePayload) => void) | undefined;
   onSubmitLoadingPress: (() => void) | undefined;
   onKeyPressCallback: ((event: ComposerKeyPressEvent) => boolean) | undefined;
@@ -1196,6 +1196,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     isAgentRunning: props.isAgentRunning ?? false,
     defaultSendBehavior: props.defaultSendBehavior,
     sendShortcut: props.sendShortcut,
+    muteAudioWhileDictating: props.muteAudioWhileDictating,
     onQueue: props.onQueue,
     onSubmitLoadingPress: props.onSubmitLoadingPress,
     onKeyPressCallback: props.onKeyPress,
@@ -1281,6 +1282,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isAgentRunning,
       defaultSendBehavior,
       sendShortcut,
+      muteAudioWhileDictating,
       onQueue,
       onSubmitLoadingPress,
       onKeyPressCallback,
@@ -1319,8 +1321,23 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     // Web text is DOM-owned between deferred draft publications. The action button only needs
     // this boundary, so publish empty/non-empty transitions without rerendering for every key.
     const initialHasLiveText = value.trim().length > 0;
-    const [hasLiveText, setHasLiveText] = useState(initialHasLiveText);
-    const hasLiveTextRef = useRef(initialHasLiveText);
+    const [liveTextPresence, setLiveTextPresence] = useState(() => ({
+      replacementKey: textReplacement.key,
+      hasLiveText: initialHasLiveText,
+    }));
+    const replacementHasLiveText = textReplacement.text.trim().length > 0;
+    if (liveTextPresence.replacementKey !== textReplacement.key) {
+      setLiveTextPresence({
+        replacementKey: textReplacement.key,
+        hasLiveText: replacementHasLiveText,
+      });
+    }
+    const hasLiveText =
+      liveTextPresence.replacementKey === textReplacement.key
+        ? liveTextPresence.hasLiveText
+        : replacementHasLiveText;
+    const hasLiveTextRef = useRef(hasLiveText);
+    hasLiveTextRef.current = hasLiveText;
     const rootRef = useRef<View | null>(null);
     const inputWrapperRef = useRef<View | null>(null);
     const textInputRef = useRef<PromptEditorHandle | null>(null);
@@ -1342,7 +1359,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       const nextHasLiveText = text.trim().length > 0;
       if (hasLiveTextRef.current === nextHasLiveText) return;
       hasLiveTextRef.current = nextHasLiveText;
-      setHasLiveText(nextHasLiveText);
+      setLiveTextPresence((current) =>
+        current.hasLiveText === nextHasLiveText
+          ? current
+          : { replacementKey: current.replacementKey, hasLiveText: nextHasLiveText },
+      );
     }, []);
 
     const readInputSnapshot = useCallback(() => {
@@ -1364,6 +1385,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const retainedSelectionRef = useRef<{ start: number; end: number } | null>(null);
     // A blurred or replaced input may never report the blur.
     const forgetInputFocus = useStableEvent(() => {
+      if (!isInputFocusedRef.current) return;
       isInputFocusedRef.current = false;
       setIsInputFocused(false);
       onFocusChange?.(false);
@@ -1463,8 +1485,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       runKeyboardAction: (action) =>
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
-          discardEmptyResult: hasEmptyResult ? discardFailedDictation : null,
+          dictationDecision: awaitsDecision
+            ? {
+                retry: () => {
+                  sendAfterTranscriptRef.current = false;
+                  return retryFailedDictation();
+                },
+                discard: discardFailedDictation,
+              }
+            : null,
           isDictationRecording: isDictationActive,
+          isDictationProcessing: isDictationProcessingActive,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
           },
@@ -1496,7 +1527,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       appliedTextReplacementKeyRef.current = textReplacement.key;
       const resetInput = shouldResetPromptInput(valueRef.current, textReplacement, isNative);
       valueRef.current = textReplacement.text;
-      updateLiveTextPresence(textReplacement.text);
+      // `hasLiveText` was already synchronized for `textReplacement.key` during render above, so
+      // this layout effect does not schedule a SyncLane state update when switching drafts.
       const retainedSelection =
         textReplacement.kind === "replace" ? null : retainedSelectionRef.current;
       // Another draft's initial text is followed by its hydrated text, which needs the caret too.
@@ -1570,15 +1602,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const canStartDictation = useCallback(
       () =>
         computeCanStartDictation({
-          client,
           isReadyForDictation,
           disabled,
           dictationUnavailableMessage,
         }),
-      [client, disabled, dictationUnavailableMessage, isReadyForDictation],
+      [disabled, dictationUnavailableMessage, isReadyForDictation],
     );
 
-    const canConfirmDictation = useCallback(() => client?.isConnected ?? false, [client]);
     const isConnected = client?.isConnected ?? false;
     const voiceTargetKey = buildComposerTargetKey(voiceServerId, voiceAgentId);
     useLayoutEffect(() => {
@@ -1589,6 +1619,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
       isProcessing: isDictationProcessing,
+      isProcessingActive: isDictationProcessingActive,
       partialTranscript: dictationPartialTranscript,
       volume: dictationVolume,
       duration: dictationDuration,
@@ -1607,8 +1638,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
       canStart: canStartDictation,
-      canConfirm: canConfirmDictation,
       enableDuration: true,
+      muteAudioWhileDictating,
     });
 
     const isRealtimeVoiceForCurrentAgent = computeIsRealtimeVoiceForAgent(
@@ -1616,7 +1647,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       voiceServerId,
       voiceAgentId,
     );
-    const hasEmptyResult = dictationStatus.kind === "empty";
+    const awaitsDecision = awaitsDictationDecision(dictationStatus);
     const showDictationControls = computeShouldShowDictationControls(
       isDictating,
       isDictationProcessing,
@@ -2026,7 +2057,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const voiceButtonEnabled = computeIsVoiceButtonEnabled({
       isReadyForDictation,
-      isConnected,
       disabled,
       isDictating,
       isDictationProcessing,

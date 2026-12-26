@@ -45,9 +45,7 @@ function Pill({ pill }: { pill: ComposerAutoHidePillState }) {
     safeAreaBottom: insets.bottom,
     contentSpacing: SPACING[4],
   }).restingPadding;
-  // Held sideways, a phone's rounded corner or notch can sit at the right edge.
-  const right = SPACING[4] + insets.right;
-  const placement = useMemo(() => ({ bottom, right }), [bottom, right]);
+  const placement = useMemo(() => ({ bottom, right: SPACING[4] }), [bottom]);
   // The dependencies let web builds without the worklets plugin subscribe to the shared values.
   const visibilityStyle = { opacity: controlsVisible ? 1 : 0 };
   const fill = useAnimatedStyle(

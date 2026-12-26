@@ -1289,26 +1289,30 @@ describe("quoted reply dictation in the browser", () => {
     flushSync(() =>
       mounted.render(
         h(
-          I18nextProvider,
-          { i18n },
-          h(ToastApiProvider, {
-            api: quoteToast,
-            children: h(
-              "div",
-              null,
-              h(AssistantSelectionCopySurface, {
-                serverId: "srv",
-                onQuote,
-                onReact,
-                children: h(
-                  "div",
-                  { "data-testid": "assistant-message", "data-assistant-message-id": "m1" },
-                  h("p", { "data-paseo-markdown-tag": "p" }, "Select these words for a reply."),
-                ),
-              }),
-              h("button", { type: "button" }, "Outside quote"),
-            ),
-          }),
+          QueryClientProvider,
+          { client: new QueryClient() },
+          h(
+            I18nextProvider,
+            { i18n },
+            h(ToastApiProvider, {
+              api: quoteToast,
+              children: h(
+                "div",
+                null,
+                h(AssistantSelectionCopySurface, {
+                  serverId: "srv",
+                  onQuote,
+                  onReact,
+                  children: h(
+                    "div",
+                    { "data-testid": "assistant-message", "data-assistant-message-id": "m1" },
+                    h("p", { "data-paseo-markdown-tag": "p" }, "Select these words for a reply."),
+                  ),
+                }),
+                h("button", { type: "button" }, "Outside quote"),
+              ),
+            }),
+          ),
         ),
       ),
     );
@@ -1337,14 +1341,14 @@ describe("quoted reply dictation in the browser", () => {
     expect(onQuote).toHaveBeenCalledExactlyOnceWith("Select these words", "one\ntwo", destination);
   });
 
-  // Mac: the quoted reply has the composer's mic. This page has no host to transcribe, so the
-  // recording itself is covered in quote-reply-input.test.tsx.
-  it("offers the mic in the quoted reply, ready once the host can transcribe", async () => {
+  // Mac: the quoted reply has the composer's mic, and like the composer's it records without a
+  // host connection. The recording itself is covered in quote-reply-input.test.tsx.
+  it("offers the mic in the quoted reply without a host connection", async () => {
     const onQuote = vi.fn();
     await openQuoteReply(onQuote);
     const mic = page.getByRole("button", { name: "Start voice dictation" });
     await expect.element(mic).toBeVisible();
-    await expect.element(mic).toBeDisabled();
+    await expect.element(mic).toBeEnabled();
     await expect.element(page.getByTestId("assistant-quote-reply-input")).toHaveFocus();
     expect(onQuote).not.toHaveBeenCalled();
   });

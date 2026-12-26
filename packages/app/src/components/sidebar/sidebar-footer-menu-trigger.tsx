@@ -7,7 +7,10 @@ import { DensityIcon } from "@/components/ui/density-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { density } from "@/styles/density";
 import { getStatusDotColor } from "@/utils/status-dot-color";
-import { SidebarFooterIconHighlight } from "./sidebar-footer-icon-highlight";
+import {
+  SidebarFooterIconHighlight,
+  useSidebarFooterIconChrome,
+} from "./sidebar-footer-icon-highlight";
 
 /**
  * A footer icon that opens a menu. Sized and drawn like the footer's other icon buttons; the
@@ -30,19 +33,23 @@ export function SidebarFooterMenuTrigger({
   attention?: boolean;
   buttonRef?: RefObject<View | null>;
 }): ReactElement {
+  const chrome = useSidebarFooterIconChrome({ bareStyle: styles.trigger });
   return (
     <Tooltip delayDuration={300} enabledOnDesktop={!menuOpen}>
       <TooltipTrigger asChild>
         <View ref={buttonRef} collapsable={false}>
           <DropdownMenuTrigger
-            style={styles.trigger}
+            style={chrome.style}
+            hitSlop={chrome.hitSlop}
             testID={testID}
             accessibilityRole="button"
             accessibilityLabel={label}
           >
             {({ hovered, pressed, open }) => (
               <>
-                <SidebarFooterIconHighlight visible={pressed || open} />
+                {chrome.showBareHighlight ? (
+                  <SidebarFooterIconHighlight visible={pressed || open} />
+                ) : null}
                 <DensityIcon
                   icon={icon}
                   size="md"
