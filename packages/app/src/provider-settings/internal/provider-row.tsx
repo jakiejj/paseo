@@ -2,7 +2,7 @@ import type { TFunction } from "i18next";
 import { useCallback, useMemo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  SettingsDetailRow,
+  SettingsItemRow,
   type SettingsRowHeaderMenu,
   type SettingsRowHintStatus,
 } from "@/components/settings";
@@ -41,7 +41,7 @@ export function ProviderRow({
   busy,
   checking,
   menu,
-  selected,
+  selected = false,
   onOpen,
   onToggle,
 }: ProviderRowProps) {
@@ -62,7 +62,7 @@ export function ProviderRow({
     [busy, enabled, label, onToggle, t],
   );
   return (
-    <SettingsDetailRow
+    <SettingsItemRow
       leading={icon}
       label={label}
       hint={hint.text}
@@ -97,7 +97,8 @@ function describeRowSummary(
     }
     case "updateAvailable":
       return {
-        text: [summary.version, t("settings.providers.installation.updateAvailable")]
+        // Status first: a narrow row cuts the end of the line.
+        text: [t("settings.providers.installation.updateAvailable"), summary.version]
           .filter(Boolean)
           .join(" · "),
         mark: undefined,

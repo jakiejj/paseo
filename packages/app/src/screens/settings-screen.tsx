@@ -1,4 +1,3 @@
-import { registerRouteLeaveGuard } from "@/navigation/route-leave-guard";
 import { AppearanceText as Text } from "@/appearance/text";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost, useOpenAddHost } from "@/hosts/add-host";
@@ -12,8 +11,8 @@ import {
   type PressableStateCallbackType,
   type ViewStyle,
 } from "react-native";
-import { useNavigation, useRouter } from "expo-router";
-import { useFocusEffect, usePreventRemove } from "expo-router/react-navigation";
+import { useRouter } from "expo-router";
+import { useFocusEffect } from "expo-router/react-navigation";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -52,11 +51,8 @@ import {
   SettingsSection,
   SettingsSwitch,
 } from "@/components/settings";
-import {
-  SettingsListAndItem,
-  useIsSettingsSplit,
-  type SettingsListAndItemProps,
-} from "@/components/settings/list-and-item";
+import { SettingsListAndItem, useIsSettingsSplit } from "@/components/settings/list-and-item";
+import { SettingsLeaveGuard, useSettingsLeave } from "@/components/settings/unsaved-changes";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
@@ -151,7 +147,7 @@ import {
 import { HostVoicePage } from "@/screens/settings/voice/voice-page";
 import ProjectsScreen from "@/screens/projects-screen";
 import ProjectSettingsScreen from "@/screens/project-settings-screen";
-import { AddProviderHeaderAction, ProviderDetailPage, useAddProvider } from "@/provider-settings";
+import { ProviderDetailPage, ProvidersListAndItem, useAddProvider } from "@/provider-settings";
 import {
   HEADER_INNER_HEIGHT,
   SETTINGS_DESKTOP_DETAIL_MIN_WIDTH,
@@ -181,8 +177,10 @@ import {
 } from "@/navigation/settings-presentation";
 import {
   leaveRemovedHostSettings,
+  openProjectSettings,
   openProviderSettings,
   returnFromSettings,
+  type SettingsItemOptions,
   type SettingsView,
 } from "@/navigation/settings-navigation";
 import { isNative, isWeb } from "@/constants/platform";
@@ -269,9 +267,18 @@ const HOST_SECTION_ITEMS: HostSectionItem[] = [
   { id: "daemon", labelKey: "settings.hostSections.daemon", icon: Server },
 ];
 
+/** The host section a view is in. An open item's page is in its list's section. */
+function hostSectionOf(view: SettingsView): HostSectionSlug | null {
+  if (view.kind === "host") return view.section;
+  if (view.kind === "project") return "projects";
+  if (view.kind === "provider") return "providers";
+  return null;
+}
+
 function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>): ReactNode {
   switch (view.section) {
     case "providers":
+    case "projects":
       // A list with item pages; SettingsScreen builds it with its open item.
       return null;
     case "agent-profiles":
@@ -279,8 +286,6 @@ function renderHostSettingsContent(view: Extract<SettingsView, { kind: "host" }>
       return null;
     case "tools":
       return <HostToolsPage serverId={view.serverId} />;
-    case "projects":
-      return <ProjectsScreen serverId={view.serverId} />;
     case "workspaces":
       return <HostWorkspacesPage serverId={view.serverId} />;
     case "voice":
@@ -1236,7 +1241,7 @@ function SettingsSidebar({
     () => [sidebarStyles.label, isCompact ? sidebarStyles.labelCompact : sidebarStyles.labelWide],
     [isCompact],
   );
-  const sidebarScroll = useSettingsScrollPosition("sidebar", isDesktop);
+  const { scroll: sidebarScroll } = useSettingsScrollPosition("sidebar", isDesktop);
   const outerContainerStyle = useMemo(
     () => [isDesktop ? sidebarStyles.desktopContainer : sidebarStyles.mobileContainer],
     [isDesktop],
@@ -1251,10 +1256,7 @@ function SettingsSidebar({
   } else if (view.kind === "clientHost") {
     selectedSectionId = "hosts";
   }
-  let selectedHostSection: HostSectionSlug | null = null;
-  if (view.kind === "host") selectedHostSection = view.section;
-  if (view.kind === "project") selectedHostSection = "projects";
-  if (view.kind === "provider") selectedHostSection = "providers";
+  const selectedHostSection = hostSectionOf(view);
 
   const sidebarBody = (
     <>
@@ -1369,91 +1371,12 @@ function SettingsSidebar({
 const WINDOW_ROW_HORIZONTAL_PADDING = 12;
 const HEADER_HORIZONTAL_PADDING = 8;
 
-interface SettingsBeforeLeaveGuard {
-  isDirty: () => boolean;
-  confirmDiscard: () => Promise<boolean>;
-  subscribeDirty?: (listener: () => void) => () => void;
-}
-
-/**
- * Lets an active Settings editor (such as Agent profiles) veto both in-app
- * section switches and route-boundary exits (browser Back, native swipe-back,
- * hardware Back) with a single discard confirmation.
- *
- * Uses `usePreventRemove` so native stacks set `preventNativeDismiss` before
- * iOS can interactively dismiss the screen on a back swipe.
- */
-function useSettingsBeforeLeaveGuard() {
-  const navigation = useNavigation();
-  const beforeLeaveRef = useRef<SettingsBeforeLeaveGuard | null>(null);
-  const dirtyUnsubRef = useRef<(() => void) | null>(null);
-  const [preventRemove, setPreventRemove] = useState(false);
-
-  const registerBeforeLeave = useCallback((guard: SettingsBeforeLeaveGuard | null) => {
-    dirtyUnsubRef.current?.();
-    dirtyUnsubRef.current = null;
-    beforeLeaveRef.current = guard;
-    const syncDirty = () => {
-      setPreventRemove(Boolean(beforeLeaveRef.current?.isDirty()));
-    };
-    syncDirty();
-    if (guard?.subscribeDirty) {
-      dirtyUnsubRef.current = guard.subscribeDirty(syncDirty);
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      dirtyUnsubRef.current?.();
-      dirtyUnsubRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    return registerRouteLeaveGuard({
-      isDirty: () => Boolean(beforeLeaveRef.current?.isDirty()),
-      confirmDiscard: async () => (await beforeLeaveRef.current?.confirmDiscard()) ?? true,
-    });
-  }, []);
-
-  usePreventRemove(preventRemove, ({ data }) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigation.dispatch(data.action);
-      return;
-    }
-    const confirmAndLeave = async () => {
-      if (await guard.confirmDiscard()) {
-        navigation.dispatch(data.action);
-      }
-    };
-    void confirmAndLeave();
-  });
-
-  const guardNavigation = useCallback((navigate: () => void) => {
-    const guard = beforeLeaveRef.current;
-    if (!guard?.isDirty()) {
-      navigate();
-      return;
-    }
-    const run = async () => {
-      if (await guard.confirmDiscard()) {
-        navigate();
-      }
-    };
-    void run();
-  }, []);
-
-  return { registerBeforeLeave, guardNavigation };
-}
-
 function SettingsDetailPane({
   view,
   isCompactLayout,
   detailTitle,
   detailActions,
   onBack,
-  onRegisterBeforeLeave,
   content,
   listAndItem,
 }: {
@@ -1462,16 +1385,12 @@ function SettingsDetailPane({
   detailTitle: string | undefined;
   detailActions: React.ReactNode;
   onBack: () => void;
-  onRegisterBeforeLeave: (guard: SettingsBeforeLeaveGuard | null) => void;
   content: React.ReactNode;
   /** A section with item pages lays itself out; `content` covers every other page. */
-  listAndItem: Pick<SettingsListAndItemProps, "listKey" | "list" | "listActions" | "item"> | null;
+  listAndItem: React.ReactNode;
 }) {
   const isStandaloneAgentProfilesView = view.kind === "host" && view.section === "agent-profiles";
-  const pageTitle =
-    !isCompactLayout && (view.kind === "project" || view.kind === "clientHost")
-      ? undefined
-      : detailTitle;
+  const pageTitle = !isCompactLayout && view.kind === "clientHost" ? undefined : detailTitle;
 
   let page: React.ReactNode;
   if (isStandaloneAgentProfilesView) {
@@ -1479,15 +1398,14 @@ function SettingsDetailPane({
       <HostAgentProfilesPage
         serverId={view.serverId}
         onBack={isCompactLayout ? onBack : undefined}
-        onRegisterBeforeLeave={onRegisterBeforeLeave}
       />
     );
   } else if (listAndItem) {
-    page = <SettingsListAndItem {...listAndItem} title={detailTitle ?? ""} onBack={onBack} />;
+    page = listAndItem;
   } else {
     page = (
       <PageLayout
-        // A project page draws its own title on desktop, naming the list it came from.
+        // A client host page draws its own title on desktop, naming the list it came from.
         title={pageTitle}
         onBack={isCompactLayout ? onBack : undefined}
         actions={detailActions}
@@ -1520,7 +1438,15 @@ export interface SettingsScreenProps {
   onContentLayout: () => void;
 }
 
-export default function SettingsScreen({ view, onContentLayout }: SettingsScreenProps) {
+export default function SettingsScreen(props: SettingsScreenProps) {
+  return (
+    <SettingsLeaveGuard>
+      <SettingsScreenContent {...props} />
+    </SettingsLeaveGuard>
+  );
+}
+
+function SettingsScreenContent({ view, onContentLayout }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
   const voiceAudioEngine = useVoiceAudioEngineOptional();
@@ -1607,9 +1533,10 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     if (connectionHostId) openAddHost({ expectedServerId: connectionHostId });
   }, [connectionHostId, openAddHost]);
   const enableBuiltInDaemonOption = useEnableBuiltInDaemonOption();
-  const { registerBeforeLeave, guardNavigation } = useSettingsBeforeLeaveGuard();
+  const { confirmLeave } = useSettingsLeave();
   // Back and Forward leave Settings like its own links do, so unsaved edits get the same prompt.
-  useEffect(() => setNavigationLeaveGuard(guardNavigation), [guardNavigation]);
+  // Screens stay mounted under the ones pushed over them; the one in front asks.
+  useFocusEffect(useCallback(() => setNavigationLeaveGuard(confirmLeave), [confirmLeave]));
 
   const navigateRoute = useCallback(
     (target: Parameters<typeof router.push>[0]) => {
@@ -1628,9 +1555,9 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
         return;
       }
       const target = buildSettingsSectionRoute(section);
-      guardNavigation(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(target));
     },
-    [guardNavigation, navigateRoute, view],
+    [confirmLeave, navigateRoute, view],
   );
 
   // Picker: choose the host for host-section rows. If the user is already on a
@@ -1642,34 +1569,26 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
       }
       const applySelection = () => {
         selectSettingsHost(serverId);
-        if (view.kind === "project" || view.kind === "provider") {
-          // The detail belongs to the old host; open the same list on the new one.
-          navigateRoute(
-            buildSettingsHostSectionRoute(
-              serverId,
-              view.kind === "project" ? "projects" : "providers",
-            ),
-          );
-          return;
-        }
-        if (view.kind === "host") {
-          navigateRoute(buildSettingsHostSectionRoute(serverId, view.section));
+        // An open item belongs to the old host, so the new one opens at its list.
+        const section = hostSectionOf(view);
+        if (section) {
+          navigateRoute(buildSettingsHostSectionRoute(serverId, section));
         }
       };
-      guardNavigation(applySelection);
+      confirmLeave(applySelection);
     },
-    [guardNavigation, navigateRoute, view],
+    [confirmLeave, navigateRoute, view],
   );
 
   const handleBackFromDetail = useCallback(() => {
-    guardNavigation(() => {
+    confirmLeave(() => {
       if (view.kind === "clientHost" && !isCompactLayout) {
         router.replace(buildSettingsSectionRoute("hosts"));
         return;
       }
       returnFromSettings(view);
     });
-  }, [guardNavigation, isCompactLayout, router, view]);
+  }, [confirmLeave, isCompactLayout, router, view]);
 
   // A provider removed from its row may be the one whose page is open beside the list. Stable,
   // and read when the removal is answered: the user may have opened another page by then.
@@ -1681,41 +1600,34 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
   const handleSelectHostSection = useCallback(
     (section: HostSectionSlug) => {
       if (!activeHostServerId) {
-        guardNavigation(handleAddHost);
+        confirmLeave(handleAddHost);
         return;
       }
-      // The section of the open provider closes it back to the list it came from.
-      if (
-        section === "providers" &&
-        view.kind === "provider" &&
-        view.serverId === activeHostServerId
-      ) {
-        handleBackFromDetail();
-        return;
-      }
-      if (
-        view.kind === "host" &&
-        view.serverId === activeHostServerId &&
-        view.section === section
-      ) {
+      const isShowingSection =
+        hostSectionOf(view) === section &&
+        "serverId" in view &&
+        view.serverId === activeHostServerId;
+      if (isShowingSection) {
+        // Pressing the section of an open item closes it back to the list it came from.
+        if (view.kind !== "host") handleBackFromDetail();
         return;
       }
       if (section === "plugins") {
-        guardNavigation(() => navigateRoute(buildPluginsRoute()));
+        confirmLeave(() => navigateRoute(buildPluginsRoute()));
         return;
       }
       const target = buildSettingsHostSectionRoute(activeHostServerId, section);
-      guardNavigation(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(target));
     },
-    [activeHostServerId, guardNavigation, handleAddHost, handleBackFromDetail, navigateRoute, view],
+    [activeHostServerId, confirmLeave, handleAddHost, handleBackFromDetail, navigateRoute, view],
   );
 
   const handleSelectClientHost = useCallback(
     (serverId: string) => {
       const target = buildClientHostSettingsRoute(serverId);
-      guardNavigation(() => navigateRoute(target));
+      confirmLeave(() => navigateRoute(target));
     },
-    [guardNavigation, navigateRoute],
+    [confirmLeave, navigateRoute],
   );
 
   const handleHostRemoved = useCallback(() => {
@@ -1723,21 +1635,36 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
   }, [isCompactLayout]);
 
   const addProvider = useAddProvider();
+  /** Opens an item from a list or its page. Beside the list, it takes the open item's place. */
+  const openListItem = useCallback(
+    (open: (serverId: string, options: SettingsItemOptions) => void) => {
+      if (view.kind !== "host" && view.kind !== "provider" && view.kind !== "project") return;
+      const replacesOpenItem = view.kind !== "host" && isSplit;
+      confirmLeave(() => open(view.serverId, { replacesOpenItem }));
+    },
+    [confirmLeave, isSplit, view],
+  );
+
   const handleOpenProvider = useCallback(
     (providerId: string) => {
-      if (view.kind !== "provider" && view.kind !== "host") return;
-      const replacesOpenProvider = view.kind === "provider" && isSplit;
-      guardNavigation(() =>
-        openProviderSettings(view.serverId, providerId, { replacesOpenProvider }),
-      );
+      openListItem((serverId, options) => openProviderSettings(serverId, providerId, options));
     },
-    [guardNavigation, isSplit, view],
+    [openListItem],
+  );
+
+  const handleOpenProject = useCallback(
+    (projectId: string) => {
+      // The open project's own row replaces nothing, so it must not ask about its unsaved edits.
+      if (view.kind === "project" && view.projectId === projectId) return;
+      openListItem((serverId, options) => openProjectSettings(serverId, projectId, options));
+    },
+    [openListItem, view],
   );
 
   const handleBackToWorkspace = useCallback(() => {
     const canOpenSidebar = isCompactLayout && sortedHosts.length > 0;
-    guardNavigation(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
-  }, [guardNavigation, isCompactLayout, sortedHosts.length]);
+    confirmLeave(() => returnFromSettings({ kind: "root" }, { canOpenSidebar }));
+  }, [confirmLeave, isCompactLayout, sortedHosts.length]);
 
   const detailTitle = ((): string | undefined => {
     if (view.kind === "host") {
@@ -1787,15 +1714,6 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     }
     if (view.kind === "host") {
       return renderHostSettingsContent(view);
-    }
-    if (view.kind === "project") {
-      return (
-        <ProjectSettingsScreen
-          serverId={view.serverId}
-          projectId={view.projectId}
-          onBackToProjects={handleBackFromDetail}
-        />
-      );
     }
     if (view.kind === "section") {
       const item = SIDEBAR_SECTION_ITEMS.find((candidate) => candidate.id === view.section);
@@ -1851,40 +1769,72 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
     return null;
   })();
 
-  const listAndItem = ((): Pick<
-    SettingsListAndItemProps,
-    "listKey" | "list" | "listActions" | "item"
-  > | null => {
-    const isProviderList = view.kind === "host" && view.section === "providers";
-    if (!isProviderList && view.kind !== "provider") return null;
-    const openProviderId = view.kind === "provider" ? view.providerId : null;
-    return {
-      listKey: `providers:${view.serverId}`,
-      listActions: <AddProviderHeaderAction serverId={view.serverId} addProvider={addProvider} />,
-      list: (
-        <HostProvidersPage
-          serverId={view.serverId}
-          addProvider={addProvider}
-          selectedProviderId={openProviderId}
-          onOpenProvider={handleOpenProvider}
-          onProviderRemoved={handleProviderRemoved}
-        />
-      ),
-      item:
-        openProviderId === null
-          ? null
-          : {
-              key: openProviderId,
-              page: (
-                <ProviderDetailPage
-                  serverId={view.serverId}
-                  provider={openProviderId}
-                  onBack={handleBackFromDetail}
-                  onOpenProvider={handleOpenProvider}
-                />
-              ),
-            },
-    };
+  const listAndItem = (() => {
+    const hostSection = view.kind === "host" ? view.section : null;
+    if (view.kind === "provider" || (view.kind === "host" && hostSection === "providers")) {
+      const openProviderId = view.kind === "provider" ? view.providerId : null;
+      const layout = {
+        listKey: `providers:${view.serverId}`,
+        title: detailTitle ?? "",
+        onBack: handleBackFromDetail,
+        list: (
+          <HostProvidersPage
+            serverId={view.serverId}
+            addProvider={addProvider}
+            selectedProviderId={openProviderId}
+            onOpenProvider={handleOpenProvider}
+            onProviderRemoved={handleProviderRemoved}
+          />
+        ),
+        item:
+          openProviderId === null
+            ? null
+            : {
+                key: openProviderId,
+                page: (
+                  <ProviderDetailPage
+                    serverId={view.serverId}
+                    provider={openProviderId}
+                    onBack={handleBackFromDetail}
+                    onOpenProvider={handleOpenProvider}
+                  />
+                ),
+              },
+      };
+      return (
+        <ProvidersListAndItem {...layout} serverId={view.serverId} addProvider={addProvider} />
+      );
+    }
+    if (view.kind === "project" || (view.kind === "host" && hostSection === "projects")) {
+      const openProjectId = view.kind === "project" ? view.projectId : null;
+      const layout = {
+        listKey: `projects:${view.serverId}`,
+        title: detailTitle ?? "",
+        onBack: handleBackFromDetail,
+        list: (
+          <ProjectsScreen
+            serverId={view.serverId}
+            selectedProjectId={openProjectId}
+            onOpenProject={handleOpenProject}
+          />
+        ),
+        item:
+          openProjectId === null
+            ? null
+            : {
+                key: openProjectId,
+                page: (
+                  <ProjectSettingsScreen
+                    serverId={view.serverId}
+                    projectId={openProjectId}
+                    onBackToProjects={handleBackFromDetail}
+                  />
+                ),
+              },
+      };
+      return <SettingsListAndItem {...layout} />;
+    }
+    return null;
   })();
 
   if (settingsLoading) {
@@ -1943,7 +1893,6 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
           detailTitle={detailTitle}
           detailActions={detailActions}
           onBack={handleBackFromDetail}
-          onRegisterBeforeLeave={registerBeforeLeave}
           content={content}
           listAndItem={listAndItem}
         />

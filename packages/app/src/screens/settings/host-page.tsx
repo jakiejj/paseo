@@ -19,7 +19,7 @@ import {
   getTerminalProfileIcon,
   DEFAULT_TERMINAL_PROFILES,
 } from "@getpaseo/protocol/terminal-profiles";
-import { AgentProfilesPage, type AgentProfilesBeforeLeaveGuard } from "@/agent-profiles";
+import { AgentProfilesPage } from "@/agent-profiles";
 import { AgentSkillsSection } from "@/agent-skills";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { PageLayout } from "@/components/page-layout";
@@ -330,11 +330,9 @@ export function HostToolsPage({ serverId }: { serverId: string }) {
 export function HostAgentProfilesPage({
   serverId,
   onBack,
-  onRegisterBeforeLeave,
 }: {
   serverId: string;
   onBack?: () => void;
-  onRegisterBeforeLeave?: (guard: AgentProfilesBeforeLeaveGuard | null) => void;
 }) {
   const { t } = useTranslation();
   const host = useHostProfile(serverId);
@@ -351,13 +349,7 @@ export function HostAgentProfilesPage({
     );
   }
 
-  return (
-    <AgentProfilesPage
-      serverId={serverId}
-      onBack={onBack}
-      onRegisterBeforeLeave={onRegisterBeforeLeave}
-    />
-  );
+  return <AgentProfilesPage serverId={serverId} onBack={onBack} />;
 }
 
 export function HostWorkspacesPage({ serverId }: { serverId: string }) {

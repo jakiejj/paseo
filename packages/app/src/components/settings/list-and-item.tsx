@@ -1,7 +1,10 @@
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactElement, type ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { AppearanceText as Text } from "@/appearance/text";
 import { PageLayout } from "@/components/page-layout";
+import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   SETTINGS_LIST_AND_ITEM_MIN_WIDTH,
   SETTINGS_LIST_COLUMN_WIDTH,
@@ -11,6 +14,7 @@ import { useLatchedBoolean } from "@/hooks/use-latched-boolean";
 import { useSettingsScrollPosition } from "@/navigation/settings-presentation";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
 import { WindowChromeRegion } from "@/utils/desktop-window";
+import { SelectedRowContext } from "./item-row";
 
 const BesideListContext = createContext(false);
 
@@ -24,13 +28,20 @@ export function useIsBesideSettingsList(): boolean {
   return useContext(BesideListContext);
 }
 
+/** The list's main control, at the end of its title. Beside an item it is the icon alone. */
+export interface SettingsListAction {
+  label: string;
+  icon: ReactElement;
+  onPress: () => void;
+  testID: string;
+}
+
 export interface SettingsListAndItemProps {
   /** Names the list, so where it is scrolled to follows it from one screen to the next. */
   listKey: string;
   title: string;
   list: ReactNode;
-  /** Header controls for the list, which stay with it beside an open item. */
-  listActions?: ReactNode;
+  action?: SettingsListAction;
   /** The open item, or null while the list is alone. `page` draws its own heading. */
   item: { key: string; page: ReactNode } | null;
   /** Leaves this screen from the header of a compact window. */
@@ -42,12 +53,15 @@ export interface SettingsListAndItemProps {
  * shows the list and the item side by side and a narrower one shows the item alone.
  *
  * The item keeps its place in the tree at every width, so a resize keeps what is typed in it.
+ *
+ * A list first shown with an item already open, as after a reload, scrolls to the selected
+ * `SettingsItemRow`.
  */
 export function SettingsListAndItem({
   listKey,
   title,
   list,
-  listActions,
+  action,
   item,
   onBack,
 }: SettingsListAndItemProps) {
@@ -56,12 +70,17 @@ export function SettingsListAndItem({
   const showsList = item === null || isSplit;
   // Once shown, the list stays mounted, so a sheet it opened keeps its input across a resize.
   const mountsList = useLatchedBoolean(showsList);
-  const scroll = useSettingsScrollPosition(listKey, showsList);
+  const { scroll, revealRow } = useSettingsScrollPosition(listKey, showsList, item?.key ?? null);
   const listStyle = useMemo(
     () => [item ? styles.listColumn : styles.fill, !showsList && styles.hidden],
     [item, showsList],
   );
   const headerBack = isCompact ? onBack : undefined;
+  const isBesideItem = item !== null && isSplit;
+  const titleActions = useMemo(
+    () => (action ? <ListActionButton action={action} iconOnly={isBesideItem} /> : undefined),
+    [action, isBesideItem],
+  );
 
   let listTestID: string | undefined;
   if (!isCompact) listTestID = item ? "settings-list-scroll-body" : "settings-detail-scroll-body";
@@ -72,16 +91,18 @@ export function SettingsListAndItem({
         <View style={listStyle}>
           {/* Beside an item, the list reaches neither top corner of the window. */}
           <WindowChromeRegion corners={item ? "none" : "both"}>
-            <PageLayout
-              title={title}
-              onBack={headerBack}
-              actions={listActions}
-              scroll={scroll}
-              testID={listTestID}
-              titleTestID={isCompact ? undefined : "settings-detail-header-title"}
-            >
-              {list}
-            </PageLayout>
+            <SelectedRowContext.Provider value={revealRow}>
+              <PageLayout
+                title={title}
+                onBack={headerBack}
+                actions={titleActions}
+                scroll={scroll}
+                testID={listTestID}
+                titleTestID={isCompact ? undefined : "settings-detail-header-title"}
+              >
+                {list}
+              </PageLayout>
+            </SelectedRowContext.Provider>
           </WindowChromeRegion>
         </View>
       ) : null}
@@ -102,6 +123,29 @@ export function SettingsListAndItem({
   );
 }
 
+function ListActionButton({ action, iconOnly }: { action: SettingsListAction; iconOnly: boolean }) {
+  const button = (
+    <Button
+      variant="secondary"
+      leftIcon={action.icon}
+      onPress={action.onPress}
+      accessibilityLabel={action.label}
+      testID={action.testID}
+    >
+      {iconOnly ? null : action.label}
+    </Button>
+  );
+  if (!iconOnly) return button;
+  return (
+    <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
+      <TooltipTrigger asChild>{button}</TooltipTrigger>
+      <TooltipContent side="bottom">
+        <Text style={styles.tooltip}>{action.label}</Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   row: {
     flex: 1,
@@ -118,5 +162,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   hidden: {
     display: "none",
+  },
+  tooltip: {
+    color: theme.colors.popoverForeground,
+    fontSize: theme.fontSize.base,
   },
 }));

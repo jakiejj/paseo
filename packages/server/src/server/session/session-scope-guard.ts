@@ -661,7 +661,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "provider.installation.update.subscribe.request": "unrestricted",
   "provider.instance.secrets.set.request": "unrestricted",
   "provider.usage.list.request": "unrestricted",
-  "usage.list_reports.request": "unrestricted",
+  "usage.list_reports.request": loc,
   // FORK(feature-usage): local feature counts carry no workspace or path.
   "usage.features.record.request": "unrestricted",
   provider_diagnostic_request: "unrestricted",

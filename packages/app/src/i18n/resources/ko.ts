@@ -2351,9 +2351,13 @@ export const ko: TranslationResources = {
         turnOnSignsIn: "이 기기는 {{name}}(으)로 로그인합니다.",
         turnOnSignsInAndClosesRelay:
           "이 기기는 {{name}}(으)로 로그인합니다. 나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "이 기기는 {{name}}(으)로 로그인합니다. 나중에 액세스 제어를 끄고 호스트 비밀번호를 제거해도 릴레이 연결에는 계속 초대가 필요합니다.",
         turnOnStaysSignedIn: "나는 로그인 상태를 유지합니다.",
         turnOnStaysSignedInAndClosesRelay:
           "나는 로그인 상태를 유지합니다. 나중에 액세스 제어를 꺼도 릴레이 연결에는 계속 초대가 필요합니다.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "나는 로그인 상태를 유지합니다. 나중에 액세스 제어를 끄고 호스트 비밀번호를 제거해도 릴레이 연결에는 계속 초대가 필요합니다.",
         turnOff: "모두 로그인 상태를 유지합니다.",
         relaySignsIn: "이 작업은 되돌릴 수 없습니다. 이 기기는 {{name}}(으)로 로그인합니다.",
         relayStaysSignedIn: "이 작업은 되돌릴 수 없습니다. 나는 로그인 상태를 유지합니다.",
@@ -2385,11 +2389,14 @@ export const ko: TranslationResources = {
           "현재 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
         changeKeepsSignedInDevices:
           "자체 액세스 권한이 있는 기기는 연결이 유지됩니다. 다른 원격 연결은 즉시 해제되며 새 비밀번호나 초대가 필요합니다. 이 기기는 연결이 유지됩니다.",
-        removeSignsIn: "이 기기는 {{name}}(으)로 로그인합니다.",
         removeSignsOut:
           "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
         removeSignsOutAndIn:
           "비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 이 기기는 {{name}}(으)로 로그인합니다.",
+        removeSignsOutRelay:
+          "릴레이를 통해 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 나는 로그인 상태를 유지합니다.",
+        removeSignsOutRelayAndIn:
+          "릴레이를 통해 비밀번호를 사용하는 모든 사람이 로그아웃됩니다. 이 기기는 {{name}}(으)로 로그인합니다.",
         removeKeepsAccessControl:
           "액세스 제어는 계속 켜져 있습니다. 새 기기에는 초대가 필요합니다.",
         removeKeepsAccessControlAndSignsIn:
@@ -4320,6 +4327,18 @@ export const ko: TranslationResources = {
         registry: "레지스트리에서",
         duplicate: "내 프로바이더 복제",
         duplicateHint: "같은 CLI에 별도의 이름과 설정을 지정합니다. 예: 두 번째 계정.",
+        customCommand: "사용자 지정 명령",
+        customCommandHint: "ACP를 지원하는 모든 에이전트",
+      },
+      customCommand: {
+        namePlaceholder: "내 에이전트",
+        commandHint: "ACP를 지원하는 에이전트를 시작합니다",
+        problems: {
+          unclosedQuote: "따옴표를 닫으세요",
+          emptyArgument: "빈 따옴표를 삭제하세요",
+          homePath: "전체 경로를 사용하세요. ~는 확장되지 않습니다",
+          assignment: "NAME=value가 아닌 프로그램으로 시작하세요",
+        },
       },
       list: {
         updatingTo: "{{version}}(으)로 업데이트 중...",
@@ -4556,6 +4575,9 @@ export const ko: TranslationResources = {
       },
       dangerZone: "위험 구역",
       removeHint: "디스크의 파일을 삭제하지 않고 Paseo에서 이 프로젝트를 제거합니다",
+      discardTitle: "변경 사항을 버리시겠습니까?",
+      discardMessage: "이 프로젝트에 저장되지 않은 변경 사항이 있습니다.",
+      discardConfirm: "버리기",
     },
   },
   rustV2: rustV2.ko,

@@ -1425,10 +1425,12 @@ export interface CreateScheduleOptions {
   expiresAt?: string;
   runOnCreate?: boolean;
   requestId?: string;
+  timeout?: number;
 }
 export interface InspectScheduleOptions {
   id: string;
   requestId?: string;
+  timeout?: number;
 }
 export interface UpdateScheduleNewAgentConfig {
   provider?: string;
@@ -1452,6 +1454,7 @@ export interface UpdateScheduleOptions {
   maxRuns?: number | null;
   expiresAt?: string | null;
   requestId?: string;
+  timeout?: number;
 }
 export interface RenameBranchInput {
   cwd: string;
@@ -1462,6 +1465,7 @@ export interface RenameTerminalInput {
   terminalId: string;
   title: string;
   requestId?: string;
+  timeout?: number;
 }
 type OpenProjectPayload = OpenProjectResponseMessage["payload"];
 type ProjectAddPayload = ProjectAddResponse["payload"];
@@ -5371,7 +5375,7 @@ export class DaemonClientCore {
   ): TimelineSubscription {
     return subscribeTimeline(agentId, this.observeTimeline([agentId]), handler, (error) =>
       this.logger.error({ err: error }, "Timeline observation failed"),
-    );
+    ).handle;
   }
 
   async buildAgentForkContext(
@@ -9061,6 +9065,7 @@ export class DaemonClientCore {
   async renameTerminal(input: RenameTerminalInput): Promise<RenameTerminalResult> {
     return this.sendCorrelatedSessionRequest({
       requestId: input.requestId,
+      timeout: input.timeout,
       message: {
         type: "terminal.rename.request",
         terminalId: input.terminalId,
@@ -9100,13 +9105,13 @@ export class DaemonClientCore {
     const release = () => {
       released = true;
       detach();
-      options?.signal?.removeEventListener("abort", abort);
       return observation.release();
     };
     const abort = () => {
       void release().catch((error) => this.logger.error({ err: error }, "Terminal release failed"));
     };
     options?.signal?.addEventListener("abort", abort, { once: true });
+    void observation.closed.then(() => options?.signal?.removeEventListener("abort", abort));
     observation.subscribe({
       snapshot: (payload) => {
         detach();
@@ -9136,6 +9141,7 @@ export class DaemonClientCore {
         return observation.subscriptionId;
       },
       ready: observation.ready,
+      closed: observation.closed,
       subscribe: observation.subscribe,
       release,
     };
@@ -9224,6 +9230,7 @@ export class DaemonClientCore {
   async scheduleCreate(options: CreateScheduleOptions): Promise<ScheduleCreatePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/create",
         prompt: options.prompt,
@@ -9238,9 +9245,10 @@ export class DaemonClientCore {
     });
   }
 
-  async scheduleList(requestId?: string): Promise<ScheduleListPayload> {
+  async scheduleList(requestId?: string, timeout?: number): Promise<ScheduleListPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId,
+      timeout,
       message: {
         type: "schedule/list",
       },
@@ -9251,6 +9259,7 @@ export class DaemonClientCore {
   async scheduleInspect(options: InspectScheduleOptions): Promise<ScheduleInspectPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/inspect",
         scheduleId: options.id,
@@ -9262,6 +9271,7 @@ export class DaemonClientCore {
   async scheduleLogs(options: InspectScheduleOptions): Promise<ScheduleLogsPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/logs",
         scheduleId: options.id,
@@ -9273,6 +9283,7 @@ export class DaemonClientCore {
   async schedulePause(options: InspectScheduleOptions): Promise<SchedulePausePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/pause",
         scheduleId: options.id,
@@ -9284,6 +9295,7 @@ export class DaemonClientCore {
   async scheduleResume(options: InspectScheduleOptions): Promise<ScheduleResumePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/resume",
         scheduleId: options.id,
@@ -9295,6 +9307,7 @@ export class DaemonClientCore {
   async scheduleDelete(options: InspectScheduleOptions): Promise<ScheduleDeletePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/delete",
         scheduleId: options.id,
@@ -9306,6 +9319,7 @@ export class DaemonClientCore {
   async scheduleRunOnce(options: InspectScheduleOptions): Promise<ScheduleRunOncePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/run-once",
         scheduleId: options.id,
@@ -9317,6 +9331,7 @@ export class DaemonClientCore {
   async scheduleUpdate(options: UpdateScheduleOptions): Promise<ScheduleUpdatePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
+      timeout: options.timeout,
       message: {
         type: "schedule/update",
         scheduleId: options.id,

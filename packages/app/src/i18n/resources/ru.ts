@@ -2379,9 +2379,13 @@ export const ru: TranslationResources = {
         turnOnSignsIn: "Это устройство войдёт как {{name}}.",
         turnOnSignsInAndClosesRelay:
           "Это устройство войдёт как {{name}}. Даже если позже отключить управление доступом, для подключения через relay всё равно потребуется приглашение.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "Это устройство войдёт как {{name}}. Даже если позже отключить управление доступом и удалить пароль хоста, для подключения через relay всё равно потребуется приглашение.",
         turnOnStaysSignedIn: "Вы останетесь в системе.",
         turnOnStaysSignedInAndClosesRelay:
           "Вы останетесь в системе. Даже если позже отключить управление доступом, для подключения через relay всё равно потребуется приглашение.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "Вы останетесь в системе. Даже если позже отключить управление доступом и удалить пароль хоста, для подключения через relay всё равно потребуется приглашение.",
         turnOff: "Все останутся в системе.",
         relaySignsIn: "Это действие нельзя отменить. Это устройство войдёт как {{name}}.",
         relayStaysSignedIn: "Это действие нельзя отменить. Вы останетесь в системе.",
@@ -2414,10 +2418,13 @@ export const ru: TranslationResources = {
         change: "Все, кто использует текущий пароль, выйдут из системы. Вы останетесь в системе.",
         changeKeepsSignedInDevices:
           "Устройства с собственным доступом остаются подключёнными. Другие удалённые подключения немедленно разрываются, и для них нужен новый пароль или приглашение. Это устройство останется подключённым.",
-        removeSignsIn: "Это устройство войдёт как {{name}}.",
         removeSignsOut: "Все, кто использует пароль, выйдут из системы. Вы останетесь в системе.",
         removeSignsOutAndIn:
           "Все, кто использует пароль, выйдут из системы. Это устройство войдёт как {{name}}.",
+        removeSignsOutRelay:
+          "Все, кто использует пароль через relay, выйдут из системы. Вы останетесь в системе.",
+        removeSignsOutRelayAndIn:
+          "Все, кто использует пароль через relay, выйдут из системы. Это устройство войдёт как {{name}}.",
         removeKeepsAccessControl:
           "Управление доступом остаётся включённым. Новым устройствам понадобится приглашение.",
         removeKeepsAccessControlAndSignsIn:
@@ -4373,6 +4380,18 @@ export const ru: TranslationResources = {
         duplicate: "Дублировать один из ваших провайдеров",
         duplicateHint:
           "Тот же CLI с собственным именем и настройками, например для второго аккаунта.",
+        customCommand: "Своя команда",
+        customCommandHint: "Любой агент с поддержкой ACP",
+      },
+      customCommand: {
+        namePlaceholder: "Мой агент",
+        commandHint: "Запускает агента с поддержкой ACP",
+        problems: {
+          unclosedQuote: "Закройте кавычку",
+          emptyArgument: "Уберите пустые кавычки",
+          homePath: "Укажите полный путь. ~ не раскрывается",
+          assignment: "Начните с программы, а не с ИМЯ=значение",
+        },
       },
       list: {
         updatingTo: "Обновление до {{version}}...",
@@ -4617,6 +4636,9 @@ export const ru: TranslationResources = {
       },
       dangerZone: "Опасная зона",
       removeHint: "Удаляет проект из Paseo, не затрагивая файлы на диске",
+      discardTitle: "Отменить изменения?",
+      discardMessage: "В этом проекте есть несохранённые изменения.",
+      discardConfirm: "Отменить",
     },
   },
   rustV2: rustV2.ru,

@@ -2350,9 +2350,13 @@ export const ja: TranslationResources = {
         turnOnSignsIn: "このデバイスは{{name}}としてサインインします。",
         turnOnSignsInAndClosesRelay:
           "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "このデバイスは{{name}}としてサインインします。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
         turnOnStaysSignedIn: "あなたはサインインしたままです。",
         turnOnStaysSignedInAndClosesRelay:
           "あなたはサインインしたままです。後でアクセス制御をオフにしても、リレー経由の接続には引き続き招待が必要です。",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "あなたはサインインしたままです。後でアクセス制御をオフにしてホストのパスワードを削除しても、リレー経由の接続には引き続き招待が必要です。",
         turnOff: "全員サインインしたままです。",
         relaySignsIn: "この操作は元に戻せません。このデバイスは{{name}}としてサインインします。",
         relayStaysSignedIn: "この操作は元に戻せません。あなたはサインインしたままです。",
@@ -2385,11 +2389,14 @@ export const ja: TranslationResources = {
           "現在のパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
         changeKeepsSignedInDevices:
           "独自のアクセス権を持つデバイスは接続を維持します。その他のリモート接続は即座に切断され、新しいパスワードか招待が必要になります。このデバイスは接続を維持します。",
-        removeSignsIn: "このデバイスは{{name}}としてサインインします。",
         removeSignsOut:
           "パスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
         removeSignsOutAndIn:
           "パスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
+        removeSignsOutRelay:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。あなたはサインインしたままです。",
+        removeSignsOutRelayAndIn:
+          "リレー経由でパスワードを使っている全員がサインアウトされます。このデバイスは{{name}}としてサインインします。",
         removeKeepsAccessControl:
           "アクセス制御はオンのままです。新しいデバイスには招待が必要です。",
         removeKeepsAccessControlAndSignsIn:
@@ -4286,6 +4293,18 @@ export const ja: TranslationResources = {
         registry: "レジストリから",
         duplicate: "自分のプロバイダーを複製",
         duplicateHint: "同じ CLI に別の名前と設定を付けます。たとえば 2 つ目のアカウント用です。",
+        customCommand: "カスタムコマンド",
+        customCommandHint: "ACP に対応するエージェント",
+      },
+      customCommand: {
+        namePlaceholder: "マイエージェント",
+        commandHint: "ACP に対応するエージェントを起動します",
+        problems: {
+          unclosedQuote: "引用符を閉じてください",
+          emptyArgument: "空の引用符を削除してください",
+          homePath: "フルパスを使ってください。~ は展開されません",
+          assignment: "NAME=value ではなくプログラムから始めてください",
+        },
       },
       list: {
         updatingTo: "{{version}} に更新中...",
@@ -4527,6 +4546,9 @@ export const ja: TranslationResources = {
       },
       dangerZone: "危険な操作",
       removeHint: "ディスク上のファイルを削除せずに Paseo からこのプロジェクトを削除します",
+      discardTitle: "変更を破棄しますか？",
+      discardMessage: "このプロジェクトに未保存の変更があります。",
+      discardConfirm: "破棄",
     },
   },
   rustV2: rustV2.ja,

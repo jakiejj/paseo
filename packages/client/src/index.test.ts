@@ -1,12 +1,16 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   AgentProviderSwitchError,
   createPaseoApi,
   createPaseoClient,
   HostFeatureUnsupportedError,
 } from "./index.js";
+import {
+  encodeTerminalStreamFrame,
+  TerminalStreamOpcode,
+} from "@getpaseo/protocol/binary-frames/terminal-wire";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { DaemonClient } from "./daemon-client.js";
 import type {
@@ -14,6 +18,7 @@ import type {
   PaseoAgentHandle,
   PaseoClient,
   PaseoClientConfig,
+  PaseoTerminalStreamEvent,
   PaseoWorkspace,
   PaseoWorkspaceLabelUpdate,
 } from "./index.js";
@@ -25,6 +30,8 @@ class FakeWebSocket {
 
   readyState = 1;
   sent: Array<string | ArrayBuffer | Uint8Array> = [];
+  /** Set to make the host refuse subscription releases. */
+  releaseError: string | null = null;
   onopen: FakeWebSocketHandler | null = null;
   onmessage: FakeWebSocketHandler | null = null;
   onclose: FakeWebSocketHandler | null = null;
@@ -40,7 +47,19 @@ class FakeWebSocket {
   send(data: string | ArrayBuffer | Uint8Array): void {
     this.sent.push(data);
     const frame = JSON.parse(String(data));
-    if (frame.message?.type === "subscription.release.request")
+    if (frame.message?.type !== "subscription.release.request") return;
+    if (this.releaseError) {
+      this.message(
+        sessionMessage({
+          type: "rpc_error",
+          payload: {
+            requestId: frame.message.requestId,
+            requestType: frame.message.type,
+            error: this.releaseError,
+          },
+        }),
+      );
+    } else {
       this.message(
         sessionMessage({
           type: "subscription.release.response",
@@ -50,6 +69,7 @@ class FakeWebSocket {
           },
         }),
       );
+    }
   }
 
   close(): void {
@@ -324,6 +344,7 @@ test("createPaseoApi borrows daemon capabilities without exposing connection own
     "observeEvents",
     "projects",
     "providers",
+    "schedules",
     "terminals",
     "workspaces",
   ]);
@@ -3165,8 +3186,10 @@ interface RequestCall extends GatedSdkCall {
   call: (client: PaseoClient, options?: { timeoutMs: number }) => Promise<unknown>;
 }
 
-/** Workspace calls that take request options. Each is checked for its gate and its `timeoutMs`. */
-const workspaceRequestCalls: Record<string, RequestCall> = {
+const SCHEDULE_AGENT_ID = "00000000-0000-4000-8000-000000000001";
+
+/** Calls that take request options. Each is checked for its gate and its `timeoutMs`. */
+const requestOptionCalls: Record<string, RequestCall> = {
   "workspace.clearAttention": { call: (c, o) => c.workspaces.ref("w").clearAttention(o) },
   "workspace.markUnread": {
     feature: "workspaceMarkUnread",
@@ -3212,6 +3235,27 @@ const workspaceRequestCalls: Record<string, RequestCall> = {
     feature: "workspaceLabels",
     call: (c, o) => c.workspaces.labels.delete("x", o),
   },
+  "terminal.rename": {
+    feature: "workspaceTerminals",
+    call: (c, o) => c.terminals.ref("t").rename("Build", o),
+  },
+  "schedules.list": { call: (c, o) => c.schedules.list(o) },
+  "schedules.inspect": { call: (c, o) => c.schedules.inspect("s", o) },
+  "schedules.logs": { call: (c, o) => c.schedules.logs("s", o) },
+  "schedules.create": {
+    call: (c, o) =>
+      c.schedules.create({
+        prompt: "p",
+        cadence: { type: "cron", expression: "0 9 * * *" },
+        target: { type: "agent", agentId: SCHEDULE_AGENT_ID },
+        ...o,
+      }),
+  },
+  "schedules.update": { call: (c, o) => c.schedules.update("s", { name: "n", ...o }) },
+  "schedules.pause": { call: (c, o) => c.schedules.pause("s", o) },
+  "schedules.resume": { call: (c, o) => c.schedules.resume("s", o) },
+  "schedules.delete": { call: (c, o) => c.schedules.delete("s", o) },
+  "schedules.runOnce": { call: (c, o) => c.schedules.runOnce("s", o) },
 };
 
 const gatedSdkCalls: Record<string, GatedSdkCall> = {
@@ -3264,8 +3308,12 @@ const gatedSdkCalls: Record<string, GatedSdkCall> = {
   "terminal.write": { call: (c) => c.terminals.ref("t").write("text") },
   "terminal.capture": { call: (c) => c.terminals.ref("t").capture() },
   "terminal.kill": { call: (c) => c.terminals.ref("t").kill() },
+  "terminal.subscribe": {
+    feature: "workspaceTerminals",
+    call: (c) => c.terminals.ref("t").subscribe(() => {}),
+  },
   "providers.listUsage": { call: (c) => c.providers.listUsage() },
-  ...workspaceRequestCalls,
+  ...requestOptionCalls,
   "workspaces.listArchived before": {
     feature: "archiveHeads",
     call: (c) =>
@@ -3600,6 +3648,7 @@ test("provider subagent methods name the host feature an older daemon lacks", as
 
 const WORKSPACE_FEATURES = {
   ownedSubscriptions: true,
+  workspaceTerminals: true,
   workspaceLabels: true,
   workspaceMarkUnread: true,
   workspaceRecovery: true,
@@ -3964,7 +4013,7 @@ test("workspace scripts are listed, started and stopped", async () => {
   await client.close();
 });
 
-test.each(Object.entries(workspaceRequestCalls))(
+test.each(Object.entries(requestOptionCalls))(
   "%s waits for the host as long as timeoutMs",
   async (_name, { call }) => {
     const { client } = await connectClient(WORKSPACE_FEATURES);
@@ -3998,6 +4047,483 @@ test("workspace restore without timeoutMs waits until the host answers", async (
       error: null,
     });
     await expect(restored).resolves.toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+  await client.close();
+});
+
+const TERMINAL_SNAPSHOT = {
+  id: "terminal_sdk",
+  workspaceId: "workspace_sdk",
+  cwd: "/repo/sdk",
+  name: "Terminal 1",
+};
+
+function answerTerminalSubscription(ws: FakeWebSocket, subscriptionId: string, slot: number): void {
+  answer(ws, "subscribe_terminal_response", {
+    terminalId: TERMINAL_SNAPSHOT.id,
+    slot,
+    subscriptionId,
+    error: null,
+  });
+}
+
+function sendTerminalFrame(
+  ws: FakeWebSocket,
+  opcode: TerminalStreamOpcode,
+  slot: number,
+  payload = "",
+): void {
+  ws.onmessage?.({ data: encodeTerminalStreamFrame({ opcode, slot, payload }) });
+}
+
+function sendTerminalExit(ws: FakeWebSocket, subscriptionId: string, error?: string): void {
+  ws.message(
+    sessionMessage({
+      type: "terminal_stream_exit",
+      payload: {
+        terminalId: TERMINAL_SNAPSHOT.id,
+        subscriptionId,
+        ...(error ? { error } : {}),
+      },
+    }),
+  );
+}
+
+async function subscribeTerminal(options?: { signal?: AbortSignal }) {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const events: PaseoTerminalStreamEvent[] = [];
+  const subscription = client.terminals
+    .ref(TERMINAL_SNAPSHOT.id)
+    .subscribe((event) => events.push(event), options);
+  answerTerminalSubscription(ws, "stream-1", 7);
+  await subscription.ready;
+  return { client, ws, events, subscription };
+}
+
+function releaseRequests(ws: FakeWebSocket): unknown[] {
+  return ws.sent
+    .map((frame) => parseSentSessionMessage(frame))
+    .filter((message) => message?.type === "subscription.release.request");
+}
+
+/** Waits for a release the client started on its own, whether or not the host accepts it. */
+async function released(ws: FakeWebSocket, subscription: PaseoTerminalSubscription): Promise<void> {
+  await vi.waitFor(() => expect(releaseRequests(ws)).toHaveLength(1));
+  // Releasing again returns the release already under way.
+  await subscription.release().catch(() => {});
+}
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+test("a terminal subscription streams replay then live bytes, without wire slots, until exit", async () => {
+  const { client, ws, events, subscription } = await subscribeTerminal();
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "subscribe_terminal_request",
+    terminalId: "terminal_sdk",
+    restore: { mode: "full-snapshot" },
+  });
+
+  const size = { rows: 24, cols: 80, retainedHistoryLines: 3 };
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayBegin, 7, JSON.stringify(size));
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayData, 7, "history");
+  sendTerminalFrame(ws, TerminalStreamOpcode.ReplayEnd, 7);
+  sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "live");
+  sendTerminalExit(ws, "stream-1");
+  await released(ws, subscription);
+  sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "late");
+
+  expect(events).toStrictEqual([
+    { type: "replay", replay: { type: "begin", ...size } },
+    { type: "replay", replay: { type: "data", data: bytes("history") } },
+    { type: "replay", replay: { type: "end" } },
+    { type: "output", data: bytes("live") },
+    { type: "exit" },
+  ]);
+  expect(releaseRequests(ws)).toMatchObject([{ subscriptionId: "stream-1" }]);
+  await client.close();
+});
+
+test("a failed terminal observation ends the stream with its reason", async () => {
+  const { client, ws, events, subscription } = await subscribeTerminal();
+
+  sendTerminalExit(ws, "stream-1", "Terminal snapshot failed");
+  await released(ws, subscription);
+
+  expect(events).toStrictEqual([{ type: "exit", error: "Terminal snapshot failed" }]);
+  await client.close();
+});
+
+test("a refused terminal subscription rejects ready and delivers an error", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const events: PaseoTerminalStreamEvent[] = [];
+  const subscription = client.terminals
+    .ref("terminal_gone")
+    .subscribe((event) => events.push(event), {
+      restore: { mode: "live" },
+      requestId: "subscribe-1",
+    });
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "subscribe_terminal_request",
+    requestId: "subscribe-1",
+    restore: { mode: "live" },
+  });
+
+  answer(ws, "subscribe_terminal_response", {
+    terminalId: "terminal_gone",
+    error: "Terminal not found",
+  });
+
+  await expect(subscription.ready).rejects.toThrow("Terminal not found");
+  expect(events).toStrictEqual([
+    { type: "error", error: expect.stringContaining("Terminal not found") },
+  ]);
+  await client.close();
+});
+
+test.each(["unsubscribe", "release", "abort", "dispose"])(
+  "%s stops a terminal subscription silently and releases its slot",
+  async (ending) => {
+    const controller = new AbortController();
+    const { client, ws, events, subscription } = await subscribeTerminal({
+      signal: controller.signal,
+    });
+
+    if (ending === "unsubscribe") subscription();
+    else if (ending === "release") await subscription.release();
+    else if (ending === "abort") controller.abort();
+    else await client.dispose();
+    await released(ws, subscription);
+    sendTerminalFrame(ws, TerminalStreamOpcode.Output, 7, "late");
+
+    expect(events).toStrictEqual([]);
+    expect(releaseRequests(ws)).toMatchObject([{ subscriptionId: "stream-1" }]);
+    await client.close();
+  },
+);
+
+test.each(["release", "abort", "dispose"])(
+  "%s before the host answers a terminal subscription reports no error",
+  async (ending) => {
+    const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+    const controller = new AbortController();
+    const events: PaseoTerminalStreamEvent[] = [];
+    const subscription = client.terminals
+      .ref("terminal_sdk")
+      .subscribe((event) => events.push(event), { signal: controller.signal });
+
+    let ended: Promise<void> | undefined;
+    if (ending === "release") ended = subscription.release();
+    else if (ending === "abort") controller.abort();
+    else ended = client.dispose();
+    answerTerminalSubscription(ws, "stream-1", 7);
+    await ended;
+    await released(ws, subscription);
+
+    await expect(subscription.ready).rejects.toThrow("Subscription released");
+    expect(events).toStrictEqual([]);
+    expect(releaseRequests(ws)).toMatchObject([{ subscriptionId: "stream-1" }]);
+    await client.close();
+  },
+);
+
+test.each(["release", "exit", "abort"])(
+  "after %s the API forgets a terminal subscription even when the host refuses the release",
+  async (ending) => {
+    const controller = new AbortController();
+    const { client, ws, subscription } = await subscribeTerminal({ signal: controller.signal });
+    ws.releaseError = "Release refused";
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => logged.mockRestore());
+
+    if (ending === "release")
+      await expect(subscription.release()).rejects.toThrow("Release refused");
+    else if (ending === "exit") sendTerminalExit(ws, "stream-1");
+    else controller.abort();
+    await released(ws, subscription);
+
+    await expect(client.dispose()).resolves.toBeUndefined();
+    await client.close();
+  },
+);
+
+test("a terminal subscription gets a fresh stream after a reconnect", async () => {
+  const { client, ws, events } = await subscribeTerminal();
+
+  const next = await reconnect(client, ws, WORKSPACE_FEATURES, "subscribe_terminal_request");
+  answerTerminalSubscription(next, "stream-2", 9);
+  sendTerminalFrame(next, TerminalStreamOpcode.Output, 9, "again");
+
+  expect(events).toStrictEqual([{ type: "output", data: bytes("again") }]);
+  await client.close();
+});
+
+test("renaming a terminal updates its cached title", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+  const terminal = client.terminals.ref(TERMINAL_SNAPSHOT);
+
+  const renamed = terminal.rename("  Build  ", { requestId: "rename-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "terminal.rename.request",
+    terminalId: "terminal_sdk",
+    title: "  Build  ",
+    requestId: "rename-1",
+  });
+  answer(ws, "terminal.rename.response", { success: true, error: null });
+  await expect(renamed).resolves.toBeUndefined();
+  expect(terminal.current()).toStrictEqual({ ...TERMINAL_SNAPSHOT, title: "Build" });
+
+  const refused = terminal.rename("   ");
+  answer(ws, "terminal.rename.response", { success: false, error: "Title is required" });
+  await expect(refused).rejects.toThrow("Title is required");
+  expect(terminal.current()?.title).toBe("Build");
+  await client.close();
+});
+
+test("listed terminals carry their titles", async () => {
+  const { client, ws } = await connectClient(WORKSPACE_FEATURES);
+
+  const listed = client.terminals.list();
+  answer(ws, "list_terminals_response", {
+    terminals: [{ ...TERMINAL_SNAPSHOT, title: "vim" }],
+  });
+
+  await expect(listed).resolves.toMatchObject({ entries: [{ title: "vim" }] });
+  await client.close();
+});
+
+const SCHEDULE_SUMMARY = {
+  id: "schedule-1",
+  name: "Triage",
+  prompt: "Triage new issues",
+  cadence: { type: "cron" as const, expression: "0 9 * * 1-5", timezone: "Europe/Madrid" },
+  target: {
+    type: "new-agent" as const,
+    config: { provider: "codex", model: "gpt-5.5", cwd: "/repo/sdk" },
+  },
+  status: "active" as const,
+  createdAt: "2026-05-16T00:00:00.000Z",
+  updatedAt: "2026-05-16T00:00:00.000Z",
+  nextRunAt: "2026-05-18T07:00:00.000Z",
+  lastRunAt: null,
+  pausedAt: null,
+  expiresAt: null,
+  maxRuns: null,
+};
+
+const SCHEDULE_RUN = {
+  id: "run-1",
+  scheduledFor: "2026-05-16T07:00:00.000Z",
+  startedAt: "2026-05-16T07:00:00.000Z",
+  endedAt: "2026-05-16T07:05:00.000Z",
+  status: "succeeded" as const,
+  agentId: SCHEDULE_AGENT_ID,
+  workspaceId: "workspace_sdk",
+  output: "done",
+  error: null,
+};
+
+const STORED_SCHEDULE = { ...SCHEDULE_SUMMARY, runs: [SCHEDULE_RUN] };
+
+test("schedules create sends agent config in the daemon's wire shape", async () => {
+  const { client, ws } = await connectClient({});
+
+  const created = client.schedules.create({
+    prompt: "Triage new issues",
+    name: "Triage",
+    cadence: { type: "cron", expression: "0 9 * * 1-5", timezone: "Europe/Madrid" },
+    target: {
+      type: "new-agent",
+      config: {
+        provider: "codex/openai/gpt-5.5",
+        cwd: "/repo/sdk",
+        modeId: "auto",
+        thinkingOptionId: "high",
+        options: { service_tier: "fast" },
+        systemPrompt: "Be brief.",
+        mcpServers: { docs: { type: "http", url: "https://example.test/mcp" } },
+        title: "Triage run",
+        archiveOnFinish: false,
+        isolation: "worktree",
+      },
+    },
+    maxRuns: 3,
+    expiresAt: "2026-06-01T00:00:00.000Z",
+    runOnCreate: true,
+    requestId: "create-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "schedule/create",
+    requestId: "create-1",
+    prompt: "Triage new issues",
+    name: "Triage",
+    cadence: { type: "cron", expression: "0 9 * * 1-5", timezone: "Europe/Madrid" },
+    target: {
+      type: "new-agent",
+      config: {
+        provider: "codex",
+        model: "openai/gpt-5.5",
+        cwd: "/repo/sdk",
+        modeId: "auto",
+        thinkingOptionId: "high",
+        providerOptions: { service_tier: "fast" },
+        systemPrompt: "Be brief.",
+        mcpServers: { docs: { type: "http", url: "https://example.test/mcp" } },
+        title: "Triage run",
+        archiveOnFinish: false,
+        isolation: "worktree",
+      },
+    },
+    maxRuns: 3,
+    expiresAt: "2026-06-01T00:00:00.000Z",
+    runOnCreate: true,
+  });
+  answer(ws, "schedule/create/response", { schedule: SCHEDULE_SUMMARY, error: null });
+
+  await expect(created).resolves.toStrictEqual(SCHEDULE_SUMMARY);
+  await client.close();
+});
+
+test("schedules create rejects a new-agent provider without a model before sending", async () => {
+  const { client, ws } = await connectClient({});
+  const framesBefore = ws.sent.length;
+
+  await expect(
+    client.schedules.create({
+      prompt: "p",
+      cadence: { type: "cron", expression: "0 9 * * *" },
+      target: { type: "new-agent", config: { provider: "codex", cwd: "/repo/sdk" } },
+    }),
+  ).rejects.toThrow('"provider/model"');
+  expect(ws.sent).toHaveLength(framesBefore);
+  await client.close();
+});
+
+test("schedules writes reject an interval cadence from untyped callers before sending", async () => {
+  const { client, ws } = await connectClient({});
+  const framesBefore = ws.sent.length;
+  // A JavaScript script copying the cadence of an older stored schedule.
+  const interval = { type: "every", everyMs: 60_000 } as never;
+
+  await expect(
+    client.schedules.create({
+      prompt: "p",
+      cadence: interval,
+      target: { type: "agent", agentId: SCHEDULE_AGENT_ID },
+    }),
+  ).rejects.toThrow('cadence of type "cron"');
+  await expect(client.schedules.update("schedule-1", { cadence: interval })).rejects.toThrow(
+    'cadence of type "cron"',
+  );
+  expect(ws.sent).toHaveLength(framesBefore);
+  await client.close();
+});
+
+test("schedules update sends only the changed fields, splitting provider and model", async () => {
+  const { client, ws } = await connectClient({});
+
+  const updated = client.schedules.update("schedule-1", {
+    name: null,
+    cadence: { type: "cron", expression: "0 10 * * *" },
+    newAgentConfig: { provider: "claude/opus", modeId: null, cwd: "/repo/other" },
+    maxRuns: null,
+    requestId: "update-1",
+  });
+  expect(lastSent(ws)).toEqual({
+    type: "schedule/update",
+    requestId: "update-1",
+    scheduleId: "schedule-1",
+    name: null,
+    cadence: { type: "cron", expression: "0 10 * * *" },
+    newAgentConfig: { provider: "claude", model: "opus", modeId: null, cwd: "/repo/other" },
+    maxRuns: null,
+  });
+  answer(ws, "schedule/update/response", { schedule: STORED_SCHEDULE, error: null });
+
+  await expect(updated).resolves.toStrictEqual(STORED_SCHEDULE);
+  await client.close();
+});
+
+test("schedules read and control a schedule without the wire envelope", async () => {
+  const { client, ws } = await connectClient({});
+  // A schedule stored before cron became the only cadence new writes accept.
+  const legacy = { ...SCHEDULE_SUMMARY, cadence: { type: "every" as const, everyMs: 60_000 } };
+
+  const listed = client.schedules.list({ requestId: "list-1" });
+  expect(lastSent(ws)).toEqual({ type: "schedule/list", requestId: "list-1" });
+  answer(ws, "schedule/list/response", { schedules: [legacy], error: null });
+  await expect(listed).resolves.toStrictEqual([legacy]);
+
+  const inspected = client.schedules.inspect("schedule-1", { requestId: "inspect-1" });
+  expect(lastSent(ws)).toEqual({
+    type: "schedule/inspect",
+    requestId: "inspect-1",
+    scheduleId: "schedule-1",
+  });
+  answer(ws, "schedule/inspect/response", { schedule: STORED_SCHEDULE, error: null });
+  await expect(inspected).resolves.toStrictEqual(STORED_SCHEDULE);
+
+  const logged = client.schedules.logs("schedule-1", { requestId: "logs-1" });
+  expect(lastSent(ws)).toMatchObject({ type: "schedule/logs", scheduleId: "schedule-1" });
+  answer(ws, "schedule/logs/response", { runs: [SCHEDULE_RUN], error: null });
+  await expect(logged).resolves.toStrictEqual([SCHEDULE_RUN]);
+
+  for (const operation of ["pause", "resume"] as const) {
+    const changed = client.schedules[operation]("schedule-1");
+    expect(lastSent(ws)).toMatchObject({
+      type: `schedule/${operation}`,
+      scheduleId: "schedule-1",
+    });
+    answer(ws, `schedule/${operation}/response`, { schedule: SCHEDULE_SUMMARY, error: null });
+    await expect(changed).resolves.toStrictEqual(SCHEDULE_SUMMARY);
+  }
+
+  const ran = client.schedules.runOnce("schedule-1");
+  expect(lastSent(ws)).toMatchObject({ type: "schedule/run-once", scheduleId: "schedule-1" });
+  answer(ws, "schedule/run-once/response", { schedule: STORED_SCHEDULE, error: null });
+  await expect(ran).resolves.toStrictEqual(STORED_SCHEDULE);
+
+  const deleted = client.schedules.delete("schedule-1");
+  expect(lastSent(ws)).toMatchObject({ type: "schedule/delete", scheduleId: "schedule-1" });
+  answer(ws, "schedule/delete/response", { scheduleId: "schedule-1", error: null });
+  await expect(deleted).resolves.toBeUndefined();
+  await client.close();
+});
+
+const failedScheduleResponses: Record<string, { response: string; payload: object }> = {
+  "schedules.list": { response: "schedule/list/response", payload: { schedules: [] } },
+  "schedules.inspect": { response: "schedule/inspect/response", payload: { schedule: null } },
+  "schedules.logs": { response: "schedule/logs/response", payload: { runs: [] } },
+  "schedules.create": { response: "schedule/create/response", payload: { schedule: null } },
+  "schedules.update": { response: "schedule/update/response", payload: { schedule: null } },
+  "schedules.pause": { response: "schedule/pause/response", payload: { schedule: null } },
+  "schedules.resume": { response: "schedule/resume/response", payload: { schedule: null } },
+  "schedules.delete": { response: "schedule/delete/response", payload: { scheduleId: "s" } },
+  "schedules.runOnce": { response: "schedule/run-once/response", payload: { schedule: null } },
+};
+
+test.each(Object.entries(failedScheduleResponses))(
+  "%s rejects with the host's error",
+  async (name, { response, payload }) => {
+    const { client, ws } = await connectClient({});
+
+    const result = requestOptionCalls[name].call(client);
+    answer(ws, response, { ...payload, error: "Schedule store is unavailable" });
+
+    await expect(result).rejects.toThrow("Schedule store is unavailable");
+    await client.close();
+  },
+);
+
+test("schedules run once waits for the whole run unless timeoutMs is set", async () => {
+  const { client, ws } = await connectClient({});
+  vi.useFakeTimers();
+  try {
+    const ran = client.schedules.runOnce("schedule-1", { requestId: "run-once-1" });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    answer(ws, "schedule/run-once/response", { schedule: STORED_SCHEDULE, error: null });
+    await expect(ran).resolves.toStrictEqual(STORED_SCHEDULE);
   } finally {
     vi.useRealTimers();
   }

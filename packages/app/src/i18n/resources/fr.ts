@@ -2405,9 +2405,13 @@ export const fr: TranslationResources = {
         turnOnSignsIn: "Cet appareil se connecte en tant que {{name}}.",
         turnOnSignsInAndClosesRelay:
           "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "Cet appareil se connecte en tant que {{name}}. Si vous désactivez le contrôle d'accès et supprimez le mot de passe de l’hôte plus tard, les connexions via le relais exigeront toujours une invitation.",
         turnOnStaysSignedIn: "Vous restez connecté.",
         turnOnStaysSignedInAndClosesRelay:
           "Vous restez connecté. Si vous désactivez le contrôle d'accès plus tard, les connexions via le relais exigeront toujours une invitation.",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "Vous restez connecté. Si vous désactivez le contrôle d'accès et supprimez le mot de passe de l’hôte plus tard, les connexions via le relais exigeront toujours une invitation.",
         turnOff: "Tout le monde reste connecté.",
         relaySignsIn:
           "Cette action est irréversible. Cet appareil se connecte en tant que {{name}}.",
@@ -2442,11 +2446,14 @@ export const fr: TranslationResources = {
           "Toutes les personnes utilisant le mot de passe actuel sont déconnectées. Vous restez connecté.",
         changeKeepsSignedInDevices:
           "Les appareils disposant de leur propre accès restent connectés. Les autres connexions distantes sont immédiatement coupées et nécessitent le nouveau mot de passe ou une invitation. Cet appareil reste connecté.",
-        removeSignsIn: "Cet appareil se connecte en tant que {{name}}.",
         removeSignsOut:
           "Toutes les personnes utilisant le mot de passe sont déconnectées. Vous restez connecté.",
         removeSignsOutAndIn:
           "Toutes les personnes utilisant le mot de passe sont déconnectées. Cet appareil se connecte en tant que {{name}}.",
+        removeSignsOutRelay:
+          "Toutes les personnes utilisant le mot de passe via le relais sont déconnectées. Vous restez connecté.",
+        removeSignsOutRelayAndIn:
+          "Toutes les personnes utilisant le mot de passe via le relais sont déconnectées. Cet appareil se connecte en tant que {{name}}.",
         removeKeepsAccessControl:
           "Le contrôle d'accès reste activé. Les nouveaux appareils auront besoin d'une invitation.",
         removeKeepsAccessControlAndSignsIn:
@@ -4408,6 +4415,18 @@ export const fr: TranslationResources = {
         duplicate: "Dupliquer l’un de vos fournisseurs",
         duplicateHint:
           "La même CLI avec son propre nom et ses réglages, par exemple pour un second compte.",
+        customCommand: "Commande personnalisée",
+        customCommandHint: "Tout agent compatible ACP",
+      },
+      customCommand: {
+        namePlaceholder: "Mon agent",
+        commandHint: "Lance un agent compatible ACP",
+        problems: {
+          unclosedQuote: "Fermez le guillemet",
+          emptyArgument: "Retirez les guillemets vides",
+          homePath: "Utilisez le chemin complet. ~ n’est pas développé",
+          assignment: "Commencez par le programme, pas par NOM=valeur",
+        },
       },
       list: {
         updatingTo: "Mise à jour vers {{version}}…",
@@ -4655,6 +4674,9 @@ export const fr: TranslationResources = {
       },
       dangerZone: "Zone de danger",
       removeHint: "Retire ce projet de Paseo sans supprimer les fichiers sur le disque",
+      discardTitle: "Ignorer les modifications ?",
+      discardMessage: "Vous avez des modifications non enregistrées pour ce projet.",
+      discardConfirm: "Ignorer",
     },
   },
   rustV2: rustV2.fr,

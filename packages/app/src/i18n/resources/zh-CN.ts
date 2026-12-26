@@ -2315,9 +2315,13 @@ export const zhCN: TranslationResources = {
         turnOnSignsIn: "当前设备将以 {{name}} 的身份登录。",
         turnOnSignsInAndClosesRelay:
           "当前设备将以 {{name}} 的身份登录。即使以后关闭访问控制，中继连接仍需要邀请。",
+        turnOnSignsInAndClosesRelayBehindPassword:
+          "当前设备将以 {{name}} 的身份登录。即使以后关闭访问控制并移除主机密码，中继连接仍需要邀请。",
         turnOnStaysSignedIn: "你会保持登录。",
         turnOnStaysSignedInAndClosesRelay:
           "你会保持登录。即使以后关闭访问控制，中继连接仍需要邀请。",
+        turnOnStaysSignedInAndClosesRelayBehindPassword:
+          "你会保持登录。即使以后关闭访问控制并移除主机密码，中继连接仍需要邀请。",
         turnOff: "所有人都会保持登录。",
         relaySignsIn: "此操作无法撤销。当前设备将以 {{name}} 的身份登录。",
         relayStaysSignedIn: "此操作无法撤销。你会保持登录。",
@@ -2348,9 +2352,11 @@ export const zhCN: TranslationResources = {
         change: "使用当前密码的所有人都会被登出。你会保持登录。",
         changeKeepsSignedInDevices:
           "拥有独立访问权限的设备保持连接。其他远程连接会立即断开，需要新密码或邀请才能连接。当前设备保持连接。",
-        removeSignsIn: "当前设备将以 {{name}} 的身份登录。",
         removeSignsOut: "使用此密码的所有人都会被登出。你会保持登录。",
         removeSignsOutAndIn: "使用此密码的所有人都会被登出。当前设备将以 {{name}} 的身份登录。",
+        removeSignsOutRelay: "通过中继使用此密码的所有人都会被登出。你会保持登录。",
+        removeSignsOutRelayAndIn:
+          "通过中继使用此密码的所有人都会被登出。当前设备将以 {{name}} 的身份登录。",
         removeKeepsAccessControl: "访问控制保持开启。新设备需要邀请。",
         removeKeepsAccessControlAndSignsIn:
           "访问控制保持开启。新设备需要邀请。当前设备将以 {{name}} 的身份登录。",
@@ -4233,6 +4239,18 @@ export const zhCN: TranslationResources = {
         registry: "从注册表添加",
         duplicate: "复制你的一个提供商",
         duplicateHint: "同一个 CLI，使用自己的名称和设置，例如第二个账号。",
+        customCommand: "自定义命令",
+        customCommandHint: "任何支持 ACP 的智能体",
+      },
+      customCommand: {
+        namePlaceholder: "我的智能体",
+        commandHint: "启动一个支持 ACP 的智能体",
+        problems: {
+          unclosedQuote: "请补全引号",
+          emptyArgument: "请删除空引号",
+          homePath: "请使用完整路径，~ 不会展开",
+          assignment: "请以程序开头，而不是 NAME=value",
+        },
       },
       list: {
         updatingTo: "正在更新到 {{version}}...",
@@ -4467,6 +4485,9 @@ export const zhCN: TranslationResources = {
       },
       dangerZone: "危险操作",
       removeHint: "从 Paseo 移除此项目，不会删除磁盘上的文件",
+      discardTitle: "放弃更改？",
+      discardMessage: "此项目有未保存的更改。",
+      discardConfirm: "放弃",
     },
   },
   rustV2: rustV2["zh-CN"],
