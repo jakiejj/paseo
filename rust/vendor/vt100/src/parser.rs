@@ -2,7 +2,7 @@
 /// the terminal contents.
 pub struct Parser<CB: crate::Callbacks = ()> {
     parser: vte::Parser,
-    screen: crate::screen::WrappedScreen<CB>,
+    pub(crate) screen: crate::screen::WrappedScreen<CB>,
 }
 
 impl Parser {

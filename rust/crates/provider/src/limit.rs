@@ -62,23 +62,37 @@ fn truncated_marker(bytes: usize) -> String {
     format!("…[truncated {}]", format_size(bytes))
 }
 
-fn char_bytes(c: char) -> usize {
-    match c {
-        '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
-        c if c < ' ' => 6,
-        c => c.len_utf8(),
+const JSON_BYTES: [u8; 256] = {
+    let mut sizes = [1; 256];
+    let mut b = 0;
+    while b < 0x20 {
+        sizes[b] = 6;
+        b += 1;
     }
-}
+    let short = b"\"\\\x08\x0c\n\r\t";
+    let mut i = 0;
+    while i < short.len() {
+        sizes[short[i] as usize] = 2;
+        i += 1;
+    }
+    sizes
+};
 
 fn content_bytes(text: &str) -> usize {
-    text.chars().map(char_bytes).sum()
+    text.bytes()
+        .map(|b| usize::from(JSON_BYTES[usize::from(b)]))
+        .sum()
 }
 
 fn prefix(text: &str, max: usize) -> (&str, usize) {
     let mut bytes = 0;
-    for (at, c) in text.char_indices() {
-        let next = bytes + char_bytes(c);
+    for (mut at, b) in text.bytes().enumerate() {
+        let next = bytes + usize::from(JSON_BYTES[usize::from(b)]);
         if next > max {
+            while !text.is_char_boundary(at) {
+                at -= 1;
+                bytes -= 1;
+            }
             return (&text[..at], bytes);
         }
         bytes = next;
@@ -412,5 +426,28 @@ mod tests {
             limit_streamed(&format!("{text}more"), ITEM_BUDGET),
             Some(first)
         );
+    }
+
+    #[test]
+    fn sizes_and_cuts_match_json_by_character() {
+        let text: String = (0..0x800)
+            .chain([0x4e2d, 0xffff, 0x1f642])
+            .filter_map(char::from_u32)
+            .collect();
+        assert_eq!(content_bytes(&text), bytes(&json!(text)) - 2);
+        for c in text.chars() {
+            let c = c.to_string();
+            assert_eq!(content_bytes(&c), bytes(&json!(c)) - 2, "{c:?}");
+        }
+        let mixed = "a\u{0}\"中🙂é\nz";
+        for max in 0..=content_bytes(mixed) + 1 {
+            let longest = mixed
+                .char_indices()
+                .map(|(at, _)| &mixed[..at])
+                .chain([mixed])
+                .rfind(|cut| content_bytes(cut) <= max)
+                .unwrap_or_default();
+            assert_eq!(prefix(mixed, max), (longest, content_bytes(longest)));
+        }
     }
 }

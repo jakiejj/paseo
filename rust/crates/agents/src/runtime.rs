@@ -1310,6 +1310,7 @@ impl AgentRt {
             tokio::time::sleep(EMIT_EVERY).await;
             let mut st = me.st.lock().await;
             st.flush_scheduled = false;
+            st.tl.set_watched(me.live_tx.receiver_count() > 0);
             let effects = st.tl.flush(Instant::now());
             me.apply(&mut st, effects).await;
         });
@@ -5051,6 +5052,7 @@ impl Handler for AgentRt {
             self.config_changed(&mut st, opts).await;
             return;
         }
+        st.tl.set_watched(self.live_tx.receiver_count() > 0);
         let effects = st.tl.apply(update, Instant::now());
         if update["status"] == "completed"
             && let (Some(session), Some(id)) =

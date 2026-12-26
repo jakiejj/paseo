@@ -58,6 +58,12 @@ impl Cell {
         self.attrs = a;
     }
 
+    pub(crate) fn set_ascii(&mut self, c: u8, a: crate::attrs::Attrs) {
+        self.contents[0] = c;
+        self.len = 1;
+        self.attrs = a;
+    }
+
     pub(crate) fn append(&mut self, c: char) {
         let len = self.len();
         if len >= CONTENT_BYTES - 4 {
