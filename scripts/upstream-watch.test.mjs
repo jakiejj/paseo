@@ -149,6 +149,7 @@ test("alerts once about an agent that waits for a person", (t) => {
   const w = setup(t);
   assert.equal(w.watch("daily"), 0);
   assert.equal(w.runs(), 1);
+  assert.match(w.lastRun(), /Once it is on main, .*delete this clone's own rust\/target/);
   w.agents("blocked");
   w.watch("daily");
   w.watch("daily");

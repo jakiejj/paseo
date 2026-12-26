@@ -49,6 +49,20 @@ Bakery's GitHub token has the `workflow` scope, which pushing a merge that touch
    separate. Recover missed ranges from the original merge parents.
 5. Report both heads, what landed, named checks, open counts before and after, and the
    next action for each blocker. Include decisions needed even when checks passed.
+6. Delete this run's own `rust/target`, which leaves 8 to 19 GiB behind each day. The next run
+   uses a new clone and the [shared Rust snapshot](build-cache.md), so it loses nothing. From
+   outside the clone, with `clone` set to its absolute path:
+
+   ```bash
+   git -C "$clone" fetch origin main &&
+     git -C "$clone" merge-base --is-ancestor HEAD origin/main && echo landed
+   ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe /proc/[0-9]*/fd 2>/dev/null | grep -E -- "-> $clone(/|\$)"
+   ```
+
+   Delete it only if the first command prints `landed`, the second prints nothing and
+   `$clone/rust/target` is a real directory. Otherwise leave it and say why in the report. Keep
+   the clone, its logs, other runs' folders and the shared snapshot. Report `df` for
+   `/mnt/data` before and after.
 
 ### Standalone Git checkout
 
