@@ -1,7 +1,3 @@
-//! Port of `tool-call-detail-primitives.ts`: the zod input and output schemas of each tool
-//! branch, and the `to*ToolDetail` mappers. Each schema returns `Err(())` where zod's
-//! `safeParse` would fail, and the caller then falls back the way the TS does.
-
 use serde_json::{Map, Value};
 
 use super::utils::{
@@ -12,7 +8,6 @@ use super::{Detail, SearchFields};
 
 type Obj = Map<String, Value>;
 
-/// `z.nullable(schema)`: `null` passes as `None`; anything else must pass the schema.
 pub(super) fn nullable<T>(
     v: &Value,
     schema: impl Fn(&Value) -> Result<T, ()>,
@@ -27,7 +22,6 @@ fn object(v: &Value) -> Option<&Obj> {
     v.as_object()
 }
 
-/// `z.string().optional()` on a key: absent passes, a string passes, anything else fails.
 fn opt_string(o: &Obj, key: &str) -> Result<Option<String>, ()> {
     match o.get(key) {
         None => Ok(None),
@@ -36,7 +30,6 @@ fn opt_string(o: &Obj, key: &str) -> Result<Option<String>, ()> {
     }
 }
 
-/// `z.number().finite().optional()` on a key.
 fn opt_number(o: &Obj, key: &str) -> Result<Option<f64>, ()> {
     match o.get(key) {
         None => Ok(None),
@@ -44,7 +37,6 @@ fn opt_number(o: &Obj, key: &str) -> Result<Option<f64>, ()> {
     }
 }
 
-/// `z.number().int().nonnegative()`.
 fn int_nonneg(v: &Value) -> Result<f64, ()> {
     let n = v.as_f64().ok_or(())?;
     (n.is_finite() && n.fract() == 0.0 && n >= 0.0)
@@ -59,14 +51,10 @@ fn req_string(o: &Obj, key: &str) -> Result<String, ()> {
         .ok_or(())
 }
 
-/// The first of several strings that is non-empty (`firstNonEmptyString`).
 fn first_non_empty<'a>(values: &[Option<&'a Value>]) -> Option<&'a str> {
     values.iter().find_map(|v| non_empty(*v))
 }
 
-// ---- path inputs (`ToolPathInputSchema`) --------------------------------------------------
-
-/// `z.union([{path}, {file_path}, {filePath}])`, each string and passthrough.
 fn path_input(o: &Obj) -> Result<String, ()> {
     for key in ["path", "file_path", "filePath"] {
         if let Some(Value::String(s)) = o.get(key) {
@@ -76,14 +64,11 @@ fn path_input(o: &Obj) -> Result<String, ()> {
     Err(())
 }
 
-// ---- shell (`ToolShellInputSchema`, `ToolShellOutputSchema`) ------------------------------
-
 pub(super) struct ShellIn {
     pub(super) command: Option<String>,
     pub(super) cwd: Option<String>,
 }
 
-/// `CommandValueSchema`: a string, or an array of strings.
 fn command_value(v: &Value) -> Result<Value, ()> {
     match v {
         Value::String(_) => Ok(v.clone()),
@@ -94,7 +79,6 @@ fn command_value(v: &Value) -> Result<Value, ()> {
 
 pub(super) fn shell_input(v: &Value) -> Result<ShellIn, ()> {
     let o = object(v).ok_or(())?;
-    // The first variant reads `command`, the second `cmd`; `"command" in value` picks one.
     let value = if o.contains_key("command") {
         command_value(o.get("command").ok_or(())?)?
     } else {
@@ -136,7 +120,6 @@ pub(super) struct ShellOut {
     pub(super) exit_code: Option<f64>,
 }
 
-/// The `exitCode` / `exit_code` / `metadata` reads of `resolveShellOutputExitCode`.
 fn exit_code_number(v: Option<&Value>) -> Result<Option<f64>, ()> {
     match v {
         None | Some(Value::Null) => Ok(None),
@@ -219,7 +202,6 @@ pub(super) fn shell_output(v: &Value) -> Result<ShellOut, ()> {
     })
 }
 
-/// The string fields of a `{output, text, content}` object, each `z.string().optional()`.
 struct NestedText {
     output: Option<Value>,
     text: Option<Value>,
@@ -266,12 +248,9 @@ pub(super) fn to_shell(input: Option<ShellIn>, output: Option<ShellOut>) -> Opti
     })
 }
 
-/// `isAwaitingArguments(input, output)`: both sides are absent.
 fn awaiting(input_absent: bool, output_absent: bool) -> bool {
     input_absent && output_absent
 }
-
-// ---- read (`ToolReadInputSchema`, `ToolReadOutputSchema`) ---------------------------------
 
 pub(super) struct ReadIn {
     pub(super) file_path: String,
@@ -289,7 +268,6 @@ pub(super) fn read_input(v: &Value) -> Result<ReadIn, ()> {
     })
 }
 
-/// The first key of `keys` that holds a string, as the variants of a path union try them.
 fn path_key(o: &Obj, keys: &[&str]) -> Result<String, ()> {
     for key in keys {
         if let Some(Value::String(s)) = o.get(*key) {
@@ -304,7 +282,6 @@ pub(super) struct ReadOut {
     pub(super) content: Option<String>,
 }
 
-/// `ToolReadOutputSchema`: a parsed read output, or `None` where the schema fails.
 pub(super) fn read_output(v: &Value) -> Option<ReadOut> {
     if let Some(text) = v.as_str() {
         if let Some(xml) = parse_xml_read_output(text) {
@@ -349,8 +326,6 @@ pub(super) fn read_output(v: &Value) -> Option<ReadOut> {
     None
 }
 
-/// `ToolReadChunkSchema`: an object whose text, content and output are strings where present,
-/// with at least one present.
 fn is_chunk(v: &Value) -> bool {
     let Some(o) = v.as_object() else {
         return false;
@@ -370,7 +345,6 @@ fn flatten_chunks(items: &[Value]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
-/// `ToolReadContentSchema`: a string, a chunk, or an array of chunks.
 fn is_content(v: &Value) -> bool {
     v.is_string() || is_chunk(v) || v.as_array().is_some_and(|items| items.iter().all(is_chunk))
 }
@@ -385,8 +359,6 @@ fn flatten_content(v: &Value) -> Option<String> {
     flatten_chunks(v.as_array()?)
 }
 
-/// `ToolReadPayloadSchema`, then its flattening: `content ?? text ?? output`. `Some(content)`
-/// when the payload passes, where `content` may be absent.
 fn payload_content(v: &Value) -> Option<Option<String>> {
     let o = v.as_object()?;
     let keys = ["content", "text", "output"];
@@ -404,7 +376,6 @@ fn payload_content(v: &Value) -> Option<Option<String>> {
     )
 }
 
-/// `parseXmlReadOutput`: Claude's `<path>…</path><content>…</content>` read result.
 fn parse_xml_read_output(value: &str) -> Option<ReadOut> {
     let trimmed = js_trim(value);
     if !trimmed.starts_with("<path>") || !contains_ci(trimmed, "<content>") {
@@ -430,7 +401,6 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
         .contains(&needle.to_ascii_lowercase())
 }
 
-/// The first `<tag>…</tag>` group, matched case-insensitively (`/<tag>([\s\S]*?)<\/tag>/i`).
 fn xml_tag(text: &str, tag: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let open = format!("<{tag}>");
@@ -455,7 +425,6 @@ fn trim_outer_line_breaks(value: String) -> String {
     s.to_string()
 }
 
-/// `decodeXmlText`: the five named entities and numeric character references.
 fn decode_xml_text(value: String) -> String {
     let mut out = String::new();
     let mut rest = value.as_str();
@@ -542,14 +511,11 @@ pub(super) fn to_read(input: Option<ReadIn>, output: Option<ReadOut>) -> Option<
     })
 }
 
-// ---- write (`ToolWriteInputSchema`, `ToolWriteOutputSchema`) ------------------------------
-
 pub(super) struct WriteIn {
     pub(super) file_path: String,
     pub(super) content: Option<String>,
 }
 
-/// `ToolWriteContentSchema`: `content`, `new_content` and `newContent` as optional strings.
 fn write_content_fields(o: &Obj) -> Result<Option<String>, ()> {
     let content = opt_string(o, "content")?;
     let new_content = opt_string(o, "new_content")?;
@@ -584,7 +550,6 @@ pub(super) fn write_output(v: &Value) -> Result<WriteOut, ()> {
         });
     }
     let o = object(v).ok_or(())?;
-    // The intersection with the path variant needs a path; the content-only variant takes the rest.
     let file_path = path_input(o).ok();
     Ok(WriteOut {
         file_path,
@@ -613,9 +578,6 @@ pub(super) fn to_write(input: Option<WriteIn>, output: Option<WriteOut>) -> Opti
     })
 }
 
-// ---- edit (`ToolEditInputSchema`, `ToolEditOutputSchema`) --------------------------------
-
-/// `ToolEditTextSchema`: every text field optional; they are read by name below.
 const EDIT_TEXT_KEYS: [&str; 13] = [
     "old_string",
     "old_str",
@@ -690,7 +652,6 @@ pub(super) struct EditOut {
 
 pub(super) fn edit_output(v: &Value) -> Result<EditOut, ()> {
     let o = object(v).ok_or(())?;
-    // Variant 1: a path with the edit text.
     if let Ok(file_path) = path_input(o)
         && edit_text_ok(o).is_ok()
     {
@@ -700,7 +661,6 @@ pub(super) fn edit_output(v: &Value) -> Result<EditOut, ()> {
             unified_diff: diff_of(o),
         });
     }
-    // Variant 2: a non-empty `files`, read from its first entry.
     if let Some(files) = o.get("files").and_then(Value::as_array)
         && !files.is_empty()
         && files.iter().all(|f| edit_file_entry(f).is_ok())
@@ -712,7 +672,6 @@ pub(super) fn edit_output(v: &Value) -> Result<EditOut, ()> {
             unified_diff,
         });
     }
-    // Variant 3: the edit text alone.
     edit_text_ok(o)?;
     Ok(EditOut {
         file_path: None,
@@ -721,7 +680,6 @@ pub(super) fn edit_output(v: &Value) -> Result<EditOut, ()> {
     })
 }
 
-/// `ToolEditOutputFileSchema`: a path, and the optional diff strings.
 fn edit_file_entry(v: &Value) -> Result<(Option<String>, Option<String>), ()> {
     let o = object(v).ok_or(())?;
     let file_path = path_input(o)?;
@@ -760,8 +718,6 @@ pub(super) fn to_edit(input: Option<EditIn>, output: Option<EditOut>) -> Option<
     })
 }
 
-// ---- search (`ToolSearchInputSchema` and the output schemas) -----------------------------
-
 pub(super) struct SearchIn {
     pub(super) query: String,
 }
@@ -793,7 +749,6 @@ fn string_array(v: &Value) -> Result<Vec<String>, ()> {
         .collect()
 }
 
-/// `ToolGrepOutputSchema`, or the `{output}` string wrapper, which becomes `{numFiles: 0, …}`.
 pub(super) fn claude_grep_output(v: &Value) -> Result<Obj, ()> {
     let o = object(v).ok_or(())?;
     if let Ok(map) = grep_output(o) {
@@ -932,8 +887,6 @@ pub(super) fn to_search(
     })
 }
 
-// ---- fetch (`ToolWebFetchInputSchema`, `ToolWebFetchOutputSchema`) -----------------------
-
 pub(super) struct FetchIn {
     pub(super) url: String,
     pub(super) prompt: Option<String>,
@@ -1019,14 +972,11 @@ pub(super) fn to_fetch(input: Option<FetchIn>, output: Option<FetchOut>) -> Opti
     })
 }
 
-// ---- skill (`toolDetailBranchByName("Skill", …)`) ----------------------------------------
-
 pub(super) fn skill_input(v: &Value) -> Result<String, ()> {
     let o = object(v).ok_or(())?;
     req_string(o, "skill")
 }
 
-/// `z.union([{output: string}, string])`, read as the output text.
 pub(super) fn skill_output(v: &Value) -> Result<String, ()> {
     if let Some(s) = v.as_str() {
         return Ok(s.to_string());
@@ -1044,7 +994,6 @@ pub(super) fn to_skill(input: Option<String>, output: Option<String>) -> Option<
     })
 }
 
-/// `ClaudeSpeakToolDetailSchema`'s input: a string, or an object with `text`, trimmed.
 pub(super) fn speak_input(v: &Value) -> Result<String, ()> {
     if let Some(s) = v.as_str() {
         return Ok(js_trim(s).to_string());
@@ -1053,7 +1002,6 @@ pub(super) fn speak_input(v: &Value) -> Result<String, ()> {
     Ok(js_trim(o.get("text").and_then(Value::as_str).ok_or(())?).to_string())
 }
 
-/// The UTF-16 length of a Rust string, for the diff cut-off messages.
 #[allow(dead_code)]
 pub(super) fn units_len(text: &str) -> usize {
     js_len(text)

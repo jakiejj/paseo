@@ -1,6 +1,3 @@
-//! Link read-mostly entries (instructions, skills) into a managed directory. A port of
-//! `internal/symlinks.ts`.
-
 use std::io;
 use std::path::Path;
 
@@ -14,9 +11,6 @@ pub enum LinkStatus {
     KeptExisting,
 }
 
-/// Link `entries` of `source` into `target`. It links what it is told to and nothing else, and
-/// never replaces anything already at the destination, so a caller that keeps mutable state out
-/// of `entries` can never share it.
 pub fn link_static_entries(
     source: &Path,
     target: &Path,
@@ -56,7 +50,6 @@ fn link_with(
             };
             match symlink(&from, &to, found.is_dir()) {
                 Ok(()) => Ok(LinkStatus::Linked),
-                // On Windows this is a missing privilege.
                 Err(error)
                     if matches!(
                         error.kind(),
@@ -100,7 +93,6 @@ fn symlink(from: &Path, to: &Path, directory: bool) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    // provider-instances.test.ts, "linkStaticEntries".
     #[test]
     fn links_listed_entries_and_never_replaces_anything() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;

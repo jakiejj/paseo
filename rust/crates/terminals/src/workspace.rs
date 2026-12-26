@@ -1,5 +1,3 @@
-//! Resolve a terminal's workspace and launch directory from the caller's request.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,10 +6,6 @@ use paseo_core::{ApiError, ApiResult, Caller};
 
 use crate::manager::{self, Manager};
 
-/// Resolve a terminal's target on the host and enforce the caller's workspace scope.
-///
-/// Clients may explicitly name a workspace and launch elsewhere (for example, a terminal
-/// opened from a project settings action). Agents remain confined to their workspace.
 pub(super) async fn resolve(
     manager: &Arc<Manager>,
     caller: &Caller,

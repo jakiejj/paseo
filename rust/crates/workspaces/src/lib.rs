@@ -1,5 +1,3 @@
-//! Projects, workspaces, jj, diffs and files (spec §3, docs/jj.md). Method names: API.md.
-
 mod archive;
 mod auto_archive;
 mod caches;
@@ -61,25 +59,17 @@ pub use slug::slugify;
 pub use store::{MIGRATIONS, read_created_by, read_workspace};
 pub use vcs::default_bookmark;
 
-/// `[workspaces]` in the daemon config.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspacesConfig {
-    /// Where daemon-created workspaces go; default `<home>/worktrees`.
     #[serde(default)]
     pub worktree_root: Option<PathBuf>,
-    /// Where `project.clone` puts repos without `dir`; default `~/code`.
     #[serde(default)]
     pub clone_root: Option<PathBuf>,
-    /// gitignore-style patterns (relative to the source workspace) that a
-    /// copy-on-write populate leaves out of new workspaces.
     #[serde(default)]
     pub populate_exclude: Vec<String>,
-    /// Archive an agent-created workspace once it is finished ([`auto_archive`]).
     #[serde(default = "auto_archive_default")]
     pub auto_archive_finished: bool,
-    /// Minutes with no agent created, changed or archived in a workspace before
-    /// the auto-archive may take it.
     #[serde(default = "auto_archive_quiet_default")]
     pub auto_archive_quiet_minutes: u64,
 }
@@ -103,8 +93,6 @@ impl Default for WorkspacesConfig {
         }
     }
 }
-
-// ---------------------------------------------------------------- params
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct IdParams {
@@ -210,7 +198,6 @@ pub struct WorkspaceEntry {
     project: String,
 }
 
-/// Filter, rank and bound `workspaces` as `workspace.list` asks (TS `queryWorkspaces`).
 pub(crate) fn query_workspaces(
     workspaces: Vec<Workspace>,
     projects: &[Project],
@@ -271,7 +258,6 @@ pub(crate) fn query_workspaces(
     })
 }
 
-/// When a workspace was last used: opened by a client, else created.
 fn recency(w: &Workspace) -> i64 {
     w.last_opened_at.unwrap_or_default().max(w.created_at)
 }
@@ -333,14 +319,10 @@ pub struct CreateParams {
     pub hidden: Option<bool>,
 }
 
-/// Whether a new workspace is hidden: an explicit value wins; otherwise one an agent creates is
-/// hidden. Never inherited from the caller.
 pub(crate) fn default_hidden(explicit: Option<bool>, caller: &Caller) -> bool {
     explicit.unwrap_or(caller.is_agent())
 }
 
-/// Whether a new workspace is background: an explicit value wins; otherwise a workspace a
-/// background agent or a background workspace creates is background too.
 pub(crate) fn inherit_background(
     explicit: Option<bool>,
     caller_agent: bool,
@@ -429,16 +411,11 @@ pub struct SearchParams {
     pub limit: Option<usize>,
 }
 
-// ---------------------------------------------------------------- helpers
-
-/// Look up a workspace the caller may use (the full agent-scope rule).
 pub(crate) async fn ws_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<Workspace> {
     ctx.check_workspace(caller, id).await?;
     store::workspace(ctx, id).await
 }
 
-/// The daemon state file methods keep from `caller`. As in TS, an owner holds
-/// `daemon.manage` and `access.manage`.
 async fn daemon_state(ctx: &Ctx, caller: &Caller) -> ApiResult<DaemonState> {
     let owner = PermissionSet::of(&[Permission::DaemonManage, Permission::AccessManage]);
     let owner = ctx.authority(caller).await?.contains_all(owner);
@@ -446,7 +423,6 @@ async fn daemon_state(ctx: &Ctx, caller: &Caller) -> ApiResult<DaemonState> {
     let default = Path::new("worktrees");
     Ok(DaemonState {
         homes: vec![
-            // Checkouts made before `worktree_root` was set stay in the default.
             Home::new(
                 &ctx.config.home,
                 &[default, &worktree_root(ctx, &cfg)],
@@ -458,7 +434,6 @@ async fn daemon_state(ctx: &Ctx, caller: &Caller) -> ApiResult<DaemonState> {
     })
 }
 
-/// Refuse `path` under `root` when it is daemon state `caller` may not use.
 async fn check_daemon_state(ctx: &Ctx, caller: &Caller, root: &Path, path: &str) -> ApiResult<()> {
     let state = daemon_state(ctx, caller).await?;
     let (root, path) = (root.to_owned(), PathBuf::from(path));
@@ -471,13 +446,6 @@ async fn check_daemon_state(ctx: &Ctx, caller: &Caller, root: &Path, path: &str)
     Ok(())
 }
 
-/// `file.read` for a client naming a file by `cwd` and `path`: inside a
-/// workspace it is that workspace's file; outside every workspace a caller
-/// holding `workspace.write` reads any file but daemon state, as the
-/// TypeScript daemon allows, so chat links to `/tmp` previews and provider
-/// image outputs render. A Viewer reads workspaces only (docs/rs-accounts.md).
-/// Agents keep workspace scope. Returns the root to read under and the path
-/// relative to it.
 async fn resolve_read_target(
     ctx: &Ctx,
     caller: &Caller,
@@ -542,8 +510,6 @@ impl From<Workspace> for FileRoot {
     }
 }
 
-// Writes may create missing parents. Check the nearest existing ancestor
-// so a symlink cannot disguise a write outside `base`.
 fn host_file_root(base: &Path, absolute: &Path) -> ApiResult<(FileRoot, String)> {
     if !base.is_absolute() {
         return Err(ApiError::bad_request("expected an absolute cwd"));
@@ -574,8 +540,6 @@ fn host_file_root(base: &Path, absolute: &Path) -> ApiResult<(FileRoot, String)>
     ))
 }
 
-/// The file `caller` names, refused when it is daemon state. As in TS, that
-/// holds whatever directory names it, so also in a workspace around a home.
 async fn resolve_file_target(
     ctx: &Ctx,
     caller: &Caller,
@@ -588,9 +552,6 @@ async fn resolve_file_target(
     Ok((root, path))
 }
 
-/// Resolve before checking scope so an inaccessible nested workspace never falls
-/// back to its parent. Keep the final entry lexical: deleting a link acts on the
-/// link, while reads and writes enforce containment when following it.
 async fn file_target(
     ctx: &Ctx,
     caller: &Caller,
@@ -608,7 +569,6 @@ async fn file_target(
         }
     };
     let base = expand_home(Path::new(cwd.trim()));
-    // The path is kept exact, as TS does; only the cwd is trimmed.
     let input = expand_home(Path::new(path));
     let joined = base.join(input);
     if !joined.is_absolute() {
@@ -628,7 +588,6 @@ async fn file_target(
     host_file_root(&base, &absolute)
 }
 
-/// Answers agent scope for workspaces an agent created (`created_by`).
 struct CreatedBy {
     ctx: Ctx,
 }
@@ -648,10 +607,7 @@ fn dir_name(path: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-/// A bookmark name git takes as a branch (colocated repos export bookmarks as
-/// `refs/heads/*`): the rules of `git check-ref-format --branch`.
 pub(crate) fn check_bookmark(b: &str) -> ApiResult<()> {
-    // `HEAD` and `refs/...` would shadow git's own names in a colocated repo.
     let bad = b.is_empty()
         || b == "@"
         || b == "HEAD"
@@ -675,8 +631,6 @@ pub(crate) fn check_bookmark(b: &str) -> ApiResult<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- projects
-
 pub async fn open_project(ctx: &Ctx, path: &str) -> ApiResult<Opened> {
     let canon = tokio::fs::canonicalize(path)
         .await
@@ -689,11 +643,8 @@ pub async fn open_project(ctx: &Ctx, path: &str) -> ApiResult<Opened> {
             "Cannot add a Paseo-managed workspace directory as a project",
         ));
     }
-    // A subdirectory opens its repo: every workspace command runs at the root.
     match repo::find(&canon).await {
         repo::Found::Main { root } => open_top(ctx, &root, true).await,
-        // A secondary workspace belongs to its repo's project; opened alone it
-        // would split the repo in two.
         repo::Found::Secondary { root, main } => {
             let opened = open_top(ctx, &main, true).await?;
             open_added(ctx, opened.project, &root).await
@@ -703,14 +654,11 @@ pub async fn open_project(ctx: &Ctx, path: &str) -> ApiResult<Opened> {
     }
 }
 
-/// Open `canon` (canonical; the main workspace root when `is_jj`) as a
-/// project.
 async fn open_top(ctx: &Ctx, canon: &Path, is_jj: bool) -> ApiResult<Opened> {
     let key = canon.to_string_lossy().into_owned();
     let (main_jj, remote, republish) = if is_jj {
         let jj = vcs::host_jj().await?;
         let main_jj = repo::workspace_at(&jj, canon).await?;
-        // Identity before the root: a shallow clone learns no root.
         let changed = root::record(&jj, &key, canon).await;
         let learned = root::learn(&jj, &key).await;
         (
@@ -722,8 +670,6 @@ async fn open_top(ctx: &Ctx, canon: &Path, is_jj: bool) -> ApiResult<Opened> {
         (None, None, false)
     };
     if let Some(project) = store::project_by_path(ctx, &key).await? {
-        // It may have been converted to jj, or its remote changed, since the
-        // first open.
         let project = refresh(ctx, &project, main_jj, remote, republish).await?;
         let main = store::main_workspace(ctx, &project.id).await?;
         let workspace = reactivate(ctx, &main.id).await?;
@@ -736,7 +682,6 @@ async fn open_top(ctx: &Ctx, canon: &Path, is_jj: bool) -> ApiResult<Opened> {
     Ok(Opened { project, workspace })
 }
 
-/// Store what the project and its Main workspace are now.
 async fn refresh(
     ctx: &Ctx,
     project: &Project,
@@ -753,8 +698,6 @@ async fn refresh(
     Ok(project)
 }
 
-/// The workspace for secondary jj workspace `root` of `project`, added when
-/// new (a workspace the user made with `jj workspace add`).
 async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opened> {
     let _checkout = create_lock(&project.id).lock_owned().await;
     let key = root.to_string_lossy().into_owned();
@@ -796,13 +739,10 @@ async fn open_added(ctx: &Ctx, project: Project, root: &Path) -> ApiResult<Opene
     })
 }
 
-/// At start: record which stored projects are jj repos now (the user
-/// converts repos by hand, between daemon runs too).
 async fn refresh_projects(ctx: &Ctx) -> ApiResult<()> {
     let jj = vcs::host_jj().await?;
     for p in store::projects(ctx).await? {
         let root = Path::new(&p.path);
-        // Away (an unmounted drive) is not unconverted: keep what is stored.
         if !root.is_dir() {
             continue;
         }
@@ -831,9 +771,6 @@ async fn refresh_projects(ctx: &Ctx) -> ApiResult<()> {
     Ok(())
 }
 
-/// `project.create`: `<parent>/<name>` made fresh (never an existing path),
-/// inside `home`, made a colocated jj repo, then opened. A failure removes
-/// the directory again.
 pub(crate) async fn create_project_dir(
     ctx: &Ctx,
     home: &Path,
@@ -866,8 +803,6 @@ pub(crate) async fn create_project_dir(
             parent.display()
         )));
     }
-    // Opening a directory inside a repo opens the enclosing repo, so the new
-    // directory would never become its own project.
     if repo::find(&parent).await != repo::Found::Plain {
         return Err(ApiError::bad_request(format!(
             "{} is inside a repository; create the project outside it, or open the repository",
@@ -876,7 +811,6 @@ pub(crate) async fn create_project_dir(
     }
     let jj = vcs::host_jj().await?;
     let dir = parent.join(name);
-    // Not recursive: an existing path (file, dir or symlink) is refused.
     tokio::fs::create_dir(&dir).await.map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             ApiError::conflict(format!("{} already exists", dir.display()))
@@ -901,8 +835,6 @@ pub(crate) async fn create_project_dir(
     }
 }
 
-// ---------------------------------------------------------------- workspaces
-
 fn worktree_root(ctx: &Ctx, cfg: &WorkspacesConfig) -> PathBuf {
     cfg.worktree_root
         .as_deref()
@@ -910,12 +842,10 @@ fn worktree_root(ctx: &Ctx, cfg: &WorkspacesConfig) -> PathBuf {
         .unwrap_or_else(|| ctx.config.home.join("worktrees"))
 }
 
-/// jj's name for the workspace the daemon adds at directory `slug`.
 fn jj_name(slug: &str) -> String {
     format!("paseo-{slug}")
 }
 
-/// A project's jj repo, or why there is none.
 fn jj_project(project: &Project) -> ApiResult<()> {
     if project.jj.is_some() {
         return Ok(());
@@ -928,9 +858,6 @@ fn jj_project(project: &Project) -> ApiResult<()> {
     .with_data(json!({ "path": project.path, "command": repo::CONVERT })))
 }
 
-/// `background` of the calling agent or its workspace, read on the agent's own host. One that
-/// cannot be read (gone, no agents service, host unreachable) is not background; that must not
-/// stop the workspace from being created.
 async fn caller_background(ctx: &Ctx, caller: &Caller, host: &str, method: &str, id: &str) -> bool {
     let params = json!({ "id": id });
     let read = if host == ctx.host_id {
@@ -977,7 +904,6 @@ async fn create_workspace(
         }
         _ => {}
     }
-    // As in TS `create_workspace`, an agent may create in any project on any host.
     let mut creator_root = None;
     let (mut caller_agent_bg, mut caller_workspace_bg) = (false, false);
     if let Caller::Agent {
@@ -1037,7 +963,6 @@ async fn create_workspace(
         Some(paths) => Some(check_sparse(paths)?),
         None => None,
     };
-    // Starting on a remote bookmark continues it: track it, push back to it.
     let (revset, tracked) = if named {
         repo::start(&jj, &main, &on).await?
     } else {
@@ -1057,8 +982,6 @@ async fn create_workspace(
         None => main.clone(),
     };
 
-    // Name picking and `workspace add` are one step per project: two creates
-    // with the same title would otherwise pick the same name and directory.
     let naming = create_lock(&project.id).lock_owned().await;
     let op =
         p.op.as_deref()
@@ -1076,11 +999,6 @@ async fn create_workspace(
         return Ok(w);
     }
 
-    // The rest runs as its own task. A caller that goes away (a client timeout, a dropped
-    // connection) must not cancel it between `workspace add` and the store row: that leaves a jj
-    // workspace the store does not know, and a retry then makes a duplicate of it. The task keeps
-    // the naming lock until the row exists, and rolls back on its own failure.
-    // Task-local: read it before the create moves to its own task.
     let origin = match caller.agent_ref() {
         Some(agent) => Some(MessageOrigin::source("agent", agent)),
         None => paseo_core::origin::current(),
@@ -1110,10 +1028,8 @@ async fn create_workspace(
         .map_err(paseo_core::internal)?
 }
 
-/// What a create needs once its name is held, owned so the create can finish without its caller.
 struct CreateWork {
     creator_root: Option<PathBuf>,
-    /// Who asked for the workspace.
     origin: Option<MessageOrigin>,
     ctx: Ctx,
     cfg: WorkspacesConfig,
@@ -1122,7 +1038,6 @@ struct CreateWork {
     project: Project,
     main: PathBuf,
     on: String,
-    /// The remote bookmark `on` names: its name and remote.
     tracked: Option<(String, String)>,
     commit: String,
     source: PathBuf,
@@ -1161,14 +1076,12 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         .map(str::trim)
         .filter(|b| !b.is_empty());
     let given = requested.or(tracked.as_ref().map(|(name, _)| name.as_str()));
-    // A generated name with nothing behind it is a placeholder autoname may replace.
     let auto_bookmark = given.is_none() && p.title.as_deref().is_none_or(|t| t.trim().is_empty());
     let bookmark = match given {
         Some(b) => b.to_string(),
         None => generate_bookmark(&ctx, &jj, &project, p.title.as_deref()).await?,
     };
 
-    // Paseo's layout: <root>/<hash of the repo>/<slug>[-N].
     let root = worktree_root(&ctx, &cfg).join(slug::project_hash(&project.path));
     tokio::fs::create_dir_all(&root)
         .await
@@ -1197,7 +1110,6 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
             colocate,
             sparse: sparse.as_deref(),
             exclude: &cfg.populate_exclude,
-            // A fork carries the source's work; anything else starts clean.
             clean: p.from_workspace.is_none(),
         },
     )
@@ -1213,30 +1125,25 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         Ok(populate) => populate,
         Err(e) => {
             tracing::warn!(project_id = %project.id, name = %name, path = %path_s, "workspace create failed: {}", e.message);
-            // `workspace add` may have got as far as the directory.
             let _ = repo::forget(&jj, &main, &path, &name).await;
             let _ = tokio::fs::remove_dir_all(&path).await;
             return Err(e);
         }
     };
     let caches = clone_caches(&ctx, &main, &path, true).await;
-    if let Some((b, remote)) = tracked {
-        // A tracked remote bookmark becomes a local one; jj warns, not fails,
-        // when it already is.
-        if let Err(e) = jj
+    if let Some((b, remote)) = tracked
+        && let Err(e) = jj
             .write(&main)
             .run(&["bookmark", "track", &symbol::quote_remote(&b, &remote)])
             .await
-        {
-            tracing::warn!(project_id = %project.id, bookmark = %b, "bookmark track failed: {}", e.message);
-        }
+    {
+        tracing::warn!(project_id = %project.id, bookmark = %b, "bookmark track failed: {}", e.message);
     }
     let path_s = tokio::fs::canonicalize(&path)
         .await
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or(path_s);
 
-    // No title given: the bookmark name stands in until autoname replaces it.
     let given_title = p.title.filter(|t| !t.trim().is_empty());
     let title_auto = given_title.is_none();
     let w = Workspace {
@@ -1271,15 +1178,12 @@ async fn create_in_background(work: CreateWork) -> ApiResult<Workspace> {
         title_auto,
     };
     store::insert_workspace(&ctx, &w, insert).await?;
-    // Held until the row exists, so a concurrent retry with the same `op` finds it.
     drop(naming);
     tracing::info!(project_id = %project.id, workspace_id = %w.id, bookmark = ?w.bookmark, path = %w.path, ms = populate.ms, "workspace created");
     setup::run_for_new(&ctx, &project.path, &w).await;
     Ok(w)
 }
 
-/// The build-caches step of a create (docs/workspace-caches.md). Never fails
-/// the create: a layer or cache that can't load is logged and skipped.
 async fn clone_caches(
     ctx: &Ctx,
     donor: &Path,
@@ -1309,7 +1213,6 @@ async fn clone_caches(
     })
 }
 
-/// `workspace.cache_rules`: the effective rules, with `project_id`'s layer.
 async fn cache_rules(ctx: &Ctx, p: caches::RulesParams) -> ApiResult<caches::Effective> {
     let project = match p.project_id.as_deref() {
         Some(id) => Some(store::project(ctx, id).await?.path),
@@ -1321,7 +1224,6 @@ async fn cache_rules(ctx: &Ctx, p: caches::RulesParams) -> ApiResult<caches::Eff
     ))
 }
 
-/// Sparse paths: relative, inside the workspace, at least one.
 fn check_sparse(paths: &[String]) -> ApiResult<Vec<String>> {
     let out: Vec<String> = paths
         .iter()
@@ -1346,20 +1248,15 @@ fn check_sparse(paths: &[String]) -> ApiResult<Vec<String>> {
     Ok(out)
 }
 
-/// The per-project lock [`create_workspace`] holds while it picks a name
-/// and directory and adds the jj workspace.
 fn create_lock(project_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     static LOCKS: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     > = std::sync::LazyLock::new(Default::default);
     let mut all = paseo_core::lock(&LOCKS);
-    // Drop locks nobody holds or waits on.
     all.retain(|_, l| Arc::strong_count(l) > 1);
     all.entry(project_id.to_string()).or_default().clone()
 }
 
-/// A free bookmark name: the title's slug when given, else a readable random
-/// name (`brave-otter`).
 async fn generate_bookmark(
     ctx: &Ctx,
     jj: &paseo_jj::Jj,
@@ -1373,8 +1270,6 @@ async fn generate_bookmark(
     unique_bookmark(ctx, jj, project, &candidate).await
 }
 
-/// `candidate`, made unique (`-N`) against the repo's bookmarks and the ones
-/// other workspaces will push (jj has those only once pushed).
 pub(crate) async fn unique_bookmark(
     ctx: &Ctx,
     jj: &paseo_jj::Jj,
@@ -1421,9 +1316,6 @@ async fn check_agent_cleanup(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
     verify_landed(ctx, w).await
 }
 
-/// Whether `w`'s checkout is the jj workspace jj lists, and holds no change
-/// absent from trunk or a pushed bookmark. Shared by the agent cleanup check and
-/// the automatic archive of finished workspaces ([`auto_archive`]).
 pub(crate) async fn verify_landed(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
     let root = Path::new(&w.path);
     let project = store::project(ctx, &w.project_id).await?;
@@ -1437,14 +1329,9 @@ pub(crate) async fn verify_landed(ctx: &Ctx, w: &Workspace) -> ApiResult<()> {
             "Workspace checkout no longer matches jj",
         ));
     }
-    // Edits plus a rewrite of this checkout's change from another workspace
-    // leave it stale, and then every jj command here fails, `jj restore`
-    // included. Recover it here, keeping its edits, as the status watcher
-    // does, so the answer is one the caller can act on.
     if let Some(ws) = vcs::jj_workspace(&jj, w) {
         vcs::status::snapshot(&ws).await?;
     }
-    // Snapshot first. A read alone misses edits since the last jj command.
     let pending = jj
         .write(root)
         .output(&[
@@ -1473,15 +1360,6 @@ pub(crate) async fn archive_workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspac
     archive_as(ctx, &Caller::Internal, id, Some(true)).await
 }
 
-/// Archived first, so the terminals and agents crates refuse new work in it;
-/// then everything running there stops before the directory goes. The archive
-/// records its time, the agents it takes down and, for a daemon-made jj
-/// workspace, the change to recreate it on, so `workspace.unarchive` can undo
-/// it. Archiving an archived workspace is a no-op, unless its daemon-made
-/// directory is still on disk (an earlier archive failed to remove it): then
-/// the cleanup runs again. The first archive of a workspace jj forgot outside
-/// Paseo leaves its directory, which may hold the only copy of the edits made
-/// since ([`forgotten`]); archiving it again is that cleanup, and removes it.
 async fn archive_as(
     ctx: &Ctx,
     caller: &Caller,
@@ -1493,7 +1371,6 @@ async fn archive_as(
     archive_locked(ctx, caller, id, force).await
 }
 
-/// [`archive_as`] for a caller that already holds the project's [`create_lock`].
 pub(crate) async fn archive_locked(
     ctx: &Ctx,
     caller: &Caller,
@@ -1548,15 +1425,12 @@ pub(crate) async fn archive_locked(
     if caller.is_agent() && !managed::owned(&before) {
         check_agent_cleanup(ctx, &before).await?;
     }
-    // Agent MCP calls default to warning on data loss. Older devices that
-    // omit force may archive a record but never recursively delete its files.
     let force = if caller.is_agent() && managed::owned(&before) {
         Some(force.unwrap_or(false))
     } else {
         force
     };
     archive::guard(ctx, &before, force).await?;
-    // A sweep must never stop agents or terminals that started during inspection.
     let passive = caller.is_agent()
         || (managed::owned(&before) && matches!(caller, Caller::Internal) && force == Some(false));
     if passive && managed::owned(&before) {
@@ -1581,7 +1455,6 @@ pub(crate) async fn archive_locked(
     if !passive {
         for method in ["terminal.kill_workspace", "agent.archive_workspace"] {
             let done = if method == "agent.archive_workspace" {
-                // Through the agent interface, wherever this host's agents run.
                 use paseo_core::agent_api::AgentApi;
                 ctx.agent_archive_workspace(&Caller::Internal, id)
                     .await
@@ -1593,7 +1466,6 @@ pub(crate) async fn archive_locked(
             };
             match done {
                 Ok(_) => {}
-                // Stripped builds and tests run without those crates.
                 Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => {}
                 Err(e) => {
                     tracing::warn!(workspace_id = %id, "archive: {method} failed: {}", e.message);
@@ -1625,7 +1497,6 @@ pub(crate) async fn archive_locked(
             if dir.exists() {
                 run_teardown(ctx, &project, &w.id, &dir).await;
             }
-            // Agents or teardown may have created a checkout during shutdown.
             nested::guard(ctx, &w, caller).await?;
             if caller.is_agent() {
                 check_agent_cleanup(ctx, &w).await?;
@@ -1634,7 +1505,6 @@ pub(crate) async fn archive_locked(
         }
     }
     tracing::info!(workspace_id = %id, "workspace archived");
-    // Lifecycle hooks (`workspace_archived`) listen for this.
     ctx.events
         .emit("workspace.archived", json!({ "workspace_id": id }));
     Ok(w)
@@ -1649,7 +1519,6 @@ async fn has_checkout_peer(ctx: &Ctx, w: &Workspace) -> ApiResult<bool> {
     )
 }
 
-/// Whether jj no longer lists `w`'s workspace. `false` when jj can't say.
 async fn forgotten(project: &Project, w: &Workspace) -> ApiResult<bool> {
     if w.jj.is_none() {
         return Ok(false);
@@ -1658,7 +1527,6 @@ async fn forgotten(project: &Project, w: &Workspace) -> ApiResult<bool> {
     Ok(reconcile::forgotten(known.as_deref(), w))
 }
 
-/// The ids of the workspace's live agents, wherever this host's agents run.
 async fn live_agents(ctx: &Ctx, id: &str) -> Vec<String> {
     use paseo_core::agent_api::AgentApi;
     match ctx
@@ -1666,7 +1534,6 @@ async fn live_agents(ctx: &Ctx, id: &str) -> Vec<String> {
         .await
     {
         Ok(agents) => agents.into_iter().map(|a| a.id).collect(),
-        // Stripped builds and tests run without the agents crate.
         Err(e) if e.code == paseo_protocol::code::UNKNOWN_METHOD => Vec::new(),
         Err(e) => {
             tracing::warn!(workspace_id = %id, "archive: listing its agents failed: {}", e.message);
@@ -1675,10 +1542,6 @@ async fn live_agents(ctx: &Ctx, id: &str) -> Vec<String> {
     }
 }
 
-/// Remove a daemon-made workspace's directory. A jj workspace is forgotten
-/// first: its changes stay in the repo, and the change it can be recreated on
-/// is recorded. A git worktree from before jj goes with `git worktree
-/// remove`; its branch stays.
 async fn remove_added(ctx: &Ctx, project: &Project, w: &Workspace, dir: &Path) -> ApiResult<()> {
     let main = Path::new(&project.path);
     let fail = |what: &str, e: ApiError| {
@@ -1689,7 +1552,6 @@ async fn remove_added(ctx: &Ctx, project: &Project, w: &Workspace, dir: &Path) -
         Some(j) => {
             let jj = vcs::host_jj().await?;
             repo::snapshot(&jj, dir).await;
-            // A retried cleanup finds the workspace forgotten already: keep what the first found.
             if let Some(change) = repo::restore_point(&jj, main, &j.name).await {
                 store::set_archived_change(ctx, &w.id, &change).await?;
             }
@@ -1727,12 +1589,9 @@ enum WorkspaceRecoveryInspection {
     },
 }
 
-/// How an archived workspace comes back.
 enum Recovery {
-    /// Its directory is still there.
     InPlace,
     RecreateManaged(PathBuf),
-    /// Its daemon-made directory is gone: recreate the jj workspace on `change`.
     Recreate {
         change: String,
         project: Project,
@@ -1761,8 +1620,6 @@ async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> Ap
                 Ok(project) if project.jj.is_some() && Path::new(&project.path).is_dir() => {
                     let change = match &record.change {
                         Some(change) => change.clone(),
-                        // An archive from before the change was recorded: the workspace's last
-                        // `@` in the op log, else trunk.
                         None => {
                             let jj = vcs::host_jj().await?;
                             let main = Path::new(&project.path);
@@ -1788,7 +1645,6 @@ async fn recovery(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> Ap
             message,
         });
     }
-    // jj would find the enclosing repository, or none, when this metadata is gone.
     if w.jj.is_some() && !dir.join(".jj").is_dir() {
         return Ok(Recovery::Blocked {
             reason: "jj_metadata_missing",
@@ -1842,10 +1698,6 @@ async fn inspect_workspace_recovery(ctx: &Ctx, id: &str) -> ApiResult<WorkspaceR
     })
 }
 
-/// Undo an archive: in place while the directory is still there, else recreate a daemon-made
-/// jj workspace at its path and jj name on the change its archive recorded (for an older
-/// archive, its last `@` in the op log, else trunk). Then the agents the archive took down come
-/// back.
 async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> ApiResult<Workspace> {
     let w = store::workspace(ctx, id).await?;
     if !w.archived {
@@ -1874,7 +1726,6 @@ async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> Api
         }
     };
     if managed::owned(&w) {
-        // Explicit recovery takes this directory out of orphan cleanup.
         store::set_field(ctx, id, store::WsField::LastOpened(now_ms())).await?;
     }
     let agents = archived_with(ctx, &w, &record).await;
@@ -1899,8 +1750,6 @@ async fn unarchive_workspace(ctx: &Ctx, cfg: &WorkspacesConfig, id: &str) -> Api
     Ok(w)
 }
 
-/// Make an archived workspace whose directory is there active again (reopening its folder),
-/// with the agents its archive took down.
 async fn reactivate(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     let before = store::workspace(ctx, id).await?;
     let record = store::archive_record(ctx, id).await?;
@@ -1910,13 +1759,8 @@ async fn reactivate(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     Ok(w)
 }
 
-/// How close to the newest one an agent's archive must be to count as the same archive.
 const ARCHIVED_TOGETHER_MS: i64 = 60_000;
 
-/// The agents archive `record` took down. An archive from before they were recorded (archived,
-/// with no time) took the workspace's agents that were archived together with it: the archived
-/// ones whose last update is within a minute of the newest. An agent archived on its own long
-/// before stays archived.
 async fn archived_with(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) -> Vec<String> {
     if let Some(agents) = &record.agents {
         return agents.clone();
@@ -1940,7 +1784,6 @@ async fn archived_with(ctx: &Ctx, w: &Workspace, record: &store::ArchiveRecord) 
     archived_together(&archived)
 }
 
-/// Of `archived` agents, those archived within [`ARCHIVED_TOGETHER_MS`] of the newest.
 fn archived_together(archived: &[paseo_core::agent_api::AgentView]) -> Vec<String> {
     let Some(newest) = archived
         .iter()
@@ -1958,7 +1801,6 @@ fn archived_together(archived: &[paseo_core::agent_api::AgentView]) -> Vec<Strin
         .collect()
 }
 
-/// Unarchive each agent; one that fails stays archived and is logged.
 async fn restore_agents(ctx: &Ctx, workspace_id: &str, agents: &[String]) {
     for agent in agents {
         let done = ctx
@@ -1979,7 +1821,6 @@ async fn restore_agents(ctx: &Ctx, workspace_id: &str, agents: &[String]) {
     }
 }
 
-/// Recreate archived daemon-made workspace `w` at its path and jj name, starting on `change`.
 async fn recreate(
     ctx: &Ctx,
     cfg: &WorkspacesConfig,
@@ -1995,7 +1836,6 @@ async fn recreate(
     let jj = vcs::host_jj().await?;
     let main = PathBuf::from(&project.path);
     let dest = PathBuf::from(&w.path);
-    // unarchive_workspace holds the create lock through reactivation.
     if tokio::fs::symlink_metadata(&dest).await.is_ok() {
         return Err(ApiError::conflict(format!(
             "{} is taken by something else now; move it away to restore the workspace",
@@ -2096,7 +1936,6 @@ async fn run_teardown(ctx: &Ctx, project: &Project, ws_id: &str, dir: &Path) {
 
 async fn autoname(ctx: &Ctx, id: &str, text: &str, agent: Option<&str>) -> ApiResult<Workspace> {
     let w = store::workspace(ctx, id).await?;
-    // Generating can start a provider session: skip it when nothing would change.
     if !ctx.can_generate(agent) || !store::has_placeholder(ctx, id).await? {
         return Ok(w);
     }
@@ -2128,9 +1967,6 @@ async fn autoname(ctx: &Ctx, id: &str, text: &str, agent: Option<&str>) -> ApiRe
     if title.is_empty() {
         return store::workspace(ctx, id).await;
     }
-    // Only a placeholder title is replaced (Paseo's rule): never a title given
-    // to create, a rename, the Main folder name or an earlier autoname. The
-    // LLM call takes seconds: a rename or archive in the meantime wins.
     store::set_field(
         ctx,
         id,
@@ -2142,11 +1978,6 @@ async fn autoname(ctx: &Ctx, id: &str, text: &str, agent: Option<&str>) -> ApiRe
     .await
 }
 
-/// Replace a daemon-made workspace's generated placeholder bookmark
-/// (`brave-otter`) with the LLM's name, once, and rename its jj workspace to
-/// match. A bookmark jj already has (it was pushed) keeps its name. The
-/// directory keeps its name. Errors are logged: the workspace stays usable
-/// on the placeholder.
 async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
     let (Some(old), Some(wjj)) = (w.bookmark.as_deref(), &w.jj) else {
         return;
@@ -2154,7 +1985,6 @@ async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
     if w.kind != WorkspaceKind::Added || !w.created_by_daemon {
         return;
     }
-    // Keep an optional `type/` prefix, slug each part.
     let candidate = suggested
         .split('/')
         .map(slugify)
@@ -2174,10 +2004,8 @@ async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
         (Err(e), _) | (_, Err(e)) => return warn(e),
     };
     let main = Path::new(&project.path);
-    // Same lock as create, so the names stay free until they are taken.
     let naming = create_lock(&w.project_id);
     let _naming = naming.lock().await;
-    // Renaming the physical jj workspace would invalidate its other records.
     match has_checkout_peer(ctx, w).await {
         Ok(true) => return,
         Err(e) => return warn(e),
@@ -2206,7 +2034,6 @@ async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
         return warn(e);
     }
     tracing::info!(workspace_id = %w.id, old, new, "autoname renamed bookmark");
-    // The jj workspace follows the bookmark: `paseo-<slug>`, made unique.
     let names: Vec<String> = match repo::workspaces(&jj, main).await {
         Ok(all) => all.into_iter().map(|(n, _)| n).collect(),
         Err(e) => return warn(e),
@@ -2232,10 +2059,6 @@ async fn rename_placeholder(ctx: &Ctx, w: &Workspace, suggested: &str) {
     tracing::info!(workspace_id = %w.id, old = %wjj.name, new = %name, "autoname renamed jj workspace");
 }
 
-// ---------------------------------------------------------------- archive list
-
-/// Agents matched by title sent along with the one used last, so one busy workspace cannot
-/// swell a reply.
 const MATCHED_AGENT_LIMIT: usize = 4;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2292,7 +2115,6 @@ pub struct ArchivedWorkspaceList {
     pub has_more: bool,
 }
 
-/// A workspace's agents, the one used last first: its last prompt, else its creation.
 async fn workspace_agents(
     ctx: &Ctx,
     workspace: &Workspace,
@@ -2314,8 +2136,6 @@ async fn workspace_agents(
     agents
 }
 
-/// `workspace.archive.list`. A workspace whose project was removed is left out: it can no longer
-/// be restored.
 async fn archive_list(
     ctx: &Ctx,
     caller: &Caller,
@@ -2339,7 +2159,6 @@ async fn archive_list(
         .collect();
     ctx.retain_in_scope(caller, &mut candidates, |w| &w.id)
         .await;
-    // The key must be reconstructible from the returned row even for pre-timestamp archives.
     let time = |w: &Workspace| w.archived_at.unwrap_or(w.created_at);
     if let Some(before) = p.before {
         candidates.retain(|w| {
@@ -2356,7 +2175,6 @@ async fn archive_list(
 
     let mut out = Vec::new();
     for w in candidates {
-        // Agents are read only for rows that can be returned, or to match a query.
         if tokens.is_empty() && out.len() == limit {
             return Ok(ArchivedWorkspaceList {
                 workspaces: out,
@@ -2416,8 +2234,6 @@ async fn archive_list(
     })
 }
 
-// ---------------------------------------------------------------- service
-
 struct Service {
     ctx: Ctx,
 }
@@ -2445,7 +2261,6 @@ impl WorkspaceService for Service {
             .await
             .map_err(|e| ApiError::not_found(format!("{dir}: {e}")))?;
         let all = store::workspaces(&self.ctx, None, None).await?;
-        // Deepest containing workspace wins (a worktree inside the repo dir), active before archived.
         let best = all
             .into_iter()
             .filter(|w| canon.starts_with(&w.path))
@@ -2453,13 +2268,10 @@ impl WorkspaceService for Service {
         if let Some(w) = best {
             return Ok(w);
         }
-        // open_project opens the repository root, so later dirs in the same repo share the project.
         let opened = open_project(&self.ctx, dir).await?;
         Ok(opened.workspace)
     }
 }
-
-// ---------------------------------------------------------------- registration
 
 type Snapshot = fn(Ctx) -> BoxFuture<'static, ApiResult<Value>>;
 
@@ -2481,7 +2293,6 @@ fn to_json<T: Serialize>(v: T) -> ApiResult<Value> {
     serde_json::to_value(v).map_err(internal)
 }
 
-/// Create tables, register methods and topics, store services.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     store::init_schema(ctx)?;
     let cfg = Arc::new(ctx.config.section::<WorkspacesConfig>("workspaces")?);
@@ -2497,7 +2308,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         });
     }
 
-    // projects
     suggestions::register(reg);
     reg.capability("project_icon");
     reg.capability("project_rename");
@@ -2571,7 +2381,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
             let res = async {
                 let _checkout=create_lock(&p.id).lock_owned().await;
                 let workspaces = store::workspaces(&req.ctx, Some(p.id.clone()), None).await?;
-                // Check the entire project before stopping even the first workspace.
                 for w in &workspaces {
                     nested::guard(&req.ctx, w, &req.caller).await?;
                 }
@@ -2618,7 +2427,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
         store::PROJECTS,
     );
 
-    // workspaces
     reg.method(
         "workspace.list",
         MethodOpts::agent("List workspaces (active by default)")
@@ -2740,7 +2548,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     reg.capability("workspace_multiplicity");
     reg.capability("projectless_workspaces");
     reg.capability("background_workspaces");
-    // `hidden` on workspaces and agents, with `workspace.hidden.set` and `agent.hidden.set`.
     reg.capability("hidden_items");
     reg.capability("native_file_targets");
     reg.capability("project_config_edit");
@@ -2928,7 +2735,6 @@ fn register_files(reg: &mut Registry) {
             .await?;
             let limit = p.limit.unwrap_or(50).clamp(1, 1000);
             let state = daemon_state(&req.ctx, &req.caller).await?;
-            // A search from above does not walk into a home, as in TS.
             let skip = move |path: &Path| state.is_home(path) || state.refuses(path);
             tokio::task::spawn_blocking(move || {
                 let root = files::resolve(Path::new(&w.path), Some(&path))?;

@@ -1,5 +1,3 @@
-//! Parents, children and what callers may do to them.
-
 use super::*;
 
 #[tokio::test]
@@ -31,7 +29,6 @@ async fn archive_cascades_to_grandchildren() -> anyhow::Result<()> {
         parent = kid.id.clone();
         kids.push(kid.id);
     }
-    // An unrelated agent in the same workspace is left alone.
     let bystander = e.create(None).await?;
     e.call("agent.archive", json!({"id": a.id})).await?;
     for id in &kids {
@@ -43,7 +40,6 @@ async fn archive_cascades_to_grandchildren() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `agent` owns `workspace`, as `created_by` in `paseo-workspaces` would say.
 struct Grant(&'static str, &'static str);
 
 #[async_trait]
@@ -53,7 +49,6 @@ impl paseo_core::scope::ScopeProvider for Grant {
     }
 }
 
-/// Another cluster host that knows one agent, `hst_other/agt_far`.
 struct FarHost;
 
 #[async_trait]
@@ -100,7 +95,6 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         account_id: None,
         grants: None,
     };
-    // Its mode cannot be checked without the host: refused.
     let r = e
         .ctx
         .call_local(
@@ -121,7 +115,6 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         account_id: None,
         grants: None,
     };
-    // Into a workspace someone else made, which the child then brings into its scope.
     assert!(!e.ctx.allows_workspace(&remote, "wks_2").await);
     let kid: Agent = serde_json::from_value(
         e.ctx
@@ -150,7 +143,6 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
             None,
         )
         .await?;
-    // A local agent with the same id is someone else.
     let local_namesake = Caller::Agent {
         name: "namesake".into(),
         agent_id: "agt_far".into(),
@@ -170,8 +162,6 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
         )
         .await;
     assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
-    // A remote caller may not pick a more permissive mode for the child, or one the provider
-    // does not describe.
     let r = e
         .ctx
         .call_local(
@@ -186,11 +176,8 @@ async fn remote_agent_scope_follows_its_children() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Another cluster host with one agent, `hst_mid/agt_mid`, whose parent is
-/// `parent` (an agent on the host under test).
 struct MidHost {
     parent: String,
-    /// Its provider and mode.
     runs: Mutex<(&'static str, &'static str)>,
     down: std::sync::atomic::AtomicBool,
 }
@@ -232,8 +219,6 @@ impl paseo_core::Router for MidHost {
     }
 }
 
-/// A started B on another host and B started C back here: A may drive C and
-/// sees C's workspace, a sibling of A may not.
 #[tokio::test]
 async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     let e = env().await?;
@@ -267,7 +252,6 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     )?;
     assert_eq!(c.parent.as_deref(), Some("hst_mid/agt_mid"));
     let me = as_agent(&e.ctx, &a);
-    // C's workspace is in A's scope through the remote hop.
     call_as(&e.ctx, &me, "agent.get", json!({"id": c.id})).await?;
     call_as(
         &e.ctx,
@@ -278,7 +262,6 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     .await?;
     let forbidden = Some("forbidden".to_string());
     let them = as_agent(&e.ctx, &sibling);
-    // Reading is open to every agent; changing is not.
     call_as(&e.ctx, &them, "agent.get", json!({"id": c.id})).await?;
     let r = call_as(
         &e.ctx,
@@ -288,7 +271,6 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     )
     .await;
     assert_eq!(r.err().map(|e| e.code), forbidden);
-    // An unreachable middle host ends the chain: refused, not an error.
     router.down.store(true, std::sync::atomic::Ordering::SeqCst);
     let r = call_as(
         &e.ctx,
@@ -301,8 +283,6 @@ async fn descendants_count_through_a_remote_parent() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS `resolveAndValidateCreateAgentMode` and `checkModeCeiling`, for the children an agent
-/// starts on any provider. TS leaves a child's mode to the harness; RS holds it to the caller's.
 #[tokio::test]
 async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -328,8 +308,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
         }
     };
 
-    // Clients choose freely, from the modes there are. Without one it is the provider's
-    // default, or its unattended mode where nobody watches.
     for (params, mode) in [
         (json!({"provider": "claude"}), Value::Null),
         (json!({"provider": "claude", "mode": " "}), Value::Null),
@@ -349,7 +327,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
             json!({"provider": "claude", "unattended": true, "mode": "plan"}),
             json!("plan"),
         ),
-        // Its plugin declares no unattended mode.
         (json!({"provider": "fake", "unattended": true}), Value::Null),
     ] {
         let made = start(phone(), params.clone()).await?;
@@ -364,7 +341,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
     let never_asks = parent("antigravity", json!("full-access")).await?;
     let unclassified = parent("fake", json!("default")).await?;
     for (caller, params, mode) in [
-        // The same provider: the caller's own mode, or a stricter one.
         (&asks, json!({"provider": "claude"}), "default"),
         (
             &asks,
@@ -377,7 +353,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
             json!({"provider": "fake", "mode": "default"}),
             "default",
         ),
-        // Another provider: up to the caller's tier.
         (
             &asks,
             json!({"provider": "antigravity", "mode": "default"}),
@@ -388,7 +363,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
             json!({"provider": "antigravity", "mode": "accept-edits"}),
             "accept-edits",
         ),
-        // An unattended caller's child is unattended too, unless it names a mode.
         (
             &never_asks,
             json!({"provider": "claude"}),
@@ -409,7 +383,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
         assert_eq!(made["mode"], mode, "{params}");
     }
     for (caller, params, code) in [
-        // An unattended mode, by name or through `unattended`.
         (
             &asks,
             json!({"provider": "claude", "mode": "bypassPermissions"}),
@@ -430,7 +403,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
             json!({"provider": "claude", "mode": "bypassPermissions", "detached": true}),
             "forbidden",
         ),
-        // A more permissive tier.
         (
             &plans,
             json!({"provider": "claude", "mode": "default"}),
@@ -446,7 +418,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
             json!({"provider": "antigravity", "mode": "auto"}),
             "forbidden",
         ),
-        // A mode the provider does not describe, on either side.
         (
             &asks,
             json!({"provider": "fake", "mode": "plan"}),
@@ -462,7 +433,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
             json!({"provider": "claude", "mode": "plan"}),
             "forbidden",
         ),
-        // Nothing to inherit on another provider.
         (&asks, json!({"provider": "antigravity"}), "bad_request"),
         (&asks, json!({"provider": "fake"}), "bad_request"),
     ] {
@@ -477,7 +447,6 @@ async fn a_child_gets_no_more_than_its_parents_mode() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The same rules through a fork, and for a caller that lives on another host.
 #[tokio::test]
 async fn forks_and_remote_callers_keep_the_mode_ceiling() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -574,7 +543,6 @@ async fn agent_prompts_arrive_in_an_envelope() -> anyhow::Result<()> {
     assert!(wrapped.contains(&format!("source-agent-id=\"{}\"", a.id)));
     assert!(wrapped.contains("do &lt;this&gt; &amp; that"), "{wrapped}");
     assert!(wrapped.ends_with("</paseo-system>"));
-    // The timeline keeps what the agent wrote.
     let items = e.items(&kid.id).await?;
     assert_eq!(items[0].data["text"], "do <this> & that");
     Ok(())
@@ -600,14 +568,12 @@ async fn agents_prompt_any_other_agent_and_cancel_only_descendants() -> anyhow::
         call_as(&e.ctx, &me, method, p(&grandkid.id)).await?;
         let r = call_as(&e.ctx, &me, method, p(&parent.id)).await;
         assert_eq!(r.err().map(|e| e.code), forbidden, "{method} self");
-        // Any agent may message any other, but only stop its own descendants.
         let expected = (method == "agent.cancel").then(|| "forbidden".to_string());
         let r = call_as(&e.ctx, &me, method, p(&sibling.id)).await;
         assert_eq!(r.err().map(|e| e.code), expected, "{method} sibling");
         let r = call_as(&e.ctx, &as_agent(&e.ctx, &kid), method, p(&parent.id)).await;
         assert_eq!(r.err().map(|e| e.code), expected, "{method} parent");
     }
-    // Clients are not restricted.
     e.call("agent.prompt", json!({"id": sibling.id, "text": "hi"}))
         .await?;
     e.wait(&sibling.id).await?;
@@ -637,11 +603,9 @@ async fn child_inherits_the_parent_mode() -> anyhow::Result<()> {
     assert_eq!(kid.mode.as_deref(), Some("plan"));
     let done = e.wait(&kid.id).await?;
     assert_eq!(done.mode.as_deref(), Some("plan"));
-    // The adapter was told, not just the record.
     assert!(e.log().iter().any(|m| m["method"] == "session/set_mode"
         && m["params"]["modeId"] == "plan"
         && m["params"]["sessionId"].as_str() == done.session_id.as_deref()));
-    // Asking for the default the parent left is forbidden.
     let r = e
         .ctx
         .call_local(
@@ -656,7 +620,6 @@ async fn child_inherits_the_parent_mode() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Next `agents` delta matching `f`, within 5s.
 async fn next_delta(
     sub: &mut paseo_core::Subscription,
     f: impl Fn(&Value) -> bool,
@@ -711,14 +674,12 @@ async fn rename_and_delete() -> anyhow::Result<()> {
         .call("agent.rename", json!({"id": a.id, "title": " "}))
         .await;
     assert_eq!(r.err().map(|e| e.code), Some("bad_request".into()));
-    // A named agent is no longer titled after its first prompt.
     e.call("agent.prompt", json!({"id": a.id, "text": "hello"}))
         .await?;
     let done = e.wait(&a.id).await?;
     assert_eq!(done.title, "Fix the build");
     assert!(timeline_rows(&e.ctx, &a.id).await? > 0);
 
-    // Only archived agents can be deleted.
     let r = e.call("agent.delete", json!({"id": a.id})).await;
     assert_eq!(r.err().map(|e| e.code), Some("conflict".into()));
     e.call("agent.archive", json!({"id": a.id})).await?;
@@ -757,7 +718,6 @@ async fn agents_mutate_only_their_descendants() -> anyhow::Result<()> {
         };
         let r = call_as(&e.ctx, &me, method, p(&sibling.id)).await;
         assert_eq!(r.err().map(|e| e.code), forbidden, "{method} sibling");
-        // Archiving itself is allowed: `an_agent_archives_itself_after_its_turn`.
         if method != "agent.archive" {
             let r = call_as(&e.ctx, &me, method, p(&parent.id)).await;
             assert_eq!(r.err().map(|e| e.code), forbidden, "{method} self");
@@ -768,7 +728,6 @@ async fn agents_mutate_only_their_descendants() -> anyhow::Result<()> {
     let sib: Agent = serde_json::from_value(e.call("agent.get", json!({"id": sibling.id})).await?)?;
     assert!(!sib.archived);
     assert_eq!(sib.title, "New agent");
-    // Its own child: allowed.
     call_as(
         &e.ctx,
         &me,
@@ -780,13 +739,10 @@ async fn agents_mutate_only_their_descendants() -> anyhow::Result<()> {
     call_as(&e.ctx, &me, "agent.unarchive", json!({"id": kid.id})).await?;
     call_as(&e.ctx, &me, "agent.archive", json!({"id": kid.id})).await?;
     call_as(&e.ctx, &me, "agent.delete", json!({"id": kid.id})).await?;
-    // Clients are not restricted.
     e.call("agent.archive", json!({"id": sibling.id})).await?;
     Ok(())
 }
 
-/// A daemon that died without shutting down leaves its adapter running; the
-/// next start kills it (it is still the process the registry recorded).
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn start_kills_adapters_left_by_a_crashed_daemon() -> anyhow::Result<()> {
@@ -828,7 +784,6 @@ async fn start_kills_adapters_left_by_a_crashed_daemon() -> anyhow::Result<()> {
     assert_eq!(agent_id, a.id);
     assert!(alive(pid));
 
-    // "Crash": ctx1 never shuts down; a new daemon opens the same database.
     let ctx2 = boot(dir.path(), Db::open(&db_path)?).await?;
     until("old adapter killed", || !alive(pid)).await?;
     let left: i64 = ctx2
@@ -847,7 +802,6 @@ async fn start_kills_adapters_left_by_a_crashed_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Cancelling answers the waiting permission request as the caller.
 #[tokio::test]
 async fn cancel_answers_pending_permissions_as_the_caller() -> anyhow::Result<()> {
     let e = env().await?;
@@ -927,8 +881,6 @@ async fn force_cleanup_protects_a_working_grandchild_through_a_dormant_parent() 
     )
     .await?;
     agents.stop_idle().await;
-    // The process row can outlive its connection. A prompt must reuse the
-    // original adapter without loading the session again.
     e.call("agent.prompt", json!({"id":root.id,"text":"again"}))
         .await?;
     e.wait(&root.id).await?;
@@ -1039,8 +991,6 @@ async fn directory_counts_workers_only_while_the_lead_waits() -> anyhow::Result<
             }
         }
     };
-    // The change log broadcasts before the publishing RPC releases
-    // the lead's lock. Keep polling that RPC while reading the snapshot.
     let ctx = e.ctx.clone();
     let caller = agent_caller(&e, &lead.id);
     let params = json!({"id":worker.id, "timeout_ms": 10_000});
@@ -1080,7 +1030,6 @@ async fn agents_start_children_in_any_workspace() -> anyhow::Result<()> {
             None,
         )
     };
-    // Its own project, then another one, as in TS `create_agent`.
     create("wks_2").await?;
     create("wks_3").await?;
     e.call(
@@ -1113,7 +1062,6 @@ async fn options_never_set_the_mode() -> anyhow::Result<()> {
         )
         .await;
     assert_eq!(r.err().map(|e| e.code), Some("forbidden".into()));
-    // Not through a client's options either: the mode has its own field.
     let b: Agent = serde_json::from_value(
         e.call(
             "agent.create",
@@ -1159,7 +1107,6 @@ async fn child_runs_in_its_mode_or_not_at_all() -> anyhow::Result<()> {
         .await?,
     )?;
     assert_eq!(e.wait(&a.id).await?.mode.as_deref(), Some("plan"));
-    // The child inherits `plan`, but the adapter will not switch to it.
     std::fs::write(&flag, "")?;
     let kid: Agent = serde_json::from_value(
         e.ctx
@@ -1192,8 +1139,6 @@ async fn child_runs_in_its_mode_or_not_at_all() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An agent an agent creates is hidden unless it says otherwise; it does not inherit the flag,
-/// and user agents are not hidden. `agent.hidden.set` changes it, and the change is stored.
 #[tokio::test]
 async fn an_agent_an_agent_creates_is_hidden_until_shown() -> anyhow::Result<()> {
     let e = env().await?;

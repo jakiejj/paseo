@@ -1,9 +1,3 @@
-//! Port of providers/claude/runtime-safety.ts. The native transport projects the
-//! CLI's messages into these operations (`claude_native::events`) and replaces private
-//! strings with opaque labels. Each frame also resolves the labels it introduced, so the
-//! inventory can show each task's real id, description and command (see [`Detail`]).
-//! Never log those values.
-
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
@@ -14,21 +8,17 @@ use serde_json::json;
 #[derive(Deserialize)]
 struct Frame {
     input: Input,
-    /// The real value of each label this frame introduced.
     #[serde(default)]
     labels: HashMap<String, String>,
-    /// When the transport sent the frame, ms since the epoch.
     #[serde(default)]
     at: Option<i64>,
 }
 
-/// A task's real fields, resolved from the labels the frames carried.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Detail {
     pub id: String,
     pub description: Option<String>,
     pub command: Option<String>,
-    /// The time of the frame that first listed the task.
     pub started_at: Option<i64>,
 }
 
@@ -77,7 +67,6 @@ struct ToolInput {
     command: Option<String>,
 }
 
-/// One inventory entry. Its id, description and command are opaque labels.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
@@ -96,16 +85,11 @@ enum Support {
     Retired,
 }
 
-/// Replays each frame into the decision state.
 #[derive(Default)]
 pub struct Decisions {
     state: State,
-    /// A frame failed to parse since the last reset, so the state missed an
-    /// input. Holds the runtime until the next reset.
     lost: bool,
-    /// Real values by label, cleared with the state.
     labels: HashMap<String, String>,
-    /// When each listed item first appeared, by label.
     first_seen: HashMap<String, i64>,
 }
 
@@ -125,8 +109,6 @@ struct State {
     published: Option<Vec<Item>>,
 }
 
-// The projection keeps whether a value had surrounding whitespace, so trimming and
-// the empty-string fallback happen here, as in runtime-safety.ts.
 fn label(value: &Option<String>) -> Option<String> {
     value
         .as_deref()
@@ -136,7 +118,6 @@ fn label(value: &Option<String>) -> Option<String> {
 }
 
 impl Decisions {
-    /// Applies one frame. True when the inventory changed.
     pub fn apply(&mut self, update: &Value) -> bool {
         let Ok(frame) = Frame::deserialize(update) else {
             self.lost = true;
@@ -170,12 +151,10 @@ impl Decisions {
         self.lost || self.state.pending()
     }
 
-    /// The last inventory Rust published.
     pub fn inventory(&self) -> &[Item] {
         self.state.published.as_deref().unwrap_or_default()
     }
 
-    /// The item's real fields, or None while a label is unresolved.
     pub fn detail(&self, item: &Item) -> Option<Detail> {
         let real = |label: &Option<String>| match label {
             Some(label) => self.labels.get(label).cloned().map(Some),
@@ -198,7 +177,6 @@ impl Decisions {
 }
 
 impl State {
-    /// The new inventory, when the input changed it. `Some([])` clears it.
     fn apply(&mut self, input: Input) -> Option<Vec<Item>> {
         match input {
             Input::Reset | Input::Retire => {
@@ -234,8 +212,6 @@ impl State {
             Input::Init { version } => {
                 self.turn_seen = true;
                 self.init_seen = true;
-                // Observer has already selected the Claude Code version from
-                // any multi-version banner using parseClaudeCodeVersion.
                 if self.support == Support::Unknown
                     && paseo_plugin::version::parse_semver_triplet(&version)
                         .is_some_and(|v| v >= [2, 1, 292])
@@ -248,7 +224,6 @@ impl State {
             }
             Input::Tasks { tasks } => {
                 self.support = Support::Supported;
-                // The roster can empty before the completion reaches Claude.
                 self.awaiting
                     .extend(tasks.iter().map(|t| t.task_id.clone()));
                 self.tasks = tasks;
@@ -270,7 +245,6 @@ impl State {
                             if tool.name == "Monitor" {
                                 self.monitors.insert(tool.id.clone());
                             }
-                            // A streamed Monitor start has no input yet.
                             if let Some(input) = tool.input {
                                 self.inputs.insert(tool.id, input);
                             }
@@ -344,18 +318,15 @@ impl State {
     }
 }
 
-/// What runtime-safety.ts decided after a recorded input.
 #[cfg(test)]
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Decision {
     can_stop_runtime: bool,
     has_pending_wakeup: bool,
-    // None leaves the last publication intact. Some([]) clears it.
     inventory: Option<Vec<Item>>,
 }
 
-// The recording is frozen: its TypeScript recorder is gone.
 #[test]
 fn claude_provider_parity_runtime_safety() {
     #[derive(Deserialize)]
@@ -379,7 +350,6 @@ fn claude_provider_parity_runtime_safety() {
     }
 }
 
-/// TypeScript's real inventory after a recorded transition.
 #[cfg(test)]
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -392,8 +362,6 @@ struct RealItem {
     command: Option<String>,
 }
 
-// Rust resolves its own inventory to real fields from the labels each frame
-// carries, and must name the same tasks TypeScript listed. The recording is frozen.
 #[test]
 fn claude_provider_parity_task_details() {
     #[derive(Deserialize)]

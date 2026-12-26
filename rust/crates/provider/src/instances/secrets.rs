@@ -1,6 +1,3 @@
-//! `provider-secrets.json`: each instance's secrets, which provider last used its id, and which
-//! directories Paseo created. A port of `internal/secrets.ts`; the file format is the same.
-
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,17 +16,14 @@ pub const FILE: &str = "provider-secrets.json";
 struct SecretsFile {
     version: u32,
     instances: BTreeMap<String, BTreeMap<String, String>>,
-    /// The provider each instance id was last used with. Its secrets are only ever shown to it.
     #[serde(default)]
     owners: BTreeMap<String, String>,
     managed_directories: Vec<String>,
-    /// Ids whose directory could not be deleted: whoever claims one next removes it first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pending_deletion: Vec<String>,
 }
 
 impl SecretsFile {
-    /// Drops the instance's secrets and owner, with the id pending deletion or not.
     fn drop_instance(&mut self, id: &str, deletion_pending: bool) {
         self.instances.remove(id);
         self.owners.remove(id);
@@ -44,7 +38,6 @@ impl SecretsFile {
 
 pub struct InstanceSecrets {
     path: PathBuf,
-    /// An update reads the whole file and writes it back, so they run one at a time.
     lock: Mutex<()>,
 }
 
@@ -70,8 +63,6 @@ impl InstanceSecrets {
             }
             Err(error) => return Err(error.into()),
         };
-        // A file we cannot read is never replaced: writing over it would destroy the user's
-        // secrets. The parser's own message can echo a fragment of the file, so it is left out.
         serde_json::from_slice::<SecretsFile>(&raw)
             .ok()
             .filter(|file| file.version == 1)
@@ -87,7 +78,6 @@ impl InstanceSecrets {
         let mut data = serde_json::to_vec_pretty(file)
             .map_err(|_| InstanceError::Failed("Cannot write provider secrets.".into()))?;
         data.push(b'\n');
-        // Renaming onto a symlink replaces the link, so write to the file it points at.
         let target = match self.path.canonicalize() {
             Ok(target) => target,
             Err(error) if error.kind() == io::ErrorKind::NotFound => self.path.clone(),
@@ -101,7 +91,6 @@ impl InstanceSecrets {
         self.read().map(read)
     }
 
-    /// Writes the file when `edit` says it changed something.
     fn update(&self, edit: impl FnOnce(&mut SecretsFile) -> bool) -> InstanceResult<()> {
         let _guard = paseo_core::lock(&self.lock);
         let mut file = self.read()?;
@@ -115,7 +104,6 @@ impl InstanceSecrets {
         self.load(|mut file| file.instances.remove(id).unwrap_or_default())
     }
 
-    /// A string stores a secret, `None` clears it, and keys left out stay as they are.
     pub fn set(&self, id: &str, updates: &BTreeMap<String, Option<String>>) -> InstanceResult<()> {
         self.update(|file| {
             let mut next = file.instances.remove(id).unwrap_or_default();
@@ -132,7 +120,6 @@ impl InstanceSecrets {
         })
     }
 
-    /// Drops the instance's secrets, its recorded owner and any pending deletion.
     pub fn delete_instance(&self, id: &str) -> InstanceResult<()> {
         self.update(|file| {
             let known = file.instances.contains_key(id)
@@ -145,8 +132,6 @@ impl InstanceSecrets {
         })
     }
 
-    /// Drops the instance's secrets and owner and records that its directory still has to be
-    /// deleted, so whoever claims the id next removes it first, even after a restart.
     pub fn abandon(&self, id: &str) -> InstanceResult<()> {
         self.update(|file| {
             file.drop_instance(id, true);
@@ -172,7 +157,6 @@ impl InstanceSecrets {
         })
     }
 
-    /// The provider this id was last used with, or `None` when it never was.
     pub fn owner(&self, id: &str) -> InstanceResult<Option<String>> {
         self.load(|mut file| file.owners.remove(id))
     }
@@ -184,7 +168,6 @@ impl InstanceSecrets {
         })
     }
 
-    /// Whether each of `keys` has a stored value. Never returns a value.
     pub fn status(&self, id: &str, keys: &[String]) -> InstanceResult<BTreeMap<String, bool>> {
         let stored = self.get(id)?;
         Ok(keys

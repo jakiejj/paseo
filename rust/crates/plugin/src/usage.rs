@@ -1,6 +1,3 @@
-//! Usage sources: quota and balance reports for a provider login. Mirrors
-//! `packages/plugin/src/server/usage.ts`; field names are snake_case on the wire.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -53,8 +50,6 @@ pub enum BalanceUnit {
 pub struct UsageBalance {
     pub id: String,
     pub label: String,
-    /// A few characters naming the balance where space is tight, e.g. "cr" or "extra". An empty
-    /// string shows the amount alone; leaving it out shows `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,7 +96,6 @@ pub enum UsageProblem {
 pub struct AvailableReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_label: Option<String>,
-    /// When the provider measured the quota, if this is an earlier reading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_at: Option<String>,
     pub windows: Vec<UsageWindow>,
@@ -120,25 +114,17 @@ pub enum UsageReport {
     },
     Error {
         error: String,
-        /// ISO time when fetching again can succeed, such as when a vendor's rate limit ends. The
-        /// engine does not fetch this account before then, except on the user's Refresh.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         retry_at: Option<String>,
     },
-    /// A [`Refresh::Manual`] source's report before the user first refreshes it. The engine makes
-    /// it; sources never return it.
     NotFetched,
 }
 
-/// When the engine fetches a source.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Refresh {
-    /// On every list, cached for the engine's TTL.
     #[default]
     Automatic,
-    /// Only on the user's Refresh, never on a list or poll. For sources whose every fetch costs
-    /// the user something, such as a vendor's quota check.
     Manual,
 }
 
@@ -148,24 +134,18 @@ impl Refresh {
     }
 }
 
-/// One login a source found. `key` is stable across token rotation, `[A-Za-z0-9._-]{1,128}`, and
-/// never a credential or raw email.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UsageAccount {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Harness owning this login, e.g. "Claude" or "Codex".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
-    /// Provider id associated with this login; a hint for default visibility.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Store locator, opaque to the daemon; handed back to `fetch`.
     pub input: Value,
 }
 
-/// How the provider's CLI is launched on this host, when the daemon knows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Launch {
     pub command: String,
@@ -175,9 +155,6 @@ pub struct Launch {
     pub env: BTreeMap<String, String>,
 }
 
-/// Where to look for logins. The daemon fills `home` and `env` (its own environment, plus the
-/// agent's for a session scope); sources read these instead of the process environment so tests
-/// can point them at fixtures.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct UsageScope {
     pub home: PathBuf,
@@ -196,7 +173,6 @@ pub enum ScopeKind {
         provider: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
-        /// Discover observation targets without contacting the vendor.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         offline: bool,
     },
@@ -235,20 +211,12 @@ fn usage_metadata_trims_provider_and_locator_names_and_rejects_blanks() {
 pub struct UsageSourceMeta {
     pub id: String,
     pub label: String,
-    /// SVG markup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Provider whose resolved launch this source owns: a configured-provider scope for it
-    /// carries that provider's `launch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Provider ids associated with this source: a hint for default visibility, and the
-    /// configured providers whose scopes this source is asked to discover.
     #[serde(default, deserialize_with = "nonempty_strings")]
     pub providers: Vec<String>,
-    /// Non-secret config-directory or credential-store locator variables a configured-provider
-    /// scope forwards in `env`, besides the OS base keys (`HOME`, `XDG_*`, ...). Anything else a
-    /// provider configures stays out of `env`. The owner still receives the full `launch.env`.
     #[serde(
         default,
         deserialize_with = "nonempty_strings",
@@ -257,8 +225,6 @@ pub struct UsageSourceMeta {
     pub locator_env_keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Refresh::is_automatic")]
     pub refresh: Refresh,
-    /// How long the engine caches a successful automatic fetch, in milliseconds. Absent (or zero)
-    /// uses the engine's TTL, five minutes. Ignored for a [`Refresh::Manual`] source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl_ms: Option<u64>,
 }
@@ -266,14 +232,10 @@ pub struct UsageSourceMeta {
 #[async_trait::async_trait]
 pub trait UsageSource: Send + Sync {
     fn meta(&self) -> UsageSourceMeta;
-    /// Accounts for this scope only. The same key in any scope is the same account.
     async fn discover(&self, scope: &UsageScope) -> anyhow::Result<Vec<UsageAccount>>;
-    /// Re-reads the login store (never writes it) and asks the provider. Problems are reports,
-    /// not errors.
     async fn fetch(&self, scope: &UsageScope, input: &Value) -> UsageReport;
 }
 
-/// A window from a used percentage, like the TS `windowFromUsedPct`.
 pub fn window_from_used_pct(
     id: &str,
     label: &str,
@@ -290,10 +252,6 @@ pub fn window_from_used_pct(
     }
 }
 
-/// Whether a provider launch makes its usage endpoint foreign to the stock binary: a different
-/// executable (a wrapper script), or an isolating flag before `--`. Other flags are harmless and
-/// keep the local store. Long flags (`--name`) match `--name` and `--name=value`; short flags
-/// (`-x`) match `-x`, `-xvalue` and `-x=value`. Mirrors the TypeScript `isWrapperLaunch`.
 pub fn is_wrapper_launch(
     launch: Option<&Launch>,
     expected_binary: &str,
@@ -375,7 +333,6 @@ mod wrapper_launch_tests {
             "claude",
             CLAUDE_FLAGS,
         ));
-        // Flags after `--` are operands, not options.
         assert!(!is_wrapper_launch(
             Some(&launch(
                 "/opt/claude-nightly/claude",
@@ -432,7 +389,6 @@ mod wrapper_launch_tests {
             "codex",
             CODEX_FLAGS
         ));
-        // Without an isolating list, the same arguments are harmless.
         assert!(!is_wrapper_launch(
             Some(&launch("claude", &["--bare"])),
             "claude",
@@ -441,22 +397,18 @@ mod wrapper_launch_tests {
     }
 }
 
-/// One provider (and model) a profile targets: the session scope its usage is read in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileTarget {
     pub provider: String,
     pub model: Option<String>,
 }
 
-/// A profile target's usage: each report as its id and the compact view clients show.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileUsageReport {
     pub id: String,
     pub compact: Value,
 }
 
-/// Resolves the usage of profile targets, per target in order. The plugins crate implements it;
-/// `profiles.list` reads it through the agents service, which the daemon injects.
 #[async_trait::async_trait]
 pub trait ProfileUsage: Send + Sync {
     async fn profile_usage(&self, targets: &[ProfileTarget]) -> Vec<Vec<ProfileUsageReport>>;

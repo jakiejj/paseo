@@ -1,17 +1,7 @@
-//! Which files under a Paseo home file methods refuse, as the TypeScript
-//! daemon's `daemon-state-guard.ts` decides it:
-//!
-//! - secrets are refused to every caller, owners included;
-//! - user content is open to every caller the method accepts;
-//! - the rest, such as `config.toml` and `build-pool`, is for owners.
-
 use std::path::{Path, PathBuf};
 
 use super::files::normalize;
 
-/// Directories that hold user content the app reads back: uploads, provider
-/// image outputs, desktop attachments, plans and projectless workspaces.
-/// Worktree roots are configurable, so [`Home::new`] takes them.
 const USER_CONTENT: &[&str] = &[
     "uploads",
     "paseo-attachments",
@@ -20,7 +10,6 @@ const USER_CONTENT: &[&str] = &[
     "workspaces",
 ];
 
-/// The TypeScript daemon's top-level secret files.
 const TS_SECRETS: &[&str] = &[
     "local-credential",
     "daemon-keypair.json",
@@ -30,7 +19,6 @@ const TS_SECRETS: &[&str] = &[
     "hosts.json",
 ];
 
-/// This daemon's token and key files, with those of its CLI and desktop app.
 const SECRETS: &[&str] = &[
     "cli-token",
     "desktop-token",
@@ -39,12 +27,8 @@ const SECRETS: &[&str] = &[
     "et-tokens.json",
 ];
 
-/// This daemon's top-level secret directories: the agent holder's secret and
-/// socket, and the LAN key.
 const SECRET_DIRS: &[&str] = &["agent-holder", "lan"];
 
-/// `name` is one of `secrets`, a copy with a suffix (`cli-token.bak`) or an
-/// atomic write's temp file (`.hosts.json.<id>`).
 fn is_named(name: &str, secrets: &[&str]) -> bool {
     let name = name.strip_prefix('.').unwrap_or(name);
     secrets.iter().any(|secret| {
@@ -53,7 +37,6 @@ fn is_named(name: &str, secrets: &[&str]) -> bool {
     })
 }
 
-/// TS `isBlanketBannedSecret`.
 fn is_ts_secret(relative: &Path) -> bool {
     let relative = relative.to_string_lossy().to_lowercase();
     let first = relative.split(['/', '\\']).next().unwrap_or_default();
@@ -65,8 +48,6 @@ fn is_ts_secret(relative: &Path) -> bool {
         || is_named(first, TS_SECRETS)
 }
 
-/// The database holds tokens and keys too. Upgrades and backups copy it, and
-/// their scratch homes, into subdirectories, so names count at any depth.
 fn is_secret(relative: &Path) -> bool {
     relative.iter().enumerate().any(|(depth, name)| {
         let name = name.to_string_lossy().to_lowercase();
@@ -81,8 +62,6 @@ fn is_secret(relative: &Path) -> bool {
     })
 }
 
-/// `path` with links resolved. What does not exist keeps its name under the
-/// nearest directory that does (TS `normalizePathForIdentity`).
 pub(crate) fn identity(path: &Path) -> PathBuf {
     let mut missing = vec![];
     for dir in path.ancestors() {
@@ -102,7 +81,6 @@ pub(crate) struct Home {
 }
 
 impl Home {
-    /// `ours` marks this daemon's home, `false` the TypeScript daemon's.
     pub(crate) fn new(root: &Path, worktrees: &[&Path], ours: bool) -> Self {
         let root = identity(&normalize(root));
         let content = USER_CONTENT
@@ -110,7 +88,6 @@ impl Home {
             .map(Path::new)
             .chain(worktrees.iter().copied())
             .map(|dir| identity(&normalize(&root.join(dir))))
-            // A worktree root at the home itself, or above it, opens nothing.
             .filter(|dir| !root.starts_with(dir))
             .collect();
         Self {
@@ -125,14 +102,12 @@ impl Home {
     }
 }
 
-/// The Paseo homes on this host, as one caller may use them.
 pub(crate) struct DaemonState {
     pub(crate) homes: Vec<Home>,
     pub(crate) owner: bool,
 }
 
 impl DaemonState {
-    /// Whether the caller may not use `path`, whose links are resolved.
     pub(crate) fn refuses(&self, path: &Path) -> bool {
         self.homes.iter().any(|home| {
             let Ok(relative) = path.strip_prefix(&home.root) else {
@@ -147,16 +122,12 @@ impl DaemonState {
         self.homes.iter().any(|home| home.root == path)
     }
 
-    /// Whether any path in directory `root` (resolved) can be refused. File
-    /// methods never follow a link out of `root`, so most have none.
     pub(crate) fn reaches_into(&self, root: &Path) -> bool {
         self.homes.iter().any(|home| {
             home.root.starts_with(root) || (root.starts_with(&home.root) && !home.is_content(root))
         })
     }
 
-    /// Whether the caller may not use `relative` under `root`: neither the
-    /// entry itself, which renames and deletes act on, nor what it links to.
     pub(crate) fn refuses_in(&self, root: &Path, relative: &Path) -> bool {
         let root = identity(root);
         if !self.reaches_into(&root) {
@@ -170,8 +141,6 @@ impl DaemonState {
         self.refuses(&entry) || self.refuses(&identity(&path))
     }
 
-    /// Whether moving, copying or deleting directory `dir` (resolved) would
-    /// take a home, or secrets directly in `dir`, along.
     pub(crate) fn refuses_tree(&self, dir: &Path) -> bool {
         self.homes.iter().any(|home| home.root.starts_with(dir))
             || (self.reaches_into(dir)
@@ -184,7 +153,6 @@ impl DaemonState {
 mod tests {
     use super::*;
 
-    /// Paths that do not exist, so only names decide.
     fn refused(owner: bool, ours: bool, relative: &str) -> bool {
         let root = Path::new("/no/such/home");
         DaemonState {

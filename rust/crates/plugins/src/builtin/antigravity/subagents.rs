@@ -1,5 +1,3 @@
-//! agy writes planner calls and their results to separate JSONL steps. Pair
-//! them in order: only the result of invoke_subagent establishes a child.
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -24,7 +22,6 @@ type Trees = HashMap<PathBuf, Arc<Mutex<Tree>>>;
 #[derive(Default)]
 pub(super) struct Cache {
     trees: Mutex<Trees>,
-    // The ACP notification path never waits for file IO.
     updates: Mutex<HashMap<String, VecDeque<Update>>>,
 }
 
@@ -122,7 +119,6 @@ impl Transcripts for Reader {
         )
     }
 
-    // Parent history and ownership are handled by ACP session/load and session/list.
     fn list(&self, _: &Path, _: &Path, _: usize) -> Vec<TranscriptSession> {
         vec![]
     }
@@ -168,7 +164,6 @@ impl Reader {
         let root = path(dir, session);
         let state = {
             let mut cache = paseo_core::lock(&self.cache.trees);
-            // Bound retained history when browsing many imported sessions.
             if cache.len() >= 8 && !cache.contains_key(&root) {
                 cache.clear();
             }
@@ -454,7 +449,6 @@ fn decode(raw: &Value) -> Value {
     for (key, value) in raw.as_object().into_iter().flatten() {
         args[key] = if let Some(s) = value.as_str() {
             serde_json::from_str(s).unwrap_or_else(|_| {
-                // agy can truncate in the middle of an escape sequence.
                 if let Some(text) = s.strip_prefix('"') {
                     for n in 0..=5 {
                         if let Some(prefix) = text.get(..text.len().saturating_sub(n))
@@ -475,8 +469,6 @@ fn decode(raw: &Value) -> Value {
 }
 
 impl Tree {
-    // Root calls have ACP ids. Nested calls use the deterministic planner id.
-    // Keep unmatched invocations for the next poll when the log trails ACP.
     fn link(&mut self) {
         self.invocations.retain(|update| {
             if self
@@ -552,7 +544,6 @@ impl Tree {
                 break;
             }
             if !line.ends_with(b"\n") {
-                // Keep the offset at the start of an incomplete record.
                 if n as u64 > MAX_LINE
                     && let Ok(rest) = reader.skip_until(b'\n')
                 {

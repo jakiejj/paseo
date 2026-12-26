@@ -1,8 +1,3 @@
-//! The daemon's terminal table (V6). The processes and their ptys live in a
-//! `pty-holder` ([`crate::holder`]), so they outlive a daemon restart; the
-//! daemon keeps the emulator, titles and activity, and the `terminals` table
-//! ([`crate::store`]) so a restarted daemon can put them back.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -29,32 +24,20 @@ use crate::store;
 
 pub const TOPIC: &str = "terminals";
 
-/// Most bytes the mirror thread parses per lock hold, so a capture or a new
-/// subscriber never waits long for it.
 const MIRROR_BATCH: usize = 16 * 1024;
 
-/// How long a kill waits for the exit to be processed once the holder
-/// reports the process gone.
 const KILL_GRACE: Duration = Duration::from_secs(3);
 
-/// Window titles a program sets settle this long before they show, so a
-/// shell retitling per prompt or command does not flood `terminals`.
 const TITLE_DEBOUNCE: Duration = Duration::from_millis(150);
 
-/// What an exited terminal's log line and `terminal.exited` event carry of
-/// its output: the last lines, capped in characters (as the TS daemon).
 const EXIT_LINES: usize = 12;
 const EXIT_CHARS: usize = 16_000;
 
-/// Exited terminals kept for their output; older ones are forgotten.
 pub const KEEP_EXITED: usize = 20;
 
-/// Largest terminal accepted. The mirror allocates every cell (about 32
-/// bytes each), so an unbounded size could exhaust the daemon's memory.
 pub const MAX_COLS: u16 = 1000;
 pub const MAX_ROWS: u16 = 500;
 
-/// `bad_request` unless `cols` is 1..=[`MAX_COLS`] and `rows` 1..=[`MAX_ROWS`].
 pub fn check_size(cols: u16, rows: u16) -> ApiResult<()> {
     if !(1..=MAX_COLS).contains(&cols) || !(1..=MAX_ROWS).contains(&rows) {
         return Err(ApiError::bad_request(format!(
@@ -67,19 +50,10 @@ pub fn check_size(cols: u16, rows: u16) -> ApiResult<()> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TerminalsConfig {
-    /// Quiet time after output before a terminal counts as waiting.
     pub idle_ms: u64,
-    /// History rows kept per terminal.
     pub scrollback: usize,
-    /// Install Paseo's hooks into Claude Code, Codex and OpenCode at
-    /// startup, so they report their state ([`agent_hooks`]). Off: the hooks
-    /// this daemon installed are removed.
     pub agent_hooks: bool,
-    /// Output bytes queued per `terminal.output` subscriber before it is
-    /// dropped with a resync.
     pub output_buffer: usize,
-    /// How long the pty-holder stays up with only exited terminals once no
-    /// daemon is connected, so a restarting daemon still gets their output.
     pub holder_linger_ms: u64,
 }
 
@@ -106,9 +80,7 @@ pub enum ResizeIntent {
     Update,
 }
 
-/// What to run in a new terminal.
 pub struct Spec {
-    /// The id a client chose; `None` picks one.
     pub(crate) id: Option<String>,
     pub(crate) palette: Option<(String, Palette)>,
     pub workspace_id: String,
@@ -119,19 +91,12 @@ pub struct Spec {
     pub cols: u16,
     pub rows: u16,
     pub title: String,
-    /// The title follows the program's window title (OSC 0/2) until a
-    /// rename; false when the caller named the terminal.
     pub auto_title: bool,
     pub script: Option<String>,
-    /// The program loads shell integration (OSC 633 marks): input waits for
-    /// its first prompt.
     pub integrated: bool,
-    /// The account of whoever opened it ([`paseo_core::Caller::grant_account`]):
-    /// revoking it, or taking its `workspace.write`, stops the terminal.
     pub account: Option<String>,
 }
 
-/// An id being created with, free again when dropped.
 struct ReservedId {
     id: String,
     manager: Arc<Manager>,
@@ -143,34 +108,22 @@ impl Drop for ReservedId {
     }
 }
 
-/// Input for the pty, acknowledged once written when `ack` is set.
 struct WriteReq {
     data: Vec<u8>,
     ack: Option<oneshot::Sender<std::io::Result<()>>>,
 }
 
-/// Most query-answer bytes queued for the writer; more are dropped.
 #[cfg(target_os = "linux")]
 const REPLY_QUEUE: usize = 4096;
 
-/// Query answers are dropped while the program has this many unread input
-/// bytes: it is not reading them, and filling its input queue would leave no
-/// room for the user's keys (Ctrl-C included).
 #[cfg(target_os = "linux")]
 const REPLY_BACKLOG: usize = 1024;
 
-// On the BSDs (macOS included) a pty master's write blocks once about 1022
-// input bytes are unread (`TTYHOG`), Ctrl-C included: a backlog under the
-// limit plus a full queue of answers must stay well below it.
 #[cfg(not(target_os = "linux"))]
 const REPLY_QUEUE: usize = 256;
 #[cfg(not(target_os = "linux"))]
 const REPLY_BACKLOG: usize = 512;
 
-/// Writes to the pty, made by one thread in order. Input goes before any
-/// queued query answers. Answers are best effort: a program that floods
-/// queries and never reads its input gets a bounded number, not a queue that
-/// grows forever and holds the user's input behind it.
 #[derive(Default)]
 struct WriteQueue {
     state: Mutex<WriteState>,
@@ -181,7 +134,6 @@ struct WriteQueue {
 struct WriteState {
     input: std::collections::VecDeque<WriteReq>,
     replies: Vec<u8>,
-    /// The terminal is gone: the writer writes the input left, then ends.
     closed: bool,
 }
 
@@ -191,7 +143,6 @@ enum WriteJob {
 }
 
 impl WriteQueue {
-    /// Queue input; false once the writer has stopped.
     fn input(&self, req: WriteReq) -> bool {
         let mut s = lock(&self.state);
         if s.closed {
@@ -203,7 +154,6 @@ impl WriteQueue {
         true
     }
 
-    /// Queue query answers (complete sequences), or drop them when the queue is full.
     fn reply(&self, data: &[u8]) {
         let mut s = lock(&self.state);
         if s.closed || s.replies.len() + data.len() > REPLY_QUEUE {
@@ -219,7 +169,6 @@ impl WriteQueue {
         self.wake.notify_one();
     }
 
-    /// The next write, input first; `None` once closed with no input left.
     fn next(&self) -> Option<WriteJob> {
         let mut s = lock(&self.state);
         loop {
@@ -236,7 +185,6 @@ impl WriteQueue {
         }
     }
 
-    /// The writer thread's loop.
     fn run(&self, mut writer: Box<dyn Write + Send>, tty: Option<PathBuf>) {
         while let Some(job) = self.next() {
             match job {
@@ -262,9 +210,6 @@ impl WriteQueue {
     }
 }
 
-/// Input bytes waiting in the pty for the program to read. The master has
-/// no way to ask, so this briefly opens the slave. In canonical mode only
-/// complete lines count; there the line discipline never stops taking input.
 fn unread_input(tty: &Path) -> Option<usize> {
     use rustix::fs::{Mode, OFlags};
     let fd = rustix::fs::open(
@@ -278,72 +223,42 @@ fn unread_input(tty: &Path) -> Option<usize> {
         .and_then(|n| usize::try_from(n).ok())
 }
 
-/// Input that arrived before an integrated shell drew its first prompt.
-/// Written straight away, the tty would echo it ahead of the prompt.
 #[derive(Default)]
 struct Held {
     data: Vec<u8>,
-    /// The `A` mark was seen; the prompt text follows.
     prompt: bool,
-    /// When the shell first printed text with no `A` before it.
     printed: Option<Instant>,
 }
 
-/// How long input waits for the first prompt before it is written anyway
-/// (startup files that never reach a prompt, such as one that execs another shell).
 const HOLD_LIMIT: Duration = Duration::from_secs(3);
 
-/// How long input waits once the shell printed text but no `A` mark: the
-/// integration probably did not load (a system `zshenv` that sets
-/// `ZDOTDIR`, a startup file that execs another program).
 const HOLD_AFTER_TEXT: Duration = Duration::from_millis(500);
 
 pub struct Term {
     pub id: String,
     pub workspace_id: String,
-    /// `PASEO_ACTIVITY_TOKEN`: what an agent hook in this terminal proves
-    /// itself with. In memory only; it dies with the terminal.
     activity_token: String,
-    /// [`Spec::account`].
     account: Option<String>,
     info: Mutex<Terminal>,
-    /// The vt100 mirror. Lock order: `screen`, then `output`.
     screen: Mutex<Screen>,
-    /// Subscriber queues and the mirror's queue. A subscriber's snapshot is
-    /// taken holding both locks with the mirror caught up, so it and its
-    /// first live byte line up exactly.
     output: Mutex<Output>,
-    /// Wakes the mirror thread: bytes queued, or `output.closed`.
     mirror_wake: Condvar,
-    /// Writes go through one thread, in order; it ends when the Term drops.
     writes: Arc<WriteQueue>,
-    /// The pty-holder that owns the process.
     holder: Arc<HolderClient>,
-    /// The pty slave path, to see whether the program reads its input.
     tty: Option<PathBuf>,
-    /// The client that owns the size (last `claim`); `None` is a client that sent no id.
     size_owner: tokio::sync::Mutex<Option<String>>,
     activity: Mutex<Activity>,
-    /// `Some` until an integrated shell draws its first prompt (see [`Held`]).
     held: Mutex<Option<Held>>,
-    /// Orders an activity transition with its attention write (raise vs clear).
     attention: tokio::sync::Mutex<()>,
-    /// Orders `terminals` upserts so a stale one never lands after a newer one.
     upsert: tokio::sync::Mutex<()>,
-    /// Set once the exit was handled ([`Manager::on_exit`]).
     exited: watch::Sender<bool>,
     removed: CancellationToken,
-    /// When the process was spawned (or recovered), for the run duration logged at exit.
     started: Instant,
-    /// `Some` while the title follows the program's (see [`Spec::auto_title`]).
-    /// Lock order: `auto_title`, then `info`.
     auto_title: Mutex<Option<AutoTitle>>,
 }
 
 struct AutoTitle {
-    /// The title to show when the program clears its own.
     base: String,
-    /// The latest title the program set, and when it may show.
     pending: Option<(String, Instant)>,
 }
 
@@ -358,15 +273,11 @@ impl Term {
         lock(&self.info).clone()
     }
 
-    /// A chunk from the pty: queue it for subscribers and the mirror. The
-    /// reader thread does no parsing, so a busy program is never slowed by it.
-    /// `offset` is where `data` starts in the holder's output.
     fn feed(self: &Arc<Self>, offset: u64, data: &[u8], rt: &tokio::runtime::Handle) {
         let now = Instant::now();
         let trailing = {
             let mut out = lock(&self.output);
             let data = match offset.checked_sub(out.offset) {
-                // Already seen (a recovered terminal's replay overlaps).
                 None => &data[((out.offset - offset) as usize).min(data.len())..],
                 Some(0) => data,
                 Some(_) => {
@@ -392,14 +303,11 @@ impl Term {
         }
     }
 
-    /// Parse up to `max` queued bytes into `screen`, whose lock the caller holds.
     fn parse_queued(&self, screen: &mut Screen, max: usize) -> Effects {
         let bytes = lock(&self.output).take_mirror(max);
         screen.process(&bytes)
     }
 
-    /// Act on what the mirror parsed: answer queries and track shell
-    /// integration marks. True when `activity` or `last_exit_code` changed.
     fn apply(&self, effects: Effects) -> bool {
         if !effects.reply.is_empty() {
             self.writes.reply(&effects.reply);
@@ -410,7 +318,6 @@ impl Term {
         for m in effects.marks {
             let mut i = lock(&self.info);
             let before = (i.activity, i.last_exit_code);
-            // False while an agent hook owns the activity (see `activity`).
             let applies = lock(&self.activity).on_mark(m, now);
             match m {
                 ShellMark::Prompt => i.activity = Some(TerminalActivity::Idle),
@@ -432,7 +339,6 @@ impl Term {
         changed
     }
 
-    /// Hold `data` if the shell has not drawn its first prompt yet; true if held.
     fn hold(&self, data: &[u8]) -> bool {
         match lock(&self.held).as_mut() {
             Some(h) => {
@@ -443,9 +349,6 @@ impl Term {
         }
     }
 
-    /// Track the first prompt: `A`, then its text. Readline and zle switch
-    /// the tty out of echo mode before drawing the prompt, so input written
-    /// after the text is not echoed ahead of it.
     fn prompt_drawn(&self, mark: bool, printed: bool) {
         let mut held = lock(&self.held);
         let Some(h) = held.as_mut() else {
@@ -459,9 +362,6 @@ impl Term {
         }
     }
 
-    /// Write held input once the shell is unlikely to draw a marked prompt:
-    /// [`HOLD_AFTER_TEXT`] after it printed text with no `A`, or at [`HOLD_LIMIT`].
-    /// True once nothing is held.
     fn release_stale(&self, now: Instant) -> bool {
         let mut held = lock(&self.held);
         let Some(h) = held.as_ref() else {
@@ -475,8 +375,6 @@ impl Term {
         false
     }
 
-    /// Write held input and stop holding. Called under the `held` lock, so
-    /// later input queues behind it.
     fn release(&self, held: &mut Option<Held>) {
         if let Some(h) = held.take()
             && !h.data.is_empty()
@@ -488,9 +386,6 @@ impl Term {
         }
     }
 
-    /// The program set its window title: hold it for [`TITLE_DEBOUNCE`].
-    /// True when no update was pending, so the caller must start
-    /// [`Term::settle_title`].
     fn title_set(&self, title: String) -> bool {
         let mut auto = lock(&self.auto_title);
         let Some(a) = auto.as_mut() else {
@@ -501,8 +396,6 @@ impl Term {
         arm
     }
 
-    /// Wait until the pending title has been quiet for [`TITLE_DEBOUNCE`],
-    /// then show it.
     async fn settle_title(self: Arc<Self>, ctx: Ctx) {
         loop {
             let due = match lock(&self.auto_title)
@@ -540,7 +433,6 @@ impl Term {
         }
     }
 
-    /// Move `activity` from `from` to `to`; true if it was `from`.
     fn transition(&self, from: TerminalActivity, to: TerminalActivity) -> bool {
         let mut i = lock(&self.info);
         let hit = i.activity == Some(from);
@@ -556,25 +448,15 @@ pub struct Manager {
     pub cfg: TerminalsConfig,
     rt: tokio::runtime::Handle,
     terms: Mutex<HashMap<String, Arc<Term>>>,
-    /// Ids of terminals being created ([`Manager::reserve_id`]).
     creating: Mutex<HashSet<String>>,
-    /// Last change seq when this daemon started: a `terminals` resume from
-    /// before it gets a fresh snapshot (the recovered terminals are re-announced).
     boot_seq: u64,
-    /// Which holder new terminals go to, and how to start it.
     holder: HolderSettings,
-    /// Every holder connected to: this version's, and older ones still
-    /// holding terminals from before an upgrade.
     holders: Mutex<Vec<Arc<HolderClient>>>,
-    /// Serializes starting this version's holder.
     starting: tokio::sync::Mutex<()>,
-    /// Serializes script starts so one (workspace, script) never runs twice.
     pub script_lock: tokio::sync::Mutex<()>,
-    /// Where the shell integration scripts live; `None` if they could not be written.
     pub shell_dir: Option<PathBuf>,
 }
 
-/// Constant-time equality, so a token's prefix cannot be found by timing.
 fn same_secret(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -584,7 +466,6 @@ fn set_cli_env(env: &mut BTreeMap<String, String>, launch: &holder_client::Launc
     let holder_client::Launch::Exe { running, installed } = launch else {
         return;
     };
-    // Even terminals opened during the upgrade trial can outlive the staged bundle.
     let cli = installed.as_ref().unwrap_or(running);
     env.insert(
         agent_hooks::ENV_HOOK_CLI.into(),
@@ -600,14 +481,12 @@ fn set_cli_env(env: &mut BTreeMap<String, String>, launch: &holder_client::Launc
     }
 }
 
-/// `path` with `dir` first and nowhere else.
 pub fn prepend_path(dir: &Path, path: Option<&OsStr>) -> OsString {
     let rest = path
         .into_iter()
         .flat_map(std::env::split_paths)
         .filter(|p| p != dir && !p.as_os_str().is_empty());
     std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest))
-        // A PATH entry holding the separator cannot be joined: keep it as is.
         .unwrap_or_else(|_| path.map(OsStr::to_os_string).unwrap_or_default())
 }
 
@@ -647,7 +526,6 @@ impl Manager {
         &self.ctx
     }
 
-    /// This version's holder, started if none answers.
     async fn current_holder(&self) -> ApiResult<Arc<HolderClient>> {
         let _one = self.starting.lock().await;
         if let Some(c) = lock(&self.holders)
@@ -665,7 +543,6 @@ impl Manager {
         Ok(c)
     }
 
-    /// The holders this daemon is connected to.
     pub fn holders(&self) -> Vec<HolderStatus> {
         let terms: Vec<Arc<Term>> = lock(&self.terms).values().cloned().collect();
         lock(&self.holders)
@@ -680,17 +557,12 @@ impl Manager {
             .collect()
     }
 
-    /// Daemon shutdown: drop the holder connections. The terminals keep
-    /// running in their holders for the next daemon.
     pub fn detach(&self) {
         for h in lock(&self.holders).drain(..) {
             h.close();
         }
     }
 
-    /// Daemon start: put back the terminals the holders kept from the last
-    /// run, as the `terminals` table describes them. A holder terminal with
-    /// no row is killed; a row whose terminal is gone is deleted.
     pub async fn recover(self: &Arc<Self>) -> anyhow::Result<usize> {
         let rows = store::load(&self.ctx).await?;
         let found = holder_client::discover(&self.ctx.config.home, &self.holder.version).await;
@@ -727,7 +599,6 @@ impl Manager {
                 tracing::warn!("pty-holder forget {id}: {e}");
             }
         }
-        // An older holder left with nothing of ours exits once we let go.
         let terms: Vec<Arc<Term>> = lock(&self.terms).values().cloned().collect();
         lock(&self.holders).retain(|h| {
             let keep =
@@ -740,7 +611,6 @@ impl Manager {
         Ok(n)
     }
 
-    /// Rebuild one terminal from its row and its holder's ring. True if it is back.
     async fn restore(
         self: &Arc<Self>,
         row: store::Row,
@@ -766,7 +636,6 @@ impl Manager {
         entry: TermEntry,
     ) -> anyhow::Result<()> {
         let (start, mut rx) = holder.read(&entry.id, 0).await?;
-        // The ring up to where it ended when asked: the replay.
         let mut replay = Vec::new();
         let mut pos = start.start;
         let mut pending = None;
@@ -794,8 +663,6 @@ impl Manager {
             info.exit_code = entry.exit_code.or(info.exit_code);
             info.activity = None;
         }
-        // Parse the replay into a fresh mirror. Its effects already happened
-        // in the last run: queries were answered, titles shown.
         let (cols, rows, scrollback) = (info.cols, info.rows, self.cfg.scrollback);
         let (screen, replay) = tokio::task::spawn_blocking(move || {
             let mut screen = Screen::new(cols, rows, scrollback);
@@ -808,8 +675,6 @@ impl Manager {
         let (exit_tx, _) = watch::channel(!info.running);
         let writes = Arc::new(WriteQueue::default());
         let tty = entry.tty.as_ref().map(PathBuf::from);
-        // A row from before tokens were kept gets a fresh one: that
-        // terminal's hooks are refused until it is recreated.
         let activity_token = row
             .activity_token
             .unwrap_or_else(|| paseo_core::ids::secret(32));
@@ -849,7 +714,6 @@ impl Manager {
         );
         self.run(&term, writes, rx, pending);
         if !info.running && holder.version != self.holder.version {
-            // Its output is here now; let the old holder go.
             let _ = holder.forget(&term.id).await;
         }
         if let Err(e) = upsert(&self.ctx, &term).await {
@@ -858,8 +722,6 @@ impl Manager {
         Ok(())
     }
 
-    /// Start a terminal's threads: the writer, the mirror, and the task
-    /// taking the holder's output stream.
     fn run(
         self: &Arc<Self>,
         term: &Arc<Term>,
@@ -883,9 +745,6 @@ impl Manager {
         );
     }
 
-    /// Take the holder's events for one terminal until it is removed, the
-    /// stream ends, or the daemon stops. Holds the terminal weakly, so a
-    /// removed one is freed at once.
     async fn pump(
         self: Arc<Self>,
         term: Weak<Term>,
@@ -907,14 +766,12 @@ impl Manager {
             match ev {
                 Some(StreamEv::Data(offset, data)) => t.feed(offset, &data, &self.rt),
                 Some(StreamEv::Exit(code, signal)) => {
-                    // Deliver the tail before the exit is announced.
                     lock(&t.output).flush(Instant::now());
                     if !*t.exited.borrow() {
                         self.on_exit(&t, code, signal).await;
                         t.exited.send_replace(true);
                     }
                     if t.holder.version != self.holder.version {
-                        // An older holder exits once its last terminal is gone.
                         let _ = t.holder.forget(&t.id).await;
                     }
                 }
@@ -936,13 +793,10 @@ impl Manager {
         }
     }
 
-    /// The `from` to resume the `terminals` topic with: none (snapshot) when
-    /// it predates this daemon, whose terminals are all new.
     pub fn resume_from(&self, from: Option<u64>) -> Option<u64> {
         from.filter(|f| *f > self.boot_seq)
     }
 
-    /// Look up a terminal the caller may touch.
     pub async fn get(&self, caller: &Caller, id: &str) -> ApiResult<Arc<Term>> {
         let t = lock(&self.terms)
             .get(id)
@@ -966,13 +820,10 @@ impl Manager {
         v
     }
 
-    /// Take an id for a new terminal. A client's id may name a terminal that runs or is still
-    /// being created; that is refused, since a second create would take it over.
     fn reserve_id(self: &Arc<Self>, chosen: Option<String>) -> ApiResult<ReservedId> {
         let id = chosen.unwrap_or_else(|| new_id("trm"));
         let mut creating = lock(&self.creating);
         if lock(&self.terms).contains_key(&id) || !creating.insert(id.clone()) {
-            // The app compares this message (`create_terminal_response.error`).
             return Err(ApiError::conflict("terminal_id_in_use"));
         }
         Ok(ReservedId {
@@ -988,15 +839,12 @@ impl Manager {
                 spec.cwd.display()
             )));
         }
-        // Held until this returns: by then the terminal is in `terms`, or its create failed.
         let reserved = self.reserve_id(spec.id)?;
         let id = reserved.id.clone();
         let holder = self.current_holder().await?;
         let mut env = BTreeMap::new();
         env.insert("TERM".to_string(), "xterm-256color".to_string());
         env.insert("COLORTERM".into(), "truecolor".into());
-        // As the TS daemon: CLIs that check it turn on the kitty keyboard
-        // protocol, which the app's xterm and the mirror (`CSI ? u`) speak.
         env.insert("TERM_PROGRAM".into(), "kitty".into());
         env.insert("PASEO_TERMINAL_ID".into(), id.clone());
         env.insert("PASEO_WORKSPACE_ID".into(), spec.workspace_id.clone());
@@ -1006,11 +854,6 @@ impl Manager {
             screen.palette(client, true, palette);
         }
         env.extend(spec.env.clone());
-        // Agent hooks report here (see `agent_hooks`). Set after the
-        // caller's env. The holder starts without these variables (see
-        // `holder_client::ensure`), so a terminal never reports to a daemon
-        // that does not own it (one opened from another daemon's terminal
-        // would inherit that one's values).
         let activity_token = paseo_core::ids::secret(32);
         env.insert(agent_hooks::ENV_TERMINAL_ID.into(), id.clone());
         env.insert(agent_hooks::ENV_TOKEN.into(), activity_token.clone());
@@ -1032,7 +875,6 @@ impl Manager {
             last_exit_code: None,
         };
         let auto_base = spec.auto_title.then(|| info.title.clone());
-        // The row first: a holder terminal without one is killed at the next start.
         store::save(
             &self.ctx,
             info.clone(),
@@ -1115,7 +957,6 @@ impl Manager {
             });
         }
         self.run(&term, writes, rx, None);
-        // The terminal exists even if announcing it fails; the exit upsert follows anyway.
         if let Err(e) = upsert(&self.ctx, &term).await {
             tracing::warn!("terminal create delta: {e}");
         }
@@ -1164,8 +1005,6 @@ impl Manager {
             tracing::warn!("terminal exit delta: {e}");
         }
         {
-            // Nothing is waiting on a terminal that has exited. Under the
-            // attention lock, a raise in flight commits before we clear it.
             let _order = term.attention.lock().await;
             *lock(&term.activity) = Default::default();
             if let Err(e) = attention::clear(
@@ -1192,8 +1031,6 @@ impl Manager {
         self.prune(term).await;
     }
 
-    /// Forget the oldest exited terminals beyond [`KEEP_EXITED`], and older
-    /// exited runs of the same script as `just_exited`.
     async fn prune(&self, just_exited: &Term) {
         let script = lock(&just_exited.info).script.clone();
         let mut exited: Vec<(Terminal, Arc<Term>)> = lock(&self.terms)
@@ -1228,7 +1065,6 @@ impl Manager {
             )));
         }
         {
-            // Under the attention lock, a raise in flight commits before we clear it.
             let _order = term.attention.lock().await;
             if lock(&term.activity).on_input() {
                 attention::clear(
@@ -1258,9 +1094,6 @@ impl Manager {
         done.await
             .map_err(internal)?
             .map_err(|e| ApiError::from_io(&e))?;
-        // Interrupting an agent sends no hook (Claude's `Stop` does not run
-        // on Ctrl-C or Esc): a lone interrupt to a hooked, running agent
-        // means it is back at its prompt.
         let interrupted = interrupt
             && lock(&term.activity).hooked()
             && term.transition(TerminalActivity::Running, TerminalActivity::Idle);
@@ -1270,9 +1103,6 @@ impl Manager {
         Ok(())
     }
 
-    /// The running terminal `id` whose activity token is `token`; `None`
-    /// for an unknown or exited terminal and a wrong token alike. The
-    /// compare takes the same time for an unknown id.
     pub fn hook_target(&self, id: &str, token: &str) -> Option<Arc<Term>> {
         let term = lock(&self.terms).get(id).cloned();
         let expected = term.as_ref().map_or("", |t| t.activity_token.as_str());
@@ -1280,11 +1110,6 @@ impl Manager {
         term.filter(|t| ok && lock(&t.info).running)
     }
 
-    /// An agent hook's report (`POST /api/terminal-activity`). It sets the
-    /// terminal's activity and owns it until the shell's next prompt (see
-    /// `activity`). A turn that ends (running to idle) raises `finished`,
-    /// a question raises `needs_input`, unless someone watches; a new turn
-    /// clears what was raised.
     pub async fn report_hook(&self, term: &Arc<Term>, state: HookState) -> ApiResult<()> {
         let watched = self.ctx.is_watched(&term.id);
         let changed = {
@@ -1360,9 +1185,6 @@ impl Manager {
         Ok(())
     }
 
-    /// Resize, if the caller may: a `claim` takes the size (last active
-    /// client wins), an `update` applies only from the owner. An ignored
-    /// update returns the terminal unchanged.
     pub async fn resize(
         &self,
         term: Arc<Term>,
@@ -1372,8 +1194,6 @@ impl Manager {
         client: Option<String>,
     ) -> ApiResult<Terminal> {
         check_size(cols, rows)?;
-        // Connections order their own messages. Serialize the holder write and
-        // mirror update too so another client's claim cannot overtake either.
         let mut owner = term.size_owner.lock().await;
         match intent {
             ResizeIntent::Claim => *owner = client,
@@ -1388,10 +1208,6 @@ impl Manager {
                 return Ok(i);
             }
         }
-        // Parse what was written at the old size first, and resize the
-        // mirror and the recorded size together so snapshots match their
-        // replay. Output the program writes between the holder's resize and
-        // the mirror's is parsed at the old size.
         let before = term.parse_queued(&mut lock(&term.screen), usize::MAX);
         self.apply(&term, before);
         term.holder
@@ -1411,11 +1227,6 @@ impl Manager {
         upsert(&self.ctx, &term).await
     }
 
-    /// SIGHUP the process group (what closing a terminal window does), then
-    /// SIGKILL if it is still around after a grace period. Then SIGKILL what
-    /// it started that left the group (shell jobs, `setsid` daemons, holders
-    /// of the pty): those miss the group's SIGHUP or ignore it. The holder
-    /// does it; this returns once the exit was handled.
     pub async fn kill(&self, term: &Arc<Term>) -> ApiResult<Terminal> {
         tracing::info!(id = %term.id, workspace = %term.workspace_id, "terminal kill");
         let mut exited = term.exited.subscribe();
@@ -1428,8 +1239,6 @@ impl Manager {
         Ok(term.info())
     }
 
-    /// Set the terminal's title (a tab rename) and publish it on [`TOPIC`].
-    /// The title no longer follows the program's.
     pub async fn rename(&self, term: &Arc<Term>, title: String) -> ApiResult<Terminal> {
         {
             let mut auto = lock(&term.auto_title);
@@ -1439,19 +1248,14 @@ impl Manager {
         upsert(&self.ctx, term).await
     }
 
-    /// Kill the terminal and everything it started, and forget it.
     pub async fn remove(&self, term: Arc<Term>) -> ApiResult<()> {
         tracing::info!(id = %term.id, workspace = %term.workspace_id, "terminal remove");
         if self.kill(&term).await?.running {
-            // Keep the terminal addressable so a failed close can be retried.
             return Err(ApiError::unavailable("terminal did not exit"));
         }
         self.forget(&term).await
     }
 
-    /// `account_id` was revoked or narrowed: unless it still holds
-    /// `workspace.write`, stop the running terminals it opened. They stay in
-    /// the list, exited, as after `terminal.kill`. Returns how many.
     pub async fn account_changed(&self, change: &paseo_core::auth::AccountChange) -> usize {
         if change.holds(paseo_core::Permission::WorkspaceWrite) {
             return 0;
@@ -1471,7 +1275,6 @@ impl Manager {
         n
     }
 
-    /// Kill and forget every terminal in a workspace (workspace archive).
     pub async fn kill_workspace(&self, workspace_id: &str) -> ApiResult<usize> {
         let terms: Vec<Arc<Term>> = lock(&self.terms)
             .values()
@@ -1484,15 +1287,12 @@ impl Manager {
         Ok(n)
     }
 
-    /// Drop a terminal from the table: Remove delta, subscribers closed, attention cleared.
     async fn forget(&self, term: &Term) -> ApiResult<()> {
         {
             let _order = term.upsert.lock().await;
             if term.removed.is_cancelled() {
                 return Ok(());
             }
-            // Leave the exited row addressable on a storage failure. A retry
-            // must delete it before the directory can acknowledge removal.
             store::delete(&self.ctx, term.id.clone())
                 .await
                 .map_err(internal)?;
@@ -1513,9 +1313,6 @@ impl Manager {
         Ok(())
     }
 
-    /// Binary subscription: snapshot `{cols, rows, replay}`, then raw output.
-    /// Output from byte `from` when it is still kept (no snapshot, `seq` is
-    /// `from`), else a snapshot replaying the screen and what follows it.
     pub async fn subscribe_output(
         &self,
         term: Arc<Term>,
@@ -1554,8 +1351,6 @@ impl Manager {
         })
     }
 
-    /// A new subscriber's queue and its snapshot: the mirror caught up, so
-    /// the replay and the queue's first byte line up.
     fn output_snapshot(&self, term: &Arc<Term>) -> (serde_json::Value, u64, Arc<output::Queue>) {
         let (snapshot, offset, queue, effects) = {
             let mut screen = lock(&term.screen);
@@ -1576,7 +1371,6 @@ impl Manager {
         (snapshot, offset, queue)
     }
 
-    /// Read the mirror once it has parsed everything queued.
     pub fn capture<T>(
         &self,
         term: &Arc<Term>,
@@ -1591,7 +1385,6 @@ impl Manager {
         (out, term.info())
     }
 
-    /// Apply a mirror's effects; announce an activity change.
     fn apply(&self, term: &Arc<Term>, mut effects: Effects) {
         if let Some(title) = effects.title.take()
             && term.title_set(title)
@@ -1608,8 +1401,6 @@ impl Manager {
         }
     }
 
-    /// The mirror's thread: parse queued output in batches until the
-    /// terminal closes.
     fn mirror_loop(&self, term: Arc<Term>) {
         loop {
             {
@@ -1629,9 +1420,6 @@ impl Manager {
         }
     }
 
-    /// Raise `TerminalWaiting` for terminals that went quiet while nobody
-    /// watched. A command the shell reports running that went quiet after
-    /// input is guessed to need input.
     pub async fn tick(&self) {
         let idle = Duration::from_millis(self.cfg.idle_ms);
         let now = Instant::now();
@@ -1675,12 +1463,8 @@ impl Manager {
     }
 }
 
-/// Title the workspaces crate gives the terminal that runs `worktree.setup`.
 const SETUP_TITLE: &str = "setup";
 
-/// What a terminal runs, for logs: `("script", name)` for a project script,
-/// `("setup", "setup")` for the worktree setup terminal, `None` for a plain
-/// terminal. Setup is recognised by its title, the only mark it carries.
 fn run_kind<'a>(script: Option<&'a str>, title: &'a str) -> Option<(&'static str, &'a str)> {
     match script {
         Some(name) => Some(("script", name)),
@@ -1699,10 +1483,6 @@ pub struct OutputSnapshot {
     pub replay: String,
 }
 
-/// Emit the terminal's current state on [`TOPIC`] unless it was removed.
-/// Serialized per terminal and read under that lock, so the last upsert
-/// always carries the latest state and none lands after the Remove.
-/// The row in the `terminals` table follows, so a restarted daemon has it.
 async fn upsert(ctx: &Ctx, term: &Term) -> ApiResult<Terminal> {
     let _order = term.upsert.lock().await;
     let info = term.info();
@@ -1725,8 +1505,6 @@ async fn upsert(ctx: &Ctx, term: &Term) -> ApiResult<Terminal> {
     Ok(info)
 }
 
-/// [`resolve_cwd`], refusing a directory outside the workspace (symlinks
-/// resolved): what agents may ask for.
 pub fn resolve_cwd_inside(workspace_path: &str, cwd: Option<&str>) -> ApiResult<PathBuf> {
     let root = std::fs::canonicalize(workspace_path)
         .map_err(|e| ApiError::not_found(format!("workspace directory: {e}")))?;
@@ -1739,7 +1517,6 @@ pub fn resolve_cwd_inside(workspace_path: &str, cwd: Option<&str>) -> ApiResult<
     Ok(real)
 }
 
-/// Resolve `cwd` (absolute, or relative to the workspace).
 pub fn resolve_cwd(workspace_path: &str, cwd: Option<&str>) -> PathBuf {
     match cwd {
         Some(c) if Path::new(c).is_absolute() => PathBuf::from(c),

@@ -1,6 +1,3 @@
-//! The daemon's side of the `pty-holder` (V6): one connection per holder,
-//! requests multiplexed by `req`, plus finding and starting holders.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,29 +13,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::holder_proto::{self as proto, Created, Event, Hello, Op, ReadStart, Size, TermEntry};
 
-/// How a daemon starts a holder.
 #[derive(Debug, Clone)]
 pub enum Launch {
-    /// Run `<exe> pty-holder --socket <path> --linger-ms <ms>` as its own process.
     Exe {
         running: PathBuf,
         installed: Option<PathBuf>,
     },
-    /// Serve on a thread of this process (tests; a daemon that is not `paseo`).
     InProcess,
 }
 
-/// Which holder this daemon starts and talks to for new terminals. Put one
-/// in `ctx.services` before `init` to override the defaults (tests).
 #[derive(Debug, Clone)]
 pub struct HolderSettings {
-    /// The version this daemon starts holders as and prefers; holders with
-    /// another version keep their terminals but get no new ones.
     pub version: String,
     pub launch: Launch,
-    /// How long a holder this daemon starts stays up with only exited
-    /// terminals and no daemon connected. `init` sets it from
-    /// `[terminals] holder_linger_ms`.
     pub linger: Duration,
 }
 
@@ -60,9 +47,7 @@ impl Default for HolderSettings {
 
 #[derive(Debug)]
 pub enum HolderError {
-    /// The holder refused the operation.
     Op(String),
-    /// The connection is gone (the holder exited or crashed).
     Closed,
 }
 
@@ -77,7 +62,6 @@ impl std::fmt::Display for HolderError {
 
 impl std::error::Error for HolderError {}
 
-/// A `read` stream's events after its start.
 #[derive(Debug)]
 pub enum StreamEv {
     Data(u64, Bytes),
@@ -97,7 +81,6 @@ type PendingMap = Arc<Mutex<HashMap<u64, Pending>>>;
 
 pub struct HolderClient {
     pub socket: PathBuf,
-    /// The holder's version, from `hello`.
     pub version: String,
     pub pid: u32,
     out: mpsc::UnboundedSender<(Value, Bytes)>,
@@ -107,7 +90,6 @@ pub struct HolderClient {
 }
 
 impl HolderClient {
-    /// Connect and say hello as `version`.
     pub async fn connect(socket: &Path, version: &str) -> std::io::Result<Arc<Self>> {
         let stream = UnixStream::connect(socket).await?;
         let (mut r, mut w) = stream.into_split();
@@ -152,7 +134,6 @@ impl HolderClient {
                 }
             }
             c.cancel();
-            // Pending calls fail, open streams end without an exit.
             for (_, pending) in lock(&p).drain() {
                 match pending {
                     Pending::Once(tx) => drop(tx.send(Err(HolderError::Closed))),
@@ -179,7 +160,6 @@ impl HolderClient {
         self.closed.is_cancelled()
     }
 
-    /// Drop the connection; open streams end.
     pub fn close(&self) {
         self.closed.cancel();
     }
@@ -263,7 +243,6 @@ impl HolderClient {
         self.call(Op::List).await
     }
 
-    /// Output from `from_offset`: where it starts, then the events.
     pub async fn read(
         &self,
         id: &str,
@@ -294,7 +273,6 @@ impl Drop for HolderClient {
     }
 }
 
-/// Hand a frame to whoever waits for its `req`.
 fn route(pending: &PendingMap, f: proto::Frame) {
     let Some(req) = f.head.get("req").and_then(Value::as_u64) else {
         return;
@@ -342,7 +320,6 @@ fn route(pending: &PendingMap, f: proto::Frame) {
     }
 }
 
-/// Connect to every holder in `home` (`pty-*.sock`), removing stale sockets.
 pub async fn discover(home: &Path, version: &str) -> Vec<Arc<HolderClient>> {
     let Ok(dir) = std::fs::read_dir(home) else {
         return vec![];
@@ -367,9 +344,6 @@ pub async fn discover(home: &Path, version: &str) -> Vec<Arc<HolderClient>> {
     found
 }
 
-/// Kill and forget every terminal of every holder in `home`, for `paseo daemon
-/// stop --kill-terminals` (a quit that should not leave shells behind). Each
-/// holder exits once it holds nothing and this client lets go. The count ended.
 pub async fn end_all(home: &Path, version: &str) -> usize {
     let mut ended = 0;
     for c in discover(home, version).await {
@@ -390,7 +364,6 @@ pub async fn end_all(home: &Path, version: &str) -> usize {
     ended
 }
 
-/// Connect to this version's holder, starting it first if none answers.
 pub async fn ensure(home: &Path, settings: &HolderSettings) -> anyhow::Result<Arc<HolderClient>> {
     let socket = proto::socket_path(home, &settings.version);
     paseo_core::fsutil::private_dir(home)?;
@@ -399,8 +372,6 @@ pub async fn ensure(home: &Path, settings: &HolderSettings) -> anyhow::Result<Ar
     }
     match &settings.launch {
         Launch::Exe { running, installed } => {
-            // During trial the staged binary matches the candidate. After macOS
-            // moves the bundle into place, future holders start from that install.
             let exe = installed
                 .as_ref()
                 .filter(|_| !running.exists())
@@ -415,8 +386,6 @@ pub async fn ensure(home: &Path, settings: &HolderSettings) -> anyhow::Result<Ar
                 .arg(&socket)
                 .arg("--linger-ms")
                 .arg(settings.linger.as_millis().to_string())
-                // Each terminal gets this daemon's agent hook values at
-                // create; none inherited from a terminal the daemon runs in.
                 .env_remove(crate::agent_hooks::ENV_TERMINAL_ID)
                 .env_remove(crate::agent_hooks::ENV_TOKEN)
                 .env_remove(crate::agent_hooks::ENV_URL)
@@ -426,7 +395,6 @@ pub async fn ensure(home: &Path, settings: &HolderSettings) -> anyhow::Result<Ar
                 .stderr(log)
                 .spawn()?;
             tracing::info!(pid = child.id(), socket = %socket.display(), "started pty-holder");
-            // It is our child until we exit; reap it if it exits first.
             std::thread::spawn(move || drop(child.wait()));
         }
         Launch::InProcess => {
@@ -452,7 +420,6 @@ pub async fn ensure(home: &Path, settings: &HolderSettings) -> anyhow::Result<Ar
     )
 }
 
-/// A terminal's input as a blocking writer, for the daemon's writer thread.
 pub struct HolderWriter {
     pub client: Arc<HolderClient>,
     pub id: String,

@@ -1,4 +1,3 @@
-//! Claude project paths, transcript records and user prompts.
 use paseo_provider::transcript::{canonical, home_state, parse_line, skip_line};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read};
@@ -8,12 +7,9 @@ pub fn state_dir(env: paseo_plugin::EnvLookup<'_>) -> Option<PathBuf> {
     home_state(env, "CLAUDE_CONFIG_DIR", ".claude")
 }
 
-/// Claude Code caps the encoded project directory name at this length.
 const PROJECT_DIR_CAP: usize = 200;
-/// The longest Claude record read: V8's longest string, where the TS reader stops too.
 const MAX_CLAUDE_RECORD: u64 = 0x1fff_ffe8;
 
-/// Claude Code's `<id>.jsonl` in the cwd's project folder.
 pub fn claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
     state_dir
         .join("projects")
@@ -21,9 +17,6 @@ pub fn claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) -> Path
         .join(format!("{session_id}.jsonl"))
 }
 
-/// Where a session's transcript is, for reading it: Claude Code resumes a session from any
-/// directory and keeps appending to the transcript in the project folder where it started.
-/// The expected path when there is none (port of `claudeTranscriptPath`, claude/project-dir.ts).
 pub(crate) fn find_claude_transcript(state_dir: &Path, cwd: &Path, session_id: &str) -> PathBuf {
     let expected = claude_transcript(state_dir, cwd, session_id);
     if expected.exists() {
@@ -44,8 +37,6 @@ pub(crate) fn find_claude_transcript(state_dir: &Path, cwd: &Path, session_id: &
         .unwrap_or(expected)
 }
 
-/// Claude Code's project directory name for a cwd (a port of the Agent
-/// SDK's encoding; see `packages/server/.../claude/project-dir.ts`).
 pub fn encode(cwd: &Path) -> String {
     let s = cwd.to_string_lossy();
     let replaced: String = s
@@ -61,7 +52,6 @@ pub fn encode(cwd: &Path) -> String {
     format!("{}-{}", &replaced[..PROJECT_DIR_CAP], hash_suffix(&s))
 }
 
-/// JS `Math.abs(h).toString(36)` of the `h = (h << 5) - h + charCode | 0` hash.
 fn hash_suffix(s: &str) -> String {
     let h = s.encode_utf16().fold(0i32, |h, u| {
         (h << 5).wrapping_sub(h).wrapping_add(i32::from(u))
@@ -78,19 +68,14 @@ fn hash_suffix(s: &str) -> String {
     digits.iter().rev().collect()
 }
 
-/// The records of one Claude transcript, one in memory at a time (`locatedRecords` in
-/// transcript-history.ts). A line that is no JSON object is skipped. A read error is an item,
-/// and the last one: what came before it is not the whole transcript.
 pub struct ClaudeRecords {
     path: PathBuf,
-    /// Up to the length at opening, so a transcript that is still written to has an end.
     reader: Option<std::io::Take<BufReader<std::fs::File>>>,
 }
 
 impl ClaudeRecords {
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let at = |e| with_path(&e, path);
-        // Opening a folder succeeds on some platforms, and must not look like an empty transcript.
         let folder = || {
             let path = path.display();
             std::io::Error::new(
@@ -114,7 +99,6 @@ impl ClaudeRecords {
             return Ok(None);
         };
         loop {
-            // A new buffer per record: a long one must not stay for the rest of the file.
             let mut line = vec![];
             if r.by_ref()
                 .take(MAX_CLAUDE_RECORD + 1)
@@ -144,12 +128,10 @@ impl Iterator for ClaudeRecords {
     }
 }
 
-/// `e` with the path it is about, which the user needs to fix it.
 pub(crate) fn with_path(e: &std::io::Error, path: &Path) -> std::io::Error {
     std::io::Error::new(e.kind(), format!("{e}: {}", path.display()))
 }
 
-/// JS `\s` and `String.prototype.trim`: U+FEFF is whitespace, U+0085 is not.
 pub fn is_js_space(c: char) -> bool {
     matches!(
         c,
@@ -168,7 +150,6 @@ pub fn js_trim(s: &str) -> &str {
     s.trim_matches(is_js_space)
 }
 
-/// The text between the first `<tag>` and the first `</tag>` after it.
 pub fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -177,7 +158,6 @@ pub fn tag_body<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     Some(&text[start..end])
 }
 
-/// `/name` from a slash command's `<command-name>` (else `<command-message>`).
 fn command_prompt_name(text: &str) -> Option<String> {
     let name = tag_body(text, "command-name")
         .map(js_trim)
@@ -194,8 +174,6 @@ fn command_prompt_name(text: &str) -> Option<String> {
     })
 }
 
-/// `normalizeClaudeUserPromptText`: a slash command's wrapper becomes
-/// `/name args`.
 pub fn user_prompt_text(t: &str) -> Option<String> {
     if tag_body(t, "command-message").is_none() {
         return (!t.is_empty()).then(|| t.to_string());
@@ -213,19 +191,15 @@ mod tests {
     #[test]
     fn encodes_like_the_claude_sdk() {
         assert_eq!(encode(Path::new("/home/x/my.repo")), "-home-x-my-repo");
-        // Values from the JS implementation.
         let long = format!("/tmp/{}", "a".repeat(250));
         assert_eq!(
             encode(Path::new(&long)),
             format!("{}-bxbzwn", &long.replace('/', "-")[..200])
         );
         assert_eq!(hash_suffix("/home/x/é😀"), "lp9lis");
-        // Each UTF-16 unit becomes one dash, as in JS.
         assert_eq!(encode(Path::new("/é😀")), "----");
     }
 
-    /// Claude Code composes accents before it names the folder on macOS, and a path from the
-    /// file system can hold them decomposed. The search by session finds the transcript.
     #[test]
     fn finds_a_transcript_whose_path_has_a_decomposed_accent() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;

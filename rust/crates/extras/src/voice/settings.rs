@@ -1,14 +1,3 @@
-//! Speech settings and readiness: the TS `speech-settings.ts`, `speech-config-resolver.ts` and
-//! `speech-runtime.ts` readiness rules, over the same `features.dictation` and
-//! `features.voiceMode` trees and environment variables. The trees are kept in `kv`
-//! (`speech.settings`), API keys in the secret store.
-//!
-//! Every voice mode part defaults to the `local` engine, as in TS. Dictation defaults to `groq`
-//! on the host's Groq key (a fork choice, see [`DEFAULT_DICTATION_STT_PROVIDER`]); config.toml
-//! `[dictation]` supplies its endpoint. An engine that runs downloaded models names the model each
-//! site needs ([`SpeechEngine::model_for`]); while dictation or voice mode uses it, a missing one
-//! downloads in the background and readiness reports it (`speech-runtime.ts`).
-
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
@@ -21,22 +10,18 @@ use paseo_plugin::{
 use serde_json::{Map, Value, json};
 
 const SETTINGS_KEY: &str = "speech.settings";
-/// Voice mode is opt-in, as in TS (`VOICE_MODE_ENABLED_BY_DEFAULT`).
 const VOICE_MODE_ENABLED_BY_DEFAULT: bool = false;
-/// Every site defaults to the `local` engine (sherpa-onnx models, no key), as in TS.
 const DEFAULT_TURN_PROVIDER: &str = "local";
 const DEFAULT_STT_PROVIDER: &str = "local";
 const DEFAULT_TTS_PROVIDER: &str = "local";
 // FORK(dictation-groq-default): TS defaults dictation to `local`. Hosts here dictate with one
 // Groq key for dictation and voice mode, so dictation keeps Groq until someone picks another.
 const DEFAULT_DICTATION_STT_PROVIDER: &str = "groq";
-/// Dictation is on unless turned off, as in TS (`DICTATION_ENABLED_BY_DEFAULT`).
 const DICTATION_ENABLED_BY_DEFAULT: bool = true;
 const DEFAULT_LANGUAGE: &str = "en";
 const DICTATION_SOURCE: &str = "config.toml [dictation]";
 pub const DICTATION_OFF: &str = "Dictation is off. Turn it on in Settings > Voice.";
 
-/// A settings site: `features.dictation.stt`, `features.voiceMode.stt` or `features.voiceMode.tts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Dictation,
@@ -47,14 +32,12 @@ pub enum Kind {
 impl Kind {
     const ALL: [Kind; 3] = [Kind::Dictation, Kind::Stt, Kind::Tts];
 
-    /// The site's field in its feature tree.
     fn key(self) -> &'static str {
         match self {
             Kind::Dictation | Kind::Stt => "stt",
             Kind::Tts => "tts",
         }
     }
-    /// The feature tree the site is in.
     fn feature(self) -> &'static str {
         match self {
             Kind::Dictation => "dictation",
@@ -101,7 +84,6 @@ impl Kind {
             Kind::Stt | Kind::Tts => &["PASEO_VOICE_LANGUAGE", "PASEO_DICTATION_LANGUAGE"],
         }
     }
-    /// `STT` or `TTS`, in the OpenAI variable names (`OPENAI_STT_API_KEY`, `STT_MODEL`).
     fn openai_env(self) -> &'static str {
         if self.is_stt() { "STT" } else { "TTS" }
     }
@@ -114,8 +96,6 @@ impl Kind {
     }
 }
 
-/// Dictation's Groq endpoint from config.toml `[dictation]`. A field set there (not left at its
-/// default) wins over the stored site and shows as an override.
 #[derive(Debug, Clone)]
 pub struct DictationInfo {
     pub model: String,
@@ -124,17 +104,14 @@ pub struct DictationInfo {
     pub url_set: bool,
 }
 
-/// How dictation transcribes now, from `features.dictation`.
 pub enum DictationRoute {
     Off,
-    /// Groq's `/audio/transcriptions` on the host's Groq key (`None`: this host has none).
     Groq {
         url: String,
         model: String,
         key: Option<String>,
         language: Option<String>,
     },
-    /// Another engine's speech-to-text (`None`: it cannot run with these settings).
     Engine {
         provider: String,
         stt: Option<Arc<dyn SpeechToText>>,
@@ -142,7 +119,6 @@ pub enum DictationRoute {
     },
 }
 
-/// One readiness state (`SpeechReadinessState`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
     pub enabled: bool,
@@ -177,14 +153,12 @@ impl State {
     }
 }
 
-/// The background download of missing models (`speech-runtime.ts`).
 #[derive(Debug, Clone, Default)]
 struct Download {
     in_progress: bool,
     error: Option<String>,
 }
 
-/// `SpeechReadinessSnapshot`, with the engines voice mode would run with now.
 pub struct Readiness {
     pub services: Services,
     pub voice: State,
@@ -196,7 +170,6 @@ pub struct Readiness {
 }
 
 impl Readiness {
-    /// Why voice mode cannot start, in the TS order (`resolveVoiceFeatureUnavailableContext`).
     pub fn voice_unavailable(&self) -> Option<&State> {
         if !self.voice.enabled {
             return Some(&self.voice);
@@ -228,7 +201,6 @@ fn join_ids(ids: &[String]) -> String {
     }
 }
 
-/// `buildVoiceFeatureReadiness`.
 fn feature_state(
     voice: &State,
     dictation: &State,
@@ -278,7 +250,6 @@ fn feature_state(
     }
 }
 
-/// The engines voice mode runs with, resolved from the settings now.
 #[derive(Clone, Default)]
 pub struct Services {
     pub turn: Option<Arc<dyn TurnDetector>>,
@@ -288,10 +259,8 @@ pub struct Services {
     pub enabled: bool,
 }
 
-/// Reads the host's Groq key.
 pub type GroqKey = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
-/// `groq` sites use the host's Groq key, not one of their own.
 const GROQ_KEY_ERROR: &str =
     "Groq speech uses this host's Groq key; set it where the dictation key is set";
 
@@ -301,11 +270,8 @@ pub struct Settings {
     engines: Vec<Arc<dyn SpeechEngine>>,
     env: HashMap<String, String>,
     dictation: DictationInfo,
-    /// The host's Groq key (config.toml or `groq.key.set`), read when an engine is built.
     groq_key: GroqKey,
-    /// The stored `features` tree, without API keys.
     stored: Mutex<Value>,
-    /// Stored API keys by [`Kind::secret`].
     keys: Mutex<HashMap<&'static str, String>>,
     download: Mutex<Download>,
 }
@@ -386,7 +352,6 @@ impl Settings {
         )
     }
 
-    /// `resolveOptionalBooleanFlag`: a set variable wins, and one it cannot read gives `default`.
     fn enabled_flag(&self, env: &str, feature: &str, default: bool) -> bool {
         match self.env(env) {
             Some(v) => flag(v).unwrap_or(default),
@@ -439,7 +404,6 @@ impl Settings {
             .unwrap_or_else(|| DEFAULT_TURN_PROVIDER.into())
     }
 
-    /// The stored fields of a site when it is for `provider`.
     fn stored_site(&self, kind: Kind, provider: &str) -> Map<String, Value> {
         let site = obj(self.tree(kind.feature()).get(kind.key()));
         if site.get("provider").and_then(Value::as_str) == Some(provider) {
@@ -453,15 +417,12 @@ impl Settings {
         paseo_core::lock(&self.keys).get(kind.secret()).cloned()
     }
 
-    /// The site an engine is built from: stored fields with the TS environment precedence.
     pub fn site(&self, kind: Kind) -> (String, SpeechSite) {
         let provider = self.provider(kind);
         let site = self.site_for(kind, &provider);
         (provider, site)
     }
 
-    /// Where an `openai` site sends requests and with which key (`resolveOpenAiEndpoint`). The
-    /// host's own OpenAI key never goes to a custom URL saved in the settings.
     fn openai_endpoint(
         &self,
         kind: Kind,
@@ -493,7 +454,6 @@ impl Settings {
         }
     }
 
-    /// The Groq endpoint: the one dictation uses, or Groq's.
     fn groq_base_url(&self) -> String {
         self.dictation
             .url
@@ -501,7 +461,6 @@ impl Settings {
             .map_or_else(|| "https://api.groq.com/openai/v1".into(), str::to_string)
     }
 
-    /// The site for `provider` with the stored fields, when it is the stored provider.
     fn site_for(&self, kind: Kind, provider: &str) -> SpeechSite {
         let provider = provider.to_string();
         let mut fields = self.stored_site(kind, &provider);
@@ -567,8 +526,6 @@ impl Settings {
         SpeechSite { fields, api_key }
     }
 
-    /// Dictation's Groq transcription URL and model: a field set in config.toml `[dictation]`,
-    /// else the stored site's (`baseUrl`, `model`), else config.toml's default.
     fn dictation_groq_endpoint(&self, stored: &Map<String, Value>) -> (String, String) {
         let text = |k: &str| {
             stored
@@ -590,12 +547,10 @@ impl Settings {
         (url, model)
     }
 
-    /// Dictation's Groq URL and model, for clips other hosts forward here.
     pub fn dictation_groq(&self) -> (String, String) {
         self.dictation_groq_endpoint(&self.stored_site(Kind::Dictation, "groq"))
     }
 
-    /// The stored `language` of a site, whichever provider is in effect (as TS reads it).
     fn stored_language(&self, kind: Kind) -> Option<String> {
         obj(self.tree(kind.feature()).get(kind.key()))
             .get("language")
@@ -603,8 +558,6 @@ impl Settings {
             .map(str::to_string)
     }
 
-    /// Voice mode's language: its variables, its site, dictation's site, then English (TS
-    /// `voiceLanguage`).
     pub fn language(&self) -> String {
         self.first_env(Kind::Stt.env_language())
             .map(|(_, v)| v.to_string())
@@ -613,14 +566,12 @@ impl Settings {
             .unwrap_or_else(|| DEFAULT_LANGUAGE.into())
     }
 
-    /// Dictation's language, when one is set (TS `dictationLanguage`); else the engine detects it.
     pub fn dictation_language(&self) -> Option<String> {
         self.first_env(Kind::Dictation.env_language())
             .map(|(_, v)| v.to_string())
             .or_else(|| self.stored_language(Kind::Dictation))
     }
 
-    /// How dictation transcribes with the settings now.
     pub fn dictation_route(&self) -> DictationRoute {
         if !self.dictation_enabled() {
             return DictationRoute::Off;
@@ -646,7 +597,6 @@ impl Settings {
         }
     }
 
-    /// The models dictation's engine needs and does not have.
     pub async fn dictation_missing_models(&self) -> Vec<String> {
         let required = self.required_for(&[Kind::Dictation]);
         Self::missing_models(&required).await
@@ -663,8 +613,6 @@ impl Settings {
         }
     }
 
-    /// The models dictation and the voice mode parts need from their engines, while each is on
-    /// (`computeRequiredLocalModelIds`).
     fn required_models(&self) -> Vec<(Arc<dyn SpeechModels>, String)> {
         self.required_for(&Kind::ALL)
     }
@@ -706,8 +654,6 @@ impl Settings {
         missing
     }
 
-    /// Download the missing models in the background, unless a download runs or the last one
-    /// failed (`startBackgroundDownload`). A settings change clears the failure first.
     pub async fn fetch_missing_models(self: &Arc<Self>) {
         let required = self.required_models();
         let missing = Self::missing_models(&required).await;
@@ -744,7 +690,6 @@ impl Settings {
         });
     }
 
-    /// The engines with downloadable models, and the model ids dictation and voice mode need now.
     pub fn model_sources(&self) -> (Vec<Arc<dyn SpeechModels>>, Vec<String>) {
         let sources = self.engines.iter().filter_map(|e| e.models()).collect();
         let in_use = self
@@ -755,13 +700,10 @@ impl Settings {
         (sources, in_use)
     }
 
-    /// Every engine's id.
     pub fn engine_ids(&self) -> Vec<String> {
         self.engines.iter().map(|e| e.id().to_string()).collect()
     }
 
-    /// The default engine for `kind`, built from its site, for when `current` is rate limited:
-    /// only when it is another engine and has its models.
     async fn fallback_engine(
         &self,
         kind: Kind,
@@ -781,19 +723,16 @@ impl Settings {
         Some((engine, site))
     }
 
-    /// The local text-to-speech engine, for when `current` fails.
     pub async fn fallback_tts(&self, current: &str) -> Option<Arc<dyn TextToSpeech>> {
         let (engine, site) = self.fallback_engine(Kind::Tts, current).await?;
         log_err(engine.text_to_speech(&site), "fallback text-to-speech")
     }
 
-    /// The default speech-to-text engine, for when `current` is rate limited.
     pub async fn fallback_stt(&self, current: &str) -> Option<Arc<dyn SpeechToText>> {
         let (engine, site) = self.fallback_engine(Kind::Stt, current).await?;
         log_err(engine.speech_to_text(&site), "fallback speech-to-text")
     }
 
-    /// Build the voice engines from the settings now.
     pub fn services(&self) -> Services {
         let enabled = self.voice_enabled();
         if !enabled {
@@ -824,7 +763,6 @@ impl Settings {
         }
     }
 
-    /// `realtimeVoice` readiness (`buildRealtimeVoiceReadiness`).
     pub fn voice_readiness(&self, s: &Services) -> State {
         if !s.enabled {
             return State::new(
@@ -866,8 +804,6 @@ impl Settings {
         State::new(true, true, "ready", "Realtime voice is ready.")
     }
 
-    /// The `SpeechReadinessSnapshot` (`buildDictationReadiness`). `dictation_available` is the
-    /// `dictation` capability: this host's engine can transcribe, or a cluster host can for Groq.
     pub async fn readiness(&self, dictation_available: bool) -> Readiness {
         let services = self.services();
         let voice = self.voice_readiness(&services);
@@ -898,7 +834,6 @@ impl Settings {
         }
     }
 
-    /// `{features, envOverrides}` as `get_daemon_config` carries them (`readSpeechSettings`).
     pub fn read(&self) -> Value {
         let mut overrides = BTreeMap::new();
         let mut record = |path: String, names: &[&str]| {
@@ -984,7 +919,6 @@ impl Settings {
                 record(format!("{path}.speed"), &["PASEO_VOICE_LOCAL_TTS_SPEED"]);
             }
             if kind == Kind::Dictation && provider == "groq" {
-                // config.toml `[dictation]` fields win over the stored site.
                 let (url, model) = self.dictation_groq_endpoint(&site);
                 for (set, field, value) in [
                     (
@@ -1018,7 +952,6 @@ impl Settings {
         })
     }
 
-    /// Apply a `SpeechSettingsPatch` (`mergeSpeechSettingsPatch`).
     pub async fn patch(&self, patch: &Value) -> ApiResult<()> {
         let patch = patch
             .as_object()
@@ -1067,12 +1000,10 @@ impl Settings {
             .kv_set(SETTINGS_KEY, next.to_string())
             .await
             .map_err(internal)?;
-        // A failure for the previous selection must not block downloading the new one.
         paseo_core::lock(&self.download).error = None;
         Ok(())
     }
 
-    /// One feature tree (`dictation` or `voiceMode`) with `patch` merged in.
     fn patch_tree(
         &self,
         feature: &str,
@@ -1093,7 +1024,6 @@ impl Settings {
                 let current = obj(tree.get(field.as_str()));
                 let (site, mut key) = merge_site(current.clone(), p, kind)?;
                 if key.is_none() && self.changes_server(kind, &current, &site) {
-                    // The saved key is for the server it was saved with.
                     key = Some(None);
                 }
                 if site.get("provider").and_then(Value::as_str) == Some("groq")
@@ -1140,7 +1070,6 @@ impl Settings {
         Ok(tree)
     }
 
-    /// Whether an `openai` site now reaches another server (`clearApiKeyOnHostChange`).
     fn changes_server(
         &self,
         kind: Kind,
@@ -1157,7 +1086,6 @@ impl Settings {
             && !openai_endpoint::same_origin(url(before).as_deref(), url(after).as_deref())
     }
 
-    /// A site's `model` must be one its engine runs, when the engine runs downloaded models.
     fn check_model(&self, kind: Kind, site: &Map<String, Value>) -> ApiResult<()> {
         let provider = site
             .get("provider")
@@ -1190,7 +1118,6 @@ fn log_err<T>(r: anyhow::Result<Option<T>>, what: &str) -> Option<T> {
     })
 }
 
-/// `mergeFields`: `null` or a blank string deletes, strings are trimmed, absent keys stay.
 fn merge_fields(mut current: Map<String, Value>, patch: &Map<String, Value>) -> Map<String, Value> {
     for (k, v) in patch {
         match v {
@@ -1211,16 +1138,11 @@ fn merge_fields(mut current: Map<String, Value>, patch: &Map<String, Value>) -> 
     current
 }
 
-/// A field's type in the strict `PersistedConfigSchema` feature schemas.
 #[derive(Clone, Copy)]
 enum Field {
-    /// `z.string().min(1)`.
     Text,
-    /// `z.string()`.
     AnyText,
-    /// `z.number()`.
     Number,
-    /// `z.number().int()`.
     Integer,
     Bool,
 }
@@ -1244,7 +1166,6 @@ fn check_field(path: &str, value: &Value, field: Field) -> Result<(), String> {
     })
 }
 
-/// A `.strict()` object: only `fields`, each of its type.
 fn check_object(path: &str, value: &Value, fields: &[(&str, Field)]) -> Result<(), String> {
     let object = value
         .as_object()
@@ -1259,7 +1180,6 @@ fn check_object(path: &str, value: &Value, fields: &[(&str, Field)]) -> Result<(
     Ok(())
 }
 
-/// `SpeechSttConfigSchema` / `SpeechTtsConfigSchema`, with this fork's `groq` engine.
 fn check_site(path: &str, value: &Value, stt: bool) -> Result<(), String> {
     use Field::*;
     let provider = value.get("provider").and_then(Value::as_str);
@@ -1296,8 +1216,6 @@ fn check_site(path: &str, value: &Value, stt: bool) -> Result<(), String> {
     check_object(path, value, fields)
 }
 
-/// `FeatureDictationSchema` / `FeatureVoiceModeSchema` for a merged tree. Normalizes the turn
-/// detection provider as `SpeechProviderIdSchema` does.
 fn check_tree(feature: &str, tree: &mut Map<String, Value>) -> Result<(), String> {
     use Field::*;
     let path = format!("features.{feature}");
@@ -1329,8 +1247,6 @@ fn check_tree(feature: &str, tree: &mut Map<String, Value>) -> Result<(), String
     Ok(())
 }
 
-/// `mergeSite`: a new provider starts the site over. The API key goes to the secret store, never
-/// into the tree: the second value is `Some(Some(key))` to store, `Some(None)` to delete.
 type KeyChange = Option<Option<String>>;
 
 fn merge_site(
@@ -1367,7 +1283,6 @@ fn merge_site(
     Ok((next, key))
 }
 
-/// An `openai` site's server and key, with the variable each came from.
 struct OpenAiSite {
     base_url: Option<String>,
     base_url_env: Option<String>,
@@ -1379,7 +1294,6 @@ struct OpenAiSite {
 mod tests {
     use super::*;
 
-    /// TS `resolveOpenAiEndpoint` and `clearApiKeyOnHostChange`.
     #[tokio::test]
     async fn openai_keys_stay_with_their_server() -> anyhow::Result<()> {
         let s = settings(&[("OPENAI_API_KEY", "sk-host")], false).await?;
@@ -1392,14 +1306,12 @@ mod tests {
         assert_eq!(from_env(), "OPENAI_API_KEY");
         assert_eq!(read()["hasCustomBaseUrl"], false);
 
-        // A saved custom server never gets the host's OpenAI key.
         s.patch(&patch(json!({"baseUrl": "http://a.test/v1"})))
             .await?;
         assert_eq!(key(), None);
         assert_eq!(from_env(), Value::Null);
         assert_eq!(read()["hasCustomBaseUrl"], true);
 
-        // Its own key survives another path, and is dropped with another server.
         s.patch(&patch(json!({"apiKey": "sk-a"}))).await?;
         s.patch(&patch(json!({"baseUrl": "http://a.test/v2"})))
             .await?;
@@ -1408,12 +1320,10 @@ mod tests {
             .await?;
         assert_eq!(key(), None);
         assert_eq!(read()["hasApiKey"], false);
-        // Unless the same change brings a key.
         s.patch(&patch(json!({"baseUrl": null, "apiKey": "sk-b"})))
             .await?;
         assert_eq!(key().as_deref(), Some("sk-b"));
 
-        // A server set in the environment is the host's own choice, so it gets the host's key.
         let env = [
             ("OPENAI_API_KEY", "k"),
             ("OPENAI_BASE_URL", "http://c.test"),
@@ -1471,7 +1381,6 @@ mod tests {
         assert_eq!(key.as_deref(), Some("gsk"));
         assert_eq!(language, None);
 
-        // A stored Groq site picks its own endpoint, unless config.toml sets it.
         s.patch(&json!({"dictation": {"stt": {"baseUrl": "https://other/v1", "model": "m"}}}))
             .await?;
         let DictationRoute::Groq { url, model, .. } = s.dictation_route() else {
@@ -1522,8 +1431,6 @@ mod tests {
         Ok(())
     }
 
-    /// TS `resolveOptionalBooleanFlag`: a set variable it cannot read gives the default, not the
-    /// stored value.
     #[tokio::test]
     async fn an_unreadable_flag_gives_the_default() -> anyhow::Result<()> {
         let s = settings(
@@ -1541,7 +1448,6 @@ mod tests {
         Ok(())
     }
 
-    /// TS reads a site's stored language whichever provider is in effect.
     #[tokio::test]
     async fn the_stored_language_holds_under_another_provider() -> anyhow::Result<()> {
         let s = settings(&[("PASEO_VOICE_STT_PROVIDER", "openai")], false).await?;
@@ -1561,9 +1467,7 @@ mod tests {
         assert_eq!(r["features"]["voiceMode"]["stt"]["provider"], "local");
         assert_eq!(s.site(Kind::Dictation).1.api_key.as_deref(), Some("sk-d"));
         assert_eq!(s.site(Kind::Stt).1.api_key, None);
-        // Voice mode's language falls back to dictation's (TS `voiceLanguage`).
         assert_eq!(s.language(), "de");
-        // Groq sites use the host's key.
         let e = s
             .patch(&json!({"dictation": {"stt": {"provider": "groq", "apiKey": "gsk-site"}}}))
             .await
@@ -1573,7 +1477,6 @@ mod tests {
         Ok(())
     }
 
-    /// TS parses each patched tree with the strict `PersistedConfigSchema` feature schemas.
     #[tokio::test]
     async fn a_patch_ts_rejects_is_a_bad_request() -> anyhow::Result<()> {
         let s = settings(&[], false).await?;
@@ -1611,7 +1514,6 @@ mod tests {
         assert_eq!(vm["turnDetection"], json!({"provider": "openai"}));
         assert_eq!(vm["llm"], json!({"provider": "claude", "model": "m"}));
         assert_eq!(vm["tts"]["speakerId"], 2);
-        // Clearing a field TS would reject is a delete, as in TS.
         s.patch(&json!({"voiceMode": {"wakeWord": null, "llm": {"model": ""}}}))
             .await?;
         Ok(())

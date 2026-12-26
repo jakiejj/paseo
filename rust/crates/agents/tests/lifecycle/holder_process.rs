@@ -27,8 +27,6 @@ const FIXTURE_HOME: &str = "PASEO_TEST_HOLDER_HOME";
 const FIXTURE_AGENT: &str = "PASEO_TEST_HOLDER_AGENT";
 const FIXTURE_FRONT: &str = "PASEO_TEST_HOLDER_FRONT";
 const FIXTURE_QUEUE: &str = "PASEO_TEST_HOLDER_QUEUE";
-/// A holder on this store file: it recovers the store's agents and serves
-/// them, for the crash tests.
 const FIXTURE_STORE: &str = "PASEO_TEST_HOLDER_STORE";
 const READY_RECORD: &str = "holder-ready ";
 const INITIAL_PROMPT: &str = "needs permission";
@@ -235,7 +233,6 @@ async fn holder_answers_original_permission_and_drains_queue_after_front_replace
             );
             assert!(read_permissions(client, &initial.id).await?.is_empty());
 
-            // The owner fixture's deadline bounds this wait.
             loop {
                 let current = read_agent(client, &initial.id).await?;
                 assert_eq!(current.id, initial.id);
@@ -442,8 +439,6 @@ async fn fixture_process() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // The controllers only have the socket. The agent record and its running
-    // session live in the owner process, whose database is in memory.
     let ctx = boot(&home, Db::open_in_memory()?).await?;
     let served = async {
         let created = ctx
@@ -497,9 +492,6 @@ async fn fixture_process() -> anyhow::Result<()> {
     served
 }
 
-/// The durable holder, as `paseo daemon holder-run` runs: take the owner
-/// lock, boot on the store file (restart recovery runs), then serve the
-/// endpoint until stdin closes or the test kills the process.
 async fn serve_store(home: &Path, store: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(home.join("agent-runtime"))?;
     let owner = holder::OwnerLock::claim(home)?;
@@ -540,7 +532,6 @@ impl DurableHolder {
         let mut stdout = child.stdout.take().context("holder stdout")?;
         let _pid: u32 =
             tokio::time::timeout(TIMEOUT, read_report(&mut stdout, READY_RECORD)).await??;
-        // Keep draining its output so the holder never blocks on a full pipe.
         tokio::spawn(async move {
             let mut sink = Vec::new();
             let _ = stdout.read_to_end(&mut sink).await;
@@ -549,8 +540,6 @@ impl DurableHolder {
         Ok((Self { child, _stop: stop }, controller))
     }
 
-    /// SIGKILL: no shutdown, no cleanup. The endpoint stays behind for the
-    /// next holder, which clears it once it holds the owner lock.
     async fn kill(mut self, home: &Path) -> anyhow::Result<()> {
         self.child.start_kill()?;
         self.child.wait().await?;
@@ -586,7 +575,6 @@ async fn until_sent(home: &Path, n: usize) -> anyhow::Result<()> {
     .context("waiting for the provider to get the prompts")
 }
 
-/// Wait until the agent is idle with nothing queued.
 async fn until_idle(
     controller: &mut holder::Controller,
     home: &Path,
@@ -614,7 +602,6 @@ async fn until_idle(
     })?
 }
 
-/// `(kind, text or reason)` of the agent's timeline, read from the store.
 fn stored_timeline(home: &Path, id: &str) -> anyhow::Result<Vec<(String, String)>> {
     let db = rusqlite::Connection::open(home.join("paseo.db"))?;
     let mut rows = db.prepare(
@@ -629,9 +616,6 @@ fn stored_timeline(home: &Path, id: &str) -> anyhow::Result<Vec<(String, String)
 
 const QUEUED_BEHIND: [&str; 2] = ["first queued prompt", "second queued prompt"];
 
-/// Create the agent, send `first` with op `op-first` and queue
-/// [`QUEUED_BEHIND`] behind it (the first one with an op). Returns the
-/// agent id and the receipts.
 async fn admit_and_queue(
     controller: &mut holder::Controller,
     first: &str,
@@ -680,8 +664,6 @@ async fn admit_and_queue(
     ))
 }
 
-/// After the restart: both op retries get their receipts and send nothing,
-/// and the agent works through the prompts in order.
 async fn retry_and_drain(
     controller: &mut holder::Controller,
     home: &Path,
@@ -736,9 +718,6 @@ async fn retry_and_drain(
     Ok(())
 }
 
-/// SIGKILL after the first prompt's receipt is saved and before the
-/// provider has it (the adapter is still starting). The restarted holder
-/// sends it, once, ahead of the prompts queued behind it.
 #[tokio::test]
 async fn holder_killed_before_dispatch_sends_the_admitted_prompt_once() -> anyhow::Result<()> {
     const FIRST: &str = "admitted before the kill";
@@ -773,12 +752,8 @@ async fn holder_killed_before_dispatch_sends_the_admitted_prompt_once() -> anyho
     holder.stop().await
 }
 
-/// SIGKILL after the provider has the first prompt and before its turn
-/// ends. The restarted holder reports that turn as interrupted, never
-/// sends it again, and runs the queued prompts in order.
 #[tokio::test]
 async fn holder_killed_mid_turn_never_sends_the_prompt_again() -> anyhow::Result<()> {
-    // The fake provider holds a "hang" turn open until it is cancelled.
     const FIRST: &str = "hang until the kill";
     let home = tempfile::tempdir()?;
     let home = home.path();
@@ -804,8 +779,6 @@ async fn holder_killed_mid_turn_never_sends_the_prompt_again() -> anyhow::Result
     holder.stop().await
 }
 
-/// The daemon's ownership marker (`agent-store.owner`): endpoint recovery
-/// never touches it.
 const MARKER: &str = "agent-store.owner";
 const MARKER_TEXT: &str = "marker written by the cutover";
 
@@ -818,8 +791,6 @@ fn check_marker(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// While a holder serves, a second one on the same home fails to take the
-/// owner lock and leaves the first one's endpoint and lock as they are.
 #[tokio::test]
 async fn live_holder_refuses_a_second_owner() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;
@@ -863,7 +834,6 @@ async fn live_holder_refuses_a_second_owner() -> anyhow::Result<()> {
         "the owner lock was rewritten"
     );
     check_marker(home)?;
-    // The first holder still answers on the same endpoint.
     assert_eq!(controller.get(&agent.id).await?.id, agent.id);
     let mut again = holder::Controller::connect_to_store(home, &home.join("paseo.db")).await?;
     assert_eq!(again.get(&agent.id).await?.id, agent.id);
@@ -872,8 +842,6 @@ async fn live_holder_refuses_a_second_owner() -> anyhow::Result<()> {
     holder.stop().await
 }
 
-/// An endpoint directory holding anything but the record and the socket is
-/// not cleared, even with the owner lock: the start stays fenced.
 #[tokio::test]
 async fn stale_endpoint_with_unknown_files_stays_fenced() -> anyhow::Result<()> {
     let home = tempfile::tempdir()?;

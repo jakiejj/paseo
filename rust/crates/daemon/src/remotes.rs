@@ -1,7 +1,3 @@
-//! Tokens for daemons this machine joined with `paseo host add`, by socket
-//! URL, in `$home/remotes.json` (mode 0600). `connect` uses the one saved for
-//! `--url` when no `--token` is given.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -28,7 +24,6 @@ fn write(config: &Config, all: &BTreeMap<String, String>) -> anyhow::Result<()> 
     Ok(())
 }
 
-/// The token saved for `url`.
 pub fn token(config: &Config, url: &str) -> anyhow::Result<Option<String>> {
     Ok(read(config)?.remove(url))
 }

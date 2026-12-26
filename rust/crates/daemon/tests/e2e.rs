@@ -1,12 +1,3 @@
-//! End-to-end over the real WebSocket: a daemon from `paseo_daemon::build` on a
-//! random port, driven by the Rust client the CLI uses.
-//!
-//! This test binary has its own `main` (harness = false) because it doubles as
-//! the agent: the daemon is configured to launch this same executable with
-//! `PASEO_E2E_FAKE_ACP=1`, which then runs the scripted ACP agent from
-//! `crates/agents/tests/fixtures`. That keeps `cargo test -p paseo-daemon`
-//! self-contained; nothing else has to be built first.
-
 #[path = "../../agents/tests/fixtures/fake_acp.rs"]
 mod fake_acp;
 
@@ -47,7 +38,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Config for the `fake` provider: this executable as the ACP agent.
 fn fake_provider(home: &Path) -> String {
     format!(
         "[agents.providers.fake]\ncommand = {:?}\nname = \"Fake\"\nenv = {{ {FAKE_ENV} = \"1\", FAKE_ACP_LOG = {:?} }}\n\n[terminals]\nidle_ms = 60000\n",
@@ -58,7 +48,6 @@ fn fake_provider(home: &Path) -> String {
     )
 }
 
-/// Print a libtest-style line; true when `r` passed.
 fn report(name: &str, r: anyhow::Result<()>) -> bool {
     match &r {
         Ok(()) => println!("test {name} ... ok"),
@@ -67,8 +56,6 @@ fn report(name: &str, r: anyhow::Result<()>) -> bool {
     r.is_ok()
 }
 
-/// The shared flow first, then each scenario that builds on it. A failing
-/// scenario is reported and the next one still runs.
 async fn run_all() -> bool {
     let d = Daemon::start_with(fake_provider).await;
     let d = match d {
@@ -134,7 +121,6 @@ async fn run_all() -> bool {
         .fold(true, |ok, (name, r)| report(name, r) && ok)
 }
 
-/// Next delta (or bytes) on a subscription that satisfies `f`, within [`WAIT`].
 async fn next_matching(
     sub: &mut SubHandle,
     what: &str,
@@ -163,22 +149,17 @@ fn delta(ev: &ClientEvent) -> Option<&Value> {
     }
 }
 
-/// What the scenarios after [`flow`] build on.
 struct Flow {
     project_id: String,
     main_ws: String,
     ws_id: String,
     ws_path: PathBuf,
     agent_id: String,
-    /// The token the daemon handed the agent for MCP.
     agent_token: String,
 }
 
-/// Project and worktree, git status, a terminal, an agent turn, and MCP with
-/// the agent's token.
 async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     let addr = &d.addr;
-    // A colocated jj repo, as users convert theirs.
     let repo = common::init_repo(&d.home)?;
     let opened = client
         .call("project.open", json!({ "path": repo }), None)
@@ -204,7 +185,6 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     let ws_path = PathBuf::from(ws["path"].as_str().context("workspace path")?);
     assert!(ws_path.join("README.md").exists(), "trunk checked out");
 
-    // jj.status follows a file write in the Main workspace.
     let mut status = client
         .subscribe("jj.status", json!({ "workspace_id": main_id }), None, None)
         .await?;
@@ -222,7 +202,6 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     client.unsubscribe(status.id).await?;
     std::fs::remove_file(repo.join("new.txt"))?;
 
-    // Terminal output arrives on the subscription's binary channel.
     let term = client
         .call(
             "terminal.create",
@@ -255,7 +234,6 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
         .call("terminal.kill", json!({ "id": term_id }), None)
         .await?;
 
-    // Agent turn with the fake ACP agent: timeline items, then attention.
     let mut attention = client
         .subscribe("attention", Value::Null, None, None)
         .await?;
@@ -300,7 +278,6 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     }
     client.unsubscribe(timeline.id).await?;
 
-    // MCP over HTTP with the agent's own token (read from what the agent was given).
     let log = std::fs::read_to_string(d.home.join("acp.log"))?;
     let agent_token = log
         .lines()
@@ -343,7 +320,6 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     ] {
         assert!(tools.contains(&t), "agent sees MCP tool {t}: {tools:?}");
     }
-    // The agent is scoped to its workspace: its workspace list is that one workspace.
     let res: Value = http
         .post(format!("http://{addr}/mcp"))
         .bearer_auth(&agent_token)
@@ -376,10 +352,6 @@ async fn flow(client: &Client, d: &Daemon) -> anyhow::Result<Flow> {
     })
 }
 
-/// A closed client fails calls at once instead of hanging.
-/// An invited viewer's session is refused `agent.prompt`; an invited operator's
-/// reaches it, until the owner narrows the account, which cuts its session:
-/// the reconnect is refused (docs/rs-accounts.md, "Invitations").
 async fn invited_accounts_hold_their_grants(owner: &Client, url: &str) -> anyhow::Result<()> {
     async fn redeem(owner: &Client, url: &str, preset: &str) -> anyhow::Result<(Client, String)> {
         let permissions = paseo_core::permissions::preset(preset).context("preset")?;
@@ -426,10 +398,6 @@ async fn invited_accounts_hold_their_grants(owner: &Client, url: &str) -> anyhow
     Ok(())
 }
 
-/// Narrowing an operator to a viewer stops the terminal it opened, the turn
-/// of the agent it started and the turn it prompted on the owner's agent,
-/// and cuts its agent's connection. Revoking it then moves the ntfy topic it
-/// could read; the narrowing, which left it `workspace.read`, did not.
 async fn revoked_accounts_stop_what_they_started(
     owner: &Client,
     d: &Daemon,
@@ -467,7 +435,6 @@ async fn revoked_accounts_stop_what_they_started(
     operator
         .call("agent.prompt", json!({ "id": mine, "text": "hang" }), None)
         .await?;
-    // The operator's agent token, as its MCP connection holds it.
     let (agent_token, _) = d
         .ctx
         .auth
@@ -563,7 +530,6 @@ fn code_of(r: &paseo_core::ApiResult<Value>) -> &str {
     }
 }
 
-/// file.write then file.read, text and base64, and no escape from the root.
 async fn files_roundtrip(client: &Client, ws_id: &str, ws_path: &Path) -> anyhow::Result<()> {
     let w = client
         .call(
@@ -585,7 +551,6 @@ async fn files_roundtrip(client: &Client, ws_id: &str, ws_path: &Path) -> anyhow
         std::fs::read_to_string(ws_path.join("notes/e2e.txt"))?,
         "written\n"
     );
-    // base64 replaces the file; overwrite:false refuses.
     client
         .call(
             "file.write",
@@ -624,7 +589,6 @@ async fn files_roundtrip(client: &Client, ws_id: &str, ws_path: &Path) -> anyhow
     Ok(())
 }
 
-/// An agent token lists every workspace, and reaches the files only of the one the agent created.
 async fn agent_creates_and_uses_a_workspace(
     url: &str,
     agent_token: &str,
@@ -683,7 +647,6 @@ async fn agent_creates_and_uses_a_workspace(
     Ok(())
 }
 
-/// Revoking a token closes a connection that is using it.
 async fn revoke_closes_connections(client: &Client, url: &str) -> anyhow::Result<()> {
     let reserved = client
         .call("token.issue", json!({ "name": "link:someone" }), None)
@@ -713,7 +676,6 @@ async fn revoke_closes_connections(client: &Client, url: &str) -> anyhow::Result
     Ok(())
 }
 
-/// skill.list shows the bundled skills against the configured targets.
 async fn skills_list(client: &Client, home: &Path) -> anyhow::Result<()> {
     let l = client.call("skill.list", Value::Null, None).await?;
     let names: Vec<&str> = l["skills"]
@@ -736,7 +698,6 @@ async fn skills_list(client: &Client, home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// workspace.archive archives its agents and refuses new agents and terminals.
 async fn archive_stops_agents(client: &Client, ws_id: &str, agent_id: &str) -> anyhow::Result<()> {
     client
         .call("workspace.archive", json!({ "id": ws_id }), None)
@@ -763,8 +724,6 @@ async fn archive_stops_agents(client: &Client, ws_id: &str, agent_id: &str) -> a
     Ok(())
 }
 
-/// D5: archiving an agent never touches its workspace. The worktree stays
-/// active and on disk with its files, and a new agent can start in it.
 async fn archive_agent_keeps_workspace(
     client: &Client,
     ws_id: &str,
@@ -807,7 +766,6 @@ async fn archive_agent_keeps_workspace(
         .to_string();
     assert!(listed.contains(ws_id), "workspace still listed: {listed}");
 
-    // Another agent continues in the same workspace.
     let next = client
         .call(
             "agent.create",
@@ -827,9 +785,6 @@ async fn archive_agent_keeps_workspace(
     Ok(())
 }
 
-/// `worktree.setup` from the repo's `.paseo/config.toml` runs when the
-/// daemon creates a worktree, but only once the project is trusted, and
-/// `workspace.setup.status` reports it. Untrusted, it is skipped.
 async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyhow::Result<()> {
     let base = home.join("setup-project");
     std::fs::create_dir_all(&base)?;
@@ -841,7 +796,6 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
     )?;
     common::git(&repo, &["add", "."])?;
     common::git(&repo, &["commit", "-qm", "paseo config"])?;
-    // New workspaces start from `trunk()`, which is `main` on origin.
     common::git(&repo, &["push", "-q", "origin", "main"])?;
     let opened = client
         .call("project.open", json!({ "path": repo }), None)
@@ -852,7 +806,6 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
         .context("project path")?
         .to_string();
 
-    // Untrusted: the worktree is made, setup does not run.
     let untrusted = client
         .call(
             "workspace.create",
@@ -871,7 +824,6 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
         .await;
     assert!(none.is_err(), "no setup while untrusted: {none:?}");
 
-    // Trust the reviewed sections, then a new worktree runs setup.
     let status = client
         .call(
             "project.trust.status",
@@ -919,7 +871,6 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
     assert_eq!(done["status"], "succeeded", "{done}");
     assert_eq!(done["commands"][1]["log"], "setup-done\n", "{done}");
 
-    // It ran in the new worktree.
     assert_eq!(
         std::fs::read_to_string(ws_path.join("setup-marker.txt"))?,
         "setup-ran\n"
@@ -931,14 +882,10 @@ async fn worktree_setup_runs_once_trusted(client: &Client, home: &Path) -> anyho
     Ok(())
 }
 
-/// Kind of the timeline item a delta upserts.
 fn item_kind(ev: &ClientEvent) -> Option<&str> {
     delta(ev).and_then(|d| d["item"]["kind"].as_str())
 }
 
-/// Two daemons in one cluster: a client of A creates an agent on B, follows
-/// its timeline, answers its permission request and cancels its turn, all
-/// through A.
 async fn agent_on_another_host() -> anyhow::Result<()> {
     let a = Daemon::start_with(fake_provider).await?;
     let b = Daemon::start_with(fake_provider).await?;
@@ -969,7 +916,6 @@ async fn agent_on_another_host() -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // A project and agent on B, made through A.
     let repo = common::init_repo(&b.home)?;
     let opened = ca
         .call("project.open", json!({ "path": repo }), on_b())
@@ -995,7 +941,6 @@ async fn agent_on_another_host() -> anyhow::Result<()> {
         "the agent lives on B only"
     );
 
-    // The timeline streams to A's subscriber.
     let mut timeline = ca
         .subscribe("agent.timeline", json!({ "id": id }), None, on_b())
         .await?;
@@ -1032,7 +977,6 @@ async fn agent_on_another_host() -> anyhow::Result<()> {
         .await?;
     assert_eq!(local, json!([]), "answered on B");
 
-    // A cancel from A ends B's turn.
     ca.call(
         "agent.prompt",
         json!({ "id": id, "text": "hang until cancelled" }),
@@ -1065,9 +1009,6 @@ async fn agent_on_another_host() -> anyhow::Result<()> {
     assert_eq!(done["status"], "idle");
     ca.unsubscribe(timeline.id).await?;
 
-    // Each prompt's stored user message records the account of the
-    // connection that sent it, on B directly and forwarded through A. The
-    // account is made on A and replicates to B.
     let grants = PermissionSet::of(&[
         Permission::DaemonRead,
         Permission::WorkspaceRead,
@@ -1158,8 +1099,6 @@ async fn agent_on_another_host() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Answers every structured-generation call with a fixed title; counts the
-/// workspace-naming calls (their schema asks for a branch too).
 #[derive(Default)]
 struct FakeLlm {
     workspace_calls: std::sync::atomic::AtomicUsize,
@@ -1183,9 +1122,6 @@ impl paseo_core::services::LlmService for FakeLlm {
     }
 }
 
-/// An untitled agent's first prompt names its worktree workspace through the
-/// LLM service (agents' `workspace.autoname` call); a title the user gave the
-/// workspace is kept.
 async fn first_prompt_names_the_workspace() -> anyhow::Result<()> {
     let d = Daemon::start_with(fake_provider).await?;
     let llm = std::sync::Arc::new(FakeLlm::default());
@@ -1229,7 +1165,6 @@ async fn first_prompt_names_the_workspace() -> anyhow::Result<()> {
         }
     };
 
-    // Placeholder title: replaced with the LLM's.
     let ws = client
         .call(
             "workspace.create",
@@ -1253,7 +1188,6 @@ async fn first_prompt_names_the_workspace() -> anyhow::Result<()> {
         .await?;
     assert_eq!(agent["title"], LLM_TITLE, "{agent}");
 
-    // A title given to create: nothing to replace, so the LLM is not asked.
     let named = client
         .call(
             "workspace.create",
@@ -1263,7 +1197,6 @@ async fn first_prompt_names_the_workspace() -> anyhow::Result<()> {
         .await?;
     let named_id = named["id"].as_str().context("workspace id")?.to_string();
     prompt_in(named_id.clone()).await?;
-    // The autoname request is spawned after the prompt; give it time to run if it would.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         llm.workspace_calls

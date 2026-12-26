@@ -1,7 +1,3 @@
-//! The storage cutover's copy: the agent runtime's tables from a drained,
-//! closed host database into the agent session holder's store. Host-owned
-//! and per-process tables stay behind ([`EXCLUDED_TABLES`]).
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -9,7 +5,6 @@ use anyhow::{Context, ensure};
 use paseo_core::db::Db;
 use rusqlite::Connection;
 
-/// Copied row for row; both stores carry the same schema.
 pub const COPIED_TABLES: &[&str] = &[
     "agents",
     "timeline_items",
@@ -21,7 +16,6 @@ pub const COPIED_TABLES: &[&str] = &[
     "agent_seeds",
 ];
 
-/// Not copied: live provider processes, caches, and host-owned profiles.
 pub const EXCLUDED_TABLES: &[&str] = &[
     "agent_processes",
     "provider_profiles",
@@ -30,12 +24,10 @@ pub const EXCLUDED_TABLES: &[&str] = &[
     "agent_commands",
 ];
 
-/// This build's agent schema version; a source at another version is not copied.
 pub fn schema_version() -> usize {
     super::MIGRATIONS.steps.len()
 }
 
-/// Attach `path` read-only as `legacy`.
 pub(crate) fn attach_legacy(c: &Connection, path: &Path) -> anyhow::Result<()> {
     let uri_path = path
         .to_str()
@@ -50,11 +42,6 @@ pub(crate) fn attach_legacy(c: &Connection, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Copy [`COPIED_TABLES`] from the drained host database at `source` into
-/// `target`, which this build migrated, in one transaction. Then verify
-/// that each table matches row for row both ways, the retirement sequence
-/// carried over, and the target passes `integrity_check`. Returns the row
-/// count of each table.
 pub fn copy_store(source: &Path, target: &Db) -> anyhow::Result<BTreeMap<String, i64>> {
     target.with(|c| {
         c.execute_batch("PRAGMA main.synchronous=FULL;")?;
@@ -84,12 +71,10 @@ fn copy_and_verify(c: &mut Connection) -> anyhow::Result<BTreeMap<String, i64>> 
             "INSERT INTO main.{table} SELECT * FROM legacy.{table};"
         ))?;
     }
-    // Preserve the runtime policy without transferring host credentials or other settings.
     tx.execute(
         "INSERT INTO main.kv SELECT * FROM legacy.kv WHERE k=?1",
         [crate::idle_cleanup::KEY],
     )?;
-    // Agent deletion can leave the retirement sequence above all surviving IDs.
     tx.execute_batch(
         "DELETE FROM main.sqlite_sequence WHERE name='timeline_retirements';
          INSERT INTO main.sqlite_sequence SELECT * FROM legacy.sqlite_sequence

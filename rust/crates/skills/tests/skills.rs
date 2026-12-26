@@ -1,5 +1,3 @@
-//! skill.* methods over a real registry against temp skill roots.
-
 use paseo_core::config::Config;
 use paseo_core::db::Db;
 use paseo_core::{Caller, Ctx};
@@ -98,7 +96,6 @@ async fn select_installs_and_deselect_removes() -> anyhow::Result<()> {
     assert_eq!(state(&s, "paseo"), "not_installed");
     assert_eq!(state(&s, "extra"), "not_installed");
 
-    // A user's own skill with a bundled name is a conflict and stays untouched.
     std::fs::create_dir_all(d.join("agents/paseo-advisor"))?;
     std::fs::write(d.join("agents/paseo-advisor/SKILL.md"), "mine")?;
 
@@ -138,7 +135,6 @@ async fn select_installs_and_deselect_removes() -> anyhow::Result<()> {
     .await;
     assert!(err.is_err());
 
-    // Editing the source makes it outdated; a restart's apply brings it back.
     std::fs::write(
         d.join("src/extra/SKILL.md"),
         "---\nname: extra\ndescription: v2\n---\n",
@@ -197,7 +193,6 @@ async fn add_clones_a_skill_from_git() -> anyhow::Result<()> {
     let d = dir.path();
     let ctx = setup(d).await?;
 
-    // A repo with a skill at its root and another in a subdirectory.
     let repo = d.join("remote/my-skill");
     std::fs::create_dir_all(repo.join("more/sub-skill"))?;
     std::fs::write(
@@ -217,7 +212,6 @@ async fn add_clones_a_skill_from_git() -> anyhow::Result<()> {
     let s = call(&ctx, "skill.add", json!({"url": url})).await?;
     assert_eq!(state(&s, "my-skill"), "installed");
     assert!(d.join("src/my-skill/SKILL.md").exists());
-    // The clone's .git is never installed.
     assert!(d.join("claude/my-skill/SKILL.md").exists());
     assert!(!d.join("claude/my-skill/.git").exists());
 
@@ -228,7 +222,6 @@ async fn add_clones_a_skill_from_git() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(state(&s, "sub-skill"), "installed");
-    // No leftover clone directory.
     let names: Vec<String> = std::fs::read_dir(d.join("src"))?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -236,9 +229,9 @@ async fn add_clones_a_skill_from_git() -> anyhow::Result<()> {
     assert!(names.iter().all(|n| !n.starts_with('.')), "{names:?}");
 
     for bad in [
-        json!({"url": url}),                                 // already there
-        json!({"url": url, "path": "../x", "name": "x"}),    // escapes
-        json!({"url": url, "path": "more", "name": "none"}), // no SKILL.md
+        json!({"url": url}),
+        json!({"url": url, "path": "../x", "name": "x"}),
+        json!({"url": url, "path": "more", "name": "none"}),
         json!({"url": "file:///nonexistent/repo", "name": "gone"}),
         json!({"url": "--upload-pack=x"}),
     ] {
@@ -262,7 +255,6 @@ async fn add_keeps_url_credentials_out_of_the_clone() -> anyhow::Result<()> {
     git(&repo, &["init", "-q"])?;
     git(&repo, &["add", "-A"])?;
     git(&repo, &["commit", "-qm", "skill"])?;
-    // git accepts and ignores userinfo on a file://localhost URL.
     let url = format!("file://bob:s3cret-token@localhost{}", repo.display());
 
     call(&ctx, "skill.add", json!({ "url": url })).await?;
@@ -280,8 +272,6 @@ async fn add_keeps_url_credentials_out_of_the_clone() -> anyhow::Result<()> {
 async fn add_errors_never_echo_url_credentials() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let ctx = setup(dir.path()).await?;
-    // Port 1 refuses: git fails and its stderr names the URL. No host path:
-    // the derived name is invalid and the error names it.
     for url in [
         "https://bob:s3cret-token@127.0.0.1:1/o/leak.git",
         "https://bob:s3cret-token@github.com",

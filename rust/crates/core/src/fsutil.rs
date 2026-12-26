@@ -1,10 +1,7 @@
-//! Private files: created `0600` (dirs `0700`) on Unix, written atomically.
-
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-/// `OpenOptions` that create files `0600` on Unix. Add the access flags.
 pub fn private_options() -> OpenOptions {
     let mut opts = OpenOptions::new();
     #[cfg(unix)]
@@ -15,22 +12,15 @@ pub fn private_options() -> OpenOptions {
     opts
 }
 
-/// Create `dir` if needed and make it `0700`.
 pub fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     restrict(dir, 0o700)
 }
 
-/// A sibling temp path for an atomic write of `target`:
-/// `.paseo-tmp-<random>.tmp` in the same directory. The name does not embed
-/// the target's, so a target near the 255-byte name limit still works.
 pub fn temp_path(target: &Path) -> PathBuf {
     target.with_file_name(format!(".paseo-tmp-{}.tmp", crate::ids::secret(6)))
 }
 
-/// Write `contents` to `path` with mode `0600`: written to a temp file created
-/// `0600` in the same directory, synced, then renamed, so the file is never
-/// readable by others or seen half-written.
 pub fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     let tmp = temp_path(path);
     let res = (|| {
@@ -45,7 +35,6 @@ pub fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     res
 }
 
-/// Clear every permission bit of `path` outside `mode` (Unix; no-op elsewhere).
 pub fn restrict(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {

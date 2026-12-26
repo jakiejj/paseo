@@ -1,13 +1,3 @@
-//! The external plugin host: one child process per enabled external plugin, speaking
-//! newline-delimited JSON-RPC 2.0 on stdin/stdout (`paseo_plugin::serve` on the other end).
-//!
-//! The process starts on first use, in its own process group, with stderr appended to
-//! `$PASEO_RS_HOME/logs/plugins/<id>.log` (rotated at 10 MiB, three old files kept). It stops after
-//! 10 minutes without a call and when the daemon shuts down. `initialize` gets 10 s and every
-//! other call 30 s; an exit or a timeout marks the plugin `failed`, and the next use restarts it
-//! once the backoff (1 s, 5 s, 30 s, 150 s, then 5 min) has passed. A successful call resets the
-//! backoff.
-
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -26,10 +16,8 @@ use tokio::time::Instant;
 
 use crate::config::PluginConfig;
 
-/// Size at which a plugin log rotates, and how many old files are kept.
 const LOG_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const LOG_KEEP: usize = 3;
-/// How long a stopping plugin gets between SIGTERM and SIGKILL.
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
@@ -37,7 +25,6 @@ pub struct Timeouts {
     pub initialize: Duration,
     pub call: Duration,
     pub idle: Duration,
-    /// Wait before restart after the 1st, 2nd, ... consecutive failure; the last one repeats.
     pub backoff: Vec<Duration>,
 }
 
@@ -55,10 +42,8 @@ impl Default for Timeouts {
     }
 }
 
-/// What `plugin.list` shows for an external plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// Not running (never started, idle, disabled).
     Stopped,
     Ok,
     Failed(String),
@@ -66,12 +51,7 @@ pub enum Status {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallError {
-    /// The plugin answered with a JSON-RPC error.
-    Rpc {
-        code: i64,
-        message: String,
-    },
-    /// Not running and not restartable yet, or it could not start.
+    Rpc { code: i64, message: String },
     Failed(String),
     Exited(String),
     Timeout(String),
@@ -98,9 +78,7 @@ struct Conn {
     pgid: Option<u32>,
     child: Mutex<Option<Child>>,
     last_used: Mutex<Instant>,
-    /// Set once the reader saw stdout close; holds why.
     exited: Mutex<Option<String>>,
-    /// Stopped on purpose (idle, disable, shutdown): the exit is not a failure.
     stopping: AtomicBool,
 }
 
@@ -152,7 +130,6 @@ impl Conn {
         })
     }
 
-    /// SIGTERM the group, SIGKILL after the grace period. Returns at once; the kill runs on.
     fn kill(self: &Arc<Self>) {
         self.stopping.store(true, Ordering::SeqCst);
         signal_group(self.pgid, false);
@@ -227,12 +204,10 @@ impl External {
         lock(&self.status).clone()
     }
 
-    /// The manifest from the last `initialize`, if the plugin ever started.
     pub async fn cached_meta(&self) -> Option<InitializeResult> {
         self.state.lock().await.meta.clone()
     }
 
-    /// The manifest, starting the plugin when it never answered `initialize`.
     pub async fn meta(&self) -> Result<InitializeResult, CallError> {
         if let Some(m) = self.cached_meta().await {
             return Ok(m);
@@ -243,13 +218,10 @@ impl External {
             .ok_or_else(|| CallError::Failed("no manifest".into()))
     }
 
-    /// What it runs.
     pub fn spec(&self) -> PluginConfig {
         lock(&self.spec).clone()
     }
 
-    /// Replace the command (after `plugin.reload`) and stop the running process, which also
-    /// clears the failure backoff.
     pub async fn reload(&self, spec: PluginConfig) {
         *lock(&self.spec) = spec;
         let mut st = self.state.lock().await;
@@ -262,7 +234,6 @@ impl External {
         *lock(&self.status) = Status::Stopped;
     }
 
-    /// Stop the process (disable, idle, shutdown). Not a failure.
     pub async fn stop(&self) {
         let mut st = self.state.lock().await;
         if let Some(c) = st.conn.take() {
@@ -273,7 +244,6 @@ impl External {
         }
     }
 
-    /// Signal the process group without waiting for anything (daemon shutdown).
     pub fn kill_now(&self) {
         if let Ok(st) = self.state.try_lock()
             && let Some(c) = &st.conn
@@ -283,7 +253,6 @@ impl External {
         }
     }
 
-    /// Stop the process when it has had no call for the idle period.
     pub async fn stop_if_idle(&self) {
         let mut st = self.state.lock().await;
         let idle = st
@@ -297,7 +266,6 @@ impl External {
         }
     }
 
-    /// Call `method` on the plugin, starting it when needed.
     pub async fn call(&self, method: &str, params: Value) -> Reply {
         let conn = self.conn().await?;
         let res = conn.request(method, params, self.timeouts.call).await;
@@ -306,7 +274,6 @@ impl External {
             Err(CallError::Timeout(reason)) => {
                 self.fail(conn.generation, reason.clone()).await;
             }
-            // The reader recorded the exit.
             Err(_) => {}
         }
         res
@@ -428,7 +395,6 @@ impl External {
         Ok(conn)
     }
 
-    /// The reader saw the process close stdout.
     async fn exited(&self, conn: &Arc<Conn>, reason: String) {
         if conn.stopping.load(Ordering::SeqCst) {
             return;
@@ -471,7 +437,6 @@ async fn read_replies(stdout: impl AsyncRead + Unpin, conn: Arc<Conn>, ext: Weak
             let _ = tx.send(reply);
         }
     }
-    // Stdout closed: the process is exiting. Wait for it briefly to name the status.
     let child = lock(&conn.child).take();
     let reason = match child {
         Some(mut c) => match tokio::time::timeout(Duration::from_secs(2), c.wait()).await {
@@ -496,7 +461,6 @@ async fn read_replies(stdout: impl AsyncRead + Unpin, conn: Arc<Conn>, ext: Weak
     }
 }
 
-/// Append the plugin's stderr to its log, rotating like the daemon log.
 async fn copy_log(stderr: impl AsyncRead + Unpin, path: PathBuf) {
     let mut lines = BufReader::new(stderr).lines();
     let mut log = match LogFile::open(path) {
@@ -566,7 +530,6 @@ impl LogFile {
     }
 }
 
-/// The last `tail` lines of a plugin's log (empty when it has none).
 pub fn tail_log(path: &Path, tail: usize) -> std::io::Result<Vec<String>> {
     let text = match std::fs::read(path) {
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
@@ -578,7 +541,6 @@ pub fn tail_log(path: &Path, tail: usize) -> std::io::Result<Vec<String>> {
     Ok(lines[start..].iter().map(|l| l.to_string()).collect())
 }
 
-/// An external plugin's usage source, as the engine sees it.
 pub struct ProxySource {
     pub ext: Arc<External>,
     pub meta: UsageSourceMeta,

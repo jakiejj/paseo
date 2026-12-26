@@ -1,14 +1,3 @@
-//! Local speech for voice mode, a port of the TS `speech/providers/local/`: the sherpa-onnx model
-//! catalog, the models directory and its downloads, and the speech worker process that runs the
-//! models (Silero voice activity, offline speech-to-text, offline text-to-speech).
-//!
-//! The daemon never loads sherpa-onnx itself. [`LocalSpeech`] sends work to the worker
-//! (`paseo speech-worker`, [`worker::run`]) over stdio and starts a new one if it dies.
-//!
-//! The `native` feature (the daemon's) links sherpa-onnx's prebuilt static libraries, which
-//! `sherpa-onnx-sys` downloads from the sherpa-onnx GitHub release at build time;
-//! `SHERPA_ONNX_LIB_DIR` points it at a local copy instead.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,20 +18,15 @@ pub use client::{WorkerClient, WorkerCommand};
 pub use library::{InstallState, ModelLibrary};
 use protocol::{Op, SynthesizeResult, TranscribeResult, VadEvent, VadPushResult};
 
-/// The Silero VAD model, bundled as in TS (`sherpa/assets/silero_vad.onnx`).
 const SILERO_VAD: &[u8] = include_bytes!("../assets/silero_vad.onnx");
 
-/// The models directory and the worker that runs them.
 pub struct LocalSpeech {
     pub library: Arc<ModelLibrary>,
     worker: Arc<WorkerClient>,
-    /// The worker transcribes one piece at a time, so a piece's time limit starts at its turn.
     transcribing: tokio::sync::Mutex<()>,
     next_session: AtomicU64,
 }
 
-/// What one piece may take: loading the model, a preview the caller gave up on, and decoding.
-/// A worker that takes longer hangs (`WORKER_REQUEST_TIMEOUT` in the TS `worker-client.ts`).
 fn transcription_limit(samples: usize) -> Duration {
     Duration::from_secs(90 + 2 * samples as u64 / u64::from(turn::SAMPLE_RATE))
 }
@@ -57,7 +41,6 @@ impl LocalSpeech {
         })
     }
 
-    /// The bundled Silero model on disk, written beside the models on first use.
     fn vad_model(&self) -> anyhow::Result<PathBuf> {
         let path = self.library.dir().join(".assets").join("silero_vad.onnx");
         let current = std::fs::metadata(&path).map(|m| m.len()).ok();
@@ -76,14 +59,12 @@ impl LocalSpeech {
         ))
     }
 
-    /// Load a model in the worker ahead of its first use.
     pub async fn load(&self, model: &str) -> anyhow::Result<()> {
         let (model, model_dir) = self.model_dir(model)?;
         self.worker.call(Op::Load { model, model_dir }).await?;
         Ok(())
     }
 
-    /// Transcribe 16 kHz PCM16 of any length with a speech-to-text model.
     pub async fn transcribe(&self, model: &str, pcm: &[i16]) -> anyhow::Result<TranscribeResult> {
         let (model, model_dir) = self.model_dir(model)?;
         let mut texts = Vec::new();
@@ -109,7 +90,6 @@ impl LocalSpeech {
         })
     }
 
-    /// Synthesize text with a text-to-speech model: PCM16LE bytes and their rate.
     pub async fn synthesize(
         &self,
         model: &str,
@@ -132,7 +112,6 @@ impl LocalSpeech {
         Ok((B64.decode(r.pcm)?, r.sample_rate))
     }
 
-    /// A Silero voice activity session at [`turn::SAMPLE_RATE`].
     pub async fn vad_session(self: &Arc<Self>) -> anyhow::Result<VadSession> {
         let vad_model = self.vad_model()?.to_string_lossy().into_owned();
         let id = format!("vad-{}", self.next_session.fetch_add(1, Ordering::Relaxed));
@@ -149,7 +128,6 @@ impl LocalSpeech {
     }
 }
 
-/// One voice activity session in the worker; closed when dropped.
 pub struct VadSession {
     id: String,
     worker: Arc<WorkerClient>,

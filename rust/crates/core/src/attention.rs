@@ -1,12 +1,3 @@
-//! Attention (D5): one table for "something wants you". Feeds the app badge,
-//! notifications and the CLI. Topic `attention` is a collection keyed by id.
-//!
-//! The table is the daemon's. Terminals raise their items directly. The
-//! agent runtime records its raises and clears as `agent.attention` agent
-//! events ([`raise_for_agent`], [`clear_for_agent`]) and the daemon applies
-//! them ([`start_projection`]), whether the runtime runs in-process or in the
-//! agent session holder.
-
 use paseo_protocol::types::{Attention, AttentionKind, AttentionReason};
 use rusqlite::params;
 use rusqlite::types::Type;
@@ -24,7 +15,6 @@ use crate::{ApiResult, Ctx, internal};
 
 pub const TOPIC: &str = "attention";
 
-/// Table `attention`: part of core's baseline step ([`crate::ctx::MIGRATIONS`]).
 pub(crate) fn create_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS attention (
@@ -52,7 +42,6 @@ fn reason_str(r: Option<AttentionReason>) -> Option<String> {
         .and_then(|v| v.as_str().map(String::from))
 }
 
-/// Raise (or refresh) an attention item. One per `(kind, target)`.
 pub async fn raise(
     ctx: &Ctx,
     kind: AttentionKind,
@@ -63,7 +52,6 @@ pub async fn raise(
     raise_with_reason(ctx, kind, target, workspace_id, title, None).await
 }
 
-/// [`raise`] with a reason (`terminal_waiting`: finished or needs input).
 pub async fn raise_with_reason(
     ctx: &Ctx,
     kind: AttentionKind,
@@ -106,7 +94,6 @@ pub async fn raise_with_reason(
     Ok(a)
 }
 
-/// Clear attention items by id, or every item for a target (optionally one kind).
 pub async fn clear(
     ctx: &Ctx,
     id: Option<String>,
@@ -134,10 +121,8 @@ pub async fn clear(
     Ok(ids.len())
 }
 
-/// The agent event that carries the runtime's attention changes.
 pub const AGENT_ATTENTION: &str = "agent.attention";
 
-/// The agent runtime raises an item for `agent_id` (see the module docs).
 pub async fn raise_for_agent(
     ctx: &Ctx,
     kind: AttentionKind,
@@ -152,14 +137,11 @@ pub async fn raise_for_agent(
     agent_api::record(ctx, agent_id, AGENT_ATTENTION, data).await;
 }
 
-/// The agent runtime clears `agent_id`'s items: one kind, or all of them.
 pub async fn clear_for_agent(ctx: &Ctx, agent_id: &str, kind: Option<AttentionKind>) {
     let data = json!({"op": "clear", "kind": kind, "target": agent_id});
     agent_api::record(ctx, agent_id, AGENT_ATTENTION, data).await;
 }
 
-/// Apply the agent runtime's attention changes to this daemon's table, in
-/// order. Call once, after the registry is installed.
 pub fn start_projection(ctx: &Ctx) {
     let listener = Listener::durable("attention", &[AGENT_ATTENTION]).ordered();
     let c = ctx.clone();
@@ -193,8 +175,6 @@ async fn apply(ctx: Ctx, ev: AgentEvent) {
     }
 }
 
-/// Until the projection applied every agent attention change recorded so
-/// far in `ctx`'s own log (in-process runtimes; tests). Immediate without one.
 pub async fn settled(ctx: &Ctx) -> ApiResult<()> {
     agent_api::settled(ctx, "attention").await
 }
@@ -216,7 +196,6 @@ pub async fn list(ctx: &Ctx) -> ApiResult<Vec<Attention>> {
                     workspace_id: r.get(3)?,
                     title: r.get(4)?,
                     created_at: r.get(5)?,
-                    // An unknown reason reads as none.
                     reason: r
                         .get::<_, Option<String>>(6)?
                         .and_then(|r| serde_json::from_value(Value::String(r)).ok()),
@@ -248,8 +227,6 @@ struct MarkReadParams {
     workspace_ids: Vec<String>,
 }
 
-// Select and remove in one transaction. A refresh reuses the attention id, so
-// listing first and deleting by stale id could clear a newer notification.
 async fn mark_read(ctx: &Ctx, p: MarkReadParams) -> ApiResult<usize> {
     if p.agent_ids.is_empty() && p.workspace_ids.is_empty() {
         return Ok(0);
@@ -288,8 +265,6 @@ struct MarkUnreadParams {
     workspace_id: String,
 }
 
-// A manual mark restores an agent's badge without sending a new notification.
-// Select the first still-read candidate and publish it in the same transaction.
 async fn mark_unread(ctx: &Ctx, workspace_id: String) -> ApiResult<Attention> {
     use crate::agent_api::AgentApi;
     if ctx.workspace(&workspace_id).await?.archived {

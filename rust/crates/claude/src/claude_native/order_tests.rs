@@ -1,6 +1,3 @@
-//! Orders of events that the parity recordings cannot force: a prompt right after an exit, input
-//! whose tasks run out of order, and an exit while a launch finishes.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +8,6 @@ use super::ask_tests::{Session, bash};
 use super::permissions;
 use paseo_provider::acp::{Handler, STEER_METHOD};
 
-/// Waits until `done`.
 async fn until(what: &str, done: impl Fn() -> bool) {
     for _ in 0..5000 {
         if done() {
@@ -22,7 +18,6 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     panic!("no {what}");
 }
 
-/// The launches of the session, without those of the catalog.
 fn starts(s: &Session) -> usize {
     std::fs::read_to_string(s.file("starts"))
         .unwrap_or_default()
@@ -35,7 +30,6 @@ fn text(text: &str) -> Value {
     json!({"prompt": [{"type": "text", "text": text}]})
 }
 
-/// `handleRuntimeExit` (agent.ts) drops the query at the exit, so the next prompt launches.
 #[tokio::test]
 async fn a_prompt_right_after_an_idle_exit_launches_claude_again() {
     for code in ["0", "1"] {
@@ -68,7 +62,6 @@ async fn a_prompt_right_after_an_idle_exit_launches_claude_again() {
     }
 }
 
-/// The worker handles each line's first step in order. Here each request has its own task.
 #[tokio::test]
 async fn steers_and_a_stop_reach_claude_in_order() {
     let mut s = Session::open(&[]).await;
@@ -117,7 +110,6 @@ async fn steers_and_a_stop_reach_claude_in_order() {
     s.inner.close().await;
 }
 
-/// In agent.ts `ensureQuery` returns the query whose pump then fails the turn.
 #[tokio::test]
 async fn an_exit_during_setup_launches_no_second_claude() {
     let server = json!([{"name": "x", "command": "true", "args": [], "env": []}]);
@@ -126,7 +118,6 @@ async fn an_exit_during_setup_launches_no_second_claude() {
     s.prompt().await;
     until("initialize", || !s.inner.st().controls.is_empty()).await;
     {
-        // The answer and the exit both arrive before the launch goes on.
         let mut st = s.inner.st();
         for (_, (_, tx)) in std::mem::take(&mut st.controls) {
             let _ = tx.send(Ok(json!({"mcp_servers_applied": true})));
@@ -140,9 +131,6 @@ async fn an_exit_during_setup_launches_no_second_claude() {
     assert_eq!(starts(&s), 1);
     s.inner.close().await;
 }
-
-// Port of agent.turn-routing.test.ts. The tests print Claude's output themselves, because they
-// must name the prompt it belongs to and choose when it arrives.
 
 const CLAUDE_ID: &str = "00000000-0000-4000-8000-000000000001";
 
@@ -170,7 +158,6 @@ fn says(text: &str) -> Value {
 }
 
 impl Session {
-    /// Claude prints `messages`.
     fn print(&self, messages: &[Value]) {
         self.inner.with(|st| {
             let generation = st.generation;
@@ -180,7 +167,6 @@ impl Session {
         });
     }
 
-    /// Sends the prompt `name` and waits until Claude has it. Returns its `command_lifecycle`.
     async fn send_prompt(&mut self, name: &str) -> impl Fn(&str) -> Value + use<> {
         self.request(name, "session/prompt", text(name)).await;
         let sent = |s: &Session| {
@@ -194,8 +180,6 @@ impl Session {
         move |state| json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state})
     }
 
-    /// What the runtime sees until the prompt `name` is answered: Claude's text, turns it took on
-    /// its own, and the answer.
     async fn seen_until(&mut self, name: &str) -> Vec<String> {
         let mut seen = vec![];
         loop {
@@ -216,7 +200,6 @@ impl Session {
         }
     }
 
-    /// Claude asks for permission.
     fn can_use_tool(&self, ask: Value) {
         let generation = self.inner.st().generation;
         let id = ask["request_id"].as_str().unwrap();
@@ -229,7 +212,6 @@ impl Session {
     }
 }
 
-/// A session whose first prompt, alpha, is answered.
 async fn after_alpha() -> Session {
     let mut s = Session::open(&[]).await;
     let alpha = s.send_prompt("alpha").await;
@@ -245,7 +227,6 @@ async fn after_alpha() -> Session {
     s
 }
 
-/// Alpha is running and Claude has said something in it.
 async fn during_alpha() -> (Session, impl Fn(&str) -> Value) {
     let mut s = Session::open(&[]).await;
     let alpha = s.send_prompt("alpha").await;
@@ -309,7 +290,6 @@ async fn a_prompt_read_during_a_wake_up_ends_with_its_result() {
         beta("started"),
         says("ANSWER"),
     ]);
-    // Claude finishes a prompt it merged into a running turn before that turn's one result.
     s.print(&[beta("completed"), success(), idle()]);
     assert_eq!(
         s.seen_until("beta").await,

@@ -1,8 +1,3 @@
-//! JavaScript string and number semantics the Claude catalog depends on. Pure: no `crate::`
-//! imports, so the rust-anything harness can compile this file as well.
-
-/// `String.prototype.trim`: JS whitespace (WhiteSpace and LineTerminator). Rust's `trim` keeps
-/// U+FEFF and strips U+0085, which JS does the other way round.
 pub fn trim(value: &str) -> &str {
     value.trim_matches(is_js_space)
 }
@@ -21,11 +16,8 @@ fn is_js_space(c: char) -> bool {
     )
 }
 
-/// The regex class for JS `\s`, which matches the characters of [`is_js_space`].
 pub const JS_SPACE_CLASS: &str = "[\\t\\n\\x{0B}\\x{0C}\\r \\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}]";
 
-/// `String(n)` for a finite number: decimal from 1e-6 up to 1e21, exponent form outside it
-/// (`1e+21`, `1e-7`). Rust prints the same shortest digits.
 pub fn number_string(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
@@ -48,7 +40,6 @@ mod tests {
     #[test]
     fn trim_strips_js_whitespace_only() {
         assert_eq!(trim("\u{FEFF}\u{3000} a b \n"), "a b");
-        // U+0085 is White_Space in Rust but not in JS.
         assert_eq!(trim("\u{0085}a"), "\u{0085}a");
     }
 

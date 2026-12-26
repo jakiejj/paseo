@@ -1,33 +1,21 @@
-//! The daemon's listening sockets (`[server] listen` and the local socket).
-//!
-//! The process owns them, not one run of the daemon: `daemon run` opens them
-//! once and every run serves on clones. An upgrade handover (see
-//! [`crate::upgrade`]) sends them to the candidate daemon over the control
-//! socket (`SCM_RIGHTS`) and keeps its own copies while it stands by. The
-//! kernel queues connections in the backlog while no process accepts, so
-//! clients see their connection close and reconnect, never a refused port.
-
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
 use paseo_core::config::Config;
 
 pub struct Listeners {
-    /// By the address as `[server] listen` writes it.
     tcp: Vec<(String, TcpListener)>,
     #[cfg(unix)]
     unix: Option<std::os::unix::net::UnixListener>,
     unix_path: PathBuf,
 }
 
-/// Clones for one run of the daemon, already non-blocking.
 pub struct RunListeners {
     pub tcp: Vec<tokio::net::TcpListener>,
     #[cfg(unix)]
     pub unix: Option<tokio::net::UnixListener>,
 }
 
-/// Sockets received from the daemon handing over.
 #[derive(Default)]
 pub struct Received {
     #[cfg(unix)]
@@ -37,8 +25,6 @@ pub struct Received {
 }
 
 impl Listeners {
-    /// The `received` sockets that `config` still listens on, and freshly
-    /// bound ones for the rest.
     pub fn open(config: &Config, received: Received) -> anyhow::Result<Self> {
         let unix_path = config.home.join(paseo_core::server::SOCKET_FILE);
         #[cfg(unix)]
@@ -65,8 +51,6 @@ impl Listeners {
         }
         #[cfg(unix)]
         let unix = match received.unix {
-            // The file is gone if something removed it meanwhile; then the
-            // inherited socket is unreachable and a fresh one is bound.
             Some(fd) if unix_path.exists() => Some(std::os::unix::net::UnixListener::from(fd)),
             _ => bind_unix(&unix_path),
         };
@@ -78,7 +62,6 @@ impl Listeners {
         })
     }
 
-    /// Non-blocking clones for one run; this set keeps the originals open.
     pub fn for_run(&self) -> anyhow::Result<RunListeners> {
         let mut tcp = Vec::new();
         for (_, l) in &self.tcp {
@@ -102,15 +85,12 @@ impl Listeners {
         })
     }
 
-    /// The TCP addresses as `[server] listen` writes them, for the pidfile.
     #[cfg(unix)]
     pub fn listen(&self) -> String {
         let addrs: Vec<&str> = self.tcp.iter().map(|(a, _)| a.as_str()).collect();
         addrs.join(",")
     }
 
-    /// What to send the next daemon: each TCP listener's address, whether
-    /// the local socket is among them, and the descriptors in that order.
     #[cfg(unix)]
     pub fn for_handover(&self) -> (Vec<String>, bool, Vec<std::os::fd::BorrowedFd<'_>>) {
         use std::os::fd::AsFd;
@@ -122,15 +102,11 @@ impl Listeners {
         (addrs, self.unix.is_some(), fds)
     }
 
-    /// At the final exit of the process that owns the local socket.
     pub fn remove_socket_file(&self) {
         let _ = std::fs::remove_file(&self.unix_path);
     }
 }
 
-/// Bind the local socket 0600, replacing a stale file. `None` (with a
-/// warning) when another daemon answers on it or binding fails: the CLI then
-/// falls back to TCP and a token.
 #[cfg(unix)]
 fn bind_unix(path: &Path) -> Option<std::os::unix::net::UnixListener> {
     if path.exists() {

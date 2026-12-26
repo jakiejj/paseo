@@ -1,11 +1,5 @@
-//! Codex app-server shapes as ACP: thread items as `session/update`
-//! payloads, approvals as `session/request_permission`, user-input
-//! questions as form elicitations, and the model and mode catalog as
-//! session config options.
-
 use serde_json::{Map, Value, json};
 
-/// The ACP update for a streamed text chunk.
 pub(super) fn text_chunk(kind: &str, text: &str) -> Value {
     json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}})
 }
@@ -14,8 +8,6 @@ pub(super) fn text_content(t: &str) -> Value {
     json!([{"type": "content", "content": {"type": "text", "text": t}}])
 }
 
-/// ACP tool status of an item; items without a status are in progress
-/// until `item/completed`.
 fn status(item: &Value, started: bool) -> &'static str {
     match item["status"].as_str() {
         Some("completed") => "completed",
@@ -31,17 +23,10 @@ fn change_kind(c: &Value) -> &str {
     c["kind"]["type"].as_str().unwrap_or("update")
 }
 
-/// The ACP tool call of a tool-like item (`tool_call` when `started`, else
-/// `tool_call_update`); `None` for messages, reasoning and other items the
-/// timeline gets another way.
 pub fn tool_call(item: &Value, started: bool) -> Option<Value> {
     tool_update(item, started, started)
 }
 
-/// [`tool_call`] with whether Codex has finished the item said apart from
-/// whether this is its first update: a replayed item is a `tool_call` and
-/// only some are still running. Items with their own status ignore
-/// `in_flight`.
 fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
     let id = item["id"].as_str()?;
     let ty = item["type"].as_str()?;
@@ -59,9 +44,6 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
             if !item["exitCode"].is_null() {
                 u["rawOutput"] = json!({"exitCode": item["exitCode"]});
             }
-            // The timeline's failure message (TS `commandExitMessage`): Codex's own
-            // error, else the exit code. Codex reports a command that could not start
-            // as exit code -1, which keeps the generic message.
             if st == "failed" {
                 let message = item["error"]["message"]
                     .as_str()
@@ -110,7 +92,6 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
                 item["tool"].as_str().unwrap_or("tool")
             );
             let mut u = json!({"title": title, "kind": "other", "rawInput": item["arguments"]});
-            // Codex names the server, so the call needs no name parsing (TS `mapMcpToolCallItem`).
             if let Some(server) = item["server"]
                 .as_str()
                 .map(str::trim)
@@ -158,8 +139,6 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
         }
         "webSearch" => {
             let query = item["query"].as_str().unwrap_or_default();
-            // Codex reports a standalone search's hits beside the action; the timeline keeps
-            // the ones that link to a web page as the search's results, as TS does.
             let results: Vec<Value> = item["results"]
                 .as_array()
                 .into_iter()
@@ -188,7 +167,6 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
             "title": item["tool"].as_str().unwrap_or("agent"), "kind": "other",
             "rawInput": {"prompt": item["prompt"], "threads": item["receiverThreadIds"]},
         }),
-        // The timeline shows this title as a compaction notice.
         "contextCompaction" => json!({"title": "Compact conversation", "kind": "other"}),
         "sleep" => {
             st = if in_flight {
@@ -200,7 +178,6 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
         }
         _ => return None,
     };
-    // A running command can outlive the turn that started it; the timeline keeps its row open.
     if ty == "commandExecution" && st == "in_progress" {
         u["outlivesTurn"] = json!(true);
     }
@@ -214,9 +191,6 @@ fn tool_update(item: &Value, started: bool, in_flight: bool) -> Option<Value> {
     Some(u)
 }
 
-/// Codex's `clock.sleep` item (`id`, `durationMs`, no status) as TS's
-/// `mapCodexSleepItem`: a `sleep` call labelled with the duration, whose
-/// text is what opening the row shows.
 fn sleep(item: &Value, in_flight: bool) -> Value {
     let duration = item["durationMs"]
         .as_f64()
@@ -228,16 +202,13 @@ fn sleep(item: &Value, in_flight: bool) -> Value {
         None => verb.to_string(),
     };
     json!({
-        // The label of the row's plain_text detail; TS omits it without a duration.
         "title": duration.as_deref().unwrap_or("Sleep"),
         "kind": "other",
         "content": text_content(&text),
-        // The timeline's tool name, so the row reads "Sleep" as TS's `name: "sleep"`.
         "_meta": {"claudeCode": {"toolName": "sleep"}},
     })
 }
 
-/// TS `formatSleepDuration`.
 fn sleep_duration(ms: u64) -> String {
     let secs = ms / 1000;
     if secs < 1 {
@@ -259,7 +230,6 @@ fn sleep_duration(ms: u64) -> String {
     }
 }
 
-/// The text of a reasoning item: its summary, else its raw content.
 pub(super) fn reasoning_text(item: &Value) -> String {
     let join = |k: &str| {
         item[k]
@@ -274,8 +244,6 @@ pub(super) fn reasoning_text(item: &Value) -> String {
     if s.is_empty() { join("content") } else { s }
 }
 
-/// A past item as ACP updates (`session/load` replays the thread).
-/// `in_flight`: Codex has not finished it (TS `CodexHistoryRow.inFlight`).
 pub fn replay(item: &Value, in_flight: bool) -> Vec<Value> {
     match item["type"].as_str() {
         Some("userMessage") => {
@@ -298,9 +266,6 @@ pub fn replay(item: &Value, in_flight: bool) -> Vec<Value> {
     }
 }
 
-/// A past thread's items, each with whether Codex is still on it. A turn
-/// carries no per-item completion, so its last item is in flight while the
-/// turn has no `completedAt` (TS `readLegacyRows`).
 pub fn history(thread: &Value) -> impl Iterator<Item = (&Value, bool)> {
     thread["turns"]
         .as_array()
@@ -316,7 +281,6 @@ pub fn history(thread: &Value) -> impl Iterator<Item = (&Value, bool)> {
         })
 }
 
-/// `turn/plan/updated` as an ACP `plan`.
 pub(super) fn plan(params: &Value) -> Value {
     let entries: Vec<Value> = params["plan"]
         .as_array()
@@ -334,7 +298,6 @@ pub(super) fn plan(params: &Value) -> Value {
     json!({"sessionUpdate": "plan", "entries": entries})
 }
 
-/// ACP prompt blocks as Codex `UserInput`s.
 pub(super) fn user_input(blocks: &[Value]) -> Vec<Value> {
     let mut out = vec![];
     for b in blocks {
@@ -363,7 +326,6 @@ pub(super) fn user_input(blocks: &[Value]) -> Vec<Value> {
     out
 }
 
-/// The options of every approval: Codex decisions as ACP option ids.
 pub(super) fn approval_options(session: bool) -> Value {
     let mut o = vec![json!({"optionId": "accept", "name": "Allow", "kind": "allow_once"})];
     if session {
@@ -373,10 +335,8 @@ pub(super) fn approval_options(session: bool) -> Value {
     Value::Array(o)
 }
 
-/// Default for a denied command or file change without a policy message.
 pub(super) const DENIED: &str = "Permission denied";
 
-/// The ACP permission request for a Codex approval request.
 pub(super) fn approval_request(session_id: &str, method: &str, params: &Value) -> Value {
     let item = params["itemId"].as_str().unwrap_or_default();
     let reason = params["reason"].as_str();
@@ -405,7 +365,6 @@ pub(super) fn approval_request(session_id: &str, method: &str, params: &Value) -
     })
 }
 
-/// The ACP option the person picked, `None` when cancelled.
 pub(super) fn picked(outcome: &Value) -> Option<&str> {
     let o = &outcome["outcome"];
     (o["outcome"] == "selected")
@@ -413,7 +372,6 @@ pub(super) fn picked(outcome: &Value) -> Option<&str> {
         .flatten()
 }
 
-/// Codex's reply to an approval request.
 pub fn approval_reply(method: &str, params: &Value, picked: Option<&str>) -> Value {
     if method == "item/permissions/requestApproval" {
         return match picked {
@@ -429,15 +387,11 @@ pub fn approval_reply(method: &str, params: &Value, picked: Option<&str>) -> Val
     json!({"decision": decision})
 }
 
-/// The persistence choices Paseo labels for a Codex MCP approval: Codex's `_meta.persist`
-/// value, its option id and label (TS `CODEX_MCP_PERSIST_ACTIONS`).
 const MCP_PERSIST: [(&str, &str, &str); 2] = [
     ("session", "mcp_persist_session", "Allow for this session"),
     ("always", "mcp_persist_always", "Always allow"),
 ];
 
-/// The persistence choices a `mcpServer/elicitation/request` offers in `_meta.persist` (one
-/// value or a list), keeping only the ones Paseo can label.
 fn mcp_persist_options(params: &Value) -> Vec<(&'static str, &'static str, &'static str)> {
     let persist = &params["_meta"]["persist"];
     let offered: Vec<&Value> = match persist.as_array() {
@@ -450,10 +404,6 @@ fn mcp_persist_options(params: &Value) -> Vec<(&'static str, &'static str, &'sta
         .collect()
 }
 
-/// The ACP permission request for a Codex MCP elicitation (such as a Computer Use app
-/// approval), as TS's `handleMcpElicitationRequest`: Deny, the persistence choices Codex
-/// offers and Allow once. `Err` is the reply for one Paseo declines unasked: a URL
-/// elicitation or a form with required fields.
 pub(super) fn mcp_elicitation_request(
     session_id: &str,
     tool_call_id: &str,
@@ -510,8 +460,6 @@ pub(super) fn mcp_elicitation_request(
     Ok(json!({"sessionId": session_id, "toolCall": tool, "options": options}))
 }
 
-/// Codex's reply to an MCP elicitation for the option the person `picked` (`None` when
-/// cancelled), with the persistence choice when they picked one Codex offered.
 pub(super) fn mcp_elicitation_reply(params: &Value, picked: Option<&str>) -> Value {
     let action = match picked {
         Some("deny") => "decline",
@@ -530,9 +478,6 @@ pub(super) fn mcp_elicitation_reply(params: &Value, picked: Option<&str>) -> Val
     })
 }
 
-/// A `item/tool/requestUserInput` as an ACP form elicitation. Fields are
-/// `qNN` (and `qNN_note` for a free-text answer beside the options), so
-/// their sorted order is the questions' order.
 pub(super) fn user_input_form(session_id: &str, params: &Value) -> Value {
     let mut props = Map::new();
     for (i, q) in params["questions"]
@@ -574,7 +519,6 @@ pub(super) fn user_input_form(session_id: &str, params: &Value) -> Value {
     })
 }
 
-/// Codex's `{answers}` for the elicitation reply `reply`.
 pub(super) fn user_input_answers(params: &Value, reply: &Value) -> Value {
     let mut answers = Map::new();
     if reply["action"] != "accept" {
@@ -605,7 +549,6 @@ pub(super) fn user_input_answers(params: &Value, reply: &Value) -> Value {
     json!({"answers": answers})
 }
 
-/// The modes: Codex approval policy and sandbox presets (as codex-acp's).
 pub(super) const MODES: &[(&str, &str, &str)] = &[
     (
         "read-only",
@@ -629,10 +572,8 @@ pub(super) const MODES: &[(&str, &str, &str)] = &[
     ),
 ];
 pub const DEFAULT_MODE: &str = "auto";
-/// [`DEFAULT_MODE`]'s policy with a reviewer subagent answering approvals. Codex 0.115.0+.
 pub const AUTO_REVIEW_MODE: &str = "auto-review";
 
-/// [`MODES`], without Auto-review when the running Codex does not have it.
 pub fn modes(
     auto_review: bool,
 ) -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
@@ -641,7 +582,6 @@ pub fn modes(
         .filter(move |(id, _, _)| auto_review || *id != AUTO_REVIEW_MODE)
 }
 
-/// A mode's `approvalsReviewer`: who answers approval requests.
 pub(super) fn mode_reviewer(mode: &str) -> &'static str {
     if mode == AUTO_REVIEW_MODE {
         "auto_review"
@@ -650,12 +590,10 @@ pub(super) fn mode_reviewer(mode: &str) -> &'static str {
     }
 }
 
-/// Whether a thread's `approvalsReviewer` is the reviewer subagent, under either of its names.
 pub(super) fn is_auto_reviewer(reviewer: &Value) -> bool {
     matches!(reviewer.as_str(), Some("auto_review" | "guardian_subagent"))
 }
 
-/// `(approvalPolicy, sandbox mode, turn sandboxPolicy)` of a mode.
 pub fn mode_policy(mode: &str) -> (&'static str, &'static str, Value) {
     match mode {
         "read-only" => ("on-request", "read-only", json!({"type": "readOnly"})),
@@ -672,7 +610,6 @@ pub fn mode_policy(mode: &str) -> (&'static str, &'static str, Value) {
     }
 }
 
-/// The reasoning efforts a Codex model offers.
 fn efforts(model: &Value) -> Vec<&str> {
     model["supportedReasoningEfforts"]
         .as_array()
@@ -682,7 +619,6 @@ fn efforts(model: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The base id and optional effort from an ACP model choice (`model[effort]`).
 pub fn split_model_choice(value: &str) -> (&str, Option<&str>) {
     match value.strip_suffix(']').and_then(|v| v.rsplit_once('[')) {
         Some((model, effort)) if !model.is_empty() && !effort.is_empty() => (model, Some(effort)),
@@ -690,8 +626,6 @@ pub fn split_model_choice(value: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Resolve a model choice against Codex's model catalog. A bare model keeps
-/// the current effort when the model supports it, otherwise uses its default.
 pub(super) fn resolve_model_choice(
     models: &[Value],
     value: &str,
@@ -731,7 +665,6 @@ pub(super) fn resolve_model_choice(
     Ok((model_id, effort))
 }
 
-/// A model's default effort, if it offers efforts.
 pub(super) fn default_effort(models: &[Value], model: &str) -> Option<String> {
     let (base, _) = split_model_choice(model);
     let m = models.iter().find(|m| {
@@ -748,7 +681,6 @@ pub(super) fn default_effort(models: &[Value], model: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// Whether `effort` is one of `model`'s (true for an unknown model).
 pub(super) fn effort_valid(models: &[Value], model: &str, effort: &str) -> bool {
     let (base, _) = split_model_choice(model);
     models
@@ -762,8 +694,6 @@ pub(super) fn effort_valid(models: &[Value], model: &str, effort: &str) -> bool 
         .is_none_or(|m| efforts(m).contains(&effort))
 }
 
-/// The session config options: mode, model (with each model's efforts in
-/// `_meta.reasoningEfforts`) and the current model's reasoning effort.
 pub(super) fn config_options(
     models: &[Value],
     auto_review: bool,
@@ -846,7 +776,6 @@ pub(super) fn config_options(
     Value::Array(opts)
 }
 
-/// ACP `mcpServers` as Codex's `mcp_servers` config table.
 pub fn mcp_config(servers: &Value) -> Value {
     let mut out = Map::new();
     for s in servers.as_array().into_iter().flatten() {
@@ -915,7 +844,6 @@ mod tests {
         );
     }
 
-    /// A running command may outlive its turn, so its update says so until it finishes.
     #[test]
     fn running_commands_outlive_their_turn_until_they_finish() {
         let running = json!({"type": "commandExecution", "id": "c1", "command": "sleep 30", "status": "inProgress"});
@@ -1077,8 +1005,6 @@ mod tests {
         json!({"outcome": {"outcome": "selected", "optionId": id}})
     }
 
-    /// TS codex-app-server-agent.test.ts: "offers the persistence choices from a Codex MCP
-    /// elicitation and returns the selected one".
     #[test]
     fn mcp_elicitation_offers_persistence_choices() {
         let params = computer_use(json!(["session", "always", "forever"]));
@@ -1101,7 +1027,6 @@ mod tests {
         );
     }
 
-    /// TS: "offers a single persistence choice from a Codex MCP elicitation".
     #[test]
     fn mcp_elicitation_offers_a_single_persistence_choice() {
         let params = computer_use(json!("session"));
@@ -1119,14 +1044,12 @@ mod tests {
             mcp_elicitation_reply(&params, picked(&selected("mcp_persist_session"))),
             json!({"action": "accept", "content": {}, "_meta": {"persist": "session"}})
         );
-        // A choice Codex did not offer persists nothing.
         assert_eq!(
             mcp_elicitation_reply(&params, picked(&selected("mcp_persist_always"))),
             json!({"action": "accept", "content": {}, "_meta": null})
         );
     }
 
-    /// TS: "replies without persistence when the user allows a Codex MCP elicitation once".
     #[test]
     fn mcp_elicitation_allowed_once_persists_nothing() {
         let params = computer_use(json!(["session", "always"]));
@@ -1144,7 +1067,6 @@ mod tests {
         );
     }
 
-    /// TS `mapMcpToolCallItem`: Codex names the server, so the call carries `mcp` as is.
     #[test]
     fn mcp_tool_call_names_its_server_and_tool() {
         let item = json!({"type": "mcpToolCall", "id": "m1", "status": "inProgress",
@@ -1161,8 +1083,6 @@ mod tests {
         );
     }
 
-    /// TS `handleMcpElicitationRequest`: an approval without persistence choices is a plain
-    /// allow or deny; URL elicitations and forms with required fields are declined.
     #[test]
     fn mcp_elicitation_without_choices_and_declined_shapes() {
         let mut params = computer_use(Value::Null);

@@ -1,6 +1,3 @@
-//! Translated from `plugins/codex-usage-source/server/{usage,stores}.test.ts` (the Codex CLI store
-//! cases). HTTP goes to a local axum server standing in for chatgpt.com.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -131,7 +128,6 @@ async fn discover(scope: &UsageScope) -> Vec<UsageAccount> {
         .expect("discover")
 }
 
-/// `accountFor`: the key and label discovery gives the CLI login in `dir`.
 async fn account_for(dir: &Path) -> (String, Option<String>) {
     let dir_str = dir.to_string_lossy();
     let accounts = discover(&global(dir, &[("CODEX_HOME", &dir_str)], None)).await;
@@ -149,7 +145,6 @@ async fn fetch_with(dir: &Path, server: &Server) -> UsageReport {
         .await
 }
 
-/// Writes a default login in a fresh home and fetches `body`.
 async fn fetch_body(body: Value) -> AvailableReport {
     let dir = home();
     write_auth(dir.path(), "fixture-supplied", None);
@@ -250,7 +245,6 @@ fn codex_input_requires_a_route_and_rejects_raw_credentials() {
         assert!(Input::parse(&input).is_err(), "{input}");
     }
     assert!(Input::parse(&json!({ "route": { "store": "codex", "path": "/a" } })).is_ok());
-    // Other stores are valid TS inputs but deferred here.
     let deferred = Input::parse(&json!({ "route": { "store": "pi", "path": "/a" } }));
     assert_eq!(
         deferred.expect_err("deferred"),
@@ -317,7 +311,6 @@ async fn codex_positive_credit_balance_is_ok() {
     let report = fetch_body(json!({ "credits": { "balance": 12.5 } })).await;
     assert_eq!(report.balances[0].remaining, Some(12.5));
     assert_eq!(report.balances[0].tone, Some(Tone::Ok));
-    // A credits object without a balance is no balance.
     let report = fetch_body(json!({ "credits": {} })).await;
     assert!(report.balances.is_empty());
 }
@@ -489,7 +482,6 @@ async fn codex_other_failures_are_errors() {
         let message = error(fetch_with(dir.path(), &server).await);
         assert!(!message.is_empty(), "{body}");
     }
-    // The store vanished between discovery and fetch.
     std::fs::remove_file(dir.path().join("auth.json")).expect("rm");
     let server = serve(200, "{}").await;
     assert_eq!(
@@ -543,7 +535,6 @@ async fn codex_auth_account_claim_survives_token_rotation() {
     assert_eq!(label, None);
     assert_eq!(key.len(), 64);
     assert!(key.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
-    // `hashAccountKey(JSON.stringify(route))`, key order included.
     let route = format!(
         r#"{{"store":"codex","path":{}}}"#,
         serde_json::to_string(&auth_path(dir.path())).expect("json")
@@ -554,7 +545,6 @@ async fn codex_auth_account_claim_survives_token_rotation() {
 #[tokio::test]
 async fn codex_account_claims_fall_back_in_ts_order() {
     let dir = home();
-    // A top-level access claim, then the id_token's auth claim.
     let access = jwt(&json!({ "chatgpt_account_id": "top-level" }));
     write_json(
         &dir.path().join("auth.json"),
@@ -567,7 +557,6 @@ async fn codex_account_claims_fall_back_in_ts_order() {
         &json!({ "tokens": { "access_token": "opaque", "id_token": id } }),
     );
     assert_eq!(account_for(dir.path()).await.0, "from-id");
-    // The access token's profile email wins over its plain email and the id token's.
     let access = jwt(&json!({
         "https://api.openai.com/profile": { "email": "profile@example.test" },
         "email": "plain@example.test"
@@ -581,7 +570,6 @@ async fn codex_account_claims_fall_back_in_ts_order() {
         account_for(dir.path()).await,
         ("a".into(), Some("profile@example.test".into()))
     );
-    // Empty claims are ignored; padded base64 still decodes.
     let payload = base64::engine::general_purpose::URL_SAFE
         .encode(json!({ "email": "", "chatgpt_account_id": "padded" }).to_string());
     write_json(
@@ -653,7 +641,6 @@ async fn codex_reports_a_rejected_login_for_401_and_403() {
     }
 }
 
-// Issue #4165: the primary slot contains the only weekly window.
 #[tokio::test]
 async fn codex_names_a_seven_day_only_primary_window_from_its_reported_duration() {
     let report = fetch_body(json!({
@@ -693,11 +680,8 @@ async fn codex_reports_every_named_additional_limit_with_its_own_duration_identi
                 "metered_feature": "another",
                 "rate_limit": { "primary_window": { "used_percent": 4, "limit_window_seconds": 7200 } }
             },
-            // No identity: skipped.
             { "rate_limit": { "primary_window": { "used_percent": 9 } } },
-            // Only a name, with characters encodeURIComponent escapes.
             { "limit_name": "Team quota/EU", "metered_feature": "", "rate_limit": { "primary_window": { "used_percent": 2, "limit_window_seconds": 90 } } },
-            // A null rate limit contributes nothing.
             { "limit_name": "Idle", "rate_limit": null }
         ]
     }))
@@ -772,7 +756,6 @@ async fn codex_duration_names_cover_every_unit() {
     }
 }
 
-/// The app pins "weekly" by window id; the id must not depend on which slot carries it.
 #[tokio::test]
 async fn codex_a_weekly_window_keeps_its_id_when_the_provider_moves_it_between_slots() {
     for primary_weekly in [false, true] {
@@ -864,7 +847,6 @@ async fn codex_zero_and_negative_lengths_are_unknown_and_missing_usage_is_defaul
         report.windows[2].short_label.as_deref(),
         Some("Code review")
     );
-    // zod coerces an explicit null `used_percent` to 0.
     let secondary = &report.windows[1];
     assert_eq!(
         (secondary.used_pct, secondary.remaining_pct, secondary.tone),
@@ -961,7 +943,6 @@ async fn codex_session_without_codex_home_reads_home_dot_codex() {
     let dir = home();
     write_auth(&dir.path().join(".codex"), "t", Some("from-home"));
     let home_str = dir.path().to_string_lossy().into_owned();
-    // HOME wins over the scope's default home, USERPROFILE is the next fallback.
     for env_pairs in [
         [("HOME", home_str.as_str())],
         [("USERPROFILE", home_str.as_str())],
@@ -983,14 +964,11 @@ fn ids_of(accounts: &[UsageAccount]) -> Vec<&str> {
     accounts.iter().map(|a| a.key.as_str()).collect()
 }
 
-// From stores.test.ts: "Codex and OpenCode discover accounts in preference order with XDG and
-// CODEX_HOME", Codex part.
 #[tokio::test]
 async fn codex_global_discovery_prefers_codex_home_then_home_dot_codex() {
     let dir = home();
     let codex = dir.path().join("codex");
     write_auth(&codex, "fixture-codex", Some("same"));
-    // Codex CLI never reads ~/.config/codex.
     write_auth(
         &dir.path().join(".config").join("codex"),
         "fixture-config",
@@ -1005,7 +983,6 @@ async fn codex_global_discovery_prefers_codex_home_then_home_dot_codex() {
         vec![auth_input(&codex), auth_input(&dir.path().join(".codex"))]
     );
     assert!(accounts.iter().all(|a| a.key == "same"));
-    // CODEX_HOME pointing at ~/.codex (trailing slash included) is one route.
     let dot_codex = format!("{}/.codex/", dir.path().to_string_lossy());
     let accounts = discover(&global(dir.path(), &[("CODEX_HOME", &dot_codex)], None)).await;
     assert_eq!(accounts.len(), 1);
@@ -1025,7 +1002,6 @@ async fn codex_suppresses_local_credentials_for_env_overrides_and_wrappers_but_k
     let custom = custom.as_str();
     let base = dir.path();
 
-    // A custom CODEX_HOME with a custom binary path still works.
     let accounts = discover(&session(
         base,
         "codex",
@@ -1039,7 +1015,6 @@ async fn codex_suppresses_local_credentials_for_env_overrides_and_wrappers_but_k
     .await;
     assert_eq!(ids_of(&accounts), vec!["work-acct"]);
 
-    // Exporting OPENAI_API_KEY alone does not override the ChatGPT login in auth.json.
     let key = [("HOME", h), ("OPENAI_API_KEY", "sk-openai-key")];
     let accounts = discover(&session(
         base,
@@ -1051,7 +1026,6 @@ async fn codex_suppresses_local_credentials_for_env_overrides_and_wrappers_but_k
     assert_eq!(ids_of(&accounts), vec!["default-acct"]);
     let accounts = discover(&global(base, &key, Some(launch("codex", &[], &key)))).await;
     assert_eq!(ids_of(&accounts), vec!["default-acct"]);
-    // `codex.exe` and `CODEX.CMD` are the default binary too.
     for command in ["C:\\tools\\codex.exe", "CODEX.CMD", "  codex  "] {
         let accounts = discover(&global(
             base,
@@ -1062,7 +1036,6 @@ async fn codex_suppresses_local_credentials_for_env_overrides_and_wrappers_but_k
         assert_eq!(ids_of(&accounts), vec!["default-acct"], "{command}");
     }
 
-    // Session scope skips local logins for Codex env overrides and wrappers.
     let session_overrides: Vec<(Env, Option<Launch>)> = vec![
         (vec![("CODEX_API_KEY", "sk-codex-key")], None),
         (vec![("CODEX_ACCESS_TOKEN", "at-codex-token")], None),
@@ -1105,7 +1078,6 @@ async fn codex_suppresses_local_credentials_for_env_overrides_and_wrappers_but_k
         );
     }
 
-    // Global scope skips local logins for wrappers and Codex env overrides.
     assert!(
         discover(&global(
             base,
@@ -1140,7 +1112,6 @@ async fn codex_suppresses_local_credentials_for_env_overrides_and_wrappers_but_k
             "{name}"
         );
     }
-    // A whitespace-only override is no override.
     let accounts = discover(&global(base, &[("HOME", h), ("CODEX_API_KEY", "  ")], None)).await;
     assert_eq!(ids_of(&accounts), vec!["default-acct"]);
 }
@@ -1200,8 +1171,6 @@ fn codex_plugin_contributes_the_codex_source() {
     assert!(meta.icon.as_deref().is_some_and(|i| i.starts_with("<svg")));
 }
 
-/// Reads the real Codex login on this machine and asks chatgpt.com. Run with
-/// `cargo test -p paseo-plugins codex_live -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore = "reads the real ~/.codex/auth.json and calls chatgpt.com"]
 async fn codex_live_report() {

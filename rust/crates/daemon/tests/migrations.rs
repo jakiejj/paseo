@@ -1,10 +1,3 @@
-//! W2: every crate's real migration list. Each step's resulting schema is
-//! pinned in `migrations.lock`, so editing a released step (instead of
-//! appending one) fails here, and a database built at every past version
-//! upgrades to the current schema. After appending a step, record it with
-//! `PASEO_UPDATE_MIGRATIONS=1 cargo test -p paseo-daemon --test migrations`.
-//! Entries already in the lock are never rewritten.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -15,7 +8,6 @@ fn lock_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/migrations.lock")
 }
 
-/// `(owner, version) -> hash`.
 fn read_lock() -> anyhow::Result<BTreeMap<(String, usize), String>> {
     let text = std::fs::read_to_string(lock_path()).unwrap_or_default();
     let mut out = BTreeMap::new();
@@ -33,8 +25,6 @@ fn read_lock() -> anyhow::Result<BTreeMap<(String, usize), String>> {
     Ok(out)
 }
 
-/// Comment-free, whitespace-collapsed `sqlite_master`, minus FTS shadow tables
-/// (SQLite's own, they follow its version, not ours).
 fn schema(c: &Connection) -> anyhow::Result<String> {
     let mut s = c.prepare(
         "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master
@@ -66,7 +56,6 @@ fn schema(c: &Connection) -> anyhow::Result<String> {
     Ok(out)
 }
 
-/// Schema after the first `n` steps of `m` on an empty database.
 fn schema_at(m: &Migrations, n: usize) -> anyhow::Result<String> {
     let c = Connection::open_in_memory()?;
     for step in &m.steps[..n] {
@@ -130,8 +119,6 @@ fn every_past_version_upgrades_to_the_current_schema() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("paseo.db");
         {
-            // Db::open applies today's database-owned steps immediately.
-            // Construct the older file before opening it with the new build.
             let mut connection = Connection::open(&path)?;
             let tx = connection.transaction()?;
             tx.pragma_update(None, "user_version", FORMAT_VERSION)?;
@@ -139,8 +126,6 @@ fn every_past_version_upgrades_to_the_current_schema() -> anyhow::Result<()> {
                 "CREATE TABLE schema_migrations (owner TEXT PRIMARY KEY, version INTEGER NOT NULL)",
             )?;
             for m in &all {
-                // Even a v3 database opened before daemon initialization has
-                // its first database-owned step, which creates the kv table.
                 let n = if m.owner == "db" { past.max(1) } else { past }.min(m.steps.len());
                 for step in &m.steps[..n] {
                     step(&tx)?;

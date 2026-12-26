@@ -1,4 +1,3 @@
-//! Shared transcript files and per-file summary caching.
 use paseo_plugin::EnvLookup;
 use std::collections::HashMap;
 use std::io::BufRead;
@@ -10,7 +9,6 @@ pub fn canonical(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
-/// `$<var>` when set, else `~/<default>`: where a CLI keeps its state.
 pub fn home_state(env: EnvLookup<'_>, var: &str, default: &str) -> Option<PathBuf> {
     env(var)
         .filter(|v| !v.is_empty())
@@ -18,9 +16,6 @@ pub fn home_state(env: EnvLookup<'_>, var: &str, default: &str) -> Option<PathBu
         .or_else(|| env("HOME").map(|h| Path::new(&h).join(default)))
 }
 
-/// One transcript line, parsed as JSON's own readers would (TS): invalid
-/// UTF-8 becomes U+FFFD, and so does a `\uXXXX` escape of an unpaired
-/// surrogate (Claude Code writes one when it cuts a string mid-pair).
 pub fn parse_line<T: serde::de::DeserializeOwned>(buf: &[u8]) -> Option<T> {
     if let Ok(v) = serde_json::from_slice(buf) {
         return Some(v);
@@ -33,7 +28,6 @@ pub fn parse_line<T: serde::de::DeserializeOwned>(buf: &[u8]) -> Option<T> {
     serde_json::from_slice(&fixed).ok()
 }
 
-/// The UTF-16 unit of the `\uXXXX` escape `b` starts with.
 fn escape_unit(b: &[u8]) -> Option<u16> {
     if !b.starts_with(b"\\u") {
         return None;
@@ -42,12 +36,6 @@ fn escape_unit(b: &[u8]) -> Option<u16> {
     u16::from_str_radix(hex, 16).ok()
 }
 
-/// Appends JSON bytes `input` to `out` as JS reads them: each invalid UTF-8
-/// sequence becomes U+FFFD (as `String::from_utf8_lossy`), and each
-/// `\uXXXX` escape of an unpaired surrogate becomes `\uFFFD`. Paired
-/// escapes and escaped backslashes are left alone. Returns the bytes
-/// consumed: unless `eof`, a tail the next bytes could still change is left
-/// for the next call.
 pub fn sanitize(input: &[u8], eof: bool, out: &mut Vec<u8>) -> usize {
     let high = |u: u16| (0xD800..0xDC00).contains(&u);
     let low = |u: u16| (0xDC00..0xE000).contains(&u);
@@ -73,7 +61,6 @@ pub fn sanitize(input: &[u8], eof: bool, out: &mut Vec<u8>) -> usize {
                     continue;
                 }
                 Some(_) => 6,
-                // Another escape, `\\` included.
                 None => rest.len().min(2),
             };
             out.extend_from_slice(&rest[..take]);
@@ -107,9 +94,7 @@ pub fn sanitize(input: &[u8], eof: bool, out: &mut Vec<u8>) -> usize {
     i
 }
 
-/// Transcript summaries kept; the cache is dropped when it grows past this.
 const CACHE_FILES: usize = 512;
-/// Per-file summaries, valid while the file's length and mtime hold.
 pub type SummaryCache<T> = Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, Arc<T>)>>;
 
 pub fn cached<T>(cache: &SummaryCache<T>, path: &Path, build: impl FnOnce(&Path) -> T) -> Arc<T> {
@@ -119,7 +104,6 @@ pub fn cached<T>(cache: &SummaryCache<T>, path: &Path, build: impl FnOnce(&Path)
     }
 }
 
-/// [`cached`] for a summary that can fail. A failure is not kept, so the next call retries.
 pub fn try_cached<T, E>(
     cache: &SummaryCache<T>,
     path: &Path,
@@ -146,7 +130,6 @@ pub fn try_cached<T, E>(
     Ok(s)
 }
 
-/// Consume the rest of the current line without buffering it.
 pub fn skip_line(r: &mut impl BufRead) -> std::io::Result<()> {
     loop {
         let chunk = r.fill_buf()?;

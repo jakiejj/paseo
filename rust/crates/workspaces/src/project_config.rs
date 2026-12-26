@@ -1,6 +1,3 @@
-//! The editor sees the repo file, never the host's overrides. Saving it does
-//! not grant trust. Execution still checks the hash of the gated sections.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -161,7 +158,6 @@ async fn handle(
     )
     .await
     {
-        // As in TS, settings belong to known projects, not to any host directory.
         Ok((workspace, rel)) if workspace.id.is_some() => {
             let updated = edit.is_some();
             let path = workspace.path.clone();
@@ -257,7 +253,6 @@ fn section<'a>(doc: &'a mut DocumentMut, name: &str) -> SettingsResult<&'a mut d
         .ok_or(InvalidProjectConfig)
 }
 
-// Updating existing values in place keeps key order, quoting and inline comments.
 fn replace(table: &mut dyn TableLike, key: &str, mut value: toml_edit::Value) {
     if let Some(old) = table.get_mut(key).and_then(Item::as_value_mut) {
         *value.decor_mut() = old.decor().clone();
@@ -358,7 +353,6 @@ fn access(
     let result = (|| {
         let mut f = fs::File::create_new(&tmp).map_err(|_| WriteFailed)?;
         f.write_all(text.as_bytes()).map_err(|_| WriteFailed)?;
-        // Even a same-size edit inside one clock tick must retire the old revision.
         if let Some(old) = expected
             && files::mtime_ms(&f.metadata().map_err(|_| WriteFailed)?) <= old.mtime_ms
         {

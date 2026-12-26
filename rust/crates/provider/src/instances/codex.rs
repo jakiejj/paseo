@@ -1,5 +1,3 @@
-//! Codex's instance hooks. A port of `providers/codex/{instance-hooks,home,model-provider}.ts`.
-
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,12 +14,9 @@ use super::{
     settings,
 };
 
-/// The variable that names Codex's home.
 pub const HOME_VARIABLE: &str = "CODEX_HOME";
-/// The directory setting's key.
 pub const DIRECTORY_KEY: &str = "codexHome";
 
-/// What would sign a launch in, or send it somewhere else, behind the instance's back.
 pub const AMBIENT_AUTH_ENV: [&str; 4] = [
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
@@ -29,15 +24,12 @@ pub const AMBIENT_AUTH_ENV: [&str; 4] = [
     "CODEX_ACCESS_TOKEN",
 ];
 
-/// The entries of a Codex home that hold no login and no state.
 const STATIC_ENTRIES: [&str; 3] = ["AGENTS.md", "skills", "rules"];
 
 const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// The name of the model provider an API key alone selects.
 pub const API_KEY_PROVIDER_NAME: &str = "OpenAI API key";
 
-/// Codex's own model providers, which no instance may redefine.
 const BUILTIN_MODEL_PROVIDERS: [&str; 6] = [
     "openai",
     "ollama",
@@ -47,7 +39,6 @@ const BUILTIN_MODEL_PROVIDERS: [&str; 6] = [
     "gcp",
 ];
 
-/// An OpenAI-compatible base URL as Codex expects it, ending in `/v1`. `None` when blank.
 pub fn normalize_base_url(value: &str) -> Option<String> {
     let trimmed = js_trim(value);
     if trimmed.is_empty() {
@@ -61,15 +52,10 @@ pub fn normalize_base_url(value: &str) -> Option<String> {
     })
 }
 
-/// The key of a Paseo provider's own entry in Codex's `model_providers`. Codex saves it on each
-/// thread. A colon is forbidden in Paseo ids, so it cannot override one of Codex's built-ins.
 pub fn model_provider_key(id: &str) -> String {
     format!("paseo:{id}")
 }
 
-/// The `-c` arguments that define and select the model provider of instance `id`. With
-/// `environment_key` it reads `OPENAI_API_KEY` from the environment instead of using Codex's
-/// login; the key itself never reaches argv or disk.
 pub fn model_provider_args(
     id: &str,
     name: &str,
@@ -82,7 +68,6 @@ pub fn model_provider_args(
     args
 }
 
-/// The `-c` arguments of one `model_providers` entry.
 fn provider_table(key: &str, name: &str, base_url: &str, environment_key: bool) -> Vec<String> {
     let mut config = vec![
         ("name", json!(name)),
@@ -104,9 +89,6 @@ fn provider_table(key: &str, name: &str, base_url: &str, environment_key: bool) 
         .collect()
 }
 
-/// The `-c` arguments that send instance `id` to the endpoint in the environment it launches
-/// with, or none without one (`buildCodexCustomProviderConfig`). Codex itself reads no
-/// `OPENAI_BASE_URL`.
 pub fn custom_provider_args(id: &str, label: &str, env: &BTreeMap<String, String>) -> Vec<String> {
     let Some(base_url) = env
         .get("OPENAI_BASE_URL")
@@ -118,8 +100,6 @@ pub fn custom_provider_args(id: &str, label: &str, env: &BTreeMap<String, String
         .get("OPENAI_API_KEY")
         .is_some_and(|key| !js_trim(key).is_empty());
     let mut args = model_provider_args(id, label, &base_url, environment_key);
-    // Codex resolves an existing thread by the provider key saved on it, which was once the bare
-    // id.
     if !BUILTIN_MODEL_PROVIDERS.contains(&id) {
         args.extend(provider_table(id, label, &base_url, environment_key));
     }
@@ -135,7 +115,6 @@ fn home(ctx: &InstanceContext) -> InstanceResult<Option<ResolvedDirectory>> {
     select_home(&ctx.env, HOME_VARIABLE, chosen).for_launch(&ctx.id)
 }
 
-/// What the instance adds to a launch.
 pub fn resolve(ctx: &InstanceContext) -> InstanceResult<ResolvedInstance> {
     let home = home(ctx)?;
     let isolated = home.is_some();
@@ -171,8 +150,6 @@ pub fn sign_in_command(ctx: &InstanceContext) -> InstanceResult<Option<Vec<Strin
     Ok(Some(variable.into_iter().chain(login).collect()))
 }
 
-/// `config.toml` with the login kept in `auth.json`, or `None` when the user already chose a
-/// store: `/^[ \t]*["']?cli_auth_credentials_store["']?[ \t]*=/m`.
 pub fn config_with_file_login(config: &str) -> Option<String> {
     let config = config.strip_prefix('\u{feff}').unwrap_or(config);
     let blank = |c: char| c == ' ' || c == '\t';
@@ -184,24 +161,20 @@ pub fn config_with_file_login(config: &str) -> Option<String> {
             .map(|rest| rest.strip_prefix(quote).unwrap_or(rest))
             .is_some_and(|rest| rest.trim_start_matches(blank).starts_with('='))
     };
-    // JavaScript's line terminators.
     if config
         .split(['\n', '\r', '\u{2028}', '\u{2029}'])
         .any(chooses)
     {
         return None;
     }
-    // A top-level key has to come before the first table, so it goes first.
     Some(format!("cli_auth_credentials_store = \"file\"\n{config}"))
 }
 
 pub struct CodexHooks {
-    /// The user's own Codex home, which static entries are shared from.
     user_home: Option<PathBuf>,
 }
 
 impl CodexHooks {
-    /// The hooks of this host's Codex. Codex reads an empty `CODEX_HOME` as unset.
     pub fn system() -> Self {
         Self {
             user_home: std::env::var_os(HOME_VARIABLE)
@@ -221,7 +194,6 @@ impl CodexHooks {
 fn keep_login_in_file(home: &Path) -> InstanceResult<()> {
     let file = home.join("config.toml");
     let config = match std::fs::read(&file) {
-        // Rewriting text that is not UTF-8 would lose it.
         Ok(bytes) => String::from_utf8(bytes)
             .map_err(|_| InstanceError::Failed(format!("{} is not UTF-8.", file.display())))?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),

@@ -1,6 +1,3 @@
-//! `jj.status`: what a workspace's working copy and stack look like, read
-//! without a snapshot, plus the snapshot the topic takes first.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,7 +29,6 @@ struct JjActionRemotes {
     push: Vec<String>,
 }
 
-// Read local config once per menu opening. Never contact a remote or send URLs to the client.
 async fn action_remotes(ws: &paseo_jj::Workspace) -> ApiResult<JjActionRemotes> {
     let remotes = crate::repo::remote_list(ws.jj(), ws.root()).await;
     let names: Vec<_> = remotes.into_iter().map(|(name, _)| name).collect();
@@ -82,7 +78,6 @@ async fn action_remotes(ws: &paseo_jj::Workspace) -> ApiResult<JjActionRemotes> 
     Ok(result)
 }
 
-/// Most changes `WorkspaceJj.stack` lists.
 pub const STACK_LIMIT: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -133,8 +128,6 @@ pub struct JjConflict {
     pub paths: Vec<String>,
 }
 
-/// Read the status of `ws`. Reads only: no snapshot, no operation, no lock.
-/// Files on disk that jj has not snapshotted yet are not in `files`.
 pub async fn read_status(
     ws: &paseo_jj::Workspace,
     names: &Names,
@@ -193,8 +186,6 @@ fn one(changes: Vec<Change>, what: &str) -> ApiResult<Change> {
         .ok_or_else(|| internal(format!("jj log printed no change for {what}")))
 }
 
-/// `@` against its parent, without patches (the patch is only for the diff
-/// view).
 async fn working_copy_files(ws: &paseo_jj::Workspace) -> ApiResult<Vec<JjFile>> {
     let out = ws
         .read()
@@ -219,12 +210,6 @@ async fn working_copy_files(ws: &paseo_jj::Workspace) -> ApiResult<Vec<JjFile>> 
         .collect())
 }
 
-/// The working copy was left behind by another operation: its checkout
-/// records an operation whose `@` differs from the repo's current `@`.
-///
-/// Reads the checkout file jj writes (`.jj/working_copy/checkout`: field 2,
-/// the 64-byte operation id), so this costs two reads and no lock. The
-/// format is jj 0.48's; any other layout answers `false`.
 async fn is_stale(ws: &paseo_jj::Workspace) -> bool {
     let Some(op) = checkout_op(ws.root()) else {
         return false;
@@ -248,8 +233,6 @@ async fn is_stale(ws: &paseo_jj::Workspace) -> bool {
     matches!((now, then), (Ok(a), Ok(b)) if a != b)
 }
 
-/// Run a jj write. If another operation left the working copy stale, bring
-/// it up to date without losing edits ([`recover`]) and run the write again.
 pub async fn write<S: AsRef<str>>(ws: &paseo_jj::Workspace, args: &[S]) -> ApiResult<String> {
     match ws.write().run(args).await {
         Err(e) if is_stale_error(&e) => {
@@ -260,7 +243,6 @@ pub async fn write<S: AsRef<str>>(ws: &paseo_jj::Workspace, args: &[S]) -> ApiRe
     }
 }
 
-/// Record files on disk into `@`, recovering a stale working copy first.
 pub async fn snapshot(ws: &paseo_jj::Workspace) -> ApiResult<()> {
     match ws.snapshot().await {
         Err(e) if is_stale_error(&e) => {
@@ -271,8 +253,6 @@ pub async fn snapshot(ws: &paseo_jj::Workspace) -> ApiResult<()> {
     }
 }
 
-/// Bring a stale working copy up to date and squash the edits update-stale
-/// strands in a divergent copy back into `@` ([`paseo_jj::stale`]).
 pub async fn recover(ws: &paseo_jj::Workspace) -> ApiResult<()> {
     use paseo_jj::stale::{self, Outcome};
     let log = |revset: String, template: &'static str| async move {
@@ -327,10 +307,6 @@ pub async fn recover(ws: &paseo_jj::Workspace) -> ApiResult<()> {
     Ok(())
 }
 
-/// A workspace `jj workspace forget` removed outside Paseo keeps its directory
-/// and `.jj`, but every jj command in it fails. It is no longer a jj
-/// workspace, so it answers like a directory that never was one: clients that
-/// read status before acting (archive asks what it would lose) can go on.
 fn forgotten(e: ApiError, path: &str) -> ApiError {
     let gone = |s: &str| s.contains("doesn't have a working-copy commit");
     if gone(&e.message) || gone(super::ops::stderr(&e)) {
@@ -385,8 +361,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
                     None
                 };
                 let guard = v.watchers.acquire(&req.ctx, &p.workspace_id, ws.clone());
-                // Taken after the watch starts listening, so a change right after
-                // the snapshot still arrives as a delta.
                 let snap_ws = ws.clone();
                 let names = jw.names.clone();
                 let id = p.workspace_id.clone();
@@ -425,8 +399,6 @@ pub fn register(reg: &mut Registry, vcs: Arc<Vcs>) {
     reg.topic_events::<WorkspaceJj, WorkspaceJj>(watch::TOPIC);
 }
 
-// The shim replaces this file atomically. Missing or unreadable advisory
-// metadata must never prevent inspecting or committing the working copy.
 pub(super) const TEAM_FILE: &str = "paseo-team.json";
 
 fn live_claims(root: &Path) -> BTreeMap<PathBuf, String> {

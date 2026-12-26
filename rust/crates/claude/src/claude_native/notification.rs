@@ -1,6 +1,3 @@
-//! Task notifications as Claude Code records them: a user message, a system
-//! record or a queue operation. Port of `task-notification-tool-call.ts`. Pure.
-
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
@@ -10,7 +7,6 @@ use super::js::{trim, trimmed};
 
 const MARKER: &str = "<task-notification>";
 
-/// `TaskNotificationEnvelope`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Envelope {
     pub(crate) notification_id: Option<String>,
@@ -23,8 +19,6 @@ pub(crate) struct Envelope {
     pub(crate) raw_text: Option<String>,
 }
 
-/// Port of `collectUserContentParts` and `extractUserContentText`. A block with a
-/// field of another type rejects the whole content.
 fn user_content_text(content: &Value) -> Option<String> {
     let mut parts = vec![];
     match content {
@@ -45,9 +39,7 @@ fn user_content_text(content: &Value) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
-/// The text between each `<tag>` and the next `</tag>`, in any case.
 fn tags<'a>(text: &'a str, tag: &str) -> Vec<&'a str> {
-    // ASCII lower case keeps byte offsets, and `/i` without `/u` folds no other letter to ASCII.
     let lower = text.to_ascii_lowercase();
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     let (mut out, mut from) = (vec![], 0);
@@ -66,12 +58,10 @@ fn non_empty(text: &str) -> Option<String> {
     Some(trim(text)).filter(|t| !t.is_empty()).map(String::from)
 }
 
-/// Port of `readTaskNotificationTagValue`.
 fn tag(text: &str, tag: &str) -> Option<String> {
     tags(text, tag).first().and_then(|t| non_empty(t))
 }
 
-/// Port of `readTaskNotificationTaskIds`.
 fn task_ids(raw_text: Option<&str>, structured: Option<&Value>) -> Vec<String> {
     let mut ids: Vec<String> = structured.and_then(trimmed).into_iter().collect();
     for tagged in raw_text.map(|t| tags(t, "task-id")).unwrap_or_default() {
@@ -84,7 +74,6 @@ fn task_ids(raw_text: Option<&str>, structured: Option<&Value>) -> Vec<String> {
     ids
 }
 
-/// Port of `parseTaskNotificationFromUserContent`.
 pub(crate) fn from_user_content(
     content: &Value,
     message_id: Option<&str>,
@@ -103,7 +92,6 @@ pub(crate) fn from_user_content(
     })
 }
 
-/// `TaskNotificationHistoryRecordSchema`: a field of another type rejects the record.
 fn history_record(record: &Value) -> Option<&Map<String, Value>> {
     let record = record.as_object()?;
     for key in [
@@ -134,7 +122,6 @@ fn text<'a>(record: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     record.get(key).and_then(Value::as_str)
 }
 
-/// Port of `parseTaskNotificationFromSystemRecord`.
 pub(crate) fn from_system_record(record: &Value) -> Option<Envelope> {
     let r = history_record(record)?;
     let kind = text(r, "type");
@@ -166,12 +153,10 @@ pub(crate) fn from_system_record(record: &Value) -> Option<Envelope> {
     })
 }
 
-/// Port of `isTaskNotificationUserContent`.
 pub(crate) fn is_task_notification(content: &Value) -> bool {
     user_content_text(content).is_some_and(|t| t.contains(MARKER))
 }
 
-/// Port of `parseTaskNotificationHistoryRecord`.
 pub(crate) fn from_history_record(record: &Value) -> Option<Envelope> {
     let r = history_record(record)?;
     match r.get("message") {
@@ -184,8 +169,6 @@ pub(crate) fn from_history_record(record: &Value) -> Option<Envelope> {
     }
 }
 
-/// Port of `readTaskNotificationOutcomeFromHistoryRecord`: only what Claude Code
-/// itself recorded says how a task ended, not a message that quotes a notification.
 pub(crate) fn outcome(record: &Value) -> Option<Envelope> {
     let r = history_record(record)?;
     match text(r, "type") {
@@ -201,9 +184,6 @@ pub(crate) fn outcome(record: &Value) -> Option<Envelope> {
     from_history_record(record)
 }
 
-/// Port of `assignTaskNotificationReplayIds`, for one transcript traversal. Queue
-/// bookkeeping and delivery are separate records of one occurrence. Each source counts
-/// repeated identical bodies on its own, so a second event does not merge with the first.
 #[derive(Default)]
 pub(crate) struct ReplayIds(HashMap<(String, String), u64>);
 
@@ -233,8 +213,6 @@ impl ReplayIds {
     }
 }
 
-/// Port of `taskNotificationReplaySignature`. The rest of the body counts too: Monitor
-/// events share a summary but carry different `<event>`s.
 fn signature(e: &Envelope) -> String {
     let raw = e.raw_text.as_deref().unwrap_or_default();
     let raw = remove(raw, |lower| {
@@ -282,8 +260,6 @@ fn signature(e: &Envelope) -> String {
     )
 }
 
-/// `text.replace(pattern, "")`, where `matches` gives the length of a match at the
-/// start of the lower-cased rest.
 fn remove(text: &str, matches: impl Fn(&str) -> Option<usize>) -> String {
     let lower = text.to_ascii_lowercase();
     let (mut out, mut at) = (String::new(), 0);
@@ -309,7 +285,6 @@ fn sha1(text: &str) -> String {
         .collect()
 }
 
-/// Port of `normalizeTaskNotificationCallIdSegment`.
 fn call_id_segment(segment: &str) -> Option<String> {
     let mut out = String::new();
     let mut replaced = false;
@@ -325,7 +300,6 @@ fn call_id_segment(segment: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// Port of `buildTaskNotificationCallId`.
 fn call_id(e: &Envelope) -> String {
     if let Some(id) = e.notification_id.as_ref().filter(|id| !id.is_empty()) {
         return id.clone();
@@ -352,7 +326,6 @@ fn call_id(e: &Envelope) -> String {
     format!("task_notification_{}", &digest[..12])
 }
 
-/// Port of `toTaskNotificationToolCall`: the notification's row in the conversation.
 pub(crate) fn tool_call(e: &Envelope) -> Value {
     let status = e.status.as_deref().map(str::to_lowercase);
     let label = match (&e.summary, &status) {

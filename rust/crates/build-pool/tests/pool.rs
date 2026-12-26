@@ -11,7 +11,6 @@ use std::{
 
 const BIN: &str = env!("CARGO_BIN_EXE_paseo-build");
 
-// No unbounded waits if a regression deadlocks a nested command or leaks a lease.
 fn until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
     while !ready() {
@@ -116,7 +115,6 @@ fn nested_exec_uses_one_permit_while_other_builds_queue() {
     until(|| p.root().join("nested").exists());
     let mut next = Job::start(
         p.command(BIN)
-            // A stale environment references the same path but a different owner.
             .env(
                 "PASEO_BUILD_PERMIT",
                 p.root().canonicalize().expect("root").join("heavy-0"),
@@ -145,7 +143,6 @@ fn nested_exec_uses_one_permit_while_other_builds_queue() {
     );
 }
 
-/// Turbo's strict mode starts tasks without the variables that name the permit.
 #[test]
 fn nested_exec_without_the_environment_uses_its_ancestors_permit() {
     let p = Fixture::new();
@@ -161,7 +158,6 @@ fn nested_exec_without_the_environment_uses_its_ancestors_permit() {
     "#,
     ]));
     until(|| p.root().join("nested").exists());
-    // A process outside the job still waits.
     let mut next = Job::start(
         p.command(BIN)
             .args(["exec", "--", "touch", "second"])
@@ -202,7 +198,6 @@ fn metrics_preserve_signals_exit_codes_and_output_even_if_sampling_fails() {
     assert!(run("0", "true").status.success());
     let log = fs::read_to_string(p.root().join("builds.jsonl")).expect("read build log");
     assert!(!log.lines().last().expect("last job").contains("metrics"));
-    // An unreadable sample in an unused permit must not affect the first permit.
     fs::write(
         p.root().join("limits.json"),
         r#"{"slots":2,"heavy":2,"freeDiskGib":0,"freeMemoryMib":0}"#,
@@ -244,7 +239,6 @@ fn deploy_priority_waiters_pass_normal_waiters_in_arrival_order() {
     let mut normal = waiter("normal", None);
     let mut first = waiter("first", Some("deploy"));
     let mut second = waiter("second", Some("deploy"));
-    // A priority waiter waits for the running holder instead of preempting it.
     assert!(!p.root().join("order").exists());
     fs::write(p.root().join("release"), "").expect("release");
     assert!(holder.wait().success());
@@ -294,7 +288,6 @@ fn a_second_project_goes_next_when_the_first_fills_the_pool() {
         until(|| p.root().join(format!("{name}.started")).exists());
         job
     };
-    // One project may fill the pool.
     let mut first = hold("first");
     let mut second = hold("second");
     let wait = |dir: &str, name: &str| {
@@ -302,8 +295,6 @@ fn a_second_project_goes_next_when_the_first_fills_the_pool() {
         p.wait_log(&format!("{name}.log"), "waiting");
         job
     };
-    // Checkouts of one repository share its turn, and take turns inside it: "early" waits for
-    // the others because its checkout already has a job running.
     let mut jobs = [
         wait("one", "early"),
         wait("one-copy", "copy"),
@@ -359,7 +350,6 @@ fn more_checkouts_than_permits_take_turns() {
     for job in &mut jobs {
         assert!(job.wait().success());
     }
-    // One permit, so nobody is ever running when it frees: only past turns tell a from c.
     let order = fs::read_to_string(p.root().join("order")).expect("order");
     assert_eq!(order, "b1\nc1\na1\nb2\na2\na3\n");
 }
@@ -381,8 +371,6 @@ fn unknown_build_priority_is_rejected() {
 #[test]
 fn supervisor_crash_preserves_a_live_group_then_reclaims_the_permit() {
     let p = Fixture::new();
-    // Recreate the on-disk state after SIGKILL without leaving an orphan or
-    // relying on PID 1 to reap it in a CI container.
     let mut survivor = Job::start(p.command("sleep").arg("30").process_group(0));
     let heavy = p.root().join("heavy-0");
     fs::create_dir(&heavy).expect("permit");
@@ -551,7 +539,6 @@ printf '%s\n' "$@" > "$HOME/args"
 #[test]
 fn trunk_target_seeds_new_checkouts() {
     let p = Fixture::new();
-    // Rustup finds its toolchain through the real home.
     let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("home"));
     let dir = |key: &str, name: &str| {
         std::env::var_os(key).map_or_else(|| home.join(name), std::path::PathBuf::from)
@@ -569,7 +556,6 @@ fn trunk_target_seeds_new_checkouts() {
             .env("CARGO_HOME", &cargo_home)
             .env("RUSTUP_HOME", &rustup_home)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            // The toolchain itself, not a wrapper that needs the real home.
             .env("PATH", &path);
         for key in [
             "CARGO_TARGET_DIR",
@@ -657,7 +643,6 @@ fn trunk_target_seeds_new_checkouts() {
             .is_some_and(|r| r.starts_with("rustc "))
     );
     assert!(shown[0]["ageHours"].as_f64().is_some_and(|h| h < 1.0));
-    // A snapshot made by an older binary.
     let base = fs::read_dir(p.root().join("rust")).expect("rust").next();
     let about = base
         .expect("one")
@@ -678,7 +663,6 @@ fn trunk_target_seeds_new_checkouts() {
     assert!(ok && text.contains("Fresh seed-lib"), "{text}");
     assert_eq!(app("two").trim(), format!("1 {}/app", two.display()));
 
-    // Different content keeps an older time than the snapshot.
     git(p.root(), &["clone", "-q", "origin.git", "three"]);
     let lib = p.root().join("three/lib/src/lib.rs");
     fs::write(&lib, "pub const N: u8 = 3;\n").expect("edit");
@@ -704,8 +688,6 @@ fn trunk_target_seeds_new_checkouts() {
     ]));
     assert!(ok && text.contains("Compiling seed-lib"), "{text}");
 
-    // Force the first build into slot 1. When both are free the same project
-    // should reuse that target, even though slot 0 comes first.
     write(
         p.root().join("limits.json"),
         r#"{"slots":2,"heavy":1,"freeDiskGib":0,"freeMemoryMib":0}"#,
@@ -725,7 +707,6 @@ fn trunk_target_seeds_new_checkouts() {
         "{text}"
     );
 
-    // Bound the wait so a regression cannot block on our own lock.
     let one_lock = hold("slot-1");
     let mut fallback = Job::start(
         cmd(BIN, &one)
@@ -746,7 +727,6 @@ fn trunk_target_seeds_new_checkouts() {
         serde_json::json!(seeds),
         serde_json::json!([null, "hit", "hit", "off", null, null, null])
     );
-    // Every job says what it ran and where, so the log can be grouped by checkout and command.
     for line in log.lines() {
         let row: serde_json::Value = serde_json::from_str(line).expect("line");
         assert!(
@@ -762,7 +742,6 @@ fn trunk_target_seeds_new_checkouts() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 
-    // `origin` is the upstream repository here; the snapshot came from the fork.
     git(
         p.root(),
         &["clone", "-q", "-o", "fork", "origin.git", "five"],
@@ -862,7 +841,6 @@ esac"#,
     fs::write(p.root().join("release"), "")?;
     assert!(first.wait().success() && second.wait().success());
     if count()? == 2 {
-        // A filesystem without reflinks can only install privately.
         let probe = p.root().join("probe");
         let file = fs::File::open(p.root().join("count"))?;
         #[cfg(target_os = "linux")]
@@ -892,7 +870,6 @@ esac"#,
         "patched"
     );
     assert_eq!(count()?, 1);
-    // Flags that cannot change what a lockfile installs share it. Others can change its result.
     let flags = ["--prefer-offline", "--no-audit", "--no-fund"];
     assert!(install(&b, &flags).wait().success());
     assert_eq!(count()?, 1);
@@ -909,7 +886,6 @@ esac"#,
     assert!(start(&b).wait().success());
     assert_eq!(count()?, 3);
 
-    // A branch that keeps changing its inputs does not push out the trunk's install.
     let land = || -> anyhow::Result<()> {
         for args in [
             &["add", "-A"][..],
@@ -944,13 +920,11 @@ esac"#,
     assert_eq!(edit(&b, "branch 1")?, 4);
     assert_eq!(edit(&b, "branch 2")?, 5);
     assert_eq!(edit(&a, "patched")?, 5);
-    // Once the trunk moves on, its old install is the first to go.
     fs::write(a.join("patch.js"), "landed")?;
     land()?;
     assert_eq!(edit(&a, "landed")?, 6);
     assert_eq!(edit(&b, "branch 2")?, 6);
 
-    // A merge resolution can be on disk before Git records it in the index.
     let manifest = "app/package.json";
     fs::write(a.join(manifest), r#"{"name":"resolved"}"#)?;
     let stages = r#"

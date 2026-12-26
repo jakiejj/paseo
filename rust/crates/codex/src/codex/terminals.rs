@@ -1,6 +1,3 @@
-//! Port of CodexAppServerAgentSession's interrupted turn cleanup. A terminal
-//! list has no turn ID, so the list alone cannot decide what to terminate.
-
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,21 +27,15 @@ pub(super) struct Terminals {
 }
 
 impl Terminals {
-    // Interrupt acknowledgement may come after turn/completed. Register
-    // the interrupt, sweep included, before returning control to the next
-    // prompt.
     pub(super) fn track(&self, interrupt: impl std::future::Future<Output = ()> + Send + 'static) {
         self.cleanup.spawn(interrupt);
     }
 
-    /// Codex accepted the interrupt of `turn`: end the commands it started.
     pub(super) fn accepted(&self, app: &Arc<Conn>, thread: &str, turn: &str) {
         self.update(app, thread, turn, |record| record.accepted = true);
     }
 
     pub(super) async fn wait(&self) {
-        // Closing enables wait on an empty tracker. It still tracks tasks
-        // spawned for commands reported while the first sweep is pending.
         self.cleanup.close();
         if tokio::time::timeout(CLEANUP_WAIT, self.cleanup.wait())
             .await
@@ -83,7 +74,6 @@ impl Terminals {
             && item["status"] == "completed"
             && let Some(record) = lock(&self.turns).iter_mut().find(|t| t.id == turn)
         {
-            // A failed command can still be alive after an interrupt.
             record.running.remove(process);
         }
     }

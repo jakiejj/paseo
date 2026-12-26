@@ -1,13 +1,3 @@
-//! The Groq key behind dictation and the LLM. A key from the config file
-//! (`api_key`, or the `api_key_env` variable) wins. Otherwise the app can store
-//! one with `groq.key.set`; it lives in the OS keychain, or the kv table where
-//! there is none (`paseo_core::secrets`), and takes effect without a restart.
-//!
-//! The stored key is per host and never replicates: a host without a key
-//! already forwards dictation and LLM calls to a peer that has one, judged
-//! live by `groq.key.own`. No response, error, log line or `Debug` output
-//! carries the key.
-
 use std::sync::{Arc, Mutex};
 
 use paseo_core::Permission;
@@ -20,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use crate::config::Secret;
 
 const STORED_KEY: &str = "extras.groq_key";
-/// How often a stored key the secret store would not give at start is tried again.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub struct GroqKeys {
@@ -28,9 +17,7 @@ pub struct GroqKeys {
     llm_cfg: Option<Secret>,
     stored: Mutex<Option<Secret>>,
     secrets: Arc<dyn SecretStore>,
-    /// Held across a `set`'s store and swap so concurrent sets end in the same state on disk and in memory.
     set_lock: tokio::sync::Mutex<()>,
-    /// A `set` ran: a late load of the old stored key must not overwrite it.
     changed: std::sync::atomic::AtomicBool,
 }
 
@@ -46,10 +33,6 @@ impl std::fmt::Debug for GroqKeys {
 }
 
 impl GroqKeys {
-    /// Read the stored key. A store that fails (a macOS keychain whose
-    /// access prompt nobody has answered yet: a differently signed build
-    /// asks again) does not fail the daemon: it starts without the stored key
-    /// and keeps trying every [`RETRY`] until the store answers.
     pub async fn load(
         secrets: Arc<dyn SecretStore>,
         dictation_cfg: Option<Secret>,
@@ -100,8 +83,6 @@ impl GroqKeys {
         self.llm_cfg.is_some()
     }
 
-    /// Both capabilities have a config key, so a stored key would never be used.
-    /// With only one, the other falls back to the stored key.
     pub fn in_config(&self) -> bool {
         self.dictation_cfg.is_some() && self.llm_cfg.is_some()
     }
@@ -125,7 +106,6 @@ impl GroqKeys {
     }
 }
 
-/// Load the stored key once the store answers; ends with the keys.
 async fn retry(keys: std::sync::Weak<GroqKeys>, every: std::time::Duration) {
     loop {
         tokio::time::sleep(every).await;
@@ -260,7 +240,6 @@ mod tests {
         }
     }
 
-    /// `load` reads the key `groq.key.set` stored through the secret store.
     #[tokio::test]
     async fn load_reads_the_stored_key() -> anyhow::Result<()> {
         let secrets = sqlite();
@@ -274,8 +253,6 @@ mod tests {
         Ok(())
     }
 
-    /// A store that fails until the user allows access (a keychain prompt
-    /// nobody has clicked yet), then answers.
     struct PromptedStore {
         inner: Arc<dyn SecretStore>,
         allowed: std::sync::atomic::AtomicBool,
@@ -300,8 +277,6 @@ mod tests {
         }
     }
 
-    /// A keychain that does not answer at start does not stop the daemon:
-    /// the stored key is missing until it answers, then loads.
     #[tokio::test]
     async fn an_unanswered_keychain_loads_the_key_later() -> anyhow::Result<()> {
         let inner = sqlite();
@@ -332,8 +307,6 @@ mod tests {
         Ok(())
     }
 
-    /// A config key for one capability leaves the other on the stored key, so
-    /// status reports the stored key and a set is allowed.
     #[test]
     fn one_config_key_reports_the_stored_key() {
         for (d, l) in [(Some("gsk_d"), None), (None, Some("gsk_l"))] {

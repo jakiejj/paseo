@@ -1,8 +1,3 @@
-//! Local feature and RPC usage counts. Design: `docs/feature-usage.md`.
-//!
-//! Counts are ids and numbers only. The hot path is one map increment under a
-//! mutex; disk is touched only by [`start`]'s flusher.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -17,17 +12,13 @@ use schemars::JsonSchema;
 
 use crate::{ApiError, Ctx};
 
-/// Capability advertised in `Welcome.capabilities`; the app gates recording on it.
 pub const CAPABILITY: &str = "usageFeatures";
 const FILE: &str = "feature-usage.json";
 const FLUSH_EVERY: Duration = Duration::from_secs(60);
 const RETAIN_DAYS: i64 = 90;
 const DAY_MS: i64 = 86_400_000;
-/// Largest `n` accepted for one id in one record call.
 const MAX_N: u64 = 10_000;
-/// Most ids accepted in one record call.
 const MAX_IDS: usize = 500;
-/// Most ids in the app registry.
 const MAX_REGISTRY: usize = 2_000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -42,9 +33,7 @@ pub struct Total {
 struct File {
     version: u32,
     totals: BTreeMap<String, Total>,
-    /// Day (`YYYY-MM-DD`, UTC) → key → count.
     daily: BTreeMap<String, BTreeMap<String, u64>>,
-    /// Every UI feature id the app last sent, so the readout can list zero-use ids.
     #[serde(default)]
     registry: Vec<String>,
 }
@@ -71,7 +60,6 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// Load `home/feature-usage.json`. A file that does not parse is moved aside.
     pub fn open(home: &Path) -> Self {
         let path = home.join(FILE);
         let file = match std::fs::read(&path) {
@@ -91,7 +79,6 @@ impl Usage {
         }
     }
 
-    /// Add `n` to `key` at the current time.
     pub fn bump(&self, key: &str, n: u64) {
         self.bump_at(key, n, now_ms());
     }
@@ -118,7 +105,6 @@ impl Usage {
         st.dirty = true;
     }
 
-    /// Replace the stored app registry with the ids the app just sent.
     pub fn set_registry(&self, ids: Vec<String>) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.file.registry != ids {
@@ -136,7 +122,6 @@ impl Usage {
             .clone()
     }
 
-    /// Rows for `window_days` (UTC days, including today), or all-time when `None`.
     pub fn report(&self, window_days: Option<u32>, now: i64) -> Vec<Row> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         match window_days {
@@ -170,8 +155,6 @@ impl Usage {
         }
     }
 
-    /// Serialized state if anything changed since the last flush, with the
-    /// dirty flag cleared. Pruning happens here so the file stays bounded.
     fn take_snapshot(&self, now: i64) -> Option<Vec<u8>> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !st.dirty {
@@ -186,7 +169,6 @@ impl Usage {
         serde_json::to_vec_pretty(&st.file).ok()
     }
 
-    /// Write the file if counts changed. Serializes under the lock, writes outside it.
     pub fn flush(&self) -> std::io::Result<()> {
         let Some(bytes) = self.take_snapshot(now_ms()) else {
             return Ok(());
@@ -199,7 +181,6 @@ impl Usage {
     }
 }
 
-/// Flush about every 60 s and once more on shutdown.
 pub fn start(ctx: &Ctx) {
     let ctx = ctx.clone();
     tokio::spawn(async move {
@@ -251,7 +232,6 @@ struct ReportResult {
     registry: Vec<String>,
 }
 
-/// A UI feature id: lowerCamel segments joined by dots, e.g. `sidebar.foldAll`.
 pub fn valid_feature_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 80
@@ -305,7 +285,6 @@ pub(crate) fn register(reg: &mut Registry) {
     );
 }
 
-/// `YYYY-MM-DD` (UTC) for an epoch-ms instant.
 pub fn day_key(ms: i64) -> String {
     let (y, m, d) = civil_from_days(ms.div_euclid(DAY_MS));
     format!("{y:04}-{m:02}-{d:02}")
@@ -321,7 +300,6 @@ fn day_start_ms(day: &str) -> i64 {
     days_from_civil(y, m, d) * DAY_MS
 }
 
-// Howard Hinnant's civil-date algorithms (days since 1970-01-01).
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = z.div_euclid(146_097);
@@ -358,7 +336,6 @@ mod tests {
         assert_eq!(day_key(0), "1970-01-01");
         assert_eq!(day_key(DAY_MS - 1), "1970-01-01");
         assert_eq!(day_key(DAY_MS), "1970-01-02");
-        // 2024-02-29 exists; 2026-12-06 is the session date.
         assert_eq!(day_key(day_start_ms("2024-02-29")), "2024-02-29");
         assert_eq!(day_key(day_start_ms("2026-12-06")), "2026-12-06");
     }
@@ -404,14 +381,11 @@ mod tests {
         u.bump_at("ui:composer.quoteReply", 4, day_start_ms("2026-12-06") + 5);
         u.bump_at("ui:composer.quoteReply", 2, day_start_ms("2026-11-20") + 5);
         u.bump_at("ui:composer.quoteReply", 9, day_start_ms("2026-10-01") + 5);
-        // 30-day window reaches back to 2026-11-07: 4 + 2 count, 9 does not.
         let rows = u.report(Some(30), now);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].count, 6);
         assert_eq!(rows[0].last_used_at, Some(day_start_ms("2026-12-06")));
-        // 7-day window: only today's 4.
         assert_eq!(u.report(Some(7), now)[0].count, 4);
-        // All-time includes everything.
         assert_eq!(u.report(None, now)[0].count, 15);
     }
 

@@ -1,6 +1,3 @@
-//! `GET /backend-api/wham/usage` body → report. Port of `responseSchema` (with zod's coercion
-//! rules) and the window, spend-limit and credit mapping in `fetchUsage`.
-
 use paseo_plugin::usage::{
     AvailableReport, BalanceUnit, Tone, UsageBalance, UsageReport, UsageWindow,
 };
@@ -23,14 +20,12 @@ fn coerce(value: &Value, path: &str) -> Result<f64, String> {
     }
 }
 
-/// `number.optional()`: a missing key is absent; anything else is coerced, `null` to 0.
 fn optional_number(obj: &Obj, key: &str, path: &str) -> Result<Option<f64>, String> {
     obj.get(key)
         .map(|v| coerce(v, &format!("{path}.{key}")))
         .transpose()
 }
 
-/// `number.nullish()`: missing and `null` are absent.
 fn nullish_number(obj: &Obj, key: &str, path: &str) -> Result<Option<f64>, String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -38,7 +33,6 @@ fn nullish_number(obj: &Obj, key: &str, path: &str) -> Result<Option<f64>, Strin
     }
 }
 
-/// `z.string().optional()`.
 fn optional_string(obj: &Obj, key: &str, path: &str) -> Result<Option<String>, String> {
     match obj.get(key) {
         None => Ok(None),
@@ -47,7 +41,6 @@ fn optional_string(obj: &Obj, key: &str, path: &str) -> Result<Option<String>, S
     }
 }
 
-/// `z.object(...).nullish()`.
 fn nullish_object<'a>(obj: &'a Obj, key: &str, path: &str) -> Result<Option<&'a Obj>, String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -171,7 +164,6 @@ fn parse_response(value: &Value) -> Result<Response, String> {
     })
 }
 
-/// `toneFromUsedPct`.
 fn tone_from_used_pct(used: Option<f64>) -> Tone {
     match used {
         None => Tone::Default,
@@ -181,7 +173,6 @@ fn tone_from_used_pct(used: Option<f64>) -> Tone {
     }
 }
 
-/// `balanceToneFromRemaining`.
 fn balance_tone_from_remaining(remaining: f64) -> Tone {
     if remaining <= 0.0 {
         Tone::Danger
@@ -190,7 +181,6 @@ fn balance_tone_from_remaining(remaining: f64) -> Tone {
     }
 }
 
-/// Unix seconds → ISO timestamp; JavaScript throws on an out-of-range date and so do we.
 fn reset_iso(seconds: Option<f64>) -> Result<Option<String>, String> {
     seconds
         .map(|s| iso_from_millis(s * 1000.0).ok_or_else(|| "Invalid time value".to_owned()))
@@ -203,7 +193,6 @@ struct Name {
     short_label: String,
 }
 
-/// `durationWindowName`.
 fn duration_window_name(seconds: f64) -> Name {
     if seconds == 604_800.0 {
         return Name {
@@ -235,7 +224,6 @@ fn duration_window_name(seconds: f64) -> Name {
     }
 }
 
-/// The wire type is whole seconds; a fractional length keeps its label but no duration.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn whole_seconds(d: f64) -> Option<u64> {
     (d.fract() == 0.0 && d > 0.0 && d < 1.8e19).then_some(d as u64)
@@ -246,8 +234,6 @@ struct Scope {
     label: String,
 }
 
-/// `windowFromReportedDuration`. Codex does not always report a length; a slot is then an
-/// unknown limit, never evidence of a five-hour or weekly period.
 fn window_from_slot(
     slot: &Slot,
     primary: bool,
@@ -312,8 +298,6 @@ fn usage_windows(
         .collect()
 }
 
-/// Absolute spend can be present without a percentage. Keep malformed extras out of the
-/// balance without losing the vendor's windows.
 fn spend_balance(obj: &Obj) -> Option<UsageBalance> {
     let (id, label, unit) = match obj
         .get("unit")?
@@ -380,13 +364,10 @@ fn individual_window(limit: &IndividualLimit) -> Result<Option<UsageWindow>, Str
     }))
 }
 
-/// The JSON body (already checked not to be HTML) → available report. `Err` carries the message
-/// the TS plugin would throw.
 pub fn map_usage(body: &str) -> Result<UsageReport, String> {
     map_usage_value(&serde_json::from_str(body).map_err(|e| e.to_string())?)
 }
 
-/// [`map_usage`] for a body already parsed; a keyring login's limits are converted into it.
 pub fn map_usage_value(body: &Value) -> Result<UsageReport, String> {
     let usage = parse_response(body)?;
     let mut windows = usage_windows(usage.rate_limit.as_ref(), None, true)?;
@@ -396,7 +377,6 @@ pub fn map_usage_value(body: &Value) -> Result<UsageReport, String> {
             .as_deref()
             .filter(|s| !s.is_empty())
             .or(limit.limit_name.as_deref().filter(|s| !s.is_empty()));
-        // An unnamed limit has no stable quota identity.
         let Some(identity) = identity else { continue };
         let scope = Scope {
             id: format!("limit:{}", encode_uri_component(identity)),

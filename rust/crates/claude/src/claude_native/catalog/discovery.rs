@@ -1,31 +1,23 @@
-//! Port of the parsing half of `packages/server/src/server/agent/providers/claude/model-discovery.ts`:
-//! the catalog metadata Claude Code reports in its `initialize` response. The process that
-//! asks for it lives in `catalog.rs`. Pure: no `crate::` imports.
-
 use serde_json::Value;
 
 use super::js;
 use super::manifest::Effort;
 
-/// `DiscoveredClaudeModel`: one row of Claude Code's model list.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DiscoveredModel {
     pub value: String,
     pub resolved_model: Option<String>,
     pub display_name: String,
     pub description: String,
-    /// Untyped runtime field: Claude Code's previous-release overflow rows.
     pub overflow: Option<bool>,
     pub supports_effort: Option<bool>,
     pub supported_effort_levels: Option<Vec<Effort>>,
     pub supports_adaptive_thinking: Option<bool>,
     pub supports_fast_mode: Option<bool>,
     pub supports_auto_mode: Option<bool>,
-    /// Untyped runtime field: whether thinking can be disabled.
     pub supports_thinking_off: Option<bool>,
 }
 
-/// `ClaudeDiscoveryResult`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct DiscoveryResult {
     pub models: Vec<DiscoveredModel>,
@@ -34,8 +26,6 @@ pub(crate) struct DiscoveryResult {
     pub fast_mode_disabled_reason: Option<String>,
 }
 
-/// `parseClaudeInitializationResult`: validates Claude Code's `initializationResult()`
-/// payload. Anything that is not an object yields no models.
 pub(crate) fn parse_initialization_result(raw: &Value) -> DiscoveryResult {
     let Some(raw) = raw.as_object() else {
         return DiscoveryResult::default();
@@ -56,7 +46,6 @@ pub(crate) fn parse_initialization_result(raw: &Value) -> DiscoveryResult {
     }
 }
 
-/// `parseDiscoveredModelRow`. A row without a `value` is dropped.
 fn parse_model_row(raw: &Value) -> Option<DiscoveredModel> {
     let raw = raw.as_object()?;
     let value = read_trimmed_string(raw.get("value"))?;
@@ -71,7 +60,6 @@ fn parse_model_row(raw: &Value) -> Option<DiscoveredModel> {
         .map(js::trim)
         .unwrap_or_default();
     let boolean = |key: &str| raw.get(key).and_then(Value::as_bool);
-    // Levels that are not effort levels are dropped; an empty list is no list.
     let supported_effort_levels = raw
         .get("supportedEffortLevels")
         .and_then(Value::as_array)
@@ -97,7 +85,6 @@ fn parse_model_row(raw: &Value) -> Option<DiscoveredModel> {
     })
 }
 
-/// `readTrimmedString`: a string, trimmed, that is not empty.
 fn read_trimmed_string(value: Option<&Value>) -> Option<String> {
     let trimmed = js::trim(value?.as_str()?);
     (!trimmed.is_empty()).then(|| trimmed.to_string())

@@ -1,8 +1,5 @@
-//! JavaScript semantics the ports in this directory rely on. Pure.
-
 use serde_json::Value;
 
-/// `String.prototype.trim` and `\s`: Unicode white space, with U+FEFF and without U+0085.
 pub(crate) fn is_space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
@@ -11,7 +8,6 @@ pub(crate) fn trim(s: &str) -> &str {
     s.trim_matches(is_space)
 }
 
-/// The TypeScript sources' `readTrimmedString`: a string's trimmed text, unless empty.
 pub(crate) fn trimmed(v: &Value) -> Option<String> {
     v.as_str()
         .map(trim)
@@ -19,7 +15,6 @@ pub(crate) fn trimmed(v: &Value) -> Option<String> {
         .map(String::from)
 }
 
-/// `Boolean(value)`, where an absent field reads as null.
 pub(crate) fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
@@ -30,13 +25,11 @@ pub(crate) fn truthy(v: &Value) -> bool {
     }
 }
 
-/// `Math.round`: halves go up.
 pub(crate) fn round(x: f64) -> f64 {
     let floor = x.floor();
     if x - floor >= 0.5 { floor + 1.0 } else { floor }
 }
 
-/// `String(number)`.
 pub(crate) fn number(x: f64) -> String {
     let abs = x.abs();
     if x == 0.0 {
@@ -54,10 +47,7 @@ pub(crate) fn number(x: f64) -> String {
     }
 }
 
-/// The number `JSON.stringify` writes, as serde reads it: a whole number is an integer, so that
-/// `as_u64` finds it, and what JSON cannot hold is null.
 pub(crate) fn json_number(x: f64) -> Value {
-    // From 2^64 on, serde reads the digits JavaScript writes as a float.
     if x.fract() == 0.0 && x.abs() < 18_446_744_073_709_551_616.0 {
         let digits = number(x);
         if let Ok(n) = digits.parse::<i64>() {
@@ -70,9 +60,6 @@ pub(crate) fn json_number(x: f64) -> Value {
     serde_json::Number::from_f64(x).map_or(Value::Null, Value::Number)
 }
 
-/// `Date.parse` of an ISO 8601 date time, in milliseconds. JavaScript reads one without an
-/// offset as local time; this reads it as UTC, since a pure module knows no time zone.
-/// The other formats JavaScript accepts are not read: Claude Code writes `toISOString`.
 pub(crate) fn date_parse(s: &str) -> Option<i64> {
     let num = |r: std::ops::Range<usize>| -> Option<i64> {
         let t = s.get(r)?;
@@ -85,7 +72,6 @@ pub(crate) fn date_parse(s: &str) -> Option<i64> {
     if !is(4, b"-") || !is(7, b"-") || !(1..=12).contains(&mo) || !(1..=31).contains(&d) {
         return None;
     }
-    // Days since 1970, counting years from March.
     let (y, m) = if mo <= 2 {
         (y - 1, mo + 9)
     } else {

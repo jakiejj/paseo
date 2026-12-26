@@ -1,12 +1,3 @@
-//! `access.invitation.*` and the claim a hello redemption makes
-//! (docs/rs-accounts.md, "Invitations"). TS reference:
-//! `packages/server/src/server/access/internal/store.ts` (`pairing_invitations`).
-//!
-//! An invitation is a hashed, expiring, single-use secret that carries its
-//! issuer's authority: redemption checks the issuer again, so an invitation
-//! dies when its issuer is revoked or narrowed. Invitations never leave the
-//! host that issued them.
-
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,15 +8,10 @@ use crate::ids::{new_id, now_ms, secret};
 use crate::registry::{Caller, Empty, MethodOpts, Registry};
 use crate::{ApiError, ApiResult, Ctx, Permission, PermissionSet, internal};
 
-/// Every invitation secret starts with this (as in TS).
 pub const INVITE_PREFIX: &str = "paseo_inv_";
-/// Lifetime when the caller names none (TS `DEFAULT_INVITATION_TTL_MS`).
 pub const DEFAULT_TTL_MS: i64 = 24 * 60 * 60 * 1000;
-/// Longest lifetime a caller may ask for (TS `MAX_INVITATION_TTL_MS`).
 pub const MAX_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
-/// Core migration step 4 ([`crate::ctx::MIGRATIONS`]): pending and consumed
-/// invitations, keyed by the SHA-256 of the secret. Times are ms.
 pub(crate) fn create_schema(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS invitations (
@@ -42,8 +28,6 @@ pub(crate) fn create_schema(c: &Connection) -> anyhow::Result<()> {
     )?;
     Ok(())
 }
-
-// ---------------------------------------------------------------- wire types
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -129,8 +113,6 @@ pub struct RevokeResult {
     pub revoked: bool,
 }
 
-// ---------------------------------------------------------------- store
-
 const SELECT: &str = "SELECT id, target_kind, target_account_id, target_label, target_permissions_json, expires_at, created_by, created_at, consumed_at FROM invitations";
 
 struct Row {
@@ -150,7 +132,6 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let permissions: Option<String> = r.get(4)?;
     Ok(Row {
         id: r.get(0)?,
-        // An unknown kind cannot be redeemed; list it as the narrower one.
         kind: TargetKind::parse(&kind).unwrap_or(TargetKind::ExistingAccount),
         account: r.get(2)?,
         label: r.get(3)?,
@@ -175,7 +156,6 @@ fn summary(r: &Row) -> InvitationSummary {
     }
 }
 
-/// Unconsumed, unexpired invitations, oldest first.
 pub(super) fn pending(c: &Connection) -> anyhow::Result<Vec<InvitationSummary>> {
     let mut s = c.prepare(&format!(
         "{SELECT} WHERE consumed_at IS NULL AND expires_at > ?1 ORDER BY created_at ASC, rowid ASC"
@@ -186,7 +166,6 @@ pub(super) fn pending(c: &Connection) -> anyhow::Result<Vec<InvitationSummary>> 
     Ok(rows.iter().map(summary).collect())
 }
 
-/// Consume every pending invitation an account issued or targets (it was revoked).
 pub(super) fn consume_for_account(c: &Connection, account_id: &str) -> anyhow::Result<usize> {
     Ok(c.execute(
         "UPDATE invitations SET consumed_at=?2
@@ -195,12 +174,8 @@ pub(super) fn consume_for_account(c: &Connection, account_id: &str) -> anyhow::R
     )?)
 }
 
-// ---------------------------------------------------------------- redemption
-
-/// Why a redemption failed, with the TS hello rejection reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InviteRejected {
-    /// `invalid_invite`, `invite_used`, `invite_expired`, `account_revoked` or `invalid_credential`.
     pub reason: &'static str,
     pub message: String,
 }
@@ -214,7 +189,6 @@ impl InviteRejected {
     }
 }
 
-/// What a claimed invitation grants.
 pub(crate) enum Grant {
     NewAccount {
         label: String,
@@ -223,7 +197,6 @@ pub(crate) enum Grant {
     Account(String),
 }
 
-/// The grants of a live account in `c`, or `None`.
 fn live_grants(c: &Connection, id: &str) -> anyhow::Result<Option<PermissionSet>> {
     let json: Option<String> = c
         .query_row(
@@ -235,16 +208,12 @@ fn live_grants(c: &Connection, id: &str) -> anyhow::Result<Option<PermissionSet>
     Ok(json.and_then(|j| PermissionSet::from_json(&j).ok()))
 }
 
-/// Inside the redeeming transaction: check the invitation `secret` names is
-/// unconsumed, unexpired and still within its issuer's authority, and mark
-/// it consumed. The caller rolls back on a rejection, so nothing is consumed.
 pub(crate) fn claim(
     c: &Connection,
     secret: &str,
     now: i64,
 ) -> anyhow::Result<Result<Grant, InviteRejected>> {
     let invalid = || InviteRejected::new("invalid_invite", "Invitation is invalid");
-    // Redeeming and cancelling an invitation both consume it.
     let used = || InviteRejected::new("invite_used", "Invitation was already used or cancelled");
     let found = c
         .query_row(&format!("{SELECT} WHERE hash=?1"), [hash(secret)], row)
@@ -313,8 +282,6 @@ fn issuer_lost() -> InviteRejected {
         "Invitation issuer is no longer authorized to grant this access",
     )
 }
-
-// ---------------------------------------------------------------- handlers
 
 async fn create(ctx: &Ctx, caller: &Caller, p: CreateParams) -> ApiResult<CreateResult> {
     let actor = Actor::of(ctx, caller).await?;

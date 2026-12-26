@@ -1,5 +1,3 @@
-//! Claude Code's instance hooks. A port of `providers/claude/instance-hooks.ts`.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,14 +13,10 @@ use super::{
     InstanceContext, InstanceError, InstanceHooks, InstanceResult, ResolvedInstance, settings,
 };
 
-/// The variable that names Claude Code's config folder.
 pub const HOME_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
-/// Picks the store Claude keeps its login in, ahead of [`HOME_VARIABLE`].
 const STORE_VARIABLE: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
-/// The directory setting's key.
 pub const DIRECTORY_KEY: &str = "configDir";
 
-/// What would sign a launch in, or send it somewhere else, behind the instance's back.
 pub const AMBIENT_AUTH_ENV: [&str; 11] = [
     STORE_VARIABLE,
     "ANTHROPIC_API_KEY",
@@ -37,13 +31,10 @@ pub const AMBIENT_AUTH_ENV: [&str; 11] = [
     "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 ];
 
-/// The entries of a Claude config directory that hold no login and no state.
 const STATIC_ENTRIES: [&str; 5] = ["CLAUDE.md", "skills", "commands", "agents", "rules"];
 
-/// The exit status of `security` when the Keychain has no such item.
 const KEYCHAIN_ITEM_NOT_FOUND: i32 = 44;
 
-/// Runs macOS `security` and returns its exit status.
 #[async_trait]
 pub trait Keychain: Send + Sync {
     async fn security(&self, args: &[&str]) -> std::io::Result<Option<i32>>;
@@ -67,14 +58,11 @@ impl Keychain for SystemKeychain {
 }
 
 pub struct ClaudeHooks {
-    /// The user's own Claude config directory, which static entries are shared from.
     user_dir: Option<PathBuf>,
-    /// Where logins live outside the directory: macOS only.
     keychain: Option<Box<dyn Keychain>>,
 }
 
 impl ClaudeHooks {
-    /// The hooks of this host's Claude Code.
     pub fn system() -> Self {
         let user_dir = std::env::var_os(HOME_VARIABLE)
             .map(PathBuf::from)
@@ -93,7 +81,6 @@ impl ClaudeHooks {
     }
 }
 
-/// The Keychain item Claude Code keeps a login in when its config directory is `dir`.
 pub fn keychain_service(dir: &str) -> String {
     let composed: String = dir.nfc().collect();
     let digest: String = Sha256::digest(composed.as_bytes())
@@ -104,8 +91,6 @@ pub fn keychain_service(dir: &str) -> String {
     format!("Claude Code-credentials-{digest}")
 }
 
-/// The directories of an isolated instance: its config home, and the store Claude keeps the login
-/// in, which is the home unless the instance's own env names another.
 fn directories(ctx: &InstanceContext) -> InstanceResult<Option<(ResolvedDirectory, String)>> {
     let chosen = ctx.directories.get(DIRECTORY_KEY);
     let Some(home) = select_home(&ctx.env, HOME_VARIABLE, chosen).for_launch(&ctx.id)? else {
@@ -119,7 +104,6 @@ pub fn parse_settings(raw: &Map<String, Value>) -> Result<Map<String, Value>, St
     settings::parse(raw, DIRECTORY_KEY, &["cli_login", "api_key", "oauth_token"])
 }
 
-/// What the instance adds to a launch.
 pub fn resolve(ctx: &InstanceContext) -> InstanceResult<ResolvedInstance> {
     let isolated = directories(ctx)?.is_some();
     let source = settings::text(&ctx.settings, "credentialSource");
@@ -155,7 +139,6 @@ pub fn sign_in_command(ctx: &InstanceContext) -> InstanceResult<Option<Vec<Strin
     let Some((home, store)) = directories(ctx)? else {
         return Ok(Some(["claude", "auth", "login"].map(String::from).to_vec()));
     };
-    // The terminal it is pasted into may export either variable, so the command sets both.
     Ok(Some(vec![
         format!("{HOME_VARIABLE}={}", home.path),
         format!("{STORE_VARIABLE}={store}"),
@@ -229,7 +212,6 @@ impl InstanceHooks for ClaudeHooks {
         sign_in_command(ctx)
     }
 
-    /// On macOS the login lives in the Keychain, outside the directory Paseo removes.
     async fn cleanup(
         &self,
         _ctx: &InstanceContext,

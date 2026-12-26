@@ -1,10 +1,3 @@
-//! Capture real jj output as parser fixtures.
-//!
-//! Usage: `cargo run -p paseo-jj --example capture_fixtures -- <out-dir>`
-//!
-//! Builds a throwaway repo with a git remote and a second workspace, then
-//! writes the output of the templates in `paseo_jj::template` to `<out-dir>`.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,12 +5,10 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use paseo_jj::template;
 
-/// Run `jj --no-pager --color never <args>` in `dir` and return stdout.
 fn jj(dir: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("jj")
         .current_dir(dir)
         .args(["--no-pager", "--color", "never"])
-        // Keep the capturing host's login and name out of the fixtures.
         .args(["--config", "operation.username=fixture"])
         .args(["--config", "operation.hostname=fixture-host"])
         .args(args)
@@ -64,7 +55,6 @@ fn main() -> Result<()> {
     let second = t.join("second");
     let remote = t.join("remote.git");
 
-    // Base commit, bookmarked as main.
     jj(t, &["git", "init", "--colocate", "repo"])?;
     jj(
         &repo,
@@ -87,7 +77,6 @@ fn main() -> Result<()> {
     jj(&repo, &["commit", "-m", "base"])?;
     jj(&repo, &["bookmark", "create", "main", "-r", "@-"])?;
 
-    // Remote and second workspace.
     let status = Command::new("git")
         .args(["init", "-q", "--bare"])
         .arg(&remote)
@@ -115,7 +104,6 @@ fn main() -> Result<()> {
         ],
     )?;
 
-    // Edits: rename, delete, modify, binary change, new nested file.
     fs::rename(repo.join("old.txt"), repo.join("new.txt"))?;
     fs::remove_file(repo.join("gone.txt"))?;
     write(&repo.join("a.txt"), b"l1\nL2\nl3\nl4\n")?;
@@ -123,7 +111,6 @@ fn main() -> Result<()> {
     write(&repo.join("dir/sp ace.txt"), b"x\n")?;
     jj(&repo, &["describe", "-m", "edits\n\nwith a body line"])?;
 
-    // Captures against the edits commit.
     jj(&repo, &["util", "snapshot"])?;
     let diff = jj(
         &repo,
@@ -143,7 +130,6 @@ fn main() -> Result<()> {
     )?;
     save(&out_dir, "diff_entries.jsonl", &entries)?;
 
-    // Conflict: left and right both change a.txt, merged in a new commit.
     jj(&repo, &["bookmark", "create", "edits", "-r", "@"])?;
     jj(&repo, &["new", "main", "-m", "left"])?;
     write(&repo.join("a.txt"), b"l1\nLEFT\nl3\n")?;
@@ -164,7 +150,6 @@ fn main() -> Result<()> {
         ],
     )?;
 
-    // Captures after the conflict.
     let change = template::change(true);
     let log = jj(
         &repo,

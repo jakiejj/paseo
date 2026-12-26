@@ -1,7 +1,3 @@
-//! Endpoint security for relay-carried sessions, without I/O: a port of the
-//! protected mode of `packages/relay/src/secure-channel.ts`.
-//! See docs/relay-endpoint-security.md for the wire format.
-
 use base64::Engine;
 use base64::alphabet;
 use base64::engine::DecodePaddingMode;
@@ -12,24 +8,18 @@ use crate::keypair::{DaemonKeypair, import_public_key};
 use crate::noise::{NoiseHandshake, NoiseProtocolError, ReceiveCipher, SendCipher};
 use crate::records::{DecodedFrame, FrameKind, decode_protected_record, encode_protected_record};
 
-/// Close for policy refusals and for a hello that changes on an open channel.
 pub const POLICY_CLOSE_CODE: u16 = 1008;
 pub const PROTECTED_MODE_REQUIRED_CLOSE_REASON: &str = "protected endpoint security required";
 const REHANDSHAKE_MISMATCH_CLOSE_REASON: &str = "E2EE re-handshake transcript mismatch";
-/// Daemon-side close for a failed handshake or record.
 pub const DAEMON_FAILURE_CLOSE_CODE: u16 = 1011;
 const HANDSHAKE_FAILED_CLOSE_REASON: &str = "E2EE handshake failed";
-/// Client-side close when a protected handshake fails.
 pub const PROTECTED_HANDSHAKE_FAILED_CLOSE_CODE: u16 = 4002;
-/// Client-side close when an inbound record fails. A browser may not send 1011.
 pub const PROTECTED_RECORD_FAILED_CLOSE_CODE: u16 = 4003;
 
 const PROTECTED_ENVELOPE_VERSION: f64 = 1.0;
 const PARAMS_VERSION: u8 = 0x01;
 const PARAM_FLAG_BINARY_CIPHERTEXT: u8 = 0x01;
 
-/// Decodes what TypeScript's `base64ToArrayBuffer` accepts from a peer, except
-/// characters outside the alphabet: those can't authenticate there either.
 const LENIENT: GeneralPurpose = GeneralPurpose::new(
     &alphabet::STANDARD,
     GeneralPurposeConfig::new()
@@ -37,7 +27,6 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(DecodePaddingMode::Indifferent),
 );
 
-/// Why a channel failed, and the WebSocket close to send for it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
 pub struct ChannelError {
@@ -73,35 +62,24 @@ impl ChannelError {
     }
 }
 
-/// An open channel: one half seals what this side sends, the other opens what
-/// it receives.
 pub struct SecureChannel {
     pub sealer: Sealer,
     pub opener: Opener,
 }
 
-/// Bytes for one WebSocket message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wire {
     Text(String),
     Binary(Vec<u8>),
 }
 
-/// What an inbound WebSocket message meant.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Inbound {
     Frame(DecodedFrame),
-    /// The peer repeated its hello: send the original ready again.
     RepeatReady,
     Ignored,
 }
 
-// ---------------------------------------------------------------------------
-// Daemon
-// ---------------------------------------------------------------------------
-
-/// The responder's handshake. Each channel needs its own, so each has a fresh
-/// ephemeral and a recorded transcript can't be replayed to it.
 pub struct DaemonHandshake<'a> {
     key: &'a DaemonKeypair,
 }
@@ -111,8 +89,6 @@ impl<'a> DaemonHandshake<'a> {
         Self { key }
     }
 
-    /// Answers the client's hello. Returns the ready to send and the channel
-    /// that is open once it is sent.
     pub fn accept_hello(self, hello_text: &str) -> Result<(String, SecureChannel), ChannelError> {
         let hello = parse_hello(hello_text)?;
         let message = protected_message(&hello)?;
@@ -158,7 +134,6 @@ fn parse_hello(text: &str) -> Result<Map<String, Value>, ChannelError> {
     Ok(hello)
 }
 
-/// The Noise message inside a hello's `protected` field.
 fn protected_message(hello: &Map<String, Value>) -> Result<&str, ChannelError> {
     let Some(envelope) = hello.get("protected") else {
         return Err(ChannelError::protected_required(
@@ -168,12 +143,6 @@ fn protected_message(hello: &Map<String, Value>) -> Result<&str, ChannelError> {
     parse_protected(envelope).map_err(|error| ChannelError::protected_required(error.0))
 }
 
-// ---------------------------------------------------------------------------
-// Client
-// ---------------------------------------------------------------------------
-
-/// The initiator's handshake. The app uses the TypeScript one; this one lets
-/// Rust code and tests reach a daemon.
 pub struct ClientHandshake {
     noise: NoiseHandshake,
     hello_text: String,
@@ -186,9 +155,6 @@ impl ClientHandshake {
         let message = noise.write_message(&encode_params(Params {
             binary_ciphertext: true,
         }))?;
-        // An old daemon would use `key` for the legacy mode, which this side
-        // refuses, so it only has to look like a key. The public relay closes with
-        // 1008 "Invalid handshake key" when the top bit, always 0 in X25519, is set.
         let mut key = rand::random::<[u8; 32]>();
         key[31] &= 0x7f;
         let hello_text = json!({
@@ -201,7 +167,6 @@ impl ClientHandshake {
         Ok(Self { noise, hello_text })
     }
 
-    /// The hello to send, and to resend unchanged until a ready arrives.
     pub fn hello_text(&self) -> &str {
         &self.hello_text
     }
@@ -231,10 +196,6 @@ impl ClientHandshake {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Open channel
-// ---------------------------------------------------------------------------
-
 impl SecureChannel {
     fn new(
         noise: NoiseHandshake,
@@ -258,7 +219,6 @@ impl SecureChannel {
     }
 }
 
-/// Seals this side's frames. After an error it stays closed and holds no key.
 pub struct Sealer {
     cipher: Option<SendCipher>,
     binary_ciphertext: bool,
@@ -282,10 +242,8 @@ impl Sealer {
     }
 }
 
-/// Opens the peer's messages. After an error it stays closed and holds no key.
 pub struct Opener {
     cipher: Option<ReceiveCipher>,
-    /// Daemon side only: the exact hello this channel answered.
     hello_text: Option<String>,
     failure_close_code: u16,
 }
@@ -334,13 +292,12 @@ impl Opener {
             .map_err(|error| ChannelError::new(self.failure_close_code, error.0))
     }
 
-    /// Plaintext JSON on an open channel: only a repeated handshake is legal.
     fn handshake_traffic(&self, text: &str) -> Result<Inbound, ChannelError> {
         let parsed: Option<Map<String, Value>> = serde_json::from_str(text).ok();
         match parsed.as_ref().and_then(envelope_type) {
             Some("e2ee_ready") => Ok(Inbound::Ignored),
             Some("e2ee_hello") => match &self.hello_text {
-                None => Ok(Inbound::Ignored), // a client never answers hellos
+                None => Ok(Inbound::Ignored),
                 Some(hello) if hello == text => Ok(Inbound::RepeatReady),
                 Some(_) => Err(ChannelError::new(
                     POLICY_CLOSE_CODE,
@@ -354,10 +311,6 @@ impl Opener {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Envelope parsing and parameter encoding
-// ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Params {
@@ -426,7 +379,6 @@ mod tests {
     use super::*;
     use anyhow::Result;
 
-    /// A hello whose encrypted parameters are exactly `params`.
     fn hello(key: &DaemonKeypair, params: &[u8]) -> Result<(NoiseHandshake, String)> {
         let mut noise = NoiseHandshake::initiator(&import_public_key(&key.public_key_b64())?)?;
         let message = STANDARD.encode(noise.write_message(params)?);

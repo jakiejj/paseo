@@ -1,24 +1,3 @@
-//! `et://` addresses (V5): reach a daemon through Eternal Terminal without a
-//! manual `et -t` port forward.
-//!
-//! `et://[user@]host[:et_port][?ssh=PORT&port=PORT]`: `et_port` is a
-//! system `etserver` (default 2022, used only by the fallback below), `ssh`
-//! the SSH port (default 22), `port` the daemon's loopback listen port on
-//! that host (default 6866). The user defaults to `$USER`.
-//!
-//! Dialing one: SSH to the host in process (`ssh2`), check its host key
-//! against `$PASEO_RS_HOME/et_known_hosts` (pinned on first use), log in with
-//! the ssh-agent or `~/.ssh/id_{ed25519,ecdsa,rsa}` (or `$PASEO_SSH_IDENTITY`
-//! first), get fresh ET credentials and a port from the daemon's embedded ET
-//! server (`paseo et session`, `et_server`), else from a system
-//! `etterminal`, then open one ET tunnel (`et-tunnel-sdk`) to
-//! `127.0.0.1:<port>` on that host and speak the WebSocket protocol over it. One tunnel carries one connection; every dial
-//! bootstraps a new one. The SDK recovers a tunnel across a network change
-//! (it detects a dead path after ~10s; a watcher here hints sooner when the
-//! local route to the ET server changes). `~/.ssh/config` is not read.
-//!
-//! Parsing and pinning always compile; the transport needs feature `et`.
-
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -33,10 +12,8 @@ pub const SCHEME: &str = "et://";
 pub const DEFAULT_ET_PORT: u16 = 2022;
 pub const DEFAULT_SSH_PORT: u16 = 22;
 pub const DEFAULT_DAEMON_PORT: u16 = 6866;
-/// Pinned SSH host keys, OpenSSH `known_hosts` syntax (hashed names unsupported).
 pub const KNOWN_HOSTS_FILE: &str = "et_known_hosts";
 
-/// Whether `address` is an `et://` address.
 pub fn is_et(address: &str) -> bool {
     address
         .trim()
@@ -47,7 +24,6 @@ pub fn is_et(address: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EtAddress {
     pub user: Option<String>,
-    /// Hostname or IP, IPv6 without brackets.
     pub host: String,
     pub et_port: u16,
     pub ssh_port: u16,
@@ -135,7 +111,6 @@ impl EtAddress {
         Ok(out)
     }
 
-    /// The SSH user: the address's, else `$USER` / `$LOGNAME`.
     pub fn user(&self) -> anyhow::Result<String> {
         if let Some(u) = &self.user {
             return Ok(u.clone());
@@ -145,8 +120,6 @@ impl EtAddress {
             .context("no user in the et:// address and $USER is unset")
     }
 
-    /// The URL a WebSocket over the tunnel asks for (the remote end sees a
-    /// loopback connection to its own daemon).
     pub fn ws_url(&self) -> String {
         format!("ws://127.0.0.1:{}/ws", self.daemon_port)
     }
@@ -160,7 +133,6 @@ impl EtAddress {
     }
 }
 
-/// Canonical form: defaults left out, so equal addresses compare equal.
 impl std::fmt::Display for EtAddress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(SCHEME)?;
@@ -185,30 +157,20 @@ impl std::fmt::Display for EtAddress {
     }
 }
 
-/// Normalize an `et://` address for storage (member addresses, join codes).
-/// Unparsable input stays as written; dialing it reports the error.
 pub fn normalize(address: &str) -> String {
     EtAddress::parse(address).map_or_else(|_| address.trim().to_string(), |a| a.to_string())
 }
 
-// ---------------------------------------------------------------------------
-// Host-key pinning
-
-/// What [`HostKeys::verify`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pin {
-    /// The key was already pinned for this host.
     Known,
-    /// First contact: the key is now pinned.
     Added,
 }
 
-/// Trust-on-first-use store of SSH host keys in `$PASEO_RS_HOME/et_known_hosts`.
 pub struct HostKeys {
     path: PathBuf,
 }
 
-/// Serializes read-modify-write of pin files within the process.
 static PIN_LOCK: Mutex<()> = Mutex::new(());
 
 impl HostKeys {
@@ -222,8 +184,6 @@ impl HostKeys {
         &self.path
     }
 
-    /// Accept `key` (SSH wire-format host key blob) for `host:port` if it is
-    /// pinned, pin it if the host has no pin yet, refuse it otherwise.
     pub fn verify(&self, host: &str, port: u16, key: &[u8]) -> anyhow::Result<Pin> {
         let kind = key_type(key).context("malformed SSH host key")?;
         let pattern = host_pattern(host, port);
@@ -271,7 +231,6 @@ impl HostKeys {
     }
 }
 
-/// OpenSSH's `known_hosts` name: `host`, or `[host]:port` off port 22.
 fn host_pattern(host: &str, port: u16) -> String {
     let host = host.to_ascii_lowercase();
     if port == DEFAULT_SSH_PORT {
@@ -281,7 +240,6 @@ fn host_pattern(host: &str, port: u16) -> String {
     }
 }
 
-/// `(patterns, key blob)` per valid line; comments, markers and junk skipped.
 fn parse_pins(text: &str) -> Vec<(&str, Vec<u8>)> {
     text.lines()
         .filter_map(|l| {
@@ -296,22 +254,16 @@ fn parse_pins(text: &str) -> Vec<(&str, Vec<u8>)> {
         .collect()
 }
 
-/// The key type named inside an SSH public key blob (`ssh-ed25519`, ...).
 fn key_type(blob: &[u8]) -> Option<&str> {
     let len = u32::from_be_bytes(blob.get(..4)?.try_into().ok()?) as usize;
     let name = std::str::from_utf8(blob.get(4..4 + len)?).ok()?;
     (!name.is_empty() && name.is_ascii()).then_some(name)
 }
 
-/// `SHA256:<base64>`, as `ssh-keygen -l` prints it.
 pub fn fingerprint(blob: &[u8]) -> String {
     format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(blob)))
 }
 
-// ---------------------------------------------------------------------------
-// Dialing
-
-/// Connect a [`Client`] to `url`: over ET for `et://`, else plain WebSocket.
 pub async fn connect(
     home: &Path,
     url: &str,
@@ -329,7 +281,6 @@ pub async fn connect(
     }
 }
 
-/// Validate a token name for the remote `paseo token issue` command line.
 fn check_token_name(name: &str) -> anyhow::Result<()> {
     if name.is_empty()
         || name.len() > 64
@@ -342,25 +293,17 @@ fn check_token_name(name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A remote command running `paseo <args>` over SSH. A login shell with
-/// `~/.local/bin` and `~/.cargo/bin` first, since a non-interactive SSH shell
-/// often lacks them. Prefers `paseo-rs`: hosts that keep the TypeScript
-/// `paseo` CLI install this one under that name. `args` must not contain `'`.
 fn remote_paseo(args: &str) -> String {
     format!(
         "sh -lc 'PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$PATH\"; exec \"$(command -v paseo-rs || echo paseo)\" {args}'"
     )
 }
 
-/// The remote command that issues a client token (exactly what the app runs
-/// over its own SSH session).
 pub fn token_issue_command(name: &str) -> anyhow::Result<String> {
     check_token_name(name)?;
     Ok(remote_paseo(&format!("token issue --json --name {name}")))
 }
 
-/// The first JSON value in `out`, skipping anything a login shell printed
-/// first (motd, profile noise).
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
 fn first_json(out: &str, what: &str) -> anyhow::Result<serde_json::Value> {
     let start = out
@@ -374,7 +317,6 @@ fn first_json(out: &str, what: &str) -> anyhow::Result<serde_json::Value> {
         .with_context(|| format!("{what} printed no JSON"))??)
 }
 
-/// Parse `paseo token issue --json` output.
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
 fn parse_token_output(out: &str) -> anyhow::Result<String> {
     first_json(out, "paseo token issue")?["token"]
@@ -383,13 +325,11 @@ fn parse_token_output(out: &str) -> anyhow::Result<String> {
         .context("paseo token issue printed no token")
 }
 
-/// The remote command that opens an ET session on the host.
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
 fn et_session_command() -> String {
     remote_paseo("et session --json")
 }
 
-/// Parse `paseo et session --json`: id, key, port.
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
 fn parse_et_session(out: &str) -> anyhow::Result<(String, [u8; 32], u16)> {
     let v = first_json(out, "paseo et session")?;
@@ -407,7 +347,6 @@ fn parse_et_session(out: &str) -> anyhow::Result<(String, [u8; 32], u16)> {
     Ok((id, key, port))
 }
 
-/// Split a raw HTTP/1.1 response into status and body (chunked or not).
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
 fn parse_http_response(raw: &[u8]) -> anyhow::Result<(u16, Vec<u8>)> {
     let end = raw
@@ -493,12 +432,8 @@ mod transport {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-    /// SSH connect, handshake, login and each command.
     const SSH_TIMEOUT: Duration = Duration::from_secs(20);
-    /// ET open timeout and recovery budget (the server keeps the session
-    /// this long plus 2s after the client vanishes).
     const ET_BUDGET: Duration = Duration::from_secs(30);
-    /// How often the path watcher checks the local route to the ET server.
     const PATH_POLL: Duration = Duration::from_secs(2);
     const BUF: usize = 16 * 1024;
 
@@ -576,7 +511,6 @@ mod transport {
         )
     }
 
-    /// Run `cmd`, feeding `stdin`; stdout on exit status 0.
     fn run(sess: &ssh2::Session, cmd: &str, stdin: &[u8]) -> anyhow::Result<String> {
         let mut ch = sess.channel_session()?;
         ch.exec(cmd)?;
@@ -597,10 +531,6 @@ mod transport {
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// Fresh ET credentials and the ET port to dial: from the daemon's
-    /// embedded ET server, else from a system `etterminal` on `et_port`.
-    /// A port written in the address wins over the one the daemon listens
-    /// on, for a host reached through a port mapping.
     fn et_register(sess: &ssh2::Session, et_port: u16) -> anyhow::Result<(String, [u8; 32], u16)> {
         match run(sess, &et_session_command(), b"").and_then(|out| parse_et_session(&out)) {
             Ok((id, key, listening)) => {
@@ -646,14 +576,12 @@ mod transport {
         let tunnel = if addr.host.parse::<IpAddr>().is_ok() {
             et_tunnel::Tunnel::open_cancellable(config, &cancel)
         } else {
-            // Re-resolves the hostname on recovery (new network, new address).
             et_tunnel::Tunnel::open_cancellable_with_recovery_host(config, &addr.host, &cancel)
         }
         .map_err(|e| anyhow::anyhow!("et {endpoint} -> 127.0.0.1:{}: {e:?}", addr.daemon_port))?;
         Ok((tunnel, endpoint))
     }
 
-    /// Open an ET tunnel to the daemon behind `address`, as an async stream.
     pub async fn connect_stream(home: &Path, address: &str) -> anyhow::Result<DuplexStream> {
         let addr = EtAddress::parse(address)?;
         let home = home.to_path_buf();
@@ -662,8 +590,6 @@ mod transport {
         Ok(bridge(tunnel, endpoint))
     }
 
-    /// Pump a blocking tunnel into a tokio duplex: one thread per direction
-    /// plus a path watcher. Either side closing closes both.
     fn bridge(tunnel: et_tunnel::Tunnel, endpoint: SocketAddr) -> DuplexStream {
         let tunnel = Arc::new(tunnel);
         let done = Arc::new(AtomicBool::new(false));
@@ -718,7 +644,6 @@ mod transport {
         app
     }
 
-    /// The local address the kernel would send from to reach `to` (no packet sent).
     fn local_route(to: SocketAddr) -> Option<IpAddr> {
         let bind: SocketAddr = if to.is_ipv4() {
             ([0, 0, 0, 0], 0).into()
@@ -730,7 +655,6 @@ mod transport {
         Some(s.local_addr().ok()?.ip())
     }
 
-    /// [`Client`] over ET to the daemon behind `address`.
     pub async fn connect_client(
         home: &Path,
         address: &str,
@@ -743,7 +667,6 @@ mod transport {
         Client::connect_stream(&addr.ws_url(), token, io, ping, idle).await
     }
 
-    /// `POST path` with a JSON body to the daemon behind `address`; status and body.
     pub async fn post_json(
         home: &Path,
         address: &str,
@@ -771,7 +694,6 @@ mod transport {
         .with_context(|| format!("{address}{path}: timed out"))?
     }
 
-    /// Run `cmd` on the host behind `address` over SSH; its stdout.
     pub async fn ssh_command(home: &Path, address: &str, cmd: &str) -> anyhow::Result<String> {
         let addr = EtAddress::parse(address)?;
         let (home, cmd) = (home.to_path_buf(), cmd.to_string());
@@ -782,15 +704,11 @@ mod transport {
         .await?
     }
 
-    /// Issue a client token named `name` on the host behind `address` by
-    /// running `paseo token issue` there over SSH. Owning the account is the
-    /// authority (as for a local `paseo token issue`); no token is needed.
     pub async fn issue_token(home: &Path, address: &str, name: &str) -> anyhow::Result<String> {
         let cmd = token_issue_command(name)?;
         parse_token_output(&ssh_command(home, address, &cmd).await?)
     }
 
-    /// ET's id/passkey format: 16 and 32 alphanumerics.
     fn gen_id_passkey() -> (String, String) {
         use rand::Rng;
         const ALNUM: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -804,7 +722,6 @@ mod transport {
     }
 }
 
-/// The single `IDPASSKEY:<id>/<passkey>` line `etterminal` prints.
 #[cfg_attr(not(feature = "et"), allow(dead_code))]
 fn parse_idpasskey(out: &str) -> Option<(String, [u8; 32])> {
     let mut lines = out
@@ -862,7 +779,6 @@ mod tests {
         assert_eq!((a.host.as_str(), a.et_port), ("fe80::1", 2100));
         assert_eq!(a.to_string(), "et://u@[fe80::1]:2100");
         assert_eq!(EtAddress::parse("et://10.0.0.2/")?.host, "10.0.0.2");
-        // Round trip.
         for s in ["et://a@h", "et://h:1?ssh=2", "et://[::1]?port=3"] {
             assert_eq!(EtAddress::parse(s)?.to_string(), s);
         }
@@ -907,7 +823,6 @@ mod tests {
             .to_string();
         assert!(err.contains("does not match"), "{err}");
         assert!(err.contains(&fingerprint(&k2)), "{err}");
-        // Another port is another host.
         assert_eq!(keys.verify("box.lan", 2222, &k2)?, Pin::Added);
         assert_eq!(keys.verify("box.lan", 2222, &k2)?, Pin::Known);
         let text = std::fs::read_to_string(keys.path())?;
@@ -920,7 +835,6 @@ mod tests {
             let mode = std::fs::metadata(keys.path())?.permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        // Malformed blobs are refused, never pinned.
         assert!(keys.verify("other", 22, &[0, 0]).is_err());
         Ok(())
     }
@@ -946,8 +860,6 @@ mod tests {
         Ok(())
     }
 
-    /// Run a remote `command` in a shell whose HOME holds fake CLIs named
-    /// `bins`; each prints `{"token":"<its name>"}`. Returns the token printed.
     fn run_with_fake_clis(command: &str, bins: &[&str]) -> anyhow::Result<String> {
         use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir()?;
@@ -970,8 +882,6 @@ mod tests {
         parse_token_output(&String::from_utf8(out.stdout)?)
     }
 
-    /// Hosts that keep the TypeScript `paseo` CLI install the Rust one as
-    /// `paseo-rs`, so every command run over SSH must prefer it.
     #[test]
     fn remote_commands_prefer_paseo_rs() -> anyhow::Result<()> {
         for command in [token_issue_command("phone-1")?, et_session_command()] {

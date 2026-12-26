@@ -1,13 +1,7 @@
-//! Port of `parsePartialJsonObject` (`providers/claude/partial-json.ts`): the object a
-//! streamed tool input has reached so far. Indexes are UTF-16 code units, as in JS.
-//! Pure: text in, value out.
-
 use serde_json::{Map, Value};
 
-/// An object's members as the parser collected them, before `js_object` orders them.
 type Members = Vec<(Vec<u16>, Value)>;
 
-/// A parsed prefix: where it ended, and whether the value closed.
 struct Partial<T> {
     value: T,
     next_index: usize,
@@ -16,7 +10,6 @@ struct Partial<T> {
 
 type Units = [u16];
 
-/// JS `\s` (with the `u` flag): the WhiteSpace and LineTerminator code points.
 fn is_js_whitespace(unit: u16) -> bool {
     matches!(
         unit,
@@ -42,7 +35,6 @@ fn skip_whitespace(input: &Units, index: usize) -> usize {
     current
 }
 
-/// `input[index]`, or None past the end (JS `undefined`).
 fn at(input: &Units, index: usize) -> Option<u16> {
     input.get(index).copied()
 }
@@ -55,7 +47,6 @@ fn ch(c: char) -> u16 {
     u16::from(c as u8)
 }
 
-/// Port of `parsePartialString`. Returns the string's code units.
 fn parse_partial_string(input: &Units, index: usize) -> Option<Partial<Vec<u16>>> {
     if !is_quote(at(input, index)) {
         return None;
@@ -141,7 +132,6 @@ fn parse_partial_string(input: &Units, index: usize) -> Option<Partial<Vec<u16>>
     })
 }
 
-/// Port of `parsePartialLiteral`.
 fn parse_partial_literal(input: &Units, index: usize) -> Option<Partial<Value>> {
     let remaining = &input[index..];
     let starts = |word: &str| {
@@ -175,7 +165,6 @@ fn parse_partial_literal(input: &Units, index: usize) -> Option<Partial<Value>> 
     None
 }
 
-/// Port of `parsePartialNumber`: the regex `^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?`.
 fn parse_partial_number(input: &Units, index: usize) -> Option<Partial<f64>> {
     let digit = |i: usize| input.get(i).is_some_and(|u| matches!(*u, 0x30..=0x39));
     let mut end = index;
@@ -222,7 +211,6 @@ fn parse_partial_number(input: &Units, index: usize) -> Option<Partial<f64>> {
     })
 }
 
-/// Port of `parsePartialArray`.
 fn parse_partial_array(input: &Units, index: usize) -> Option<Partial<Vec<Value>>> {
     if at(input, index) != Some(ch('[')) {
         return None;
@@ -294,7 +282,6 @@ fn parse_partial_array(input: &Units, index: usize) -> Option<Partial<Vec<Value>
     })
 }
 
-/// Port of `parsePartialObject`. Keys follow JS object rules (see `js_object`).
 fn parse_partial_object(input: &Units, index: usize) -> Option<Partial<Members>> {
     if at(input, index) != Some(ch('{')) {
         return None;
@@ -383,7 +370,6 @@ fn parse_partial_object(input: &Units, index: usize) -> Option<Partial<Members>>
     })
 }
 
-/// Port of `parsePartialJsonValue`.
 fn parse_partial_json_value(input: &Units, index: usize) -> Option<Partial<Value>> {
     let current = skip_whitespace(input, index);
     let character = at(input, current)?;
@@ -425,9 +411,6 @@ fn lossy(units: &[u16]) -> String {
     String::from_utf16_lossy(units)
 }
 
-/// Builds the object the way `value[key] = member` does in JS: a repeated key keeps its
-/// first position with the last value, `__proto__` sets no own property, and array-index
-/// keys enumerate first, in ascending order, before the rest in insertion order.
 fn js_object(entries: Members) -> Value {
     let mut map: Map<String, Value> = Map::new();
     for (key, member) in entries {
@@ -460,7 +443,6 @@ fn js_object(entries: Members) -> Value {
     Value::Object(ordered)
 }
 
-/// The canonical array index a JS property key names (`"0"` to `"4294967294"`).
 fn array_index(key: &str) -> Option<u32> {
     let canonical = key == "0" || (!key.starts_with('0') && !key.is_empty());
     if !canonical || !key.bytes().all(|b| b.is_ascii_digit()) {
@@ -469,8 +451,6 @@ fn array_index(key: &str) -> Option<u32> {
     key.parse::<u32>().ok().filter(|n| *n < u32::MAX)
 }
 
-/// Port of `parsePartialJsonObject`: the prefix of a JSON object, and whether it closed
-/// with nothing after it. `None` when the input does not open with `{`.
 pub fn parse_partial_json_object(input: &str) -> Option<Value> {
     let units: Vec<u16> = input.encode_utf16().collect();
     let start = skip_whitespace(&units, 0);

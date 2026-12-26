@@ -1,6 +1,3 @@
-//! Reads a session's transcripts when it is opened again (`loadPersistedHistory` in agent.ts
-//! and `ClaudeWorker.start`).
-
 use std::path::PathBuf;
 
 use serde_json::Value;
@@ -10,12 +7,9 @@ use super::turns::Out;
 use super::{Inner, history, notification, now_ms};
 use crate::sessions::ClaudeRecords;
 
-/// Updates read ahead of the runtime. A transcript can hold far more than fits in memory twice.
 const READ_AHEAD: usize = 64;
 
 impl Inner {
-    /// List the session's subagents and, when `conversation`, send what was said. A session
-    /// without a transcript has no history; a transcript that cannot be read is an error.
     pub(super) async fn load_history(
         &self,
         cwd: &str,
@@ -44,7 +38,6 @@ impl Inner {
                     }
                     ids.assign(&mut entry);
                     for update in timeline.replay(&entry, &found.replay) {
-                        // The session closed.
                         if tx.blocking_send(update).is_err() {
                             return Ok((found.replay, timeline));
                         }
@@ -55,7 +48,6 @@ impl Inner {
         });
         while let Some(update) = updates.recv().await {
             self.st().send(Out::Update(update));
-            // Wait for it to go out, so the reader stays only `READ_AHEAD` ahead.
             self.flush().await;
         }
         let (replay, timeline) = read.await??;

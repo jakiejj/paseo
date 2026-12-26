@@ -1,16 +1,3 @@
-//! Runs a plugin as an external process: newline-delimited JSON-RPC 2.0 over stdin/stdout.
-//!
-//! Methods (daemon → plugin):
-//!
-//! - `initialize {}` → [`InitializeResult`]
-//! - `workspace.archive.before {workspace}` → `{warnings}`
-//! - `usage.discover {source, scope}` → `[UsageAccount]`
-//! - `usage.fetch {source, scope, input}` → `UsageReport`
-//!
-//! Requests may overlap: each runs on its own task and answers when done, so a slow fetch never
-//! holds up another. Errors use JSON-RPC codes: `-32700` parse error, `-32601` unknown method,
-//! `-32602` bad params or unknown source, `-32000` a failed discovery.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -27,7 +14,6 @@ pub const METHOD_NOT_FOUND: i64 = -32601;
 pub const INVALID_PARAMS: i64 = -32602;
 pub const SOURCE_ERROR: i64 = -32000;
 
-/// The answer to `initialize`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct InitializeResult {
     pub info: PluginInfo,
@@ -80,12 +66,10 @@ impl RpcError {
     }
 }
 
-/// Serve `plugin` on stdin/stdout until the daemon closes stdin.
 pub async fn serve(plugin: Arc<dyn Plugin>) -> anyhow::Result<()> {
     serve_io(plugin, tokio::io::stdin(), tokio::io::stdout()).await
 }
 
-/// [`serve`] over any reader and writer (tests use a pipe).
 pub async fn serve_io<R, W>(plugin: Arc<dyn Plugin>, reader: R, writer: W) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -140,12 +124,10 @@ where
                 req.params,
             )
             .await;
-            // Notifications (no id) get no answer.
             if let Some(id) = req.id {
                 let _ = tx.send(reply(id, result)).await;
             }
         });
-        // Reap finished tasks so a long session does not keep their handles.
         while tasks.try_join_next().is_some() {}
     }
     while tasks.join_next().await.is_some() {}
@@ -347,7 +329,6 @@ mod tests {
             json!({"status":"error","error":"early"})
         );
         assert_eq!(got["2"]["result"]["error"], "late");
-        // The slow fetch answered last.
         assert_eq!(order.last(), Some(&json!(2)));
         assert_eq!(got["4"]["result"][0]["key"], "a");
         assert_eq!(got["5"]["error"]["code"], SOURCE_ERROR);
@@ -360,7 +341,6 @@ mod tests {
         assert_eq!(got["7"]["error"]["code"], INVALID_PARAMS);
         assert_eq!(got["null"]["error"]["code"], PARSE_ERROR);
 
-        // Closing stdin ends `serve`.
         dw.shutdown().await?;
         tokio::time::timeout(Duration::from_secs(5), server).await???;
         Ok(())

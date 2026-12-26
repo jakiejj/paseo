@@ -1,11 +1,3 @@
-//! Ranked text matching for archive search, ported from Paseo's
-//! `packages/protocol/src/search/text-match.ts` and `archived-workspace-match.ts`.
-//!
-//! The app ranks the archive heads it holds with the TypeScript matcher, so the host must accept
-//! the same rows: a row the app shows on a keystroke is one `workspace.archive.list` also returns.
-//! Keep the tiers, the typo budget and the match classes identical to the TypeScript.
-
-// JS measures token lengths and edit distances in UTF-16 code units.
 fn lower(text: &str) -> Vec<u16> {
     text.to_lowercase().encode_utf16().collect()
 }
@@ -33,7 +25,6 @@ fn subsequence(query: &[u16], text: &[u16]) -> bool {
     false
 }
 
-/// Damerau-Levenshtein distance, abandoned as soon as every cell in a row is over budget.
 fn bounded_edit_distance(query: &[u16], word: &[u16], budget: usize) -> Option<usize> {
     if query.len().abs_diff(word.len()) > budget {
         return None;
@@ -64,7 +55,6 @@ fn bounded_edit_distance(query: &[u16], word: &[u16], budget: usize) -> Option<u
     (distance <= budget).then_some(distance)
 }
 
-/// True when the two differ only by one swap of neighbouring characters.
 fn is_adjacent_transposition(query: &[u16], word: &[u16]) -> bool {
     if query.len() != word.len() {
         return false;
@@ -79,7 +69,6 @@ fn is_adjacent_transposition(query: &[u16], word: &[u16]) -> bool {
     query[i] == word[i + 1] && query[i + 1] == word[i] && query[i + 2..] == word[i + 2..]
 }
 
-/// Compare each ASCII word and its leading slices so a typo in a prefix still matches.
 fn fuzzy(query: &[u16], text: &[u16]) -> bool {
     let budget = match query.len() {
         0..=3 => return false,
@@ -99,8 +88,6 @@ fn fuzzy(query: &[u16], text: &[u16]) -> bool {
     })
 }
 
-/// How closely a query matched: every token at a word boundary, some token inside a word, or
-/// some token only scattered across a word or misspelled. Closer classes order first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MatchClass {
     Word,
@@ -108,8 +95,6 @@ pub enum MatchClass {
     Scattered,
 }
 
-// The archive only compares classes. Offsets and spreads break ties within a
-// tier in other search surfaces, but here a tie preserves last-use order.
 fn match_class(query: &[u16], field: &[u16]) -> Option<MatchClass> {
     let mut inside = false;
     for (i, slice) in field.windows(query.len()).enumerate() {
@@ -134,8 +119,6 @@ pub fn tokenize(query: &str) -> Vec<Vec<u16>> {
         .collect()
 }
 
-/// Match names alone first. Otherwise combine each title with the same per-token
-/// name scores. Two different agents cannot supply different words of a query.
 pub fn match_archived_workspace<'a, A>(
     tokens: &[Vec<u16>],
     names: &[&str],
@@ -170,7 +153,6 @@ pub fn match_archived_workspace<'a, A>(
         .iter()
         .filter_map(|agent| class(Some(&lower(title(agent)))).map(|score| (score, agent)))
         .collect();
-    // Stable, so ties preserve last-use order.
     matched.sort_by_key(|(score, _)| *score);
     let best = matched.first()?.0;
     Some((best, matched.into_iter().map(|(_, agent)| agent).collect()))
@@ -220,14 +202,11 @@ mod tests {
         let class = |q: &str| {
             match_archived_workspace(&tokenize(q), &fields, &[] as &[&str], |a| a).map(|m| m.0)
         };
-        // Long token: up to two edits, also against a word's leading slice.
         assert_eq!(class("confugiration"), Some(MatchClass::Scattered));
         assert_eq!(class("confug"), Some(MatchClass::Scattered));
-        // Four characters: a swap only.
         assert_eq!(class("laod"), Some(MatchClass::Scattered));
         assert_eq!(class("laxd"), None);
-        // Short tokens allow subsequences but no edits.
-        assert_eq!(class("lod"), Some(MatchClass::Scattered)); // subsequence of "loader"
+        assert_eq!(class("lod"), Some(MatchClass::Scattered));
         assert_eq!(class("lxd"), None);
         assert_eq!(class("load conf"), Some(MatchClass::Word));
         assert_eq!(class("oader"), Some(MatchClass::InsideWord));

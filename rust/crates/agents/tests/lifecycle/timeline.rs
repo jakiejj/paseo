@@ -1,5 +1,3 @@
-//! Timeline paging, revisions and the change log.
-
 use super::*;
 
 #[tokio::test]
@@ -44,7 +42,6 @@ async fn status_is_starting_until_the_adapter_is_up() -> anyhow::Result<()> {
     let done: Agent = serde_json::from_value(call("agent.wait", json!({"id": a.id})).await?)?;
     assert_eq!(done.status, AgentStatus::Idle);
 
-    // With the adapter already up, a prompt is Running at once.
     call("agent.prompt", json!({"id": a.id, "text": "hang"})).await?;
     let got: Agent = serde_json::from_value(call("agent.get", json!({"id": a.id})).await?)?;
     assert_eq!(got.status, AgentStatus::Running);
@@ -75,7 +72,6 @@ async fn archive_during_start_wins() -> anyhow::Result<()> {
     .await?;
     ctx.call_local(phone(), "agent.archive", json!({"id": a.id}), None, None)
         .await?;
-    // Let the handshake finish; it must not bring the agent back.
     tokio::time::sleep(Duration::from_millis(800)).await;
     let back: Agent = serde_json::from_value(
         ctx.call_local(phone(), "agent.get", json!({"id": a.id}), None, None)
@@ -99,7 +95,6 @@ async fn archive_during_start_wins() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `(rows, bytes)` the change log holds for an agent's timeline.
 async fn change_log_size(ctx: &Ctx, agent_id: &str) -> anyhow::Result<(i64, i64)> {
     let id = agent_id.to_string();
     ctx.db
@@ -125,8 +120,6 @@ async fn long_stream_keeps_the_change_log_linear() -> anyhow::Result<()> {
     assert_eq!(text_len, 300_000);
     let (rows, bytes) = change_log_size(&e.ctx, &a.id).await?;
     eprintln!("long stream: {rows} change rows, {bytes} bytes for {text_len} bytes of text");
-    // Compaction keeps one version per item: the log holds the user message,
-    // the reply and the turn end, and about the reply's size in bytes.
     assert_eq!(rows as usize, items.len(), "one change row per item");
     assert!(
         bytes < text_len * 12 / 10,
@@ -145,7 +138,6 @@ async fn long_stream_sends_appends_linear_in_the_text() -> anyhow::Result<()> {
         .await?;
     e.call("agent.prompt", json!({"id": a.id, "text": "long"}))
         .await?;
-    // Apply deltas the way a client does: upsert replaces, append extends.
     let mut texts: HashMap<String, String> = HashMap::new();
     let (mut bytes, mut appends, mut upserts) = (0usize, 0usize, 0usize);
     let mut done = false;
@@ -186,7 +178,6 @@ async fn long_stream_sends_appends_linear_in_the_text() -> anyhow::Result<()> {
     assert_eq!(texts.get(&msg.id).map(String::as_str), Some(text));
     eprintln!("long stream: {bytes} bytes in {appends} appends and {upserts} upserts");
     assert!(appends > 10, "{appends} appends");
-    // The streamed suffixes plus the final full item: about twice the text.
     assert!(
         bytes < text.len() * 25 / 10,
         "{bytes} bytes sent for {} bytes of text",
@@ -254,7 +245,6 @@ async fn timeline_pages_back_in_order() -> anyhow::Result<()> {
         .map(|i| i["id"].clone())
         .collect();
     assert!(all_ids.len() > 6, "{all}");
-    // Every row carries a rev, and every rev is distinct.
     let mut r = revs(&all);
     assert!(r.iter().all(|&r| r > 0), "{all}");
     r.sort();
@@ -307,7 +297,6 @@ async fn timeline_resumes_from_a_rev_across_restarts() -> anyhow::Result<()> {
     drop(ctx1);
 
     let ctx2 = boot(dir.path(), Db::open(&db_path)?).await?;
-    // Nothing changed yet: a resume from the last rev is empty.
     let sub = ctx2
         .subscribe_local(
             phone(),
@@ -337,7 +326,6 @@ async fn timeline_resumes_from_a_rev_across_restarts() -> anyhow::Result<()> {
         .await?;
     let snap = sub.snapshot.unwrap_or_default();
     let fresh = revs(&snap);
-    // Revs continue after the restart; only the new turn comes back.
     assert!(
         !fresh.is_empty() && fresh.iter().all(|&r| r > seen),
         "{snap}"
@@ -480,10 +468,6 @@ async fn timeline_get_caps_the_limit() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A Claude subagent's updates reach the root session stamped with
-/// `_meta.claudeCode.parentToolUseId`. They belong to the subagent's own
-/// timeline, so the parent's reply streams as one message and only the
-/// parent's own Agent call shows.
 #[tokio::test]
 async fn subagent_updates_stay_out_of_the_parent_timeline() -> anyhow::Result<()> {
     let e = env().await?;

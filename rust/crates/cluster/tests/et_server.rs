@@ -1,4 +1,3 @@
-//! The embedded ET server against the `et-tunnel` client it serves.
 #![cfg(all(feature = "et", unix))]
 
 use std::io::{Read, Write};
@@ -9,7 +8,6 @@ use std::time::{Duration, Instant};
 use et_tunnel::{Config, Error, Tunnel};
 use paseo_cluster::et_server::{EtServer, Limits};
 
-/// A loopback echo server standing in for the daemon's listener.
 fn echo() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind echo");
     let port = listener.local_addr().expect("addr").port();
@@ -30,7 +28,6 @@ fn echo() -> u16 {
 }
 
 fn bind(addr: &str, port: u16) -> EtServer {
-    // A just-dropped server's listener closes within its poll interval.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match EtServer::bind(addr, vec![port], Limits::default()) {
@@ -83,7 +80,6 @@ fn echoes_and_recovers_after_a_path_change() {
     let t = Tunnel::open(config(&server, port)).expect("open");
     roundtrip(&t, b"hello");
     assert_eq!(server.session_count(), 1);
-    // The client drops its transport and resumes the same session.
     t.path_changed();
     roundtrip(&t, b"after recovery");
     let big: Vec<u8> = (0..200_000u32).map(|i| i as u8).collect();
@@ -134,7 +130,6 @@ fn ending_an_account_ends_its_sessions_and_credentials() {
         matches!(Tunnel::open(unused), Err(Error::Auth)),
         "its unused credential is gone"
     );
-    // Granted again, it may open a new one.
     let again = Tunnel::open(config_for(&server, port, Some("acc_op"))).expect("open");
     roundtrip(&again, b"z");
 }
@@ -146,7 +141,6 @@ fn a_restarted_server_does_not_know_the_session() {
     let addr = format!("127.0.0.1:{}", server.port());
     let t = Tunnel::open(config(&server, port)).expect("open");
     roundtrip(&t, b"x");
-    // Dropped, not shut down: the process died. A new one takes the port.
     drop(server);
     let _restarted = bind(&addr, port);
     let mut buf = [0u8; 16];
@@ -181,8 +175,6 @@ fn credentials_are_single_use() {
         budget: c.budget,
     };
     let _t = Tunnel::open(c).expect("open");
-    // The id is now a live session: a second open is a ReturningClient,
-    // which a fresh client refuses.
     assert!(Tunnel::open(again).is_err());
 }
 

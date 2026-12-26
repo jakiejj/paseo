@@ -1,6 +1,3 @@
-//! Tables: `threads`, `thread_posts` and `thread_members`. Ids here are
-//! host-local (`thr_…`); [`crate::api`] qualifies them on the way out.
-
 use paseo_core::changes::ChangeTx;
 use paseo_core::db::Migrations;
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
@@ -8,14 +5,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{AuthorKind, Member, Post, Thread};
 
-/// This crate's tables (W2): `threads`, `thread_posts`, `thread_members`. Append steps; never edit a released
-/// one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "threads",
-    steps: &[
-        // 1: the v3.0 baseline.
-        baseline,
-    ],
+    steps: &[baseline],
 };
 
 pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
@@ -51,7 +43,6 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A thread row without its members, qualified id or last seq.
 #[derive(Debug, Clone)]
 pub struct Row {
     pub id: String,
@@ -118,7 +109,6 @@ pub fn last_seq(c: &Connection, id: &str) -> anyhow::Result<u64> {
     Ok(n as u64)
 }
 
-/// The full thread, qualified with `host`.
 pub fn thread(c: &Connection, host: &str, id: &str) -> anyhow::Result<Option<Thread>> {
     let Some(row) = row(c, id)? else {
         return Ok(None);
@@ -168,7 +158,6 @@ pub fn insert_thread(tx: &ChangeTx<'_>, row: &Row) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Add a member (no-op when already one).
 pub fn add_member(tx: &ChangeTx<'_>, thread: &str, m: &Member) -> anyhow::Result<()> {
     tx.execute(
         "INSERT OR IGNORE INTO thread_members (thread, agent, name, joined_at) VALUES (?1,?2,?3,?4)",
@@ -193,7 +182,6 @@ pub fn set_archived(tx: &ChangeTx<'_>, thread: &str, archived: bool) -> anyhow::
     Ok(())
 }
 
-/// Append a post with the next seq. `post.seq` is ignored and set.
 pub fn insert_post(tx: &ChangeTx<'_>, thread: &str, post: &mut Post) -> anyhow::Result<()> {
     post.seq = last_seq(tx, thread)? + 1;
     post.id = post.seq.to_string();
@@ -214,15 +202,11 @@ pub fn insert_post(tx: &ChangeTx<'_>, thread: &str, post: &mut Post) -> anyhow::
     Ok(())
 }
 
-/// Which posts to read.
 pub enum Range {
-    /// The first `limit` posts with `seq > after`.
     After(u64, usize),
-    /// The latest `limit` posts.
     Latest(usize),
 }
 
-/// Posts of a thread, oldest first. `qualified` is the thread id put on each post.
 pub fn posts(
     c: &Connection,
     thread: &str,

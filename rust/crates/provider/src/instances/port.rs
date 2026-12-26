@@ -1,6 +1,3 @@
-//! One configured instance: storage, ownership and sequencing over the provider's hooks. A port
-//! of `provider-instances/index.ts`.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -18,9 +15,6 @@ use super::sign_in::format_command;
 use super::storage::{InstanceState, InstanceStorage, OwnedState, Retirement};
 use super::{InstanceContext, InstanceError, InstanceHooks, InstanceResult, ResolvedInstance};
 
-/// What the instance adds to a launch. `env` ends with the user's own configured `env`, so that
-/// wins over what the provider resolved. The launcher layers it over what the launch inherits:
-/// the process environment and the base provider's settings, then `unset_env`, then `env`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct InstanceRuntime {
     pub env: BTreeMap<String, String>,
@@ -31,7 +25,6 @@ pub struct InstanceRuntime {
 struct ResolvedRuntime {
     runtime: InstanceRuntime,
     resolved: ResolvedInstance,
-    /// What this was resolved with.
     ctx: InstanceContext,
 }
 
@@ -39,7 +32,6 @@ type Attempt = Shared<BoxFuture<'static, InstanceResult<Arc<ResolvedRuntime>>>>;
 
 #[derive(Default)]
 struct Pending {
-    /// Moves on every secret change; what started under an earlier one is stale.
     version: u64,
     attempt: Option<Attempt>,
 }
@@ -53,10 +45,8 @@ struct Inner {
     hooks: Option<Arc<dyn InstanceHooks>>,
     storage: Arc<InstanceStorage>,
     managed_dir: String,
-    /// Claimed on first use: building a port must not displace the one in service for this id.
     state: OnceLock<InstanceState>,
     pending: Mutex<Pending>,
-    /// Preparations write files, one at a time, so the newest secrets are the last ones written.
     preparing: tokio::sync::Mutex<()>,
 }
 
@@ -64,8 +54,6 @@ struct Inner {
 pub struct InstancePort(Arc<Inner>);
 
 impl InstancePort {
-    /// `settings` and `env` are the instance's saved configuration. Without `hooks` it only adds
-    /// `env`. Errs on an invalid id.
     pub fn new(
         id: &str,
         base: &str,
@@ -90,7 +78,6 @@ impl InstancePort {
         })))
     }
 
-    /// Whether this port was built from the same base and saved configuration.
     pub fn is_for(
         &self,
         base: &str,
@@ -100,7 +87,6 @@ impl InstancePort {
         self.0.base == base && self.0.settings == *settings && self.0.env == *env
     }
 
-    /// The provider's name as settings show it, for messages. A rename keeps the port.
     pub fn set_label(&self, label: &str) {
         *lock(&self.0.label) = label.to_owned();
     }
@@ -109,18 +95,14 @@ impl InstancePort {
         &self.0.base
     }
 
-    /// Whether the user saved any of its settings.
     pub fn is_configured(&self) -> bool {
         !self.0.settings.is_empty()
     }
 
-    /// The instance's own configured `env`.
     pub fn env(&self) -> &BTreeMap<String, String> {
         &self.0.env
     }
 
-    /// The directories the saved settings choose. One that is not valid is left out, so it can
-    /// be repaired in Settings.
     pub fn directories(&self) -> BTreeMap<String, ResolvedDirectory> {
         let saved = self.0.saved_settings();
         self.0
@@ -129,15 +111,10 @@ impl InstancePort {
             .collect()
     }
 
-    /// Resolve how the instance launches. Runs once and is shared by every caller until a secret
-    /// changes, and never answers with what was resolved for replaced secrets; a failure is not
-    /// remembered.
     pub async fn resolve_runtime(&self) -> InstanceResult<InstanceRuntime> {
         Ok(self.0.resolve_current().await?.runtime.clone())
     }
 
-    /// The line a user pastes into a terminal to sign this instance in, when the provider has
-    /// one. A command that would carry a secret is never offered.
     pub async fn sign_in_command(&self) -> InstanceResult<Option<String>> {
         let Some(hooks) = &self.0.hooks else {
             return Ok(None);
@@ -147,7 +124,6 @@ impl InstancePort {
         let Some(argv) = hooks.sign_in_command(&found.ctx, &found.resolved).await? else {
             return Ok(None);
         };
-        // The secrets the launch was resolved with, so what it carries is what gets looked for.
         let carries_secret = argv.iter().any(|entry| {
             let mut secrets = found.ctx.secrets.values().filter(|s| !s.is_empty());
             secrets.any(|secret| entry.contains(secret.as_str()))
@@ -157,7 +133,6 @@ impl InstancePort {
             .flatten())
     }
 
-    /// What a client needs to edit this instance. `None` when the provider declares no settings.
     pub async fn describe_settings(&self) -> InstanceResult<Option<SettingsSnapshot>> {
         let Some(hooks) = &self.0.hooks else {
             return Ok(None);
@@ -173,7 +148,6 @@ impl InstancePort {
         }))
     }
 
-    /// Store (string) or clear (`None`) secrets of declared secret fields. Returns which are set.
     pub async fn set_secrets(
         &self,
         updates: &BTreeMap<String, Option<String>>,
@@ -202,11 +176,7 @@ impl InstancePort {
         state.secret_status(&keys).await
     }
 
-    /// Retire the instance: it launches nothing from here on, and a replacement under the same id
-    /// waits for the returned removal. Run that: it calls the provider's cleanup, then deletes the
-    /// directory and the secrets.
     pub fn retire(&self) -> InstanceResult<Removal> {
-        // Read before the retirement starts: a launch that begins later must not hold it up.
         let in_flight = lock(&self.0.pending).attempt.clone();
         Ok(Removal {
             retirement: self.0.state()?.retire()?,
@@ -216,7 +186,6 @@ impl InstancePort {
     }
 }
 
-/// See [`InstancePort::retire`].
 pub struct Removal {
     retirement: Retirement,
     in_flight: Option<Attempt>,
@@ -253,7 +222,6 @@ impl Inner {
         if let Some(state) = self.state.get() {
             return Ok(state);
         }
-        // Serialized: a second claim would replace the first.
         let _pending = lock(&self.pending);
         if self.state.get().is_none() {
             let state = self.storage.for_instance(&self.id, &self.base)?;
@@ -264,7 +232,6 @@ impl Inner {
             .ok_or_else(|| InstanceError::Failed("no provider instance state".into()))
     }
 
-    /// Secrets reach hooks only through the context, so one saved in the settings is ignored.
     fn saved_settings(&self) -> Map<String, Value> {
         let secrets = secret_keys(&self.fields());
         self.settings
@@ -369,8 +336,6 @@ impl Inner {
         }))
     }
 
-    /// The attempt every caller shares, with the version it runs under. It runs to its end even
-    /// when nobody waits, so a preparation is never cut short.
     fn resolve_once(self: &Arc<Self>) -> InstanceResult<(u64, Attempt)> {
         let state = self.state()?;
         state.assert_not_retired()?;
@@ -384,7 +349,6 @@ impl Inner {
             let _work = work;
             let result = port.resolve(version).await;
             if result.is_err() {
-                // Not remembered, unless a newer attempt already took its place.
                 let mut pending = lock(&port.pending);
                 if pending.version == version {
                     pending.attempt = None;
@@ -402,7 +366,6 @@ impl Inner {
         Ok((version, attempt))
     }
 
-    /// Resolve for the secrets stored now: an answer a secret change overtook is discarded.
     async fn resolve_current(self: &Arc<Self>) -> InstanceResult<Arc<ResolvedRuntime>> {
         loop {
             let (started_at, attempt) = self.resolve_once()?;
@@ -413,8 +376,6 @@ impl Inner {
         }
     }
 
-    /// Run the provider's cleanup with what this instance owns. State recorded under another
-    /// provider is not this instance's: the hook never sees its secrets or directory.
     async fn run_cleanup(
         &self,
         in_flight: Option<Attempt>,
@@ -427,14 +388,11 @@ impl Inner {
             return Ok(());
         };
         let mut ctx = self.context_for(&stored)?;
-        // A managed selection can have failed exclusive creation over a user-owned folder.
         let managed_dir = owned.owns_directory()?.then_some(self.managed_dir.as_str());
         if managed_dir.is_none() {
             ctx.directories
                 .retain(|_, dir| dir.mode == DirectoryMode::Custom);
         }
-        // Cleanup also runs for an instance that can no longer launch, such as one whose required
-        // key was cleared: its resolve hook is not run, and cleanup gets an empty result.
         let resolved = match in_flight {
             Some(attempt) => attempt.await.map(|found| found.resolved.clone()),
             None => match self.assert_launchable(&ctx) {

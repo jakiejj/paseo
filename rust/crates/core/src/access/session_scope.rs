@@ -1,4 +1,3 @@
-//! Resource ceilings belong to one live connection, never the credential.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +37,6 @@ pub struct SessionScope {
     pub path_prefixes: Option<Vec<String>>,
 }
 
-// A missing dimension is unrestricted. An explicit null is malformed.
 fn dimension<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
     let mut values = Vec::<String>::deserialize(d)?;
     if values.iter().any(String::is_empty) {
@@ -49,8 +47,6 @@ fn dimension<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String
     Ok(Some(values))
 }
 
-// Resolve symlinks through the deepest existing ancestor, including for a
-// prefix whose final directory doesn't exist yet.
 fn normalize(raw: &str) -> ApiResult<PathBuf> {
     let mut path = std::path::absolute(crate::services::expand_home(Path::new(raw)))
         .map_err(|e| ApiError::from_io(&e))?;
@@ -143,9 +139,6 @@ impl SessionScope {
         )
     }
 
-    // Resolve the authoritative workspace before dispatch. In particular an
-    // agent call cannot supply its own workspace_id, and the holder receives
-    // ordinary grants without the socket's resource ceiling.
     pub(crate) async fn check_call(
         &self,
         ctx: &Ctx,
@@ -169,8 +162,6 @@ impl SessionScope {
                 field("id")?
             }
             "project.config" => field("workspace_id")?,
-            // resolve_file_target checks the final workspace, including for
-            // absolute paths and cwd-relative targets in nested workspaces.
             "file.read"
             | "file.write"
             | "file.list"
@@ -188,13 +179,11 @@ impl SessionScope {
                 agent = agent_of(ctx, field("id")?).await.ok_or_else(denied)?;
                 &agent.workspace_id
             }
-            // The reports themselves are the host's, but an agent's are chosen by its login.
             "usage.list" if !params["agent_id"].is_null() => {
                 agent = agent_of(ctx, field("agent_id")?).await.ok_or_else(denied)?;
                 &agent.workspace_id
             }
             _ if Self::unrestricted(permission) => return Ok(()),
-            // New resource methods must declare how to resolve their target.
             _ => return Err(denied()),
         };
         if workspace.is_empty() || !self.allows_workspace(ctx, workspace).await {
@@ -240,7 +229,6 @@ impl SessionScope {
                     && self.allows_path(row["path"].as_str())
             });
         } else {
-            // A holder may have served the list without this socket's scope.
             for row in rows.iter() {
                 if let Some(id) = row["workspace_id"].as_str()
                     && !allowed.contains(id)
@@ -285,7 +273,6 @@ impl SessionScope {
     }
 }
 
-/// The agent, with the daemon's own authority: the caller checks its workspace.
 async fn agent_of(ctx: &Ctx, id: &str) -> Option<crate::agent_api::AgentView> {
     Box::pin(ctx.call_internal("agent.get", json!({"id": id})))
         .await

@@ -1,9 +1,5 @@
-//! Port of `tool-call-mapper-utils.ts`: the string and read/diff helpers the tool detail
-//! parser uses. Strings are Rust UTF-8; JS lengths and slices are UTF-16 code units.
-
 use serde_json::Value;
 
-/// JS `String.prototype.trim`: WhiteSpace and LineTerminator code points.
 pub(crate) fn js_trim(text: &str) -> &str {
     text.trim_matches(is_js_space)
 }
@@ -25,12 +21,10 @@ fn is_js_space(c: char) -> bool {
     )
 }
 
-/// Port of `nonEmptyString`: a JS string of length > 0, returned as it is.
 pub(super) fn non_empty(value: Option<&Value>) -> Option<&str> {
     value.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// Port of `extractCodexShellOutput`: the body of a Codex-style shell envelope, or the text as is.
 pub(super) fn extract_codex_shell_output(value: Option<&str>) -> Option<String> {
     let text = value.filter(|s| !s.is_empty())?;
     let normalized = text.replace("\r\n", "\n");
@@ -83,8 +77,6 @@ fn looks_like_codex_shell_envelope(lines: &[&str]) -> bool {
     has_wall_time && has_exit_code
 }
 
-/// Port of `ReadChunkLike` flattening (`flattenReadContent`) for one chunk: text, then
-/// content, then output, each as a non-empty string.
 pub(super) fn chunk_text(
     text: Option<&Value>,
     content: Option<&Value>,
@@ -96,13 +88,10 @@ pub(super) fn chunk_text(
         .map(String::from)
 }
 
-/// JS `String.prototype.length` of a Rust string, in UTF-16 code units.
 pub(super) fn js_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// Port of `truncateDiffText` (default `TOOL_CALL_DIFF_MAX_CHARS` = 12000). Slices in UTF-16
-/// units; a cut inside a surrogate pair cannot be held in a Rust string, so it is replaced.
 pub(super) fn truncate_diff_text(text: Option<&str>) -> Option<String> {
     const MAX_CHARS: usize = 12_000;
     let text = text?;
@@ -117,14 +106,11 @@ pub(super) fn truncate_diff_text(text: Option<&str>) -> Option<String> {
     ))
 }
 
-/// The result of `stripReadLineNumberGutter`.
 pub(super) struct StrippedRead {
     pub(super) content: String,
     pub(super) start_line: Option<f64>,
 }
 
-/// Port of `stripReadLineNumberGutter`: removes Claude's `cat -n` line-number gutter when every
-/// non-empty line carries it in sequence.
 pub(super) fn strip_read_line_number_gutter(content: Option<&str>) -> Option<StrippedRead> {
     let text = content.filter(|s| !s.is_empty())?;
     let lines: Vec<String> = text
@@ -180,7 +166,6 @@ pub(super) fn strip_read_line_number_gutter(content: Option<&str>) -> Option<Str
     })
 }
 
-/// `/^\s*(\d+)\t(.*)$/` on one line: the number and the text after the tab.
 fn read_gutter_line(line: &str) -> Option<(f64, &str)> {
     let trimmed = line.trim_start_matches(is_js_space);
     let digits_end = trimmed

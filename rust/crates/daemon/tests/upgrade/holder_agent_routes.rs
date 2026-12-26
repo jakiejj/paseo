@@ -1,5 +1,3 @@
-//! The app's holder-owned agent routes across real marked daemon processes.
-
 use anyhow::{Context, ensure};
 use paseo_core::client::{Client, ClientEvent, SubHandle};
 use paseo_core::grants::is_host_approval;
@@ -40,7 +38,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     let id = json!({ "id": agent_id });
     let home = fixture.home.clone();
     let ws_url = format!("ws://127.0.0.1:{}/ws", fixture.port);
-    // Agent tokens are the holder's to issue and verify.
     let outside_token = {
         let ctx = Ctx::with_db(Config::load(&home)?, Db::open(&fixture.store)?)?;
         ctx.auth
@@ -51,8 +48,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     let mut first = daemon(&home, true)?;
     let local = unix_client(&home, &mut first).await?;
     let ws = Client::connect(&ws_url, &fixture.token).await?;
-    // The holder's method table carries no capabilities: the front must
-    // advertise every one the in-process runtime does.
     for (cap, _) in paseo_agents::METHOD_CAPABILITIES {
         ensure!(
             ws.welcome.capabilities.iter().any(|c| c == cap),
@@ -60,8 +55,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
         );
     }
 
-    // The list and timeline snapshots come from the live holder, and page and
-    // get results use the established shapes and ordering.
     let agents = ws.subscribe("agents", json!({}), None, None).await?;
     assert_eq!(
         agents.first.snapshot.context("agents snapshot")?[0]["id"],
@@ -99,8 +92,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
             .context("timeline markdown")?
             .contains("needs permission")
     );
-    // Methods the front has no route of its own for run in the holder's
-    // registry: a mutation, reads, and their results.
     let renamed = ws
         .call(
             "agent.rename",
@@ -127,7 +118,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
         .call("agent.no_such_method", id.clone(), None)
         .await
         .expect_err("unknown method");
-    // Fenced: neither this front nor the holder serves it.
     assert_eq!(unknown.code, "unavailable", "{unknown:?}");
     assert!(unknown.message.contains("not served while"), "{unknown:?}");
 
@@ -145,7 +135,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     );
 
     let outside = Client::connect(&ws_url, &outside_token).await?;
-    // Reads are open to every agent; mutations stay in scope.
     for method in ["agent.get", "agent.timeline.get", "agent.timeline.page"] {
         outside
             .call(method, json!({"id": agent_id}), None)
@@ -156,8 +145,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
         .call("agent.wait", json!({"id": agent_id, "timeout_ms": 0}), None)
         .await
         .context("agent.wait from outside the workspace")?;
-    // Answering a permission request needs the user's grant: the front
-    // refuses before it looks for the request.
     let ungranted = outside
         .call(
             "agent.permission.respond",
@@ -185,7 +172,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
             "{method}: {error:?}"
         );
     }
-    // The holder's permission level travels with a forwarded method.
     let client_only = outside
         .call("agent.tasks", id.clone(), None)
         .await
@@ -202,8 +188,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     assert!(error.message.contains("not one of your child agents"));
     self_client.shutdown().await;
 
-    // Stop just the daemon. Keep the same cursor, provider thread and pending
-    // permission into the replacement's subscriptions.
     local.shutdown().await;
     ws.shutdown().await;
     paseo_daemon::pidfile::stop(&home, TIMEOUT).await?;
@@ -227,13 +211,8 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
         "queued while blocked"
     );
 
-    // Stop the original turn and publish the actor on its pending permission.
     ws.call("agent.cancel", id.clone(), None).await?;
     delta_matching("delta 1", &mut prompts, |delta| delta == &json!([])).await?;
-    // The answered permission and the turn end, in either order. The fake
-    // provider finishes this turn on the cancelled answer before the
-    // interrupt lands, so the turn ends normally; the running turn below
-    // carries `cancelled_by`.
     let (mut answered, mut ended, mut seen) = (false, false, Vec::new());
     delta_matching(
         "cancelled permission and turn end",
@@ -254,7 +233,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     .await?;
     assert!(queue(&ws, &id).await?.is_empty());
 
-    // Wait on a new running turn. It must not occupy the mutation socket.
     ws.call(
         "agent.prompt",
         json!({
@@ -300,8 +278,6 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     assert_eq!(count(&calls, "turn/start"), 2);
     assert!(count(&calls, "turn/interrupt") >= 1);
 
-    // An agent's scope covers another workspace that holds its child, on the
-    // front's own routes and on forwarded ones, as in-process.
     let child = ws
         .call(
             "agent.create",
@@ -349,10 +325,7 @@ pub(super) async fn reads_waits_and_cancels() -> anyhow::Result<()> {
     fixture.stop_owner().await
 }
 
-/// An agent asks for the relay through the real daemon and holder: the relay
-/// stays off until a person approves, and a declined or refused answer leaves it off.
 pub(super) async fn asks_before_the_relay() -> anyhow::Result<()> {
-    // The relay dials a closed port: turning it on is what this proves.
     let relay = "\n[relay]\nendpoint = \"127.0.0.1:9\"\nuse_tls = false\n";
     let fixture = Fixture::start("rl", relay).await?;
     let id = fixture.initial.id.clone();
@@ -376,7 +349,6 @@ pub(super) async fn asks_before_the_relay() -> anyhow::Result<()> {
                     let pending = phone
                         .call("agent.permissions", json!({"id": id}), None)
                         .await?;
-                    // The fixture's agent also waits on a request of its own.
                     let ours = pending
                         .as_array()
                         .into_iter()
@@ -392,7 +364,6 @@ pub(super) async fn asks_before_the_relay() -> anyhow::Result<()> {
             .context("no approval card")??;
             let status = phone.call("relay.status.get", json!({}), None).await?;
             ensure!(status["enabled"] == false, "on before the answer: {status}");
-            // The front answers this one itself, so it must refuse it too.
             for client in [&phone, &agent] {
                 let r = client
                     .call(

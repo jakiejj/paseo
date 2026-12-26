@@ -1,5 +1,3 @@
-//! Warnings are advisory. Only `force` skips them, never the ownership and
-//! nested-checkout guards in the archive operation itself.
 use super::*;
 use futures::{FutureExt, future::join_all};
 use paseo_core::agent_api::AgentApi;
@@ -160,7 +158,6 @@ async fn disposal(w: &Workspace) -> ApiResult<Option<WorkspaceArchiveWarning>> {
             diff.iter().map(|f| u64::from(f.deletions)).sum(),
         )
     } else {
-        // Daemon-created git worktrees from before the jj migration.
         if !dir.join(".git").exists() {
             return Err(ApiError::conflict(
                 "Git could not check the worktree for uncommitted changes.",
@@ -218,7 +215,6 @@ async fn warnings(
     builtins: bool,
     checkout: Option<&Disposal>,
 ) -> Vec<WorkspaceArchiveWarning> {
-    // Read live state after slow plugins, but put built-ins first in the dialog.
     let plugins = plugin_warnings(ctx, w).await;
     let mut warnings = vec![];
     if builtins {
@@ -250,8 +246,6 @@ pub(super) async fn inspect(
         .filter(|w| !selected.contains(&w.id))
         .map(|w| &w.path)
         .collect();
-    // Multiple workspace records may share one jj working copy. Take one
-    // snapshot and reuse its diff for every reference selected together.
     let checkouts: HashMap<_, _> = active
         .iter()
         .filter(|w| {

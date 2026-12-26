@@ -1,5 +1,3 @@
-//! Host-local recurring prompts. The database claims a slot before dispatch so
-//! a restarted daemon cannot send the same slot twice.
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -39,7 +37,6 @@ pub static MIGRATIONS: Migrations = Migrations {
             Ok(())
         },
         |c| {
-            // Its own table, so a rolled-back daemon still writes `schedule_runs` rows.
             c.execute_batch(
                 "CREATE TABLE schedule_run_places (
                 run_id TEXT PRIMARY KEY REFERENCES schedule_runs(id) ON DELETE CASCADE,
@@ -108,9 +105,6 @@ enum Target {
     },
 }
 
-/// The `target` column, which with the name keys `schedule.create`'s replace.
-/// `archive_on_finish` is left out, as TS leaves it out of its key, and a
-/// `local` target keys as it did before isolation existed.
 fn target_key(t: &Target) -> serde_json::Result<String> {
     #[derive(Serialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
@@ -167,8 +161,6 @@ impl Cadence {
         }
     }
 
-    /// The first slot after `slot` that is later than `now`, stepping on from
-    /// `slot` so the cadence keeps its phase (TS `advanceNextRunAtPast`).
     fn next_past(&self, slot: i64, now: i64) -> Result<i64, String> {
         let next = self.next(slot)?;
         match self {
@@ -211,7 +203,6 @@ struct Id {
     id: String,
 }
 
-/// Absent stays `None`; `null` clears the limit; a value sets it.
 fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Option<T>>, D::Error> {
@@ -320,8 +311,6 @@ fn heartbeat_counts(db: &rusqlite::Connection) -> anyhow::Result<BTreeMap<String
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-// Publish in the schedule transaction so a reconnect can resume across a pause,
-// a final slot or restart recovery without observing an out-of-order count.
 fn publish_heartbeats(
     tx: &mut paseo_core::changes::ChangeTx<'_>,
     mut before: BTreeMap<String, u32>,
@@ -339,7 +328,6 @@ fn publish_heartbeats(
 
 pub fn register(reg: &mut Registry) {
     reg.capability("heartbeat_counts");
-    // `mode` on a workspace target; without it a run is unattended.
     reg.capability("schedule_mode");
     reg.topic::<Empty, _, _>(
         HEARTBEATS,
@@ -375,8 +363,6 @@ pub fn register(reg: &mut Registry) {
                         ..
                     } => {
                         req.ctx.check_workspace(&req.caller, workspace_id).await?;
-                        // As TS `buildCallerAgentScheduleConfig`. TS sets no limit on the mode:
-                        // it leaves that to the agent's harness.
                         *mode = named(mode.take());
                         if provider.trim().is_empty() || mode.is_none() {
                             let me = calling_agent(&req.ctx, agent_id, host).await?;
@@ -524,9 +510,6 @@ fn own_agent(ctx: &Ctx, caller: &Caller) -> ApiResult<String> {
     }
 }
 
-/// The workspace of a schedule an agent may see, as on TS, where agent tools
-/// reach only `new-agent` schedules: heartbeats and schedules that prompt an
-/// existing agent stay hidden.
 fn agent_visible(s: &Schedule) -> Option<&str> {
     match &s.definition.target {
         Target::Workspace { workspace_id, .. } if !s.heartbeat => Some(workspace_id),
@@ -538,8 +521,6 @@ fn not_found() -> ApiError {
     ApiError::not_found("schedule not found")
 }
 
-/// An agent may change a schedule it can see whose workspace is in its scope
-/// ([`Ctx::check_workspace`]); reading is open to any agent, like `agent.get`.
 async fn agent_may_change(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()> {
     if !matches!(caller, Caller::Agent { .. }) {
         return Ok(());
@@ -549,7 +530,6 @@ async fn agent_may_change(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()>
     ctx.check_workspace(caller, workspace_id).await
 }
 
-/// The calling agent, on whichever host it lives.
 async fn calling_agent(ctx: &Ctx, agent_id: &str, host: &str) -> ApiResult<AgentView> {
     let agent = if ctx.is_local_host(Some(host)) {
         agent_id.to_owned()
@@ -559,7 +539,6 @@ async fn calling_agent(ctx: &Ctx, agent_id: &str, host: &str) -> ApiResult<Agent
     ctx.agent_get(&Caller::Internal, &agent).await
 }
 
-/// The account a schedule's runs act for: the one that created it.
 fn acting_account(stored: Option<String>) -> String {
     // COMPAT(schedule-account): added in the schedule creator change, remove
     // after 2027-06-01. Schedules stored before it record no creator; every
@@ -567,9 +546,6 @@ fn acting_account(stored: Option<String>) -> String {
     stored.unwrap_or_else(|| paseo_core::auth::OWNER_ACCOUNT.into())
 }
 
-/// What a run of a schedule acting for `account` may do: the account's
-/// grants on this host within the agent preset, as the agent the run starts
-/// holds them. A revoked account holds nothing.
 async fn run_grants(ctx: &Ctx, account: &str) -> ApiResult<PermissionSet> {
     let held = ctx
         .auth
@@ -581,10 +557,6 @@ async fn run_grants(ctx: &Ctx, account: &str) -> ApiResult<PermissionSet> {
         .intersection(AGENT_PERMISSIONS))
 }
 
-/// A schedule keeps the account that created it, so a change or a manual
-/// run by another account would act with the creator's grants. Refuse a
-/// caller that does not hold what the schedule's runs hold. TS schedules
-/// record no creator, so it has no such rule.
 async fn may_act_as(ctx: &Ctx, caller: &Caller, account: &str) -> ApiResult<()> {
     let needed = run_grants(ctx, account).await?;
     if ctx.authority(caller).await?.contains_all(needed) {
@@ -596,8 +568,6 @@ async fn may_act_as(ctx: &Ctx, caller: &Caller, account: &str) -> ApiResult<()> 
     )))
 }
 
-/// [`may_act_as`] for the stored schedule `id`; a missing one is left to the
-/// handler's `not_found`.
 async fn may_act_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()> {
     let id = id.to_owned();
     let row: Option<Option<String>> = ctx
@@ -618,7 +588,6 @@ async fn may_act_for(ctx: &Ctx, caller: &Caller, id: &str) -> ApiResult<()> {
     }
 }
 
-/// A blank mode is none, as on TS.
 fn named(mode: Option<String>) -> Option<String> {
     let mode = mode?.trim().to_owned();
     (!mode.is_empty()).then_some(mode)
@@ -631,8 +600,6 @@ fn require_found(changed: usize) -> ApiResult<Empty> {
     Ok(Empty {})
 }
 
-/// A new schedule records `caller`'s account ([`Caller::grant_account`]); a
-/// replace keeps the stored one, and needs [`may_act_as`] for it.
 async fn create(
     ctx: &Ctx,
     caller: &Caller,
@@ -702,13 +669,10 @@ async fn create(
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            // The schedule checked above is the one replaced: one that
-            // appeared or changed hands since was not checked.
             if stored.as_ref().map(|(_, account)| account) != replaced.as_ref() {
                 return Ok(Err(ApiError::conflict("the schedule changed; try again")));
             }
             let stored = stored.map(|(definition, _)| definition);
-            // A replace that leaves out archive_on_finish keeps the stored choice.
             if let (
                 Some(stored),
                 Target::Workspace {
@@ -747,7 +711,6 @@ async fn create(
     })
 }
 
-/// Pausing or resuming a completed schedule is a conflict, as on TS.
 async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
     let changed = ctx
         .changes
@@ -763,7 +726,6 @@ async fn pause(ctx: &Ctx, id: String, paused: bool) -> ApiResult<Empty> {
             let Some((definition, next_at)) = row else {
                 return Ok(Ok(0));
             };
-            // The claim path clears next_at once a schedule completes, so NULL means completed.
             if next_at.is_none() {
                 return Ok(Err(ApiError::conflict("schedule is already completed")));
             }
@@ -839,8 +801,6 @@ async fn logs(ctx: &Ctx, id: String) -> ApiResult<Vec<Run>> {
         .map_err(internal)
 }
 
-/// Records where a run works as soon as each part exists, so an interrupted
-/// run still shows its workspace and agent.
 async fn record_place(ctx: &Ctx, run_id: &str, workspace_id: &str, agent_id: Option<&str>) {
     let (run_id, workspace_id, agent_id) = (
         run_id.to_owned(),
@@ -890,8 +850,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             for (schedule_id, started_at) in slots {
                 recover_final_slot(tx, &schedule_id, started_at, now)?;
             }
-            // As TS, a schedule skips the runs missed while the daemon was off. Unlike TS, a
-            // heartbeat stays due: `claim` runs it once, then sets its next time from now.
             let missed: Vec<(String, String)> = tx
                 .prepare(
                     "SELECT id, definition FROM schedules
@@ -915,9 +873,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
             Ok(interrupted)
         })
         .await?;
-    // As TS recovers a run the restart cut short: its jj workspace goes by the
-    // rules of a finished run. The agent may outlive the daemon (it runs in the
-    // holder); a busy one keeps both.
     for (run_id, definition, workspace, agent) in interrupted {
         let Ok(Definition { target, .. }) = serde_json::from_str(&definition) else {
             continue;
@@ -983,11 +938,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A final slot leaves `next_at` NULL when it is claimed. If the limit was
-/// raised or cleared before that run ended (or before the restart that cut it
-/// short), the schedule gets the slot after it, as TS's `nextRunAfterSlot`.
-/// The claim set `next_at` from the claim time, so stepping on from the run's
-/// start is the slot that claim would have kept.
 fn recover_final_slot(
     tx: &rusqlite::Connection,
     schedule_id: &str,
@@ -1026,7 +976,6 @@ struct Claim {
     run_id: String,
     definition: Definition,
     heartbeat: bool,
-    /// The account the run acts for ([`acting_account`]).
     account: String,
 }
 
@@ -1076,9 +1025,6 @@ fn prune_runs(tx: &rusqlite::Connection, schedule_id: &str) -> rusqlite::Result<
     Ok(())
 }
 
-/// Runs a schedule now and waits for the dispatch to finish, like the TS daemon.
-/// A manual run is recorded and counts toward `max_runs`, but it does not move
-/// `next_at` or change `paused`; a paused schedule can be run this way.
 async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
     let claimed = ctx
         .db
@@ -1096,7 +1042,6 @@ async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
                 let Some((definition, next_at, heartbeat, account)) = row else {
                     return Ok(Err(ApiError::not_found("schedule not found")));
                 };
-                // The claim path clears next_at once a schedule completes, so NULL means completed.
                 if next_at.is_none() {
                     return Ok(Err(ApiError::conflict("schedule is already completed")));
                 }
@@ -1126,8 +1071,6 @@ async fn run_once(ctx: &Ctx, id: String) -> ApiResult<Schedule> {
     get(ctx, id).await
 }
 
-/// Changes the definition in place. Runs, the target and the pause state are kept; a new
-/// cadence moves `next_at` for an active or paused schedule.
 async fn update(ctx: &Ctx, p: Update) -> ApiResult<Schedule> {
     let now = now_ms();
     if p.name.as_deref().is_some_and(|n| n.trim().is_empty())
@@ -1269,8 +1212,6 @@ async fn deliver(ctx: Ctx, run: Claim) {
         .changes
         .write(move |tx| {
             let before = heartbeat_counts(tx)?;
-            // Only a running row: one the startup sweep already marked
-            // `interrupted` keeps that single final status.
             tx.execute(
                 "UPDATE schedule_runs SET status=?2, detail=?3 WHERE id=?1 AND status='running'",
                 params![run.run_id, status, detail],
@@ -1299,9 +1240,6 @@ async fn deliver(ctx: Ctx, run: Claim) {
     }
 }
 
-/// Run one claimed firing. Its prompt records the schedule (heartbeats too)
-/// and the account it acts for as its origin, unless that is a service
-/// account, which is never a prompt author.
 async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
     let author = match ctx.auth.prompt_author(&run.account).await {
         Ok(author) => author,
@@ -1317,9 +1255,6 @@ async fn dispatch(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
     paseo_core::origin::scope(Some(origin), dispatch_run(ctx, run)).await
 }
 
-/// The caller a run starts agents and workspaces as: the schedule's account,
-/// held within the agent preset, so the agent it starts records that account
-/// and its token never holds more. Named as the run's prompts are sent.
 fn run_caller(run: &Claim) -> Caller {
     let kind = if run.heartbeat {
         "heartbeat"
@@ -1335,22 +1270,16 @@ fn run_caller(run: &Claim) -> Caller {
 
 async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>)> {
     let caller = run_caller(run);
-    // Starting or prompting an agent is a write; a revoked account fails here too.
     ctx.check_permission(&caller, Some(Permission::WorkspaceWrite), "a scheduled run")
         .await?;
     match &run.definition.target {
         Target::Agent { agent_id } => {
-            // A firing while the agent has a turn in flight is skipped, not queued: it is recorded
-            // as failed, as the TypeScript daemon records it. A turn waiting on a permission or a
-            // question counts as in flight.
             if ctx.agent_get(&Caller::Internal, agent_id).await?.busy() {
                 return Err(ApiError::new(
                     "busy",
                     format!("Agent {agent_id} already has an active run"),
                 ));
             }
-            // The agent keeps the account it was started for; the check
-            // above stands for the prompt's own `agent.prompt` permission.
             let prompt = ctx
                 .agent_queue_prompt(
                     &Caller::Internal,
@@ -1359,9 +1288,6 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
                     caller.name(),
                 )
                 .await?;
-            // As TS, the run lasts the agent's turn and fails as a workspace run does. Each
-            // delivery is its own task, so the wait holds up only this schedule, never the
-            // agent (the prompt went through its normal queue) or other schedules.
             let view = ctx.agent_wait(&Caller::Internal, agent_id).await?;
             let done = outcome(ctx, &view, Some(&prompt)).await?;
             Ok((done, Some(prompt)))
@@ -1439,16 +1365,11 @@ async fn dispatch_run(ctx: &Ctx, run: &Claim) -> ApiResult<(Done, Option<String>
     }
 }
 
-/// The detail of a run a daemon restart cut short, in TS's words.
 const INTERRUPTED: &str = "Daemon restarted before the scheduled run completed";
 
-/// How a run that did not fail ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Done {
-    /// The run's turn ended cleanly: the timeline has its `turn_end`.
     Succeeded,
-    /// Handed off, outcome unknown: the prompt is still queued (a paused
-    /// queue), or `agent.wait` gave up while the turn was still running.
     Sent,
 }
 
@@ -1461,19 +1382,6 @@ impl Done {
     }
 }
 
-/// How a run went once `agent.wait` returned `view`. As on TS, for either
-/// target: an agent stopped on a permission or a question, or ended in error,
-/// failed the run (the error is TS's: the agent's last reply, else a generic
-/// line); neither ends the schedule. Otherwise the run succeeded only when
-/// the timeline shows its turn ended. `prompt` names the run's prompt (its
-/// `user_message` carries the id); without it (a workspace run's new agent)
-/// the run's turn is the agent's first. A workspace run whose turn ended
-/// `cancelled` failed, as TS fails a new-agent run whose `runAgent` was
-/// canceled; TS records an agent-target run with a canceled turn as
-/// succeeded, and so does this. A turn that ended `interrupted` (the agent
-/// runtime restarted during it) makes either kind of run `interrupted`, with
-/// the error TS gives a run its restart cut short (TS calls such runs
-/// `failed`; RS keeps them apart).
 async fn outcome(ctx: &Ctx, view: &AgentView, prompt: Option<&str>) -> ApiResult<Done> {
     let id = &view.id;
     match view.status.as_str() {
@@ -1508,10 +1416,6 @@ async fn outcome(ctx: &Ctx, view: &AgentView, prompt: Option<&str>) -> ApiResult
     })
 }
 
-/// Reads `agent`'s timeline from the newest item back (pages of 1000, at
-/// most 50) to the run's `user_message` (with `data.prompt` = `prompt`, or
-/// the agent's first), and returns the `reason` of the first `turn_end` after
-/// it: `None` while that turn has not ended or the prompt is still queued.
 async fn turn_end(ctx: &Ctx, agent: &str, prompt: Option<&str>) -> Option<String> {
     let (host, id) = match agent.split_once('/') {
         Some((host, id)) => (Some(host), id),
@@ -1547,7 +1451,6 @@ async fn turn_end(ctx: &Ctx, agent: &str, prompt: Option<&str>) -> Option<String
         }
         let first = items.first().and_then(|item| item["index"].as_u64());
         if page["has_more"] != true || first.is_none() {
-            // Without a prompt id the run's turn is the agent's first.
             return if prompt.is_none() && items.iter().any(|i| i["kind"] == "user_message") {
                 end
             } else {
@@ -1559,7 +1462,6 @@ async fn turn_end(ctx: &Ctx, agent: &str, prompt: Option<&str>) -> Option<String
     None
 }
 
-/// The text of the agent's latest assistant message, if it has one.
 async fn last_reply(ctx: &Ctx, agent: &str) -> Option<String> {
     let rows: Vec<serde_json::Value> = ctx
         .call_internal("agent.timeline.get", json!({ "id": agent, "limit": 200 }))
@@ -1573,21 +1475,12 @@ async fn last_reply(ctx: &Ctx, agent: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Where a workspace-target run worked.
 struct Place<'a> {
     workspace: &'a str,
-    /// The run's own jj workspace, not the shared target.
     isolated: bool,
     agent: Option<&'a str>,
 }
 
-/// Archives what a finished run leaves, by TS's rules: with
-/// `archive_on_finish` the agent and an isolated run's workspace go, whatever
-/// the outcome; an isolated workspace whose agent never started goes anyway.
-/// The shared target workspace is never archived. An agent still busy
-/// (waiting on a permission or a question) keeps both, as TS's running-agent
-/// archive check does. `workspace.archive` keeps its own safety checks; what
-/// it or the agent archive refuses is returned for the run log.
 async fn finish(ctx: &Ctx, place: &Place<'_>, archive_on_finish: bool) -> Option<String> {
     if !archive_on_finish && place.agent.is_some() {
         return None;
@@ -1607,7 +1500,6 @@ async fn finish(ctx: &Ctx, place: &Place<'_>, archive_on_finish: bool) -> Option
         }
     }
     if place.isolated {
-        // Archiving the workspace archives its agents too.
         return ctx
             .call_internal::<serde_json::Value>(
                 "workspace.archive",

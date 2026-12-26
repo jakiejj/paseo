@@ -1,4 +1,3 @@
-//! Best-effort host icon hint. Cache unknown results too.
 use tokio::sync::OnceCell;
 
 pub(super) async fn get() -> Option<&'static str> {
@@ -8,7 +7,6 @@ pub(super) async fn get() -> Option<&'static str> {
 
 #[cfg(any(target_os = "macos", test))]
 async fn mac(mut probe: impl AsyncFnMut(&str, &[&str]) -> Option<String>) -> Option<&'static str> {
-    // Apple Silicon may expose only a generic ID on the expert node.
     for args in [
         &["-rd1", "-c", "IOPlatformExpertDevice"][..],
         &[

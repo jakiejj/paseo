@@ -1,6 +1,3 @@
-//! Which host a speech site's OpenAI `baseUrl` names (`protocol/src/speech/openai-endpoint.ts`).
-//! The host's own OpenAI credentials and OpenAI's own models belong to api.openai.com only.
-
 use url::Url;
 
 fn parse(base_url: &str) -> Option<Url> {
@@ -13,14 +10,11 @@ fn trimmed(base_url: Option<&str>) -> Option<&str> {
     base_url.map(str::trim).filter(|url| !url.is_empty())
 }
 
-/// Whether requests go to OpenAI itself. No URL means OpenAI; one that cannot be read does not,
-/// so it never gets the host's OpenAI key.
 pub fn is_official(base_url: Option<&str>) -> bool {
     trimmed(base_url)
         .is_none_or(|url| parse(url).is_some_and(|url| url.host_str() == Some("api.openai.com")))
 }
 
-/// Whether both URLs reach the same server, so a key saved for one may be sent to the other.
 pub fn same_origin(a: Option<&str>, b: Option<&str>) -> bool {
     let origin =
         |url| parse(trimmed(url).unwrap_or("https://api.openai.com")).map(|url| url.origin());

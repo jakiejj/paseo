@@ -1,29 +1,14 @@
-//! Steering an adapter that takes a `session/prompt` sent during a turn into that turn
-//! (`ProviderPlugin::steers_with_prompts`): it answers the pending prompt with `end_turn` and
-//! carries on under the new one. Port of TS `deferTurnOnRunningTools.steerPendingPrompt`
-//! (`packages/plugin/src/server/acp-internal/connection.ts`).
-//!
-//! The turn ends once every prompt is answered and no open tool call keeps it going. Replies are
-//! recorded by the connection's reader ([`Handler::answered`]), in order with the updates around
-//! them; the turn's own task ([`AgentRt::run_lane`]) sends the waiting steers and ends the turn.
-
 use super::steer::Steered;
 use super::*;
 
-/// Prompts out at once. agy hands off by answering the older request; more new prompts than one
-/// can be reordered in its history.
 const MAX_OUT: usize = 2;
 
 pub(super) struct PromptLane {
     turn: u64,
     conn: Arc<Conn>,
-    /// Unanswered prompts by request id: 0 for the turn's own prompt, else the steer's number.
     out: HashMap<u64, u64>,
-    /// Accepted steers not sent yet, first in line first.
     waiting: VecDeque<Vec<Value>>,
     steers: u64,
-    /// The newest steer that was answered, and the reason it ended on unless that is `end_turn`.
-    /// Steers can be answered in reverse order; the newer one's answer stands.
     latest: Option<(u64, Option<String>)>,
     outcome: Option<Outcome>,
 }
@@ -32,7 +17,6 @@ pub(super) struct PromptLane {
 enum Outcome {
     Cancelled,
     Failed(ApiError),
-    /// Any other stop reason but `end_turn`, such as `max_tokens`.
     Stopped(String),
 }
 
@@ -53,7 +37,6 @@ impl AgentRt {
             .is_some_and(|p| p.steers_with_prompts())
     }
 
-    /// Send the turn's own prompt. The caller holds the send gate.
     pub(super) async fn open_lane(&self, live: &Live, turn: u64, params: Value) -> ApiResult<()> {
         let id = live.conn.reserve_id();
         self.st.lock().await.lane = Some(PromptLane {
@@ -79,8 +62,6 @@ impl AgentRt {
         }
     }
 
-    /// Take a steer into the running turn: its message shows now, and it goes out as soon as
-    /// fewer than [`MAX_OUT`] prompts are unanswered. False when no turn can take it.
     pub(super) async fn steer_lane(
         &self,
         st: &mut State,
@@ -105,7 +86,6 @@ impl AgentRt {
         true
     }
 
-    /// Record the answer to prompt `id`. Called by the reader, in order with the updates.
     pub(super) async fn prompt_answered(
         &self,
         conn: &Arc<Conn>,
@@ -126,7 +106,6 @@ impl AgentRt {
             Err(e) => lane.end_with(Outcome::Failed(provider_error(e))),
             Ok(res) => {
                 let reason = res["stopReason"].as_str().unwrap_or("end_turn");
-                // The error, if any, is in the message this prompt ended on.
                 let error = (reason == "end_turn").then(|| st.tl.turn_error()).flatten();
                 if reason == "cancelled" {
                     lane.end_with(Outcome::Cancelled);
@@ -149,8 +128,6 @@ impl AgentRt {
                 lane.end_with(Outcome::Stopped(reason));
             }
             if lane.outcome.is_none() {
-                // What follows is a new message: the reply to a tool that still runs. A
-                // `usage_update` before this answer was not that reply's.
                 st.deferred_reply_done = false;
                 let effects = st.tl.finish_open();
                 self.apply(st, effects).await;
@@ -168,7 +145,6 @@ impl AgentRt {
         self.push(st, TimelineKind::System, text(&notice)).await;
     }
 
-    /// Run the turn [`AgentRt::open_lane`] began to its end; returns the stop reason.
     pub(super) async fn run_lane(&self, live: &Live, turn: u64) -> ApiResult<String> {
         loop {
             let notified = self.wake.notified();
@@ -199,7 +175,6 @@ impl AgentRt {
                             .await;
                     }
                 }
-                // A steer accepted since `send_waiting` looked is sent on the next pass: it woke us.
                 let waiting = st.lane.as_ref().is_some_and(|l| !l.waiting.is_empty());
                 if answered && !waiting && (outcome.is_some() || self.lane_settled(st, live)) {
                     st.lane = None;
@@ -220,8 +195,6 @@ impl AgentRt {
         }
     }
 
-    /// Every prompt is answered: whether the turn is over, or waits for a tool that still runs
-    /// and the reply about it (as [`AgentRt::settle_background_tools`]).
     fn lane_settled(&self, st: &mut State, live: &Live) -> bool {
         let open = st.tl.keeps_turn_open();
         if !st.deferring {
@@ -236,9 +209,7 @@ impl AgentRt {
             || (!open && (st.deferred_reply_done || st.last_active.elapsed() >= DEFER_QUIET))
     }
 
-    /// Send the next waiting steer, if the turn can take one now. True when it did.
     async fn send_waiting(&self, live: &Live, turn: u64) -> bool {
-        // A cancel is sent after the prompt being written (see `send_cancel`).
         let _gate = self.send_gate.lock().await;
         let (id, prompt) = {
             let mut guard = self.st.lock().await;
@@ -258,7 +229,6 @@ impl AgentRt {
             let id = live.conn.reserve_id();
             lane.steers += 1;
             lane.out.insert(id, lane.steers);
-            // The reply to this prompt is a message of its own.
             st.deferred_reply_done = false;
             let effects = st.tl.finish_open();
             self.apply(st, effects).await;

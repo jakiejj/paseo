@@ -1,8 +1,3 @@
-//! Where Claude Code keeps its login, and which login a scope selects. Port of the store and route
-//! half of `plugins/claude-usage-source/server/usage.ts`.
-//!
-//! Pi (`~/.pi/agent/auth.json`) and OMP (`agent.db`) stores are deferred to a later pass.
-
 use std::collections::BTreeMap;
 
 use paseo_plugin::usage::Launch;
@@ -14,8 +9,6 @@ use super::keychain::{KEYCHAIN_SERVICE, keychain_account};
 
 pub type Env = BTreeMap<String, String>;
 
-/// The login a usage account points at. Serialized like the TS route so the locator-keyed
-/// fallback key (`sha256(JSON.stringify(route))`) matches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "store", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Route {
@@ -30,7 +23,6 @@ pub enum Route {
     },
 }
 
-/// The opaque `input` handed from `discover` to `fetch`; shape of the TS `inputSchema`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsageInput {
@@ -55,7 +47,6 @@ impl UsageInput {
     }
 }
 
-/// `claudeAiOauth` from `.credentials.json` or the Keychain item.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OAuth {
     pub access_token: Option<String>,
@@ -66,7 +57,6 @@ pub struct OAuth {
     pub organization_uuid: Option<String>,
 }
 
-/// A login with a token, as fetch and discover use it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Credentials {
     pub access_token: String,
@@ -78,8 +68,6 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    /// The account key the login names itself, when Claude Code stored both ids: no profile call
-    /// is needed to know whose login it is.
     pub fn local_account_key(&self) -> Option<String> {
         Some(format!(
             "{}.{}",
@@ -89,8 +77,6 @@ impl Credentials {
     }
 }
 
-/// The TS `ClaudeCredentialsSchema`: `None` when the document does not match, `Some(None)` when it
-/// matches but carries no `claudeAiOauth`.
 pub fn parse_credentials(value: &Value) -> Option<Option<OAuth>> {
     let root = value.as_object()?;
     let Some(oauth) = root.get("claudeAiOauth") else {
@@ -109,7 +95,6 @@ pub fn parse_credentials(value: &Value) -> Option<Option<OAuth>> {
     Some(Some(parsed))
 }
 
-/// `z.string().min(1).optional()`: `None` when the document does not match.
 fn non_empty_str(oauth: &Map<String, Value>, key: &str) -> Option<Option<String>> {
     match opt_str(oauth, key).ok()? {
         Some(value) if value.is_empty() => None,
@@ -117,7 +102,6 @@ fn non_empty_str(oauth: &Map<String, Value>, key: &str) -> Option<Option<String>
     }
 }
 
-/// Credentials with a non-empty access token, like the TS `toCredentialRecord`.
 pub fn credential_record(value: &Value) -> Option<Credentials> {
     let oauth = parse_credentials(value)??;
     let access_token = oauth.access_token.filter(|t| !t.is_empty())?;
@@ -136,7 +120,6 @@ pub async fn read_credential_file(path: &str) -> Option<Credentials> {
     credential_record(&serde_json::from_str(&text).ok()?)
 }
 
-/// `$CLAUDE_CONFIG_DIR/.credentials.json`, else `~/.claude/.credentials.json`.
 pub fn credential_path(home: &str, env: &Env) -> String {
     let dir = match env.get("CLAUDE_CONFIG_DIR") {
         Some(dir) => dir.clone(),
@@ -145,15 +128,10 @@ pub fn credential_path(home: &str, env: &Env) -> String {
     join(&dir, ".credentials.json")
 }
 
-/// The Keychain item Claude Code would use under this environment.
 pub fn keychain_route(env: &Env) -> Route {
-    // CLAUDE_SECURESTORAGE_CONFIG_DIR short-circuits CLAUDE_CONFIG_DIR for macOS Keychain naming:
-    // non-empty hashes that directory; explicitly empty forces the plain service name.
     let config_dir = env
         .get("CLAUDE_SECURESTORAGE_CONFIG_DIR")
         .or_else(|| env.get("CLAUDE_CONFIG_DIR"));
-    // Claude Code appends the first 8 SHA-256 hex characters of the (NFC-normalized) config dir.
-    // No NFC pass here: no normalization crate is vendored, and typed paths are NFC already.
     let suffix = match config_dir {
         Some(dir) if !dir.is_empty() => format!("-{}", &super::sha256_hex(dir)[..8]),
         _ => String::new(),
@@ -164,7 +142,6 @@ pub fn keychain_route(env: &Env) -> Route {
     }
 }
 
-/// `$USER` when Claude Code accepts it as an account name, else its fallback.
 pub fn default_keychain_account(env: &Env) -> String {
     let user = env.get("USER").or_else(|| env.get("LOGNAME"));
     keychain_account(user.map(String::as_str))
@@ -181,13 +158,8 @@ fn enabled(env: &Env, key: &str) -> bool {
     })
 }
 
-/// Flags that point Claude at its own settings or configuration instead of the local store
-/// (`CLAUDE_ISOLATING_FLAGS` in the TypeScript usage source). Other flags leave local usage alone.
 const CLAUDE_ISOLATING_FLAGS: &[&str] = &["--settings", "--setting-sources", "--bare"];
 
-/// Skip the local `~/.claude` / Keychain login when the provider authenticates through env
-/// tokens, a non-Anthropic endpoint, or a wrapper command. A custom `CLAUDE_CONFIG_DIR` on the
-/// default binary is unaffected.
 pub fn suppress_local_auth(env: &Env, launch: Option<&Launch>) -> bool {
     if paseo_plugin::usage::is_wrapper_launch(launch, "claude", CLAUDE_ISOLATING_FLAGS) {
         return true;
@@ -209,7 +181,6 @@ pub fn suppress_local_auth(env: &Env, launch: Option<&Launch>) -> bool {
         || foreign
 }
 
-/// `HOME`, then `USERPROFILE` (empty counts as unset), else `fallback`.
 pub fn env_home(env: &Env, fallback: &str) -> String {
     env.get("HOME")
         .filter(|h| !h.is_empty())
@@ -218,7 +189,6 @@ pub fn env_home(env: &Env, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
-/// Node's posix `path.join`: joins with `/` and normalizes `.`, `..` and repeated separators.
 pub fn join(base: &str, child: &str) -> String {
     let joined = if base.is_empty() {
         child.to_string()

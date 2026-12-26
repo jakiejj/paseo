@@ -1,16 +1,3 @@
-//! The daemon's relay route: a port of `packages/server/src/server/relay-transport.ts`.
-//!
-//! One control socket (`role=server`) receives `sync`, `connected` and `disconnected`
-//! messages. Each client connection gets a data socket. The data socket is dialed in
-//! its own task, pumped by a second task that owns the WebSocket, and handed to
-//! `stream::accept` through a channel-backed socket. A handshaken connection goes to
-//! the daemon as an [`Incoming`].
-//!
-//! Not ported: TS dials through `webSocketProxyAgent`, which honours HTTP proxy
-//! settings. Relay sockets here always dial directly. TS's
-//! `autoSelectFamilyAttemptTimeout` is a Node happy-eyeballs knob with no tokio
-//! equivalent; the handshake timeout is the only dial bound.
-
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
@@ -39,36 +26,26 @@ use tokio_util::task::TaskTracker;
 use crate::keypair::DaemonKeypair;
 use crate::stream::{self, RelayStream};
 
-/// Largest WebSocket message and frame the daemon accepts from a relay.
 pub const MAX_RELAY_WEBSOCKET_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
-/// Data sockets still in their handshake. A client connection beyond this is dropped
-/// before its socket is dialed, so a flood of connection ids cannot pile up tasks.
 pub const MAX_PENDING_HANDSHAKES: usize = 32;
 
-/// Messages buffered between a socket pump and the handshake or stream reading it.
 const PUMP_CHANNEL_CAPACITY: usize = 16;
 
-/// Time allowed for the close frame sent on shutdown or disconnect.
 const CLOSE_FRAME_LIMIT: Duration = Duration::from_secs(1);
 
-/// The relay to dial and the daemon identity it routes to.
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
-    /// `host:port`, as in TS `relayEndpoint`.
     pub endpoint: String,
     pub use_tls: bool,
-    /// The RS host id (`hst_…`).
     pub server_id: String,
 }
 
-/// A client connection that finished the relay handshake, ready for the daemon.
 pub struct Incoming {
     pub connection_id: String,
     pub stream: RelayStream,
 }
 
-/// Where the relay route stands. Serialized for `relay.status.get`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Status {
@@ -77,25 +54,15 @@ pub enum Status {
     Disconnected { error: Option<String> },
 }
 
-/// The timers and backoff of the transport. [`Timings::default`] is TS's values;
-/// tests inject short ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timings {
-    /// WebSocket handshake limit for control and data sockets (TS `handshakeTimeout`).
     pub handshake: Duration,
-    /// Time from control open to the first valid control message.
     pub control_ready: Duration,
-    /// Control keepalive interval; the first protocol ping is sent at open.
     pub control_ping: Duration,
-    /// A control socket with no traffic for longer than this is terminated.
     pub control_stale: Duration,
-    /// Time from data dial to open, the whole dial included.
     pub data_open: Duration,
-    /// Reconnect delay grows by this much per attempt, up to `reconnect_max`.
     pub reconnect_step: Duration,
     pub reconnect_max: Duration,
-    /// Limit for one control or data write. TS has no write limit, so a relay that
-    /// stops reading would otherwise hold a socket forever.
     pub write: Duration,
 }
 
@@ -114,9 +81,6 @@ impl Default for Timings {
     }
 }
 
-/// Runs the relay route until `cancel` fires, with TS's timings.
-///
-/// Every socket is closed on cancel. `out` receives each handshaken connection.
 pub async fn run(
     cfg: RelayConfig,
     key: Arc<DaemonKeypair>,
@@ -127,7 +91,6 @@ pub async fn run(
     run_with_timings(Timings::default(), cfg, key, out, status, cancel).await;
 }
 
-/// [`run`] with injected timings.
 pub async fn run_with_timings(
     timings: Timings,
     cfg: RelayConfig,
@@ -148,8 +111,6 @@ pub async fn run_with_timings(
         data: Mutex::new(DataRegistry::default()),
     });
 
-    // TS `reconnectAttempt`: reset when the control socket becomes ready, incremented
-    // on every loss.
     let mut attempt: u32 = 0;
     loop {
         shared.status.send_replace(Status::Connecting);
@@ -174,12 +135,10 @@ pub async fn run_with_timings(
     shared
         .status
         .send_replace(Status::Disconnected { error: None });
-    // Every data task and pump watches the cancel token, so they finish promptly.
     shared.tracker.close();
     shared.tracker.wait().await;
 }
 
-/// `min(reconnect_max, reconnect_step × attempt)`, as TS `scheduleReconnect`.
 pub fn reconnect_delay(attempt: u32, timings: &Timings) -> Duration {
     timings
         .reconnect_step
@@ -187,11 +146,8 @@ pub fn reconnect_delay(attempt: u32, timings: &Timings) -> Duration {
         .min(timings.reconnect_max)
 }
 
-/// Why a socket loop stopped.
 enum Stop {
-    /// Shutdown, or the connection was told to disconnect.
     Cancelled,
-    /// The socket is unusable. Carries a reason without any URL in it.
     Failed(String),
 }
 
@@ -212,8 +168,6 @@ struct Shared {
     data: Mutex<DataRegistry>,
 }
 
-/// TS `dataSockets`: one live data socket per connection id. It is kept across
-/// control reconnects, as TS keeps it.
 #[derive(Default)]
 struct DataRegistry {
     next_generation: u64,
@@ -221,10 +175,7 @@ struct DataRegistry {
 }
 
 struct DataEntry {
-    /// Tells a finishing socket whether the entry is still its own.
     generation: u64,
-    /// Cancelled by `disconnected`. A child of the transport token, so shutdown
-    /// reaches it too.
     cancel: CancellationToken,
 }
 
@@ -251,7 +202,6 @@ fn socket_config() -> WebSocketConfig {
 async fn dial(url: String, handshake: Duration) -> Result<RelaySocket, DialError> {
     match time::timeout(
         handshake,
-        // Nagle off, as Node's ws: keystroke echoes are small writes.
         connect_async_with_config(url, Some(socket_config()), true),
     )
     .await
@@ -262,9 +212,6 @@ async fn dial(url: String, handshake: Duration) -> Result<RelaySocket, DialError
     }
 }
 
-/// `buildRelayWebSocketUrl` for `role=server`, with TS's URL serialization: the host goes
-/// through the WHATWG host rules (see [`whatwg_host`]), the default port for the scheme is
-/// dropped, and `connection_id` is set only on a data socket.
 pub fn build_relay_websocket_url(
     endpoint: &str,
     use_tls: bool,
@@ -292,20 +239,15 @@ pub fn build_relay_websocket_url(
 #[error("relay endpoint must be host:port with a port from 1 to 65535")]
 pub struct InvalidRelayEndpoint;
 
-/// `parseHostPort`: `host:port`, or `[ipv6]:port`. Returns the host without brackets,
-/// the port, and whether the host is IPv6. The TS regexes are matched exactly: `.` there
-/// excludes line terminators.
 fn parse_host_port(input: &str) -> Option<(String, u16, bool)> {
     let trimmed = js_trim(input);
     if trimmed.is_empty() {
         return None;
     }
     let (host, port_text, is_ipv6) = if let Some(rest) = trimmed.strip_prefix('[') {
-        // /^\[([^\]]+)\]:(\d{1,5})$/
         let (host, after) = rest.split_once(']')?;
         (host, after.strip_prefix(':')?, true)
     } else {
-        // /^(.+):(\d{1,5})$/
         let (host, port_text) = trimmed.rsplit_once(':')?;
         if has_line_terminator(host) {
             return None;
@@ -323,21 +265,14 @@ fn parse_host_port(input: &str) -> Option<(String, u16, bool)> {
     Some((host.to_owned(), port, is_ipv6))
 }
 
-/// `\d{1,5}` as the TS regexes spell it.
 fn is_port_digits(text: &str) -> bool {
     !text.is_empty() && text.len() <= 5 && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// The JS regex `.` matches any character except these line terminators.
 fn has_line_terminator(text: &str) -> bool {
     text.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
 }
 
-/// The host as the WHATWG URL parser serializes it, which is what `new URL` does in the
-/// TS builder. Covers IPv6 literals (serialized in compressed hex, so `::ffff:1.2.3.4`
-/// becomes `::ffff:102:304`), IPv4 in dotted, shorthand, hex and octal forms, and ASCII
-/// domains. IDNA and percent-encoded hosts are refused: a known gap that a relay endpoint
-/// in practice never reaches.
 fn whatwg_host(host: &str, is_ipv6: bool) -> Option<String> {
     if is_ipv6 {
         let address = Ipv6Addr::from_str(host).ok()?;
@@ -367,7 +302,6 @@ fn whatwg_host(host: &str, is_ipv6: bool) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
-/// WHATWG IPv4 number: decimal, `0x` hex, or leading-zero octal.
 fn ipv4_number(part: &str) -> Option<u64> {
     let (digits, radix) =
         if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
@@ -383,7 +317,6 @@ fn ipv4_number(part: &str) -> Option<u64> {
     u64::from_str_radix(digits, radix).ok()
 }
 
-/// WHATWG "ends in a number": the last label is decimal digits or `0x` hex.
 fn ends_in_number(host: &str) -> bool {
     let mut parts: Vec<&str> = host.split('.').collect();
     if parts.len() > 1 && parts.last() == Some(&"") {
@@ -401,7 +334,6 @@ fn ends_in_number(host: &str) -> bool {
     }
 }
 
-/// WHATWG IPv4 parser, for hosts that end in a number.
 fn parse_ipv4(host: &str) -> Option<u32> {
     let mut parts: Vec<&str> = host.split('.').collect();
     if parts.len() > 1 && parts.last() == Some(&"") {
@@ -428,8 +360,6 @@ fn parse_ipv4(host: &str) -> Option<u32> {
     u32::try_from(address).ok()
 }
 
-/// WHATWG IPv6 serializer: lowercase hex groups, the first longest run of two or more
-/// zero groups compressed to `::`. Bracketed.
 fn serialize_ipv6(address: Ipv6Addr) -> String {
     let segments = address.segments();
     let mut best: Option<(usize, usize)> = None;
@@ -466,7 +396,6 @@ fn serialize_ipv6(address: Ipv6Addr) -> String {
     out
 }
 
-/// `URLSearchParams` serialization of one value (application/x-www-form-urlencoded).
 fn form_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -483,12 +412,10 @@ fn form_encode(value: &str) -> String {
     out
 }
 
-/// JavaScript `String.prototype.trim`: Unicode whitespace plus the byte order mark.
 fn js_trim(value: &str) -> &str {
     value.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
-/// A parsed control message. Public for the parser's tests.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ControlMessage {
     Sync(Vec<String>),
@@ -498,8 +425,6 @@ pub enum ControlMessage {
     Pong,
 }
 
-/// `tryParseControlMessage`. Anything that is not one of the five shapes is `None`,
-/// and so does not mark the control socket ready.
 pub fn parse_control_message(raw: &[u8]) -> Option<ControlMessage> {
     let text = String::from_utf8_lossy(raw);
     let Ok(Value::Object(fields)) = serde_json::from_str::<Value>(&text) else {
@@ -509,7 +434,6 @@ pub fn parse_control_message(raw: &[u8]) -> Option<ControlMessage> {
         "ping" => Some(ControlMessage::Ping),
         "pong" => Some(ControlMessage::Pong),
         "sync" => {
-            // Ids are kept as sent; only blank ones are dropped.
             let ids = fields.get("connectionIds")?.as_array()?;
             Some(ControlMessage::Sync(
                 ids.iter()
@@ -530,7 +454,6 @@ fn trimmed_connection_id(fields: &Map<String, Value>) -> Option<String> {
     (!id.is_empty()).then(|| id.to_owned())
 }
 
-/// One control connection, from dial to loss. Returns when it ends.
 async fn control_session(shared: &Arc<Shared>, attempt: &mut u32) -> ControlEnd {
     let url = match build_relay_websocket_url(
         &shared.cfg.endpoint,
@@ -554,7 +477,6 @@ async fn control_session(shared: &Arc<Shared>, attempt: &mut u32) -> ControlEnd 
     let (mut sink, mut source) = ws.split();
     match serve_control(shared, &mut sink, &mut source, attempt).await {
         Ok(never) => match never {},
-        // TS `terminate()` on a stale or unready socket: no close frame.
         Err(Stop::Failed(reason)) => ControlEnd::Lost(reason),
         Err(Stop::Cancelled) => {
             close_frame(&mut sink, None).await;
@@ -568,8 +490,6 @@ enum ControlEvent {
     Frame(Option<Result<Message, WsError>>),
 }
 
-/// The control loop: ready timer, keepalive and stale check, and dispatch of each
-/// control message. Never returns `Ok`.
 async fn serve_control<Si, St>(
     shared: &Arc<Shared>,
     sink: &mut Si,
@@ -591,7 +511,6 @@ where
     let mut last_seen = opened;
     let mut ready = false;
 
-    // TS pings as soon as the socket opens, before the first keepalive tick.
     write(
         sink,
         Message::Ping(Bytes::new()),
@@ -634,8 +553,6 @@ where
                     }
                     None => return Err(Stop::Failed("control socket closed".to_owned())),
                 };
-                // Protocol pings do not count as traffic, as in TS, where ws answers
-                // them without emitting a message event.
                 let control = match &message {
                     Message::Text(text) => {
                         last_seen = Instant::now();
@@ -651,7 +568,6 @@ where
                         None
                     }
                     Message::Ping(_) => {
-                        // tungstenite queues the pong and sends it on the next flush.
                         flush(sink, &shared.cancel, shared.timings.write).await?;
                         None
                     }
@@ -703,8 +619,6 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
-/// Starts the data socket for a connection id unless one is live or the handshake
-/// limit is full. Never blocks: the dial and handshake run in their own task.
 fn ensure_data(shared: &Arc<Shared>, connection_id: &str) {
     if connection_id.is_empty() || shared.cancel.is_cancelled() {
         return;
@@ -736,7 +650,6 @@ fn ensure_data(shared: &Arc<Shared>, connection_id: &str) {
     });
 }
 
-/// TS `disconnected`: cancels the socket, which closes with 1001.
 fn close_data(shared: &Shared, connection_id: &str) {
     let entry = lock(&shared.data).sockets.remove(connection_id);
     if let Some(entry) = entry {
@@ -755,8 +668,6 @@ fn forget_data(shared: &Shared, connection_id: &str, generation: u64) {
     }
 }
 
-/// Dials the data socket, starts its pump, and runs the handshake. The handshake
-/// permit is released when the handshake ends, not when the stream is in use.
 async fn data_connection(
     shared: Arc<Shared>,
     connection_id: String,
@@ -824,8 +735,6 @@ async fn data_connection(
     match handshake {
         None => {}
         Some(Err(error)) => {
-            // The socket was dropped with the handshake; the pump sends whatever close
-            // frame the handshake queued, then ends.
             tracing::warn!(connection_id = %connection_id, error = %error, "relay_data_handshake_failed");
         }
         Some(Ok(stream)) => {
@@ -836,22 +745,16 @@ async fn data_connection(
             tokio::select! {
                 biased;
                 _ = token.cancelled() => {}
-                // If the daemon is gone, the stream drops here and the pump closes.
                 _ = shared.out.send(incoming) => {}
             }
         }
     }
 }
 
-/// How a data pump ended. Decides the close frame sent to the relay.
 #[derive(Debug, Clone, Copy)]
 enum PumpEnd {
-    /// The connection was disconnected or the transport shut down: close with 1001,
-    /// or 1000 at shutdown.
     Cancelled,
-    /// The handshake or stream was dropped: close normally.
     DaemonDropped,
-    /// The relay closed or failed: nothing more to send.
     RemoteClosed,
 }
 
@@ -860,7 +763,6 @@ enum PumpEvent {
     Inbound(Option<Result<Message, WsError>>),
 }
 
-/// Owns a data WebSocket and moves messages between it and the channel socket.
 async fn pump(
     shared: &Shared,
     ws: RelaySocket,
@@ -957,7 +859,6 @@ fn stop_to_end(stop: Stop) -> PumpEnd {
     }
 }
 
-/// Sends one message, giving up at cancel or after `limit`.
 async fn write<S>(
     sink: &mut S,
     message: Message,
@@ -997,7 +898,6 @@ where
     }
 }
 
-/// Best-effort close frame. Not cancel-aware: it runs during shutdown.
 async fn close_frame<S>(sink: &mut S, frame: Option<CloseFrame>)
 where
     S: Sink<Message, Error = WsError> + Unpin,
@@ -1005,8 +905,6 @@ where
     let _ = time::timeout(CLOSE_FRAME_LIMIT, sink.send(Message::Close(frame))).await;
 }
 
-/// The socket `stream::accept` runs on. The pump owns the WebSocket; this end only
-/// sees messages, so a cancelled pump ends the handshake and the stream alike.
 struct ChannelSocket {
     inbound: fmpsc::Receiver<Result<Message, WsError>>,
     outbound: fmpsc::Sender<Message>,

@@ -1,5 +1,3 @@
-//! Pinned TLS for LAN connections. Discovery supplies addresses, never trust.
-//! Both paired devices and cluster members speak the same OPEN protocol.
 use crate::Cluster;
 use anyhow::{Context, Result, bail, ensure};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -28,8 +26,6 @@ use tokio_rustls::{
 
 const SERVICE: &str = "_paseo-peer._tcp.local.";
 const WAIT: Duration = Duration::from_secs(8);
-// Pin the complete leaf before transmitting a bearer token. rustls still
-// verifies proof of key possession over the TLS 1.3 handshake.
 #[derive(Debug)]
 struct Pinned(String);
 impl ServerCertVerifier for Pinned {
@@ -134,8 +130,6 @@ async fn discover(hash: &str) -> Result<SocketAddrV4> {
     bail!("LAN discovery stopped")
 }
 
-/// macOS answers "No route to host" for LAN traffic of a program without the
-/// Local Network privilege (Apple TN3179).
 fn lan_error(e: std::io::Error) -> anyhow::Error {
     let blocked = cfg!(target_os = "macos") && e.kind() == std::io::ErrorKind::HostUnreachable;
     let e = anyhow::Error::new(e);
@@ -151,7 +145,6 @@ fn lan_error(e: std::io::Error) -> anyhow::Error {
 
 async fn multicast_probe() -> std::io::Result<()> {
     let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
-    // The mDNS group on the discard port: it reaches the LAN check, and no responder.
     socket
         .send_to(&[0], (Ipv4Addr::new(224, 0, 0, 251), 9))
         .await?;
@@ -178,7 +171,6 @@ pub(crate) async fn connect(
         Some(e) => e.parse::<SocketAddrV4>().context("expected IPv4:port")?,
         None => match timeout(WAIT, discover(hash)).await {
             Ok(found) => found?,
-            // The mDNS library drops send errors, so ask the network directly.
             Err(_) => match multicast_probe().await {
                 Err(e) => return Err(lan_error(e)),
                 Ok(()) => bail!("peer did not answer LAN discovery"),
@@ -232,8 +224,6 @@ fn identity(dir: &Path) -> Result<(TlsAcceptor, String)> {
     Ok((TlsAcceptor::from(Arc::new(config)), hash))
 }
 
-// The desktop pairing menu owns the allowlist and can disable phone
-// access independently of the cluster listener.
 struct Device {
     name: String,
     digest: String,

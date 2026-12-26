@@ -1,9 +1,3 @@
-//! Steering (V9): `agent.steer` and the steering form of
-//! `agent.queue.promote`, over the ACP steering extension
-//! ([`paseo_provider::acp::STEER_METHOD`]). An agent has the `steer` capability when
-//! its adapter advertised the extension in `initialize`, or takes prompts into its running turn
-//! ([`super::prompt_lane`]).
-
 use super::*;
 use paseo_provider::acp::{STEER_METHOD, SteerOutcome, steer_outcome, steer_params};
 
@@ -26,7 +20,6 @@ pub enum PromoteBehavior {
     Interrupt,
 }
 
-/// A steer on its way to the provider: the timeline items that show it.
 pub(super) struct Steered {
     items: Vec<Value>,
     images_dropped: bool,
@@ -37,8 +30,6 @@ impl AgentRt {
         st.agent.capabilities.iter().any(|c| c == "steer")
     }
 
-    /// Send `p` into the running turn; with no turn running, send it as the
-    /// next prompt. `unsupported` when the agent lacks the `steer` capability.
     pub async fn steer(self: &Arc<Self>, mut p: Prompt) -> ApiResult<SteerResult> {
         {
             let st = self.st.lock().await;
@@ -75,8 +66,6 @@ impl AgentRt {
         })
     }
 
-    /// Steer a compatible group from the front of the queue or interrupt
-    /// the current turn once, always keeping older prompts ahead of later ones.
     pub async fn promote(
         self: &Arc<Self>,
         prompt: &str,
@@ -96,7 +85,6 @@ impl AgentRt {
                     .iter()
                     .position(|q| q.id == prompt && !q.admitted)
                     .ok_or_else(|| ApiError::not_found(format!("no queued prompt {prompt}")))?;
-                // A provider switch cannot go into the running turn.
                 if st.queue[0].p.switch.is_some() || st.queue[0].admitted {
                     None
                 } else {
@@ -124,7 +112,6 @@ impl AgentRt {
         }
         let id = q.batch.last().unwrap_or(&q).id.clone();
         if !self.run_next(q).await?.queued {
-            // No turn left to cancel: it runs now.
             return Ok(PromoteResult {
                 cancelled: false,
                 steered: false,
@@ -132,7 +119,6 @@ impl AgentRt {
             });
         }
         match self.promote_by_cancel(&id, by).await {
-            // The turn ended and took it from the queue in between.
             Err(e) if e.code == "not_found" => Ok(PromoteResult {
                 cancelled: false,
                 steered: false,
@@ -142,7 +128,6 @@ impl AgentRt {
         }
     }
 
-    /// Put `q` first in the queue while a turn runs, else start it now.
     async fn run_next(self: &Arc<Self>, mut q: Queued) -> ApiResult<PromptResult> {
         let mut st = self.st.lock().await;
         if st.agent.archived {
@@ -151,8 +136,6 @@ impl AgentRt {
         let id = q.id.clone();
         if st.busy || self.draining() {
             let mut queue = st.queue.clone();
-            // Steers that fell back earlier stay in front of this one, so the
-            // queue runs them in the order they were sent.
             let at = queue
                 .iter()
                 .take_while(|row| row.admitted || (q.steer && row.steer))
@@ -182,11 +165,7 @@ impl AgentRt {
         })
     }
 
-    /// Inject `p` into the running turn. `Ok(false)`: no turn to steer
-    /// (none running, cancelled, not yet sent to the adapter, or the adapter
-    /// says it already ended); the caller sends it as a prompt instead.
     async fn try_steer(&self, q: &Queued) -> ApiResult<bool> {
-        // A turn's prompt is written under the gate: steer after it.
         let gate = self.send_gate.lock().await;
         let live = {
             let mut st = self.st.lock().await;
@@ -205,8 +184,6 @@ impl AgentRt {
                 }
                 return Ok(taken);
             }
-            // The steered reply starts its own item instead of continuing
-            // the text streamed so far.
             let effects = st.tl.finish_open();
             self.apply(&mut st, effects).await;
             live
@@ -222,7 +199,6 @@ impl AgentRt {
             let params = steer_params(&live.session_id, &steer_id, blocks);
             let reply = live.conn.send_request(STEER_METHOD, params).await?;
             drop(gate);
-            // Never under `st`: the reader needs it for the updates ahead of the reply.
             let res = reply.await?;
             Ok::<_, RpcError>((steer_outcome(&res)?, res))
         }
@@ -240,7 +216,6 @@ impl AgentRt {
             }
         };
         Self::note_steer(&mut st, q);
-        // An adapter that reports when the provider takes a steer up has recorded it already.
         if res["steerId"].is_null() {
             self.show_steer(&mut st, &steer_id, false).await;
         } else {
@@ -249,7 +224,6 @@ impl AgentRt {
         Ok(true)
     }
 
-    /// `q` as prompt blocks, and the timeline items that show it.
     fn steered(q: &Queued, live: &Live) -> (Vec<Value>, Steered) {
         let (blocks, images_dropped) = q.p.blocks(&q.batch, live.images);
         let items = std::iter::once(q)
@@ -271,7 +245,6 @@ impl AgentRt {
         (blocks, steered)
     }
 
-    /// The running turn now answers `q` too.
     fn note_steer(st: &mut State, q: &Queued) {
         for row in std::iter::once(q).chain(&q.batch) {
             match (row.p.notice_from(), st.turn_notices.as_mut()) {
@@ -284,8 +257,6 @@ impl AgentRt {
         st.last_active = Instant::now();
     }
 
-    /// Put the message of steer `id` in the timeline, unless it is there. The provider's echo of
-    /// it comes before the reply to it; the answer to our request can come after both.
     pub(super) async fn record_steer(&self, st: &mut State, id: &str) {
         self.show_steer(st, id, true).await;
     }

@@ -1,12 +1,8 @@
-//! Port of `tool-call-mapper.ts`: the Claude tool call a tool_use or tool_result becomes, with
-//! its detail. Pure: the caller decides which status and output each message carries.
-
 use serde_json::{Map, Value, json};
 
 use super::tool_detail::utils::js_trim;
 use super::tool_detail::{self, Detail};
 
-/// A status of `ClaudeToolCallStatusSchema`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Running,
@@ -16,7 +12,6 @@ pub enum Status {
 }
 
 impl Status {
-    /// The status word the worker's item carries.
     fn as_str(self) -> &'static str {
         match self {
             Status::Running => "running",
@@ -27,36 +22,29 @@ impl Status {
     }
 }
 
-/// The MCP identity a `mcp__server__tool` name reads as (`McpToolIdentity`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mcp {
     pub server: String,
     pub tool: String,
 }
 
-/// A `ToolCallTimelineItem` for a Claude tool call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
     pub call_id: String,
     pub name: String,
     pub mcp: Option<Mcp>,
     pub detail: Detail,
-    /// Set for an `ExitPlanMode` proposal, which carries its approval as metadata.
     pub metadata: Option<Map<String, Value>>,
     pub status: Status,
     pub error: Value,
 }
 
 impl ToolCall {
-    /// The item as the worker's `tool_call` shape (`ToolCallTimelineItem`). The rust-anything
-    /// port of the mapper returns this shape, so the crate built from it uses it.
     pub fn to_value(&self) -> Value {
         let mut o = Map::new();
         o.insert("type".into(), json!("tool_call"));
         o.insert("callId".into(), json!(self.call_id));
         o.insert("name".into(), json!(self.name));
-        // A plan proposal is written with its status and error before its detail, as the
-        // mapper's literal lists them. Key order is part of the byte-exact recording check.
         if let Detail::Plan { .. } = self.detail {
             o.insert("status".into(), json!(self.status.as_str()));
             o.insert("error".into(), self.error.clone());
@@ -82,11 +70,8 @@ impl ToolCall {
     }
 }
 
-/// Port of `readClaudeMcpTool`: reads Claude's `mcp__<server>__<tool>` wire name.
 pub fn read_claude_mcp_tool(tool_name: &str, server_names: &[String]) -> Option<Mcp> {
     let qualified = tool_name.strip_prefix("mcp__")?;
-    // Claude writes characters outside [a-zA-Z0-9_-] as "_", one per UTF-16 code unit. The
-    // longest matching configured server wins.
     let mut configured: Vec<(&String, String)> = server_names
         .iter()
         .map(|server| (server, format!("{}__", sanitize_server(server))))
@@ -100,7 +85,6 @@ pub fn read_claude_mcp_tool(tool_name: &str, server_names: &[String]) -> Option<
             tool: tool.to_string(),
         });
     }
-    // Claude also loads its own servers, which the session config does not list: split at the first separator.
     let separator = qualified.find("__")?;
     let tool = &qualified[separator + 2..];
     (separator > 0 && !tool.is_empty()).then(|| Mcp {
@@ -160,7 +144,6 @@ const FETCH_NAMES: [&str; 5] = [
     "webfetch",
 ];
 
-/// `isSpeakToolName`: the last alphanumeric token of the lowercased name is `speak`.
 fn is_speak_tool_name(name: &str) -> bool {
     let lower = js_trim(name).to_lowercase();
     lower
@@ -169,7 +152,6 @@ fn is_speak_tool_name(name: &str) -> bool {
         == Some("speak")
 }
 
-/// Port of `resolveClaudeToolKind`.
 fn resolve_kind(name: &str) -> Kind {
     if SHELL_NAMES.contains(&name) {
         Kind::Shell
@@ -190,7 +172,6 @@ fn resolve_kind(name: &str) -> Kind {
     }
 }
 
-/// Port of `resolveDetailName`.
 fn detail_name(kind: Kind, name: &str) -> String {
     match kind {
         Kind::Shell => "shell".into(),
@@ -202,7 +183,6 @@ fn detail_name(kind: Kind, name: &str) -> String {
     }
 }
 
-/// A mapper call's arguments (`MapperParams`): what the message carried for this call.
 pub struct Params<'a> {
     pub call_id: Option<&'a str>,
     pub name: &'a str,
@@ -212,9 +192,7 @@ pub struct Params<'a> {
     pub mcp_server_names: &'a [String],
 }
 
-/// Port of `mapClaudeToolCall`. `error` is the failure's error, for a failed status.
 fn map(params: &Params, status: Status, error: &Value) -> Option<ToolCall> {
-    // `ClaudeRawToolCallSchema`: the name is at least one code unit long.
     if params.name.is_empty() {
         return None;
     }
@@ -227,8 +205,6 @@ fn map(params: &Params, status: Status, error: &Value) -> Option<ToolCall> {
         .and_then(|o| o.get("plan"))
         .and_then(Value::as_str);
     if let Some(plan) = plan.filter(|_| trimmed_name == "ExitPlanMode") {
-        // The permission callback and the transcript tool_result describe the same call, so it
-        // keeps its native identity. Older clients hide the pending call behind its approval card.
         let mut metadata = Map::new();
         if matches!(status, Status::Completed | Status::Failed) {
             metadata.insert("approved".into(), json!(status == Status::Completed));
@@ -290,22 +266,18 @@ fn map(params: &Params, status: Status, error: &Value) -> Option<ToolCall> {
     })
 }
 
-/// Port of `mapClaudeRunningToolCall`.
 pub fn map_running(params: &Params) -> Option<ToolCall> {
     map(params, Status::Running, &Value::Null)
 }
 
-/// Port of `mapClaudeCompletedToolCall`.
 pub fn map_completed(params: &Params) -> Option<ToolCall> {
     map(params, Status::Completed, &Value::Null)
 }
 
-/// Port of `mapClaudeFailedToolCall`.
 pub fn map_failed(params: &Params, error: &Value) -> Option<ToolCall> {
     map(params, Status::Failed, error)
 }
 
-/// Port of `mapClaudeCanceledToolCall`.
 pub fn map_canceled(params: &Params) -> Option<ToolCall> {
     map(params, Status::Canceled, &Value::Null)
 }

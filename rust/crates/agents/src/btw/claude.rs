@@ -1,12 +1,3 @@
-//! Claude's `/btw`: the CLI's own `side_question` control request.
-//!
-//! Claude Code answers a side question with one tool-less model call built from the session's
-//! cached request (system prompt, tools, messages), so the prompt cache is reused; earlier side
-//! questions go along as `history`. Nothing is written to the transcript. claude-agent-acp never
-//! sends `side_question`, so the side chat runs its own CLI process on a fork of the agent's
-//! session (`--resume <id> --fork-session`) with the flags, model and MCP servers the adapter
-//! gives the main one: anything different changes the request prefix and misses the cache.
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -22,7 +13,6 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
-/// The binary package the Claude Agent SDK ships next to the adapter.
 fn sdk_binary_dirs() -> Vec<String> {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
@@ -38,8 +28,6 @@ fn sdk_binary_dirs() -> Vec<String> {
     vec![base.clone(), format!("{base}-musl")]
 }
 
-/// The `claude` binary the agent's adapter runs: `CLAUDE_CODE_EXECUTABLE`, else the SDK's
-/// platform package in a `node_modules` above the adapter's script, else `claude` on PATH.
 pub fn binary(launch: &paseo_plugin::ProviderLaunch) -> PathBuf {
     if let Some(p) = launch
         .env
@@ -73,7 +61,6 @@ pub fn binary(launch: &paseo_plugin::ProviderLaunch) -> PathBuf {
     PathBuf::from("claude")
 }
 
-/// ACP `mcpServers` as `--mcp-config` JSON, as claude-agent-acp converts them.
 pub fn mcp_config(servers: &[Value]) -> Value {
     let pairs = |v: &Value| -> Map<String, Value> {
         v.as_array()
@@ -100,7 +87,6 @@ pub fn mcp_config(servers: &[Value]) -> Value {
     json!({ "mcpServers": out })
 }
 
-/// The adapter's own permission modes; anything else starts in `default`.
 const MODES: &[&str] = &[
     "default",
     "acceptEdits",
@@ -110,8 +96,6 @@ const MODES: &[&str] = &[
     "auto",
 ];
 
-/// The CLI arguments of the side process: the adapter's (claude-agent-acp's `query()` call)
-/// with the session forked.
 pub fn args(o: &SideOpen) -> Vec<String> {
     let mode = o
         .mode
@@ -153,7 +137,6 @@ pub fn args(o: &SideOpen) -> Vec<String> {
     a
 }
 
-/// The side process's environment: the adapter's, as the SDK sets it for the CLI.
 fn env(launch: &paseo_plugin::ProviderLaunch) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = std::env::vars()
         .filter(|(k, _)| !k.starts_with("PASEO_") && !launch.unset_env.contains(k))
@@ -203,14 +186,12 @@ struct Io {
     child: Child,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
-    /// Earlier side questions and answers, which the CLI's `side_question` takes as `history`.
     history: Vec<Value>,
 }
 
 struct Side {
     io: Mutex<Option<Io>>,
     next: AtomicU64,
-    /// Cancelled by close, so it does not wait for an answer in flight.
     closed: CancellationToken,
 }
 
@@ -233,8 +214,6 @@ async fn write(stdin: &mut ChildStdin, v: &Value) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Send a control request and read until its response. Tool permission requests are denied
-/// (a side question has no tools), others refused.
 async fn exchange(io: &mut Io, next: &AtomicU64, request: Value) -> anyhow::Result<Value> {
     let id = format!("btw{}", next.fetch_add(1, Ordering::Relaxed));
     write(
@@ -293,10 +272,6 @@ impl SideConversation for Side {
             r = exchange(io, &self.next, req) => r?,
             _ = self.closed.cancelled() => bail!("side chat closed"),
         };
-        // The whole answer at once: the CLI streams nothing of a side question. Its only output
-        // before the `control_response` is `control_request_progress`, whose `status` is
-        // `started` or `api_retry` and carries no text (Claude Code 2.1.326–2.1.332), and
-        // `--include-partial-messages` adds no `stream_event`s for it.
         let answer = r["response"].as_str().unwrap_or_default().to_string();
         on_text(&answer);
         io.history
@@ -347,7 +322,6 @@ mod tests {
                 "fs": {"type": "stdio", "command": "mcp-fs", "args": ["-r"], "env": {"A": "1"}},
             }})
         );
-        // The adapter's default model and an unknown mode leave the CLI's defaults.
         let a = args(&SideOpen {
             model: Some("default".into()),
             mode: Some("weird".into()),

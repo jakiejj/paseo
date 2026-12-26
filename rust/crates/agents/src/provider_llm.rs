@@ -1,14 +1,3 @@
-//! Structured generation on an agent's own provider (V3 W7), for hosts with
-//! no `[llm]` endpoint or Groq key: summary seeds and workspace auto-names
-//! work with whatever provider the user already runs.
-//!
-//! Each call starts the provider's adapter directly, as a catalog probe does,
-//! never through [`crate::runtime::Agents`]: no agent row, no timeline, no
-//! topic event, so it appears in no list. It runs in an empty temp dir with
-//! no MCP servers, no file or terminal access, and every permission request
-//! refused, sends one prompt, keeps the assistant text, then stops the
-//! adapter and deletes the transcript the CLI wrote.
-
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,7 +13,6 @@ use crate::runtime::{Selection, apply_selection};
 use paseo_provider::acp::{Conn, Handler, Launch, PROTOCOL_VERSION, RpcError};
 use paseo_provider::procs;
 
-/// Whole call, adapter start included.
 const TIMEOUT: Duration = Duration::from_secs(180);
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -60,9 +48,6 @@ impl ProviderLlm for AgentProviderLlm {
 }
 
 impl AgentProviderLlm {
-    /// The agent's provider, model and thinking level, read along the
-    /// cluster route (TS names a workspace with the launched agent's
-    /// selection). The provider must be installed here as well.
     async fn selection_of(&self, agent: &str) -> ApiResult<(String, Selection)> {
         let (host, id) = match agent.split_once('/') {
             Some((h, id)) => (h, id),
@@ -93,8 +78,6 @@ impl AgentProviderLlm {
         Ok((provider, selection))
     }
 
-    /// The thinking level the agent's session is on, else the one it was
-    /// created with (its session has not started yet).
     async fn thought_level_of(&self, host: &str, id: &str) -> Option<String> {
         let live = self
             .ctx
@@ -118,7 +101,6 @@ impl AgentProviderLlm {
     }
 }
 
-/// The current value of the `thought_level` option in an `agent.options.list` reply.
 fn current_thought_level(options: &Value) -> Option<String> {
     options
         .as_array()?
@@ -134,7 +116,6 @@ fn prompt_text(instructions: &str, input: &str, schema: &Value) -> String {
     )
 }
 
-/// Keeps the assistant text; refuses everything the agent asks for.
 #[derive(Default)]
 struct Collect {
     text: Mutex<String>,
@@ -216,7 +197,6 @@ async fn run(
         Some(Ok(Ok((sid, _)))) => sid,
     };
     if let Some((transcripts, state)) = transcripts {
-        // The CLI's transcript would show up as an importable session.
         let cwd = dir.path().to_path_buf();
         let _ = tokio::task::spawn_blocking(move || transcripts.discard(&state, &cwd, &sid)).await;
     }
@@ -227,7 +207,6 @@ async fn run(
     Ok(text)
 }
 
-/// No file or terminal access, no elicitation: the session gets nothing to act with.
 fn initialize_params() -> Value {
     json!({
         "protocolVersion": PROTOCOL_VERSION,
@@ -239,7 +218,6 @@ fn initialize_params() -> Value {
     })
 }
 
-/// The first JSON object in the reply: models add prose or a Markdown fence.
 fn parse_json(text: &str) -> ApiResult<Value> {
     let bad = || ApiError::unavailable("the provider did not reply with JSON");
     let s = text.trim();

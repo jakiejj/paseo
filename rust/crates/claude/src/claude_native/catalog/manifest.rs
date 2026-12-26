@@ -1,10 +1,3 @@
-//! Port of `packages/server/src/server/agent/providers/claude/model-manifest.ts`: the Claude
-//! model manifest and the rules that turn a row into thinking options and capabilities.
-//!
-//! `MANIFEST` copies `CLAUDE_MODEL_MANIFEST`, which is upstream code. After an upstream sync
-//! that changes `model-manifest.ts`, regenerate the table; `manifest_matches_typescript` fails
-//! until you do.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -13,7 +6,6 @@ use serde_json::{Map, Value, json};
 
 use super::js;
 
-/// `ClaudeEffortLevel`, parsed at the boundary with `Effort::parse` (`isClaudeEffortLevel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Effort {
     Low,
@@ -24,7 +16,6 @@ pub(crate) enum Effort {
 }
 
 impl Effort {
-    /// `CLAUDE_ALL_EFFORT_LEVELS`.
     pub(crate) const ALL: [Effort; 5] = [
         Effort::Low,
         Effort::Medium,
@@ -33,7 +24,6 @@ impl Effort {
         Effort::Max,
     ];
 
-    /// `isClaudeEffortLevel`.
     pub(crate) fn parse(value: &str) -> Option<Effort> {
         Self::ALL.into_iter().find(|level| level.as_str() == value)
     }
@@ -48,7 +38,6 @@ impl Effort {
         }
     }
 
-    /// `CLAUDE_EFFORT_LABELS`.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Effort::Low => "Low",
@@ -60,10 +49,8 @@ impl Effort {
     }
 }
 
-/// `CLAUDE_EFFORT_LEVELS.standard`.
 pub(crate) const EFFORTS_STANDARD: &[Effort] =
     &[Effort::Low, Effort::Medium, Effort::High, Effort::Max];
-/// `CLAUDE_EFFORT_LEVELS.xhigh`.
 pub(crate) const EFFORTS_XHIGH: &[Effort] = &[
     Effort::Low,
     Effort::Medium,
@@ -72,14 +59,10 @@ pub(crate) const EFFORTS_XHIGH: &[Effort] = &[
     Effort::Max,
 ];
 
-/// `CLAUDE_DEFAULT_THINKING_OPTION_ID`.
 pub(crate) const DEFAULT_THINKING_OPTION_ID: Effort = Effort::High;
-/// `CLAUDE_DISABLED_THINKING_OPTION_ID`.
 pub(crate) const DISABLED_THINKING_OPTION_ID: &str = "off";
-/// `CLAUDE_ULTRACODE_THINKING_OPTION_ID`.
 pub(crate) const ULTRACODE_THINKING_OPTION_ID: &str = "ultracode";
 
-/// `CLAUDE_MODEL_FAMILIES`.
 pub(crate) const MODEL_FAMILIES: [&str; 5] = ["mythos", "fable", "opus", "sonnet", "haiku"];
 const FAMILY_LABELS: [(&str, &str); 5] = [
     ("mythos", "Mythos"),
@@ -89,10 +72,8 @@ const FAMILY_LABELS: [(&str, &str); 5] = [
     ("haiku", "Haiku"),
 ];
 
-/// `CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION`.
 pub(crate) const MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION: &str = "2.1.326";
 
-/// One row of `CLAUDE_MODEL_MANIFEST`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ManifestEntry {
     pub id: &'static str,
@@ -106,11 +87,9 @@ pub(crate) struct ManifestEntry {
     pub default_thinking_option_id: Option<Effort>,
     pub supports_thinking_disabled: bool,
     pub supports_fast_mode: bool,
-    /// A previous release. Pickers fold it behind the current models.
     pub legacy: bool,
 }
 
-/// `CLAUDE_MODEL_MANIFEST`, in source order.
 pub(crate) const MANIFEST: &[ManifestEntry] = &[
     ManifestEntry {
         id: "claude-opus-5-6",
@@ -394,9 +373,6 @@ pub(crate) const MANIFEST: &[ManifestEntry] = &[
     },
 ];
 
-/// `CLAUDE_SINGLE_SEGMENT_ID_RE`, `CLAUDE_MAJOR_MINOR_ID_RE` and the other ids' patterns. JS
-/// `/i` without `u` folds ASCII letters only, and `\b`, `\d` and `\s` are ASCII here (`\s` is
-/// spelled out), so each pattern says that: `(?i-u)`, `[0-9]`, `(?-u:\b)`.
 fn family_pattern() -> String {
     MODEL_FAMILIES.join("|")
 }
@@ -425,8 +401,6 @@ static EMBEDDED_RUNTIME_ID: LazyLock<Regex> = LazyLock::new(|| {
     .expect("embedded runtime id pattern")
 });
 
-/// `CLAUDE_FAMILY_VERSION_RE`. Its lookahead after the minor version is dropped: the pattern
-/// ends in `$`, so a match cannot continue past the minor version unless the lookahead holds.
 static FAMILY_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i-u)(?:^|[./:])claude[-_ ]({})[-_ ]([0-9]+)(?:[-.]([0-9]{{1,2}}))?(?:(?:[-_ ]|@)[0-9]{{8}})?(?:[-_ ]v[0-9]+(?::[0-9]+)?)?(?:\[1m\])?$",
@@ -435,7 +409,6 @@ static FAMILY_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     .expect("family version pattern")
 });
 
-/// `STANDARD_FIRST_PARTY_CLAUDE_ID_RE`: case-sensitive, no `i` flag.
 static STANDARD_FIRST_PARTY_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"^claude-(?:{})-[0-9]+(?:-[0-9]{{1,2}})?(?:-[0-9]{{8}})?(?:\[1m\])?$",
@@ -444,9 +417,6 @@ static STANDARD_FIRST_PARTY_ID: LazyLock<Regex> = LazyLock::new(|| {
     .expect("standard first-party id pattern")
 });
 
-/// The `parseClaudeCodeVersion` patterns. The first one wants the `(Claude Code)` label.
-/// The `(?i-u)` flag cannot hold the non-ASCII whitespace class, so the label's letters are
-/// spelled out in both cases instead.
 static CODE_VERSION_LABELLED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?-u:\b)([0-9]+)\.([0-9]+)\.([0-9]+){}+\([Cc][Ll][Aa][Uu][Dd][Ee] [Cc][Oo][Dd][Ee]\)",
@@ -459,7 +429,6 @@ static CODE_VERSION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?-u)\b([0-9]+)\.([0-9]+)\.([0-9]+)\b").expect("code version pattern")
 });
 
-/// `ClaudeModelCapabilities`: what the picker and the session guards read for one model.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct Capabilities {
     pub effort_levels: Option<Vec<Effort>>,
@@ -470,37 +439,29 @@ pub(crate) struct Capabilities {
     pub context_window_max_tokens: Option<u64>,
 }
 
-/// An `AgentSelectOption` of a Claude model (`{id, label, isDefault?, metadata?}`).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ThinkingOption {
     pub id: &'static str,
     pub label: &'static str,
     pub is_default: bool,
-    /// `metadata.replacesThinkingOptionId`: set on `xhigh` when Ultracode is its own control.
     pub replaces_thinking_option_id: Option<&'static str>,
 }
 
-/// An `AgentModelDefinition` for Claude, with only the fields the catalog reads or sends.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ModelDefinition {
     pub id: String,
     pub label: String,
-    /// Omitted when empty, as in `buildClaudeModelDefinition`.
     pub description: Option<String>,
     pub aliases: Vec<String>,
     pub context_window_max_tokens: Option<u64>,
     pub thinking_options: Option<Vec<ThinkingOption>>,
     pub default_thinking_option_id: Option<Effort>,
-    /// `metadata.supportsFastMode`.
     pub supports_fast_mode: bool,
     pub is_default: bool,
     pub legacy: bool,
-    /// Set on a compatibility alias row (`buildClaudeCompatAliasDefinitions`).
     pub compat: Option<CompatOrigin>,
 }
 
-/// What a compatibility alias copied from its row: TS spreads the row, so the copy keeps the
-/// row's key order and appends the keys the row lacked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CompatOrigin {
     pub had_aliases_key: bool,
@@ -508,8 +469,6 @@ pub(crate) struct CompatOrigin {
 }
 
 impl ModelDefinition {
-    /// A row with an id and a label and nothing else: how `thinkingOptions` describes a model the
-    /// catalog does not list (`{provider: "claude", id, label}`).
     pub(crate) fn bare(id: &str, label: &str) -> ModelDefinition {
         ModelDefinition {
             id: id.into(),
@@ -527,26 +486,22 @@ impl ModelDefinition {
     }
 }
 
-/// The catalog a manifest or a discovery resolves to: its rows and each id's capabilities.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct ResolvedCatalog {
     pub models: Vec<ModelDefinition>,
     pub capabilities_by_id: HashMap<String, Capabilities>,
 }
 
-/// `isClaudeManifestModelId`.
 pub(crate) fn is_manifest_model_id(model_id: &str) -> bool {
     MANIFEST.iter().any(|model| model.id == model_id)
 }
 
-/// `getDefaultThinkingOptionId`.
 fn default_thinking_option_id(model: &ManifestEntry) -> Effort {
     model
         .default_thinking_option_id
         .unwrap_or(DEFAULT_THINKING_OPTION_ID)
 }
 
-/// `buildClaudeThinkingOptions`: `None` without effort levels.
 pub(crate) fn build_thinking_options(
     effort_levels: Option<&[Effort]>,
     supports_thinking_disabled: bool,
@@ -584,7 +539,6 @@ pub(crate) fn build_thinking_options(
     Some(options)
 }
 
-/// `getClaudeManifestEntries`.
 pub(crate) fn manifest_entries(claude_code_version: Option<&str>) -> Vec<&'static ManifestEntry> {
     MANIFEST
         .iter()
@@ -592,7 +546,6 @@ pub(crate) fn manifest_entries(claude_code_version: Option<&str>) -> Vec<&'stati
         .collect()
 }
 
-/// `findClaudeManifestEntry`.
 pub(crate) fn find_manifest_entry(
     model_id: Option<&str>,
     allow_provider_prefix: bool,
@@ -605,7 +558,6 @@ pub(crate) fn find_manifest_entry(
     MANIFEST.iter().find(|candidate| candidate.id == normalized)
 }
 
-/// `getClaudeManifestOneMillionSibling`.
 pub(crate) fn manifest_one_million_sibling(base_model_id: &str) -> Option<&'static ManifestEntry> {
     if base_model_id.ends_with("[1m]") {
         return None;
@@ -614,7 +566,6 @@ pub(crate) fn manifest_one_million_sibling(base_model_id: &str) -> Option<&'stat
     MANIFEST.iter().find(|candidate| candidate.id == sibling_id)
 }
 
-/// `resolveDefaultThinkingOptionId`.
 fn resolve_default_thinking_option_id(
     effort_levels: Option<&[Effort]>,
     preferred: Option<Effort>,
@@ -631,12 +582,10 @@ fn resolve_default_thinking_option_id(
     Some(levels[0])
 }
 
-/// `supportsClaudeUltracodeEffort`: `effortLevels?.includes("xhigh") === true`.
 pub(crate) fn supports_ultracode_effort(effort_levels: Option<&[Effort]>) -> bool {
     effort_levels.is_some_and(|levels| levels.contains(&Effort::XHigh))
 }
 
-/// The input of `createClaudeModelCapabilities`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CapabilityInput {
     pub effort_levels: Option<Vec<Effort>>,
@@ -646,7 +595,6 @@ pub(crate) struct CapabilityInput {
     pub context_window_max_tokens: Option<u64>,
 }
 
-/// `createClaudeModelCapabilities`.
 pub(crate) fn create_capabilities(input: CapabilityInput) -> Capabilities {
     let effort_levels = input.effort_levels.filter(|levels| !levels.is_empty());
     let fallback_thinking_option_id = resolve_default_thinking_option_id(
@@ -663,8 +611,6 @@ pub(crate) fn create_capabilities(input: CapabilityInput) -> Capabilities {
     }
 }
 
-/// `capabilitiesFromManifestEntry`. `allow_fast_mode` is `options.allowFastMode`: only `false`
-/// turns fast mode off.
 pub(crate) fn capabilities_from_entry(
     model: &ManifestEntry,
     allow_fast_mode: Option<bool>,
@@ -678,7 +624,6 @@ pub(crate) fn capabilities_from_entry(
     })
 }
 
-/// `buildClaudeModelThinkingOptions`.
 pub(crate) fn build_model_thinking_options(
     capabilities: &Capabilities,
     independent_ultracode: bool,
@@ -692,7 +637,6 @@ pub(crate) fn build_model_thinking_options(
     )
 }
 
-/// `BuildClaudeModelDefinitionInput`.
 #[derive(Debug, Clone)]
 pub(crate) struct ModelDefinitionInput<'a> {
     pub id: &'a str,
@@ -705,7 +649,6 @@ pub(crate) struct ModelDefinitionInput<'a> {
     pub independent_ultracode: bool,
 }
 
-/// `buildClaudeModelDefinition`.
 pub(crate) fn build_model_definition(input: ModelDefinitionInput<'_>) -> ModelDefinition {
     let capabilities = input.capabilities;
     let thinking_options = build_model_thinking_options(capabilities, input.independent_ultracode);
@@ -734,13 +677,11 @@ pub(crate) fn build_model_definition(input: ModelDefinitionInput<'_>) -> ModelDe
     if input.is_default {
         definition.is_default = true;
     } else if input.legacy {
-        // An older Claude Code can default to a previous release; the default stays current.
         definition.legacy = true;
     }
     definition
 }
 
-/// `buildClaudeManifestModelDefinition`.
 pub(crate) fn build_manifest_model_definition(
     model: &ManifestEntry,
     claude_code_version: Option<&str>,
@@ -767,8 +708,6 @@ pub(crate) fn build_manifest_model_definition(
     (definition, capabilities)
 }
 
-/// `buildClaudeCompatAliasDefinitions`: a copy of the row under each alias. The copy loses its
-/// own aliases and default flag and is not selectable.
 fn build_compat_alias_definitions(
     definition: &ModelDefinition,
     aliases: &[&str],
@@ -788,7 +727,6 @@ fn build_compat_alias_definitions(
         .collect()
 }
 
-/// `registerClaudeCatalogModel`.
 pub(crate) fn register_catalog_model(
     catalog: &mut ResolvedCatalog,
     definition: ModelDefinition,
@@ -813,10 +751,8 @@ pub(crate) fn register_catalog_model(
     }
 }
 
-/// `resolveClaudeManifestCatalog`.
 pub(crate) fn resolve_manifest_catalog(claude_code_version: Option<&str>) -> ResolvedCatalog {
     let available = manifest_entries(claude_code_version);
-    // The first row with the highest positive priority; a row without one is never the default.
     let mut default_index = None;
     let mut default_priority = 0;
     for (index, candidate) in available.iter().enumerate() {
@@ -846,12 +782,10 @@ pub(crate) fn resolve_manifest_catalog(claude_code_version: Option<&str>) -> Res
     catalog
 }
 
-/// `getClaudeManifestModels`.
 pub(crate) fn manifest_models(claude_code_version: Option<&str>) -> Vec<ModelDefinition> {
     resolve_manifest_catalog(claude_code_version).models
 }
 
-/// `isModelAvailableInClaudeCode`.
 fn is_model_available_in_claude_code(
     model: &ManifestEntry,
     claude_code_version: Option<&str>,
@@ -862,7 +796,6 @@ fn is_model_available_in_claude_code(
     }
 }
 
-/// `compareVersions(left, right) >= 0`. An unparseable version compares as lower.
 fn version_at_least(left: &str, right: &str) -> bool {
     let (Some(left), Some(right)) = (parse_code_version(left), parse_code_version(right)) else {
         return false;
@@ -876,7 +809,6 @@ fn version_at_least(left: &str, right: &str) -> bool {
     true
 }
 
-/// `parseClaudeCodeVersion`: the `(Claude Code)` label wins over a bare version.
 pub(crate) fn parse_code_version(value: &str) -> Option<[f64; 3]> {
     let captures = CODE_VERSION_LABELLED
         .captures(value)
@@ -885,22 +817,18 @@ pub(crate) fn parse_code_version(value: &str) -> Option<[f64; 3]> {
     Some([number(1), number(2), number(3)])
 }
 
-/// Whether the output names Claude Code (`/\d+\.\d+\.\d+\s+\(Claude Code\)/i`).
 pub(crate) fn names_claude_code(raw: &str) -> bool {
     CODE_VERSION_LABELLED.is_match(raw)
 }
 
-/// `supportsIndependentClaudeUltracode`: without a version, assume it.
 pub(crate) fn supports_independent_ultracode(version: Option<&str>) -> bool {
     version.is_none_or(|version| version_at_least(version, "2.1.284"))
 }
 
-/// `supportsClaudeMcpServersViaInitialize`: without a version, allow it.
 pub(crate) fn supports_mcp_servers_via_initialize(version: Option<&str>) -> bool {
     version.is_none_or(|version| version_at_least(version, MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION))
 }
 
-/// `normalizeClaudeManifestModelId`: a first-party id or alias as a manifest id.
 pub(crate) fn normalize_manifest_model_id(value: Option<&str>) -> Option<String> {
     let trimmed = js::trim(value.unwrap_or(""));
     if trimmed.is_empty() {
@@ -917,7 +845,6 @@ pub(crate) fn normalize_manifest_model_id(value: Option<&str>) -> Option<String>
     normalize_major_minor(&captures[1], &captures[2], &captures[3], has_one_million)
 }
 
-/// `normalizeSingleSegmentClaudeModelId`.
 fn normalize_single_segment(family: &str, major: &str, has_one_million: bool) -> Option<String> {
     let family = family.to_lowercase();
     let suffix = if has_one_million { "[1m]" } else { "" };
@@ -929,7 +856,6 @@ fn normalize_single_segment(family: &str, major: &str, has_one_million: bool) ->
     .find(|candidate| is_manifest_model_id(candidate))
 }
 
-/// `normalizeMajorMinorClaudeModelId`.
 fn normalize_major_minor(
     family: &str,
     major: &str,
@@ -946,13 +872,11 @@ fn normalize_major_minor(
     .find(|candidate| is_manifest_model_id(candidate))
 }
 
-/// `normalizeClaudeRuntimeModelId`: a runtime id, with provider prefixes, as a manifest id.
 pub(crate) fn normalize_runtime_model_id(value: Option<&str>) -> Option<String> {
     if let Some(normalized) = normalize_manifest_model_id(value) {
         return Some(normalized);
     }
     let value = value?;
-    // Keep the numeric suffix, so the manifest decides whether it dates a release.
     let runtime_id = EMBEDDED_RUNTIME_ID.find(value)?.as_str();
     let candidate = if value.to_lowercase().contains("[1m]") {
         format!("{runtime_id}[1m]")
@@ -962,13 +886,10 @@ pub(crate) fn normalize_runtime_model_id(value: Option<&str>) -> Option<String> 
     normalize_manifest_model_id(Some(&candidate))
 }
 
-/// `isListedClaudeModel`: the manifest knows the model, behind a provider prefix too.
 pub(crate) fn is_listed_model(model_id: Option<&str>) -> bool {
     find_manifest_entry(model_id, true).is_some()
 }
 
-/// `getClaudeCustomModelThinking`: effort levels and Thinking Off for a model the manifest does
-/// not know at all (everything, Claude Code rejects what it cannot run) or only by prefix.
 pub(crate) fn custom_model_thinking(model_id: Option<&str>) -> (&'static [Effort], bool) {
     match find_manifest_entry(model_id, true) {
         None => (&Effort::ALL, true),
@@ -983,7 +904,6 @@ pub(crate) fn custom_model_thinking(model_id: Option<&str>) -> (&'static [Effort
     }
 }
 
-/// `parseClaudeFamilyVersion`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FamilyVersion {
     pub family: String,
@@ -1008,7 +928,6 @@ pub(crate) fn parse_family_version(id: &str) -> Option<FamilyVersion> {
     })
 }
 
-/// `formatClaudeModelLabelFromId`.
 pub(crate) fn format_model_label_from_id(id: &str) -> Option<String> {
     let parsed = parse_family_version(id)?;
     let family_label = FAMILY_LABELS
@@ -1030,12 +949,10 @@ pub(crate) fn format_model_label_from_id(id: &str) -> Option<String> {
     })
 }
 
-/// `isStandardFirstPartyClaudeId`.
 pub(crate) fn is_standard_first_party_id(id: &str) -> bool {
     STANDARD_FIRST_PARTY_ID.is_match(js::trim(id))
 }
 
-/// JSON of a thinking option, as the SDK's option list reads it.
 pub(crate) fn thinking_option_json(option: &ThinkingOption) -> Value {
     let mut out = Map::new();
     out.insert("id".into(), json!(option.id));
@@ -1052,10 +969,7 @@ pub(crate) fn thinking_option_json(option: &ThinkingOption) -> Value {
     Value::Object(out)
 }
 
-/// JSON of an `AgentModelDefinition` row, keys in the order `buildClaudeModelDefinition` and
-/// the compatibility copies set them.
 pub(crate) fn model_definition_json(model: &ModelDefinition) -> Value {
-    // The bridge writes an undefined-valued key as this marker; TS keeps such keys on copies.
     let undefined = || json!({"$undefined": true});
     let mut out = Map::new();
     out.insert("provider".into(), json!("claude"));
@@ -1114,10 +1028,6 @@ pub(crate) fn model_definition_json(model: &ModelDefinition) -> Value {
     Value::Object(out)
 }
 
-// The napi bridge's signatures (`rust-anything bridge`): the functions below are the JSON
-// boundary of the pure functions above. They exist so the recorded TypeScript behavior can be
-// diffed against this file.
-
 pub fn supports_claude_ultracode_effort(
     effort_levels: Option<Vec<String>>,
 ) -> Result<bool, String> {
@@ -1174,8 +1084,6 @@ pub fn is_standard_first_party_claude_id(id: String) -> Result<bool, String> {
 mod tests {
     use super::*;
 
-    /// The manifest rows as `model-manifest.ts` writes them, read from the TypeScript source. A
-    /// row is the text from its `{` line to its `},` line; keys are `name: value,` lines.
     fn typescript_rows() -> Vec<Vec<(String, String)>> {
         let source = include_str!(
             "../../../../../../packages/server/src/server/agent/providers/claude/model-manifest.ts"
@@ -1221,8 +1129,6 @@ mod tests {
         }
     }
 
-    /// Fails when the Rust table and `CLAUDE_MODEL_MANIFEST` differ, so an upstream sync that
-    /// changes the manifest must regenerate `MANIFEST`.
     #[test]
     fn manifest_matches_typescript() {
         let rows = typescript_rows();
@@ -1294,7 +1200,6 @@ mod tests {
         }
     }
 
-    /// The JSON boundary agrees with the typed functions it wraps.
     #[test]
     fn json_boundary_matches_the_typed_functions() {
         let models = get_claude_manifest_models(Some("2.1.357".into())).unwrap();
@@ -1350,7 +1255,6 @@ mod tests {
             parse_code_version("claude 2.1.357 (Claude Code)"),
             Some([2.0, 1.0, 357.0])
         );
-        // The labelled version wins over an earlier bare one.
         assert_eq!(
             parse_code_version("wrapper 9.9.9 - 1.2.3 (Claude Code)"),
             Some([1.0, 2.0, 3.0])
@@ -1374,7 +1278,6 @@ mod tests {
             normalize_manifest_model_id(Some("claude-opus-4-8-20250101[1m]")),
             Some("claude-opus-4-8[1m]".into())
         );
-        // Fable 5 has only a 1M alias; the retired suffixed spelling normalizes to the row.
         assert_eq!(
             normalize_manifest_model_id(Some("claude-fable-5[1m]")),
             Some("claude-fable-5".into())

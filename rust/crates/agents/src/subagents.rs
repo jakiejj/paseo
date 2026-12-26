@@ -1,13 +1,3 @@
-//! Provider subagents (API.md `agent.subagents`): Claude Code Task/Agent
-//! subagents and Codex child threads, read on demand from the transcripts
-//! the provider CLI writes. Only archive timestamps are stored. Imported sessions and
-//! sessions from before a restart list their subagents too.
-//!
-//! Claude Code writes each subagent to `<project>/<session>/subagents/
-//! agent-<aid>.jsonl` with an `agent-<aid>.meta.json` naming the `Task`/
-//! `Agent` tool call that launched it. Codex writes each child thread to its
-//! own rollout and logs `SubAgentActivity` items in the parent's.
-
 use paseo_provider::transcript::{SummaryCache, cached};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -29,11 +19,8 @@ use paseo_claude::claude_native::history;
 use paseo_claude::sessions::ClaudeRecords;
 use paseo_claude::subagents::{ClaudeHistory, claude_history, sidechain_agent};
 
-/// Items an `agent.subagent.timeline` page holds without `limit`.
 pub const DEFAULT_LIMIT: usize = 200;
-/// The largest `limit` honoured.
 pub const MAX_LIMIT: usize = 1000;
-/// Codex child threads deeper than this are not listed.
 const MAX_CODEX_DEPTH: usize = 4;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -126,8 +113,6 @@ impl SubagentList {
         let now = paseo_core::ids::now_ms();
         for child in &mut self.subagents {
             let running = child.status == SubagentStatus::Running;
-            // A late terminal update keeps the stamp. A resumed child loses
-            // it permanently, including when it finishes a second time.
             if running {
                 changed |= stamps.remove(&child.id).is_some();
             }
@@ -181,8 +166,6 @@ pub struct SubagentTimeline {
     pub has_newer: bool,
 }
 
-/// A page of a subagent's timeline: items after `after`, before `before`,
-/// or the newest, `limit` at most.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Page {
     pub after: Option<u64>,
@@ -190,15 +173,11 @@ pub struct Page {
     pub limit: Option<usize>,
 }
 
-/// The provider session a lookup reads.
 pub struct Session {
     pub transcripts: Arc<dyn Transcripts>,
     pub state_dir: PathBuf,
     pub cwd: PathBuf,
     pub session_id: String,
-    /// When the provider process that could run its subagents started (Unix ms), `i64::MAX`
-    /// without one. A subagent that wrote nothing since is over, whatever its transcript says:
-    /// it ran inside a process that is gone. `None`: not known, as for a session just imported.
     pub ended_before: Option<i64>,
 }
 
@@ -230,9 +209,6 @@ impl From<TranscriptSubagent> for Subagent {
     }
 }
 
-// A provider process cannot survive a host reboot. Use the child file's
-// last write, since provider timestamps can be missing or copied from a
-// parent. A live SDK roster bypasses transcript replay altogether.
 static HOST_BOOT: LazyLock<Option<SystemTime>> = LazyLock::new(|| {
     let seconds = boot_seconds()?;
     SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
@@ -282,13 +258,11 @@ fn replay_status(status: TranscriptStatus, path: &Path) -> TranscriptStatus {
     status
 }
 
-/// The session's subagents, oldest first.
 pub fn list(s: &Session) -> Vec<Subagent> {
     s.transcripts
         .subagents(&s.state_dir, &s.cwd, &s.session_id)
         .into_iter()
         .map(|mut child| {
-            // Providers may leave the times out, which says nothing about a live process.
             let last = child.updated_at.max(child.created_at);
             let over = s
                 .ended_before
@@ -301,8 +275,6 @@ pub fn list(s: &Session) -> Vec<Subagent> {
         .collect()
 }
 
-/// A page of subagent `id`'s timeline, `None` when the session has no such
-/// subagent.
 pub fn timeline(s: &Session, agent_id: &str, id: &str, page: Page) -> Option<SubagentTimeline> {
     let items = s
         .transcripts
@@ -318,7 +290,6 @@ pub fn timeline(s: &Session, agent_id: &str, id: &str, page: Page) -> Option<Sub
 
 type Items = Vec<(TimelineKind, Value, Timestamp)>;
 
-/// Plugin timeline items: each kind as its snake_case name.
 fn transcript_items(items: Items) -> Vec<(TranscriptItem, Timestamp)> {
     items
         .into_iter()
@@ -365,8 +336,6 @@ fn paginate(items: Items, agent_id: &str, id: &str, page: Page) -> SubagentTimel
     }
 }
 
-/// Items read record by record, each stamped with its record's time (or the
-/// last one seen).
 #[derive(Default)]
 struct Stamped {
     out: Vec<(TimelineKind, Value)>,
@@ -400,8 +369,6 @@ fn stamped(
     items.finish()
 }
 
-// ---- summaries -------------------------------------------------------------
-
 fn subtitle(parts: &[Option<String>]) -> Option<String> {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
     (!parts.is_empty()).then(|| parts.join(" · "))
@@ -417,9 +384,6 @@ fn effort_label(e: &str) -> String {
         .unwrap_or_default()
 }
 
-// ---- Claude Code -----------------------------------------------------------
-
-/// `history`, for a caller that lists what it can show. An unreadable one is logged.
 fn or_logged<T>(history: std::io::Result<Option<T>>) -> Option<T> {
     history.unwrap_or_else(|e| {
         tracing::warn!("reading Claude history: {e}");
@@ -477,7 +441,6 @@ pub(crate) fn claude_items(
     or_logged(child_items(&history, id)).map(transcript_items)
 }
 
-/// The panel of the child or workflow listed as `id`.
 fn child_items(history: &ClaudeHistory, id: &str) -> std::io::Result<Option<Items>> {
     if let Some(run) = history.replay.runs.get(id) {
         return workflow_items(history, run).map(Some);
@@ -498,9 +461,6 @@ fn child_items(history: &ClaudeHistory, id: &str) -> std::io::Result<Option<Item
     Ok(Some(items.finish()))
 }
 
-/// A workflow's panel, as `observeWorkflowTimeline` (claude/subagents/
-/// workflow-replay-source.ts) builds it: what it was asked, what its agents did in
-/// time order, and its result unless one of them said it.
 fn workflow_items(history: &ClaudeHistory, run: &str) -> std::io::Result<Items> {
     let mut entries: Vec<(Option<Timestamp>, Value)> = vec![];
     for path in history.runs.get(run).into_iter().flatten() {
@@ -509,7 +469,6 @@ fn workflow_items(history: &ClaudeHistory, run: &str) -> std::io::Result<Items> 
             let result = v["message"]["content"]
                 .as_array()
                 .is_some_and(|c| c.iter().any(|b| b["type"] == "tool_result"));
-            // The prompts its script wrote are not the user's.
             if v["type"] != "user" || result {
                 entries.push((v["timestamp"].as_str().and_then(parse_iso), v));
             }
@@ -537,9 +496,6 @@ fn workflow_items(history: &ClaudeHistory, run: &str) -> std::io::Result<Items> 
     Ok(items)
 }
 
-// ---- Codex -----------------------------------------------------------------
-
-/// One child thread as a rollout's `SubAgentActivity` items describe it.
 #[derive(Debug, Clone, Default)]
 struct Activity {
     thread: String,
@@ -554,10 +510,7 @@ struct Activity {
 #[derive(Debug, Default)]
 struct CodexSummary {
     meta: Value,
-    /// Index of the first record of the thread's own history: a forked
-    /// child's rollout starts with a copy of its parent's.
     start: usize,
-    /// Child threads in first-mention order, from the own history.
     activities: Vec<Activity>,
     status: Option<TranscriptStatus>,
     first: Option<Timestamp>,
@@ -576,7 +529,6 @@ fn codex_parent_thread(meta: &Value) -> Option<&str> {
         .or_else(|| meta["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str())
 }
 
-/// `/root/a/b` → `/root/a`.
 fn parent_path(meta: &Value) -> Option<&str> {
     let p = meta["agent_path"].as_str()?;
     p.rfind('/').filter(|i| *i > 0).map(|i| &p[..i])
@@ -590,8 +542,6 @@ fn codex_summary(path: &Path) -> CodexSummary {
         if v["type"] == "session_meta" {
             if s.meta.is_null() {
                 s.meta = p.clone();
-                // A fork waits for its own first turn; anything else is
-                // its own from the start.
                 started = parent_path(&s.meta).is_none() || s.meta["forked_from_id"].is_null();
             }
             continue;
@@ -652,7 +602,6 @@ fn codex_summary(path: &Path) -> CodexSummary {
     s
 }
 
-/// Rollouts by thread id (`rollout-<time>-<thread id>.jsonl`).
 fn codex_index(state_dir: &Path) -> HashMap<String, PathBuf> {
     sessions::jsonl_files(&state_dir.join("sessions"), 3)
         .into_iter()
@@ -706,8 +655,6 @@ fn codex_children(
             continue;
         };
         let child = cached(&CODEX_CACHE, path, codex_summary);
-        // A child's rollout also mentions its parent; only its own children
-        // name it as their parent.
         if codex_parent_thread(&child.meta) != Some(thread) || !seen.insert(a.thread.clone()) {
             continue;
         }
@@ -756,7 +703,6 @@ fn codex_children(
     }
 }
 
-/// The rollout of thread `id` when it descends from the session's thread.
 fn codex_descendant(
     state_dir: &Path,
     session_id: &str,
@@ -777,8 +723,6 @@ fn codex_descendant(
     None
 }
 
-// Child timelines are read from rollouts. An item and context_compacted
-// can both settle the same notice. The child's turn end also settles it.
 #[derive(Default)]
 struct ChildCompaction(Option<usize>);
 
@@ -816,9 +760,6 @@ pub(crate) fn codex_items(
     id: &str,
 ) -> Option<Vec<(TranscriptItem, Timestamp)>> {
     let (path, summary) = codex_descendant(state_dir, session_id, id)?;
-    // Codex 0.172 logs messages as `item_completed` items; older rollouts
-    // (and the parent's) as `agent_message`/`agent_reasoning` events, which
-    // `codex_record` reads. Items read here are dropped when both exist.
     let mut newer = HashSet::new();
     let mut compaction = ChildCompaction::default();
     let items = stamped(sessions::records(&path).skip(summary.start), |v, out| {
@@ -896,7 +837,6 @@ mod tests {
         assert_eq!(parse_iso("not a time"), None);
     }
 
-    /// A child whose prompt and tool result are over 1 MiB.
     #[test]
     fn a_claude_panel_shows_records_of_any_length() {
         let dir = tempfile::tempdir().unwrap();
@@ -937,7 +877,6 @@ mod tests {
         assert!(read().unwrap().is_none(), "a missing transcript is none");
         let parent = paseo_claude::sessions::claude_transcript(dir.path(), Path::new("/w"), "s1");
         write_jsonl(&parent, &[json!({"type": "user"})]);
-        // Where the folder of children should be.
         let children = parent.with_extension("").join("subagents");
         std::fs::create_dir_all(children.parent().unwrap()).unwrap();
         std::fs::write(&children, "").unwrap();
@@ -952,7 +891,6 @@ mod tests {
         assert_eq!(effort_label("high"), "High");
     }
 
-    /// Recorded by Claude's agent.sub-agent-replay.test.ts.
     #[test]
     fn claude_provider_parity_subagents() {
         let cases = include_str!("../tests/fixtures/claude-subagents.jsonl");
@@ -1005,10 +943,6 @@ mod tests {
         launch
     }
 
-    /// Claude Code backgrounds an agent on its own: no `run_in_background`
-    /// in the input, and the parent's result is the launch. The subagent
-    /// still runs, so the idle adapter must not be stopped as a session
-    /// continued outside Paseo (agt_02d219e758725ff8, 2026-12-14).
     #[test]
     fn claude_provider_parity_auto_backgrounded_subagent_is_running_until_it_finishes() {
         let dir = tempfile::tempdir().expect("test fixture");
@@ -1062,18 +996,15 @@ mod tests {
             predate_boot(&subs.join("agent-a1.jsonl"));
             assert_eq!(list(&s)[0].status, SubagentStatus::Canceled);
         }
-        // A finished sidecar alone is not the outcome (TS `readChildOutcome`).
         write_meta(json!({"toolUseId":"t1","requestShape":"background","finished":true}));
         child.push(json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:05Z","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"more"}]}}));
         write_jsonl(&subs.join("agent-a1.jsonl"), &of("a1", &child));
         assert_eq!(list(&s)[0].status, SubagentStatus::Running);
-        // It finished on a delivered handback.
         child.extend(handback(false));
         write_jsonl(&subs.join("agent-a1.jsonl"), &of("a1", &child));
         assert_eq!(list(&s)[0].status, SubagentStatus::Completed);
     }
 
-    /// A child's records name it.
     fn of(agent: &str, lines: &[Value]) -> Vec<Value> {
         let name = |v: &Value| {
             let mut v = v.clone();
@@ -1083,7 +1014,6 @@ mod tests {
         lines.iter().map(name).collect()
     }
 
-    /// An auto-mode child's last act: a `SubagentHandback` call and its result.
     fn handback(error: bool) -> [Value; 2] {
         [
             json!({"type":"assistant","isSidechain":true,"timestamp":"2026-01-01T00:00:06Z","message":{"role":"assistant","stop_reason":"tool_use","content":[
@@ -1135,7 +1065,6 @@ mod tests {
             json!({}),
         );
         child("a3", "t3", &handback(false), json!({"finished": true}));
-        // Not declared anywhere: skipped.
         child("a4", "zz", &[], json!({}));
 
         let s = Session {
@@ -1153,7 +1082,6 @@ mod tests {
         assert_eq!(by("t1").title.as_deref(), Some("Explore"));
         assert_eq!(by("t1").description.as_deref(), Some("do Explore"));
         assert_eq!(by("t1").subtitle, None);
-        // Background: the parent's result is the launch, not the outcome.
         assert_eq!(by("t2").status, SubagentStatus::Running);
         assert_eq!(
             by("t2").subtitle.as_deref(),
@@ -1194,12 +1122,10 @@ mod tests {
         assert!(timeline(&s, "agent-1", "zz", Page::default()).is_none());
     }
 
-    /// A run's agents write beside its subagents; its summary has the outcome.
     #[test]
     fn lists_a_workflow_with_its_panel() {
         let dir = tempfile::tempdir().expect("test fixture");
         let (state, cwd) = (dir.path().join("claude"), dir.path().to_path_buf());
-        // The session started in another directory.
         let parent =
             paseo_claude::sessions::claude_transcript(&state, Path::new("/elsewhere"), "s1");
         let mut launch = result("w1", false);
@@ -1342,7 +1268,6 @@ mod tests {
             &day.join(format!("rollout-2026-11-26T14-35-18-{kid}.jsonl")),
             &[
                 meta(kid, Some(root), Some("/root/target")),
-                // The copy of the parent's history.
                 ev(
                     "task_started",
                     "2026-11-26T22:30:00Z",
@@ -1364,7 +1289,6 @@ mod tests {
                     "2026-11-26T22:35:20Z",
                     json!({"item":{"type":"AgentMessage","content":[{"type":"Text","text":"child text"}]}}),
                 ),
-                // A mention of the parent: not a child.
                 activity(root, "/root", "interacted", "call_3"),
                 activity(grandkid, "/root/target/deep", "started", "call_4"),
                 ev("task_complete", "2026-11-26T22:36:00Z", json!({})),

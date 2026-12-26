@@ -1,9 +1,3 @@
-//! Populate against a real jj in temp repositories. The platform's clone
-//! call runs where the temp dir supports it (APFS on macOS); a byte-copy
-//! stand-in exercises the same steps everywhere else, and a failing one
-//! the fallback. Set `PASEO_TEST_REFLINK_DIR` to a reflink-capable mount
-//! (btrfs, XFS with `reflink=1`) to run the platform call there on Linux.
-
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -44,17 +38,12 @@ fn read(path: &Path) -> String {
 
 struct Repo {
     _tmp: tempfile::TempDir,
-    /// The Main workspace.
     main: PathBuf,
-    /// Where new workspaces go (a `worktree_root/<hash>` stand-in).
     root: PathBuf,
     jj: Jj,
     colocate: bool,
 }
 
-/// A colocated repo with tracked files (one over jj's 1 MiB new-file limit,
-/// an executable, a symlink) and ignored ones (`.env`, `node_modules`),
-/// all committed, with `@` empty on top.
 async fn repo_in(base: &Path) -> anyhow::Result<Repo> {
     let tmp = tempfile::tempdir_in(base)?;
     let main = tmp.path().join("main");
@@ -76,8 +65,6 @@ async fn repo_in(base: &Path) -> anyhow::Result<Repo> {
         &main.join("node_modules/pkg/index.js"),
         "module.exports = 1\n",
     );
-    // Committed with git, as a repo converted by hand is: jj would refuse
-    // to start tracking `big.bin` (over `snapshot.max-new-file-size`).
     run("git", &main, &["init", "-q", "-b", "main"]);
     run("git", &main, &["add", "-A"]);
     run(
@@ -128,13 +115,10 @@ impl Repo {
     }
 }
 
-/// `@`'s changed files in the workspace at `dir`, after a snapshot.
 fn changes(dir: &Path) -> String {
     jj(dir, &["diff", "--summary"])
 }
 
-/// A cloner that byte-copies: a stand-in for a copy-on-write call on
-/// filesystems that have none.
 fn byte_copy(src: &Path, dst: &Path) -> io::Result<()> {
     std::fs::copy(src, dst).map(drop)
 }
@@ -146,8 +130,6 @@ const COPY: Cloner = Cloner {
     snapshot: None,
 };
 
-/// Copies until it reaches `src/`, then fails as a clone across devices
-/// does: some files are already in place.
 fn exdev_in_src(src: &Path, dst: &Path) -> io::Result<()> {
     if src.components().any(|c| c.as_os_str() == "src") {
         return Err(io::Error::from(io::ErrorKind::CrossesDevices));
@@ -155,15 +137,11 @@ fn exdev_in_src(src: &Path, dst: &Path) -> io::Result<()> {
     byte_copy(src, dst)
 }
 
-/// What the platform clone does in the temp dir: the cloner and the method
-/// it reports, or `None` where only checkout works (tmpfs, ext4).
 fn platform_here() -> Option<Cloner> {
     let tmp = tempfile::tempdir().expect("temp dir");
     PLATFORM.filter(|c| probe(*c, tmp.path()))
 }
 
-/// Whether the platform populates by snapshot under `dir` (btrfs, with
-/// the `btrfs` CLI on `PATH`).
 fn snapshots_in(dir: &Path) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -232,7 +210,6 @@ async fn adopt_keeps_the_cloned_files_in_place() -> anyhow::Result<()> {
     let r = repo().await?;
     let dest = r.root.join("ws");
     let spec = r.spec(&dest, "paseo-ws");
-    // Step 1, then the clone, by hand, to see what jj does with the files.
     jj(
         &r.main,
         &[
@@ -288,7 +265,6 @@ async fn clean_reverts_what_the_source_had_uncommitted() -> anyhow::Result<()> {
     assert!(!dest.join("scratch.txt").exists(), "untracked file removed");
     assert!(dest.join(".env").exists(), "ignored files stay");
     assert_eq!(changes(&dest), "");
-    // The source keeps its work.
     assert_eq!(read(&r.main.join("a.txt")), "dirty\n");
     assert!(changes(&r.main).contains("M a.txt"));
     Ok(())
@@ -364,7 +340,6 @@ async fn excluded_paths_are_left_out() -> anyhow::Result<()> {
 #[test]
 fn different_devices_never_clone() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
-    // `/dev` is its own filesystem (devfs, devtmpfs) on macOS and Linux.
     assert!(detect(COPY, Path::new("/dev"), &tmp.path().join("ws")).is_none());
     assert!(detect(COPY, tmp.path(), &tmp.path().join("ws")).is_some());
     Ok(())
@@ -380,7 +355,6 @@ fn probe_finds_the_platform_clone_call() -> anyhow::Result<()> {
     );
     #[cfg(target_os = "linux")]
     {
-        // tmpfs has no FICLONE.
         let shm = Path::new("/dev/shm");
         if shm.is_dir() {
             assert!(!probe(PLATFORM.expect("a platform clone call"), shm));
@@ -400,8 +374,6 @@ fn probe_finds_the_platform_clone_call() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The platform call end to end on a reflink mount (Linux CI: a loop-mounted
-/// XFS image with `reflink=1`).
 #[tokio::test]
 async fn ficlone_on_a_reflink_mount() -> anyhow::Result<()> {
     let Some(dir) = std::env::var_os("PASEO_TEST_REFLINK_DIR") else {
@@ -417,9 +389,6 @@ async fn ficlone_on_a_reflink_mount() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Times populate on a real repo: `PASEO_POPULATE_BENCH_SRC=<jj workspace
-/// root> cargo test -p paseo-workspaces populate::tests::bench -- --ignored
-/// --nocapture`. Adds and forgets a workspace in that repo.
 #[tokio::test]
 #[ignore = "needs PASEO_POPULATE_BENCH_SRC"]
 async fn bench() -> anyhow::Result<()> {
@@ -440,8 +409,6 @@ async fn bench() -> anyhow::Result<()> {
         );
     }
     let no_modules = ["node_modules/".to_string()];
-    // The first platform run builds the snapshot base where there is one;
-    // the second shows the steady state.
     let runs: [(Option<Cloner>, &[String]); 4] = [
         (PLATFORM, &[]),
         (PLATFORM, &[]),
@@ -476,8 +443,6 @@ async fn bench() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A btrfs mount for the snapshot tests: the temp dir, or
-/// `PASEO_TEST_REFLINK_DIR`, whichever is btrfs.
 #[cfg(target_os = "linux")]
 fn btrfs_dir() -> Option<PathBuf> {
     std::env::var_os("PASEO_TEST_REFLINK_DIR")
@@ -493,9 +458,6 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
 }
 
-/// The base subvolume follows the source between populates: edits, new and
-/// removed files, a retargeted symlink, a file turned folder, a mode change.
-/// Each workspace is its own subvolume, and removing it is `remove_dir_all`.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn snapshot_base_follows_the_source() -> anyhow::Result<()> {
@@ -522,7 +484,6 @@ async fn snapshot_base_follows_the_source() -> anyhow::Result<()> {
     let list = jj(&one, &["workspace", "list"]);
     assert!(list.contains("paseo-one (current):"), "{list}");
 
-    // Same size, so only the mtime tells the sync it changed.
     write(&modules.join("pkg/index.js"), "module.exports = 2\n");
     write(&modules.join("new/index.js"), "new\n");
     std::fs::remove_file(r.main.join(".env"))?;
@@ -551,7 +512,6 @@ async fn snapshot_base_follows_the_source() -> anyhow::Result<()> {
         .mode();
     assert_eq!(mode & 0o777, 0o755);
     assert_eq!(changes(&two), "");
-    // The first workspace kept its own copy.
     assert_eq!(
         read(&one.join("node_modules/pkg/index.js")),
         "module.exports = 1\n"
@@ -560,8 +520,6 @@ async fn snapshot_base_follows_the_source() -> anyhow::Result<()> {
     std::fs::remove_dir_all(&one)?;
     assert!(!one.exists());
 
-    // A fork of a snapshot workspace snapshots it directly and carries its
-    // work, with its own `.jj` rather than the source's.
     write(&two.join("a.txt"), "forked\n");
     let three = r.root.join("three");
     let spec = AddWorkspace {
@@ -582,8 +540,6 @@ async fn snapshot_base_follows_the_source() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A base whose source is gone is removed by the next populate under the
-/// same parent.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn bases_of_gone_sources_are_removed() -> anyhow::Result<()> {
@@ -601,7 +557,6 @@ async fn bases_of_gone_sources_are_removed() -> anyhow::Result<()> {
             .collect()
     };
     let none = super::exclude_matcher(&r.main, &[])?;
-    // A plain directory as the source makes a second base.
     let made = r.root.join("made");
     std::fs::create_dir(&made)?;
     super::btrfs::populate(&fork_source, &made, &none)?;

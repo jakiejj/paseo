@@ -1,5 +1,3 @@
-//! The daemon's static relay key: a port of `packages/server/src/server/daemon-keypair.ts`.
-
 use std::fmt;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
@@ -17,8 +15,6 @@ use crate::noise::{self, KEY_BYTES};
 const KEYPAIR_FILENAME: &str = "relay-keypair.json";
 const KEYPAIR_VERSION: u32 = 2;
 
-/// This daemon's static X25519 identity. A client learns the public key from
-/// its pairing offer and refuses any other daemon.
 pub struct DaemonKeypair {
     public: [u8; KEY_BYTES],
     secret: [u8; KEY_BYTES],
@@ -35,9 +31,6 @@ struct StoredKeypair {
 }
 
 impl DaemonKeypair {
-    /// Load `<home>/relay-keypair.json`, or create it. As in TypeScript, a file
-    /// that holds no valid key is replaced. A file that can't be read is an
-    /// error, because replacing it would unpair every client.
     pub fn load_or_create(home: &Path) -> Result<Self> {
         let path = home.join(KEYPAIR_FILENAME);
         match std::fs::read(&path) {
@@ -63,7 +56,6 @@ impl DaemonKeypair {
         Ok(keypair)
     }
 
-    /// A fresh key that is not stored anywhere.
     pub fn generate() -> Result<Self> {
         let mut secret = [0u8; KEY_BYTES];
         OsRng
@@ -73,7 +65,6 @@ impl DaemonKeypair {
         Ok(Self { public, secret })
     }
 
-    /// Standard padded base64, as pairing offers carry it.
     pub fn public_key_b64(&self) -> String {
         STANDARD.encode(self.public)
     }
@@ -82,7 +73,6 @@ impl DaemonKeypair {
         &self.secret
     }
 
-    // Parse errors here never quote the file, which holds the secret.
     fn from_stored(raw: &[u8]) -> Result<Self> {
         let Ok(stored) = serde_json::from_slice::<StoredKeypair>(raw) else {
             bail!("not a keypair file");
@@ -113,7 +103,6 @@ impl DaemonKeypair {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        // Renaming onto a symlink replaces the link, so write to the file it points at.
         let destination = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let temporary = temporary_path(&destination);
         let written = write_new_private(&temporary, &json)
@@ -133,7 +122,6 @@ impl fmt::Debug for DaemonKeypair {
     }
 }
 
-/// Strict: standard alphabet, padded, canonical, 32 bytes.
 pub(crate) fn import_public_key(base64: &str) -> Result<[u8; KEY_BYTES]> {
     let Ok(bytes) = STANDARD.decode(base64) else {
         bail!("Invalid public key encoding");
@@ -162,7 +150,6 @@ fn write_new_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// Best effort: some filesystems have no permissions.
 fn restrict(path: &Path) {
     #[cfg(unix)]
     {

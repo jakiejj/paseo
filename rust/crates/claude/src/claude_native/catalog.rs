@@ -1,14 +1,3 @@
-//! The model catalog: manifest, thinking levels, fast mode, ultracode and discovery.
-//!
-//! [`Catalog`] is Claude's catalog for one native transport, as `ClaudeWorkerCatalog`
-//! (rs-worker-catalog.ts) and `ClaudeAgentClient.fetchCatalog` (agent.ts) keep it. A catalog probe
-//! (`session/new` without `_meta.paseo`) discovers the models from Claude Code. A session reads the
-//! saved catalog and discovers again beside its first turn when that is outdated.
-//!
-//! Submodules: `manifest` (model-manifest.ts), `models` (models.ts), `discovery` (the parsing half
-//! of model-discovery.ts), `process` (the `claude` processes), `saved` (the shared catalog file),
-//! `options` (what a session's options mean), `js` (JS string and number semantics).
-
 mod discovery;
 mod js;
 #[cfg_attr(
@@ -38,10 +27,8 @@ use paseo_provider::acp::Launch;
 
 pub(crate) use options::OptionState;
 
-/// `MODEL_ALIASES`: the aliases Claude Code accepts although the list does not name them.
 const MODEL_ALIASES: [&str; 4] = ["default", "opus", "sonnet", "haiku"];
 
-/// `DEFAULT_THINKING`.
 const DEFAULT_THINKING: ThinkingOption = ThinkingOption {
     id: "default",
     label: "Default",
@@ -49,45 +36,32 @@ const DEFAULT_THINKING: ThinkingOption = ThinkingOption {
     replaces_thinking_option_id: None,
 };
 
-/// Claude's catalog for one native transport.
 pub(crate) struct Catalog {
     launch: Launch,
-    /// The environment the `claude` processes run in.
     env: std::collections::BTreeMap<String, String>,
-    /// `defaultClaudeCatalogFile`: the saved catalog for this configuration.
     file: PathBuf,
-    /// Ends discoveries and version reads when the transport closes.
     closing: CancellationToken,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
-    /// The worker's models: the rows of the catalog last published.
     models: Vec<ModelDefinition>,
-    /// Discovered alias to the model it resolves to (`targets`).
     targets: HashMap<String, String>,
-    /// What the saved file held when the transport opened.
     saved: Option<DiscoveryResult>,
-    /// True until a catalog matches the installed Claude Code.
     outdated: Option<bool>,
-    /// The client's catalog: the one `capabilities` reads (`activeCatalog`).
     active: Option<ResolvedCatalog>,
-    /// The client's Claude Code version (`this.version`). `None`: not resolved yet.
     version: Option<Option<String>>,
 }
 
-/// A fetch of the catalog, with what publishing it needs (`FetchedCatalog`).
 struct Fetched {
     catalog: ResolvedCatalog,
     incomplete: bool,
-    /// The discovery the worker keeps: what it last discovered.
     discovery: DiscoveryResult,
     claude_code_version: Option<String>,
 }
 
 impl Catalog {
-    /// A catalog for `launch`, saved beside the other transports' files.
     pub(crate) fn new(launch: &Launch) -> Catalog {
         let env = process::process_env(launch);
         let file = saved::default_catalog_file(&env);
@@ -106,12 +80,10 @@ impl Catalog {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// `ClaudeWorkerCatalog.open`: a probe discovers, a session opens with the saved catalog.
     pub(crate) async fn open(&self, probe: bool) -> Result<(), String> {
         self.read_saved();
         if probe {
             let fetched = self.fetch_live().await?;
-            // Keep the last discovered catalog over a failed refresh.
             if !fetched.incomplete || self.state().saved.is_none() {
                 self.publish(fetched);
                 return Ok(());
@@ -122,8 +94,6 @@ impl Catalog {
         Ok(())
     }
 
-    /// `ClaudeWorkerCatalog.refresh`: discovers again for a running session. False when the
-    /// current catalog stays.
     pub(crate) async fn refresh(&self) -> Result<bool, String> {
         let fetched = self.fetch_live().await?;
         if fetched.incomplete {
@@ -133,17 +103,14 @@ impl Catalog {
         Ok(true)
     }
 
-    /// `outdated`: true until this transport has a catalog that matches the installed Claude Code.
     pub(crate) fn outdated(&self) -> bool {
         self.state().outdated.unwrap_or(true)
     }
 
-    /// `ClaudeWorkerCatalog.close`: ends the discovery or version read in progress.
     pub(crate) fn close(&self) {
         self.closing.cancel();
     }
 
-    /// `availableModels()`: the `session/new` and `session/load` model list.
     pub(crate) fn available_models(&self) -> Vec<Value> {
         let models = self.state().models.clone();
         let mut out: Vec<Value> = models
@@ -184,13 +151,10 @@ impl Catalog {
         out
     }
 
-    /// `thinkingOptions(selected)`: the thinking levels of a model. `None` is Claude Code's default
-    /// model.
     pub(crate) fn thinking_options(&self, selected: Option<&str>) -> Vec<ThinkingOption> {
         let state = self.state();
         let id = selected.unwrap_or("default");
         let target = state.targets.get(id).map_or(id, String::as_str);
-        // A gateway's `provider/claude-...` id is not the first-party model.
         let prefixed = manifest::is_listed_model(Some(target))
             && manifest::find_manifest_entry(Some(target), false).is_none();
         let known = if prefixed {
@@ -218,18 +182,15 @@ impl Catalog {
             .unwrap_or_default()
     }
 
-    /// `resolveCapabilities(model)` of the client's catalog.
     pub(crate) fn capabilities(&self, model: Option<&str>) -> Capabilities {
         models::resolve_model_capabilities(model, self.state().active.as_ref())
     }
 
-    /// `resolveCapabilities(model).contextWindowMaxTokens`.
     pub(crate) fn context_window(&self, model: Option<&str>) -> Option<f64> {
         let tokens = self.capabilities(model).context_window_max_tokens;
         tokens.map(|tokens| tokens as f64)
     }
 
-    /// `resolveRuntimeModelId(model)` of the client's catalog.
     pub(crate) fn runtime_model_id(&self, model: &str) -> Option<String> {
         let state = self.state();
         let models = state
@@ -239,8 +200,6 @@ impl Catalog {
         models::resolve_catalog_runtime_model_id(Some(model), models)
     }
 
-    /// `supportsIndependentClaudeUltracode` of this client's Claude Code. Resolves the version
-    /// on first use (`this.version ??= resolveVersion()`).
     pub(crate) async fn supports_independent_ultracode(&self) -> bool {
         let known = self.state().version.clone();
         let version = match known {
@@ -257,14 +216,11 @@ impl Catalog {
         manifest::supports_independent_ultracode(version.as_deref())
     }
 
-    /// `getCatalogBinaryFingerprint`: changes with the executable or settings.json.
     fn binary_fingerprint(&self) -> String {
         let binary = process::resolve_binary(&self.launch, &self.env);
         saved::binary_fingerprint(binary.as_deref(), &saved::config_dir(&self.env))
     }
 
-    /// `readSaved`: loads the saved catalog, and marks it outdated when the binary, the settings
-    /// or the file's age say so.
     fn read_saved(&self) {
         let Some(saved) = saved::read_saved(&self.file) else {
             return;
@@ -276,7 +232,6 @@ impl Catalog {
         state.saved = Some(if current {
             saved.discovery
         } else {
-            // Another binary can report another version, which the client then reads itself.
             DiscoveryResult {
                 claude_code_version: None,
                 ..saved.discovery
@@ -284,10 +239,8 @@ impl Catalog {
         });
     }
 
-    /// `fetchLive`: discovers, and saves the result when it is complete.
     async fn fetch_live(&self) -> Result<Fetched, String> {
         process::remove_abandoned_dirs();
-        // Read first, so an update during discovery leaves the saved catalog outdated.
         let fingerprint = self.binary_fingerprint();
         let discovered = match process::discover(
             &self.launch_binary(),
@@ -316,14 +269,11 @@ impl Catalog {
         Ok(fetched)
     }
 
-    /// `fetch(false)`: the saved discovery, or none, which is incomplete.
     async fn fetch_saved(&self) -> Result<Fetched, String> {
         let saved = self.state().saved.clone().unwrap_or_default();
         self.fetch_catalog(Some(saved)).await
     }
 
-    /// `ClaudeAgentClient.fetchCatalog` for this worker: the catalog that `discovered` resolves to,
-    /// or the manifest fallback. `discovered` is `None` when discovery failed.
     async fn fetch_catalog(&self, discovered: Option<DiscoveryResult>) -> Result<Fetched, String> {
         let config_dir = saved::config_dir(&self.env);
         let mut incomplete = discovered.is_none();
@@ -369,7 +319,6 @@ impl Catalog {
         })
     }
 
-    /// `resolveCatalogVersion`: the discovered version, else `claude --version`.
     async fn resolve_catalog_version(
         &self,
         discovered: Option<&DiscoveryResult>,
@@ -389,10 +338,8 @@ impl Catalog {
         }
     }
 
-    /// `publish`: the catalog a fetch produced becomes the client's and the worker's.
     fn publish(&self, fetched: Fetched) {
         let mut state = self.state();
-        // Models and version move together, so version-derived controls match the rows.
         if fetched.claude_code_version.is_some() || state.version.is_none() {
             state.version = Some(fetched.claude_code_version.clone());
         }
@@ -410,15 +357,12 @@ impl Catalog {
         state.active = Some(fetched.catalog);
     }
 
-    /// The executable a discovery runs: the launch's command on `PATH`, or the bare name when it
-    /// is not installed (the discovery then fails and the fallback applies).
     fn launch_binary(&self) -> PathBuf {
         process::resolve_binary(&self.launch, &self.env)
             .unwrap_or_else(|| PathBuf::from(&self.launch.command))
     }
 }
 
-/// `thinkingMeta`: the `_meta` of a model row, with its levels and default when it has any.
 fn thinking_meta(options: &[ThinkingOption], default_id: Option<&str>) -> Value {
     if options.is_empty() {
         return json!({"supportsReasoningEffort": false});

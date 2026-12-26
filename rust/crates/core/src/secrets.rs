@@ -1,18 +1,3 @@
-//! Host secrets (V3 W5): the stored Groq key and anything else a crate must
-//! keep secret at rest. They go to the OS keychain where one answers (macOS
-//! Keychain, the Secret Service on Linux, Credential Manager on Windows) and to
-//! the `kv` table otherwise (headless Linux, `[secrets] store = "sqlite"`).
-//!
-//! The choice is made once at start: a keychain that fails later is an error,
-//! not a silent switch to SQLite, so a value never splits across the two.
-//! The probe reads a key that does not exist, so it never meets an access
-//! prompt; the first read of a real item can (macOS asks again when the
-//! binary's signature changed, and the read times out while nobody clicks).
-//! A reader at start must not fail the daemon on that: `paseo_extras`'s Groq
-//! key starts without the value and retries until the keychain answers.
-//! With the keychain in use, a value still in the `kv` table from before moves
-//! to the keychain on its first read.
-
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -22,17 +7,14 @@ use crate::Ctx;
 use crate::config::Config;
 use crate::db::Db;
 
-/// Where secrets live. Keys are namespaced like `kv` keys (`extras.groq_key`).
 #[async_trait]
 pub trait SecretStore: Send + Sync {
-    /// `"keychain"` or `"sqlite"`, for logs and tests.
     fn kind(&self) -> &'static str;
     async fn get(&self, key: &str) -> anyhow::Result<Option<String>>;
     async fn set(&self, key: &str, value: &str) -> anyhow::Result<()>;
     async fn delete(&self, key: &str) -> anyhow::Result<()>;
 }
 
-/// `[secrets]` in config.toml.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SecretsConfig {
@@ -42,14 +24,11 @@ pub struct SecretsConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoreChoice {
-    /// The OS keychain when it answers at start, else SQLite.
     #[default]
     Auto,
-    /// Always the `kv` table (tests, hosts where a keychain prompt would block).
     Sqlite,
 }
 
-/// The `kv` table. The database file is 0600.
 pub struct SqliteSecrets {
     db: Db,
 }
@@ -79,8 +58,6 @@ impl SecretStore for SqliteSecrets {
     }
 }
 
-/// This host's secret store, opened (and the keychain probed) once per daemon
-/// and kept in `ctx.services` for every crate that needs it.
 pub async fn for_ctx(ctx: &Ctx) -> anyhow::Result<Arc<dyn SecretStore>> {
     if let Some(store) = ctx.services.get::<dyn SecretStore>() {
         return Ok(store);
@@ -91,14 +68,11 @@ pub async fn for_ctx(ctx: &Ctx) -> anyhow::Result<Arc<dyn SecretStore>> {
     Ok(store)
 }
 
-/// Pins this daemon's secrets to the `kv` table. Tests call it before the
-/// crates' `init` so they never touch the OS keychain.
 pub fn use_sqlite(ctx: &Ctx) {
     let store: Arc<dyn SecretStore> = Arc::new(SqliteSecrets::new(ctx.db.clone()));
     ctx.services.put(store);
 }
 
-/// The store `[secrets] store` asks for: the keychain when it answers, else SQLite.
 pub async fn open(config: &Config, db: &Db) -> anyhow::Result<Arc<dyn SecretStore>> {
     let cfg: SecretsConfig = config.section("secrets")?;
     let sqlite = SqliteSecrets::new(db.clone());
@@ -126,14 +100,10 @@ mod keychain {
     use crate::config::Config;
 
     const SERVICE: &str = "sh.paseo.rs";
-    /// A locked Secret Service can wait on an unlock prompt nobody sees.
     const TIMEOUT: Duration = Duration::from_secs(10);
 
     pub struct KeychainSecrets {
-        /// Accounts end with the daemon home, so two daemons on one machine
-        /// (dev and production, test homes) never share an item.
         home: String,
-        /// Holds values from before the keychain was used; each moves on first read.
         legacy: SqliteSecrets,
     }
 

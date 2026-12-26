@@ -1,11 +1,6 @@
-//! The one compact label under a subagent's title. Port of
-//! `subagents/presentation.ts`, with the model names it shows
-//! (`findClaudeModel` in models.ts). Pure.
-
 use super::catalog::manifest::{MANIFEST, normalize_runtime_model_id};
 use super::js;
 
-/// `ClaudeSubagentPresentationFacts`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Facts {
     pub(crate) title: Option<String>,
@@ -14,7 +9,6 @@ pub(crate) struct Facts {
     pub(crate) total_tokens: Option<f64>,
 }
 
-/// Port of `buildClaudeSubagentSubtitle` (presentation.ts).
 pub(crate) fn subtitle(facts: &Facts) -> Option<String> {
     let parts: Vec<String> = [
         read_part(facts.title.as_deref()).map(String::from),
@@ -28,18 +22,15 @@ pub(crate) fn subtitle(facts: &Facts) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-/// Port of `readPart` (presentation.ts).
 fn read_part(value: Option<&str>) -> Option<&str> {
     value.map(js::trim).filter(|v| !v.is_empty())
 }
 
-/// Port of `formatModel` (presentation.ts).
 fn format_model(model: Option<&str>) -> Option<String> {
     let normalized = read_part(model)?;
     Some(find_model_label(normalized).unwrap_or(normalized).into())
 }
 
-/// Port of `formatEffort` (presentation.ts).
 fn format_effort(effort: Option<&str>) -> Option<String> {
     let normalized = read_part(effort)?;
     if normalized == "xhigh" {
@@ -51,7 +42,6 @@ fn format_effort(effort: Option<&str>) -> Option<String> {
         .map(|word| {
             let mut chars = word.chars();
             match chars.next() {
-                // `charAt(0)` of an astral character is half of it, which has no upper case.
                 Some(c) if (c as u32) < 0x1_0000 => c.to_uppercase().chain(chars).collect(),
                 _ => word.into(),
             }
@@ -60,9 +50,7 @@ fn format_effort(effort: Option<&str>) -> Option<String> {
     Some(words.join(" "))
 }
 
-/// Port of `formatTokens` (presentation.ts).
 fn format_tokens(total: Option<f64>) -> Option<String> {
-    // `totalTokens <= 0` is false for NaN, which is shown.
     let total = total.filter(|t| t.is_nan() || *t > 0.0)?;
     Some(if total < 1000.0 {
         format!("{} tokens", js::number(js::round(total)))
@@ -71,15 +59,11 @@ fn format_tokens(total: Option<f64>) -> Option<String> {
     })
 }
 
-/// The label of `findClaudeModel(id)` (models.ts).
 fn find_model_label(id: &str) -> Option<&'static str> {
     let id = normalize_runtime_model_id(Some(id))?;
     MANIFEST.iter().find(|m| m.id == id).map(|m| m.label)
 }
 
-/// Port of `resolveObservedClaudeModelId` (models.ts): the manifest's id for a
-/// model Claude Code reported, or the reported id when the manifest does not
-/// know it. `None` for a placeholder or an empty value.
 pub(crate) fn resolve_observed_model(value: &str) -> Option<String> {
     let trimmed = js::trim(value);
     if trimmed.is_empty() || trimmed == "<synthetic>" {
@@ -101,7 +85,6 @@ mod tests {
         }
     }
 
-    /// presentation.test.ts
     #[test]
     fn builds_one_subtitle_from_the_observed_facts() {
         assert_eq!(

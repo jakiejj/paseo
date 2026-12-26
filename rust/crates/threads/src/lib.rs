@@ -1,12 +1,3 @@
-//! `paseo-threads`: shared threads (V2). A thread is a message list that the
-//! user and several agents post into; each agent keeps its own conversation
-//! and the thread is where they coordinate.
-//!
-//! A thread lives on the host that created it. Its id is host-qualified
-//! (`<host>/thr_…`); a call naming another host's thread is forwarded along
-//! the cluster route with the caller unchanged, so that host applies the
-//! membership and scope rules.
-
 mod api;
 mod mentions;
 mod store;

@@ -1,10 +1,5 @@
-//! Provider sessions: listing, import and transcripts.
-
 use super::*;
 
-/// `agent.import` takes a `cwd`: a folder inside the workspace the session
-/// ran in. Without it, a session run in a subfolder is not found; a `cwd`
-/// outside the workspace (or a sibling that shares its prefix) is refused.
 #[tokio::test]
 async fn import_finds_a_session_run_in_a_subfolder() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -27,7 +22,6 @@ async fn import_finds_a_session_run_in_a_subfolder() -> anyhow::Result<()> {
     std::fs::write(dir.path().join("config.toml"), toml)?;
     let sub_str = sub.to_string_lossy().into_owned();
 
-    // Claude Code: the transcript folder is named for the session's cwd.
     let project = home
         .join(".claude/projects")
         .join(sub_str.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
@@ -40,7 +34,6 @@ async fn import_finds_a_session_run_in_a_subfolder() -> anyhow::Result<()> {
                    "message": {"role": "user", "content": "from the subfolder"}})
         ),
     )?;
-    // Codex: the transcript is found by its id under ~/.codex/sessions.
     let day = home.join(".codex/sessions/2026/12/01");
     std::fs::create_dir_all(&day)?;
     std::fs::write(
@@ -74,7 +67,6 @@ async fn import_finds_a_session_run_in_a_subfolder() -> anyhow::Result<()> {
             .map_err(|e| anyhow::anyhow!("{provider} {id}: {}", e.code))?
             .ok_or_else(|| anyhow::anyhow!("{provider} {id}: no agent"))?;
         assert_eq!(a.session_id.as_deref(), Some(id));
-        // The agent keeps its folder, and the adapter resumes the session there.
         assert_eq!(a.cwd.as_deref(), Some(sub_str.as_str()), "{provider}");
         let load = e
             .log()
@@ -85,7 +77,6 @@ async fn import_finds_a_session_run_in_a_subfolder() -> anyhow::Result<()> {
             Some(json!(sub_str)),
             "{provider}"
         );
-        // Refused without the subfolder: the session ran outside the root.
         let err = import(provider, id, None).await.err();
         assert_eq!(
             err.map(|e| e.code),
@@ -115,7 +106,6 @@ async fn import_replays_history() -> anyhow::Result<()> {
     )?;
     assert_eq!(a.status, AgentStatus::Idle);
     assert_eq!(a.session_id.as_deref(), Some("old-1"));
-    // Run from the workspace path: no folder is stored.
     assert_eq!(a.cwd, None);
     assert_eq!(a.title, "earlier question");
     let items = e.items(&a.id).await?;
@@ -124,17 +114,12 @@ async fn import_replays_history() -> anyhow::Result<()> {
         kinds,
         vec![TimelineKind::UserMessage, TimelineKind::AssistantMessage]
     );
-    // The prompt the adapter marks `hideFromScrollback` between them is not shown, nor
-    // appended to the question.
     assert_eq!(items[0].data["text"], "earlier question");
     assert_eq!(items[1].data["text"], "earlier answer");
     assert!(items.iter().all(|i| i.done));
     Ok(())
 }
 
-/// TS acp-agent "ACPAgentClient.importSession native title preservation": an imported
-/// session takes the trimmed title its agent announces in `session_info_update` during
-/// `session/load`; a blank or missing one falls back to the first prompt.
 #[tokio::test]
 async fn import_keeps_the_native_session_title() -> anyhow::Result<()> {
     let cases = [
@@ -170,9 +155,6 @@ async fn import_keeps_the_native_session_title() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An import leaves the adapter running idle. Turns another daemon (or
-/// `claude --resume`) appends to the transcript after that still reach the
-/// timeline without interrupting work the adapter may still own.
 #[tokio::test]
 async fn turns_continued_outside_reach_an_imported_agent_with_an_idle_adapter() -> anyhow::Result<()>
 {
@@ -230,8 +212,6 @@ async fn turns_continued_outside_reach_an_imported_agent_with_an_idle_adapter() 
         .get::<paseo_agents::Agents>()
         .expect("agent runtime");
     assert_eq!(agents.idle_stop(), Duration::from_secs(3600));
-    // The watcher has taken the transcript as read before the outside turn.
-    // Past the runtime's OWN_WRITE_GRACE (3s).
     tokio::time::sleep(Duration::from_millis(3_500)).await;
     let mut f = std::fs::OpenOptions::new().append(true).open(&transcript)?;
     std::io::Write::write_all(&mut f, line("asked from another daemon").as_bytes())?;
@@ -256,11 +236,6 @@ async fn turns_continued_outside_reach_an_imported_agent_with_an_idle_adapter() 
     Ok(())
 }
 
-/// A Claude turn ends while background subagents it launched still run in the
-/// adapter (AIR `backgroundSubagents`). The idle sweep must not stop that
-/// adapter, and the transcript writes it makes between turns are its own, not
-/// a session continued outside Paseo: either would kill the subagents (TS
-/// `canStopRuntime` counts a live background agent).
 #[tokio::test]
 async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -335,8 +310,6 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
     assert_eq!(procs(), 1);
     e.call("agent.idle_cleanup.patch", json!({"force":true}))
         .await?;
-    // Past the idle timeout (1s) and the runtime's OWN_WRITE_GRACE (3s), the
-    // adapter writes a subagent's notification to the parent transcript.
     tokio::time::sleep(Duration::from_millis(3_500)).await;
     assert_eq!(
         procs(),
@@ -361,8 +334,6 @@ async fn an_idle_adapter_with_running_background_subagents_is_kept() -> anyhow::
         "the adapter's own write was imported as an outside turn"
     );
 
-    // Once the subagent finishes on a delivered handback (TS `readChildOutcome`),
-    // the adapter idles out as usual.
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(subs.join("agent-a1.jsonl"))?;
@@ -468,9 +439,6 @@ async fn idle_release_hook_runs_once_after_the_last_runtime_exits() -> anyhow::R
     Ok(())
 }
 
-/// `agent.sessions.list` reads Claude Code and Codex transcripts under the
-/// provider's HOME, for the workspace's directory, newest first, without
-/// sessions already adopted by an agent.
 #[tokio::test]
 async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -490,7 +458,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
     let cwd = repo.to_string_lossy().into_owned();
     let other = "/somewhere/else";
 
-    // Claude Code: ~/.claude/projects/<cwd with non-alphanumerics as '-'>/<id>.jsonl
     let project = home
         .join(".claude/projects")
         .join(cwd.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
@@ -528,7 +495,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
         ),
         10,
     )?;
-    // Another directory's session that encodes to the same folder is skipped.
     write(
         &project.join("c-elsewhere.jsonl"),
         lines(&[
@@ -538,7 +504,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
         5,
     )?;
 
-    // Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl, any cwd.
     let day = home.join(".codex/sessions/2026/11/29");
     std::fs::create_dir_all(&day)?;
     write(
@@ -605,7 +570,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
             .await
             .is_err()
     );
-    // Import checks the session ran in the workspace's directory.
     for (provider, id) in [
         ("claude", "c-elsewhere"),
         ("codex", "x-other"),
@@ -625,7 +589,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
             "{provider} {id}"
         );
     }
-    // A refused import leaves no agent behind: only the adopted session has one.
     let agents = e.call("agent.list", json!({})).await?;
     let sessions: Vec<_> = agents
         .as_array()
@@ -659,7 +622,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
     assert_eq!(list[2]["last_prompt"], "second");
     assert!(list[0]["last_activity_at"].as_i64() > list[1]["last_activity_at"].as_i64());
 
-    // By cwd, one provider, limited.
     let one = e
         .call(
             "agent.sessions.list",
@@ -678,8 +640,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
 
     let missing = e.call("agent.sessions.list", json!({})).await;
     assert_eq!(missing.err().map(|e| e.code), Some("bad_request".into()));
-    // A Viewer reads a workspace's sessions, not prompts from any host
-    // directory: that needs `workspace.write` (docs/rs-accounts.md).
     let viewer = Caller::Client {
         name: "viewer".into(),
         account_id: paseo_core::auth::OWNER_ACCOUNT.into(),
@@ -701,8 +661,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
     )
     .await;
     assert_eq!(denied.err().map(|e| e.code), Some("forbidden".into()));
-    // The import sheet is a client feature: agents may not read other
-    // sessions' prompts.
     let agent = Caller::Agent {
         name: "x".into(),
         agent_id: "agt_x".into(),
@@ -722,9 +680,6 @@ async fn sessions_list_reads_provider_transcripts() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `agent.subagents` and `agent.subagent.timeline` read an imported
-/// session's subagents from the provider's transcripts: Claude Code's
-/// `<session>/subagents/agent-*.jsonl` files and Codex child rollouts.
 #[tokio::test]
 async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -938,7 +893,6 @@ async fn subagents_read_provider_transcripts() -> anyhow::Result<()> {
     assert_eq!(finished["subagents"][0]["status"], "completed");
     assert!(finished["subagents"][0]["archived_at"].is_null());
 
-    // It runs in the agent's provider process, so the next daemon finds none running.
     append("task_started")?;
     let Env { dir, ctx } = e;
     paseo_agents::shutdown(&ctx).await;
@@ -971,7 +925,6 @@ async fn cold_plugin_session_listing() -> anyhow::Result<()> {
     let (first, second) = tokio::join!(list(), list());
     let mut rows = first?;
     assert_eq!(rows, second?);
-    // The temp folder can sit behind a symlink (macOS `/var`).
     let cwd = Path::new(rows[0]["cwd"].as_str().unwrap_or_default()).canonicalize()?;
     rows[0]["cwd"] = json!(cwd);
     assert_eq!(
@@ -1052,7 +1005,6 @@ async fn cold_plugin_session_listing_retries_status_and_stops_on_shutdown() -> a
     let dir = antigravity_home("")?;
     let gate = Arc::new(Gated::default());
     let (ctx, _) = boot_with(dir.path(), Db::open_in_memory()?, vec![gate.clone()]).await?;
-    // Enabling providers checks status before the first session listing.
     gate.checks.store(0, Ordering::SeqCst);
     let caller = phone();
     let list = || {
@@ -1168,7 +1120,6 @@ async fn cold_plugin_session_listing_import_restores_agy_and_follows_children() 
     Ok(())
 }
 
-/// An agent may archive itself (TS `archive_agent`), once its turn has ended.
 #[tokio::test]
 async fn an_agent_archives_itself_after_its_turn() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1183,7 +1134,6 @@ async fn an_agent_archives_itself_after_its_turn() -> anyhow::Result<()> {
     for id in [&a.id, &kept.id, &stopped.id] {
         assert_eq!(archive(id.clone()).await?["archived"], false);
     }
-    // Another prompt or Stop keeps the agent.
     e.call("agent.prompt", json!({"id": kept.id, "text": "more"}))
         .await?;
     e.call("agent.cancel", json!({"id": stopped.id})).await?;
@@ -1212,7 +1162,6 @@ async fn an_agent_archives_itself_after_its_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Agents stop only their own children, unless the user asked for another one.
 #[tokio::test]
 async fn agents_stop_others_only_when_the_user_asked() -> anyhow::Result<()> {
     let e = env().await?;
@@ -1236,13 +1185,11 @@ async fn agents_stop_others_only_when_the_user_asked() -> anyhow::Result<()> {
         call("agent.archive", asked.clone()).await?["archived"],
         true
     );
-    // Not a way to delete another agent.
     let err = call("agent.delete", asked).await.err();
     assert_eq!(err.map(|e| e.code), Some("forbidden".into()));
     Ok(())
 }
 
-/// The provider can take a while to open a session. A workspace archived meanwhile gets no agent.
 #[tokio::test]
 async fn an_import_into_a_workspace_archived_meanwhile_is_refused() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

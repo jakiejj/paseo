@@ -1,14 +1,3 @@
-//! `access.*`: accounts, their credentials (client tokens) and live sessions,
-//! with the TS names minus `.request` and the TS payloads field for field
-//! (docs/rs-accounts.md, "Invitations" wire mapping). The TS daemon is the
-//! reference: `packages/server/src/server/access/`.
-//!
-//! The registry checks each method's declared permission first. Self-service
-//! methods (status, list, avatars, editing or revoking what is your own) take
-//! `daemon.read`, and the handler applies the TS rules on top: acting on
-//! another account needs `access.manage`, only the owner touches the owner,
-//! and nobody grants a permission they do not hold.
-
 pub mod avatar;
 pub mod invitations;
 pub(crate) mod session_scope;
@@ -29,13 +18,9 @@ use crate::{ApiError, ApiResult, Ctx, Permission, PermissionSet, internal};
 
 use store::AccountRow;
 
-/// Event-bus kind emitted after any change to the accounts directory.
 pub use crate::auth::ACCOUNTS_CHANGED;
 
-/// Largest base64 avatar upload (TS `AccessAvatarSourceSchema`).
 const MAX_AVATAR_BASE64: usize = 720_000;
-
-// ---------------------------------------------------------------- wire types
 
 /// An account as the directory lists it. Only an account manager receives
 /// `permissions`, `metadata` and `createdAt`; others see `credentials` on
@@ -212,7 +197,6 @@ pub struct CredentialRevokeResult {
     pub revoked: bool,
 }
 
-// Required on the wire, but null is a valid value.
 fn nullable_scope(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
     generator.subschema_for::<Option<SessionScope>>()
 }
@@ -291,10 +275,6 @@ pub struct AvatarGetResult {
     pub avatar: Option<AvatarPayload>,
 }
 
-// ---------------------------------------------------------------- rules
-
-/// Who is acting: the caller's account and what it holds on this host. The
-/// daemon itself and peers act as the owner.
 struct Actor {
     account_id: String,
     held: PermissionSet,
@@ -322,7 +302,6 @@ impl Actor {
         ))
     }
 
-    /// Delegated managers administer other accounts; the owner is the root of trust.
     fn require_owner_to_touch_owner(&self, target: &str) -> ApiResult<()> {
         if target == OWNER_ACCOUNT && self.account_id != OWNER_ACCOUNT {
             return Err(ApiError::forbidden(
@@ -332,7 +311,6 @@ impl Actor {
         Ok(())
     }
 
-    /// The account an edit targets: your own, or another with `access.manage`.
     fn edit_target(&self, requested: Option<String>) -> ApiResult<String> {
         let target = requested.unwrap_or_else(|| self.account_id.clone());
         if target != self.account_id {
@@ -342,7 +320,6 @@ impl Actor {
         Ok(target)
     }
 
-    /// A caller grants only what it holds.
     fn require_within_ceiling(&self, requested: PermissionSet) -> ApiResult<()> {
         let beyond = requested.iter().filter(|p| !self.held.contains(*p));
         let beyond: PermissionSet = beyond.collect();
@@ -353,7 +330,6 @@ impl Actor {
     }
 }
 
-/// `forbidden`, naming what is missing in `data.permission` as the registry does.
 fn missing(permissions: PermissionSet, message: &str) -> ApiError {
     let names: Vec<&str> = permissions.iter().map(Permission::as_str).collect();
     ApiError::forbidden(format!("{message}: lacks {}", names.join(", ")))
@@ -382,7 +358,6 @@ fn credential_summary(c: &store::CredentialRow) -> CredentialSummary {
     }
 }
 
-/// The entry for `row` as `actor` may see it.
 fn entry(
     actor: &Actor,
     row: &AccountRow,
@@ -403,8 +378,6 @@ fn entry(
     }
 }
 
-// ---------------------------------------------------------------- reads
-
 async fn account(ctx: &Ctx, id: &str) -> ApiResult<Option<AccountRow>> {
     let id = id.to_string();
     ctx.db
@@ -413,7 +386,6 @@ async fn account(ctx: &Ctx, id: &str) -> ApiResult<Option<AccountRow>> {
         .map_err(internal)
 }
 
-/// A live account to change, or the TS errors for a missing or revoked one.
 async fn live_account(ctx: &Ctx, id: &str) -> ApiResult<AccountRow> {
     match account(ctx, id).await? {
         None => Err(ApiError::not_found(format!("account {id} not found"))),
@@ -448,7 +420,6 @@ async fn avatar_revision(ctx: &Ctx, id: &str) -> ApiResult<Option<String>> {
         .flatten())
 }
 
-/// The directory as `caller` may see it (TS `listAccounts`).
 async fn snapshot(ctx: &Ctx, caller: &Caller) -> ApiResult<AccountsSnapshot> {
     let actor = Actor::of(ctx, caller).await?;
     let (rows, credentials, pending) = ctx
@@ -481,8 +452,6 @@ async fn snapshot(ctx: &Ctx, caller: &Caller) -> ApiResult<AccountsSnapshot> {
     })
 }
 
-/// RS always requires a token, as a TS daemon with `PASEO_PASSWORD` set does,
-/// so the policy never changes. It dates from the owner account.
 async fn policy(ctx: &Ctx) -> ApiResult<AccessPolicy> {
     let since = account(ctx, OWNER_ACCOUNT)
         .await?
@@ -509,8 +478,6 @@ async fn status(ctx: &Ctx, caller: &Caller) -> ApiResult<StatusResult> {
     })
 }
 
-// ---------------------------------------------------------------- writes
-
 fn changed(ctx: &Ctx) {
     ctx.events.emit(ACCOUNTS_CHANGED, Value::Null);
 }
@@ -518,8 +485,6 @@ fn changed(ctx: &Ctx) {
 async fn update(ctx: &Ctx, caller: &Caller, p: UpdateParams) -> ApiResult<UpdateResult> {
     let actor = Actor::of(ctx, caller).await?;
     let target = actor.edit_target(p.account_id)?;
-    // Permissions and metadata both decide how an account is treated (plugins
-    // read metadata), so changing either takes access.manage, even on your own.
     if p.permissions.is_some() || p.metadata.is_some() {
         actor.require_manage("Changing permissions or metadata")?;
     }
@@ -558,8 +523,6 @@ async fn update(ctx: &Ctx, caller: &Caller, p: UpdateParams) -> ApiResult<Update
     if row.permissions == granted {
         ctx.auth.forget_account(&row.id);
     } else {
-        // Open sessions reconnect under the new grants, here and, once the
-        // change replicates, on every cluster host.
         ctx.auth.account_changed(&row.id).await.map_err(internal)?;
     }
     ctx.auth.announce_account(&row.id);
@@ -568,7 +531,6 @@ async fn update(ctx: &Ctx, caller: &Caller, p: UpdateParams) -> ApiResult<Update
     })
 }
 
-/// The entry for `row` as `actor` may see it, with its credentials and avatar.
 async fn entry_with_credentials(
     ctx: &Ctx,
     actor: &Actor,
@@ -587,7 +549,6 @@ async fn entry_with_credentials(
     Ok(entry(actor, row, revision, Some(credentials)))
 }
 
-/// `value` trimmed, refused unless it is 1 to `max` characters (TS's schema).
 fn bounded(value: &str, max: usize, what: &str) -> ApiResult<String> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > max {
@@ -598,17 +559,11 @@ fn bounded(value: &str, max: usize, what: &str) -> ApiResult<String> {
     Ok(value.to_string())
 }
 
-/// What an upsert did to the linked account.
 enum Upserted {
     Created(String),
     Updated { id: String, regranted: bool },
 }
 
-/// TS `upsertExternalAccount`: create or update the one account linked to
-/// `(provider, subject)`, in one transaction. Needs `access.manage` and
-/// grants only what the caller holds. A revoked account is refused unless
-/// `allowReactivate`; then the identity moves to a new account, because RS
-/// revocation is final (a cluster tombstone).
 async fn upsert_external(
     ctx: &Ctx,
     caller: &Caller,
@@ -626,8 +581,6 @@ async fn upsert_external(
     }
     let requested: PermissionSet = p.permissions.into_iter().collect();
     actor.require_within_ceiling(requested)?;
-    // The cluster gate for a new account, checked before the transaction so
-    // a refusal changes nothing.
     let may_create = ctx.auth.check_new_account().map_err(|e| format!("{e:#}"));
     let (service, patch) = (p.service, p.metadata);
     let reactivate = p.allow_reactivate == Some(true);
@@ -692,8 +645,6 @@ async fn upsert_external(
         }
         Upserted::Updated { id, regranted } => {
             if regranted {
-                // Open sessions reconnect under the new grants, as after
-                // `access.account.update`.
                 ctx.auth.account_changed(&id).await.map_err(internal)?;
             } else {
                 ctx.auth.forget_account(&id);
@@ -708,9 +659,6 @@ async fn upsert_external(
     })
 }
 
-/// TS `setPolicy` on a daemon whose password comes from `PASEO_PASSWORD`:
-/// access control cannot be turned off, and the relay latch is on, so every
-/// accepted change leaves the policy as it is.
 async fn set_policy(ctx: &Ctx, p: PolicySetParams) -> ApiResult<PolicySetResult> {
     if p.mode == Some(AccessMode::Open) {
         return Err(ApiError::bad_request(
@@ -729,8 +677,6 @@ async fn set_policy(ctx: &Ctx, p: PolicySetParams) -> ApiResult<PolicySetResult>
     })
 }
 
-/// Revoke an account: it and every token it holds, so revocations replicate
-/// and live sessions close with 4003. The owner cannot be revoked.
 async fn revoke_account(ctx: &Ctx, account_id: &str) -> ApiResult<AccountRevokeResult> {
     if account_id == OWNER_ACCOUNT {
         return Err(ApiError::bad_request(
@@ -791,8 +737,6 @@ async fn revoke_credential(
             actor.require_owner_to_touch_owner(owner)?;
         }
     } else if owner.as_deref() != Some(actor.account_id.as_str()) {
-        // A foreign or unknown id gets the same answer, so a caller cannot
-        // probe which credential ids exist.
         return Err(missing(
             PermissionSet::of(&[Permission::AccessManage]),
             "You can only revoke your own devices",
@@ -830,7 +774,6 @@ async fn evict(ctx: &Ctx, caller: &Caller, p: EvictParams) -> ApiResult<EvictRes
             s.account_id.as_deref() == Some(account)
         }
     };
-    // A session without an account (a cluster peer link, an agent) is the owner's.
     for s in registry.list().iter().filter(|s| selected(s)) {
         actor.require_owner_to_touch_owner(s.account_id.as_deref().unwrap_or(OWNER_ACCOUNT))?;
     }
@@ -842,7 +785,6 @@ async fn evict(ctx: &Ctx, caller: &Caller, p: EvictParams) -> ApiResult<EvictRes
     })
 }
 
-/// One avatar write at a time, so a file and the revision read back agree.
 static AVATAR_WRITES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn set_avatar(ctx: &Ctx, caller: &Caller, p: AvatarSetParams) -> ApiResult<AvatarSetResult> {
@@ -896,10 +838,6 @@ async fn get_avatar(ctx: &Ctx, account_id: String) -> ApiResult<AvatarGetResult>
     })
 }
 
-// ---------------------------------------------------------------- registration
-
-/// The accounts directory, live: the snapshot, then the whole snapshot again
-/// after each change to accounts or tokens, as the caller may see it then.
 fn accounts_topic(reg: &mut Registry) {
     reg.topic::<Empty, _, _>(
         "access.accounts",
@@ -921,7 +859,6 @@ fn accounts_topic(reg: &mut Registry) {
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                     }
                 }
-                // Coalesce a burst (an account revoke revokes each token).
                 while let Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) =
                     rx.try_recv()
                 {}

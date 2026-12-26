@@ -1,6 +1,3 @@
-//! `workspace.move` between two in-process hosts in one cluster, with real
-//! jj repositories (colocated with git) in temp dirs.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,7 +30,6 @@ impl Host {
         Host::with(name, |_| {}).await
     }
 
-    /// `extra` registers more methods (stand-ins for other crates).
     async fn with(name: &str, extra: impl FnOnce(&mut Registry)) -> anyhow::Result<Host> {
         let dir = tempfile::tempdir()?;
         let mut config = Config::load(dir.path())?;
@@ -93,7 +89,6 @@ fn sh(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// `jj` in `dir`, as a user with a name and email.
 fn jj(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("jj")
         .args([
@@ -117,7 +112,6 @@ fn jj(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-/// `change_id commit_id` of each change in `revset`, newest first.
 fn changes(dir: &Path, revset: &str) -> String {
     jj(
         dir,
@@ -159,7 +153,6 @@ where
     anyhow::bail!("timed out waiting for {what}")
 }
 
-/// A and B in one cluster, both seeing each other.
 async fn pair() -> anyhow::Result<(Host, Host)> {
     join(Host::new("alpha").await?, Host::new("beta").await?).await
 }
@@ -186,7 +179,6 @@ async fn join(a: Host, b: Host) -> anyhow::Result<(Host, Host)> {
     Ok((a, b))
 }
 
-/// Collects every `clone` progress state for `clone_id` on `h`.
 async fn watch_clone(h: &Host, clone_id: &str) -> anyhow::Result<Arc<Mutex<Vec<Value>>>> {
     let sub = h
         .ctx
@@ -209,8 +201,6 @@ fn states(seen: &Mutex<Vec<Value>>) -> Vec<Value> {
     seen.lock().map(|v| v.clone()).unwrap_or_default()
 }
 
-/// A bare remote with `main` (`a.txt`, `gone.txt`, `.gitignore`), cloned
-/// on `h` as a jj project; returns (remote path, project).
 async fn project_on(h: &Host) -> anyhow::Result<(String, Value)> {
     let remote = h.dir.path().join("remote.git");
     std::fs::create_dir_all(&remote)?;
@@ -238,7 +228,6 @@ async fn project_on(h: &Host) -> anyhow::Result<(String, Value)> {
 async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     let (a, b) = pair().await?;
 
-    // A clones the shared remote and starts a workspace on trunk.
     let (remote_s, opened) = project_on(&a).await?;
     let clone_a = PathBuf::from(opened["project"]["path"].as_str().unwrap_or_default());
     let pid = opened["project"]["id"]
@@ -255,8 +244,6 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
         )
         .await?;
     let wdir = PathBuf::from(w["path"].as_str().unwrap_or_default());
-    // A change only A has, then work in @ of every kind, which no jj
-    // command has seen yet (the move snapshots it).
     write(&wdir.join("committed.txt"), "local commit\n");
     jj(&wdir, &["commit", "-m", "local"]);
     jj(&wdir, &["bookmark", "set", "feat/move", "-r", "@-"]);
@@ -265,7 +252,6 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     write(&wdir.join("ignored/secret.txt"), "stays\n");
     std::fs::remove_file(wdir.join("gone.txt"))?;
 
-    // Moving to oneself is refused, whether the host is named by id or name.
     for to in [a.id(), "alpha".to_string(), "local".to_string()] {
         let own = a
             .call(
@@ -293,7 +279,6 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
             }),
         )
         .await?;
-    // The move snapshotted A's working copy; this is what travelled.
     let stack = changes(&wdir, "trunk()..@");
     assert_eq!(stack.lines().count(), 2, "{stack}");
     let diff_a = jj(&wdir, &["diff", "--summary", "--ignore-working-copy"]);
@@ -305,8 +290,6 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     assert_eq!(moved["workspace"]["title"], json!("Moving"));
     assert_eq!(moved["project"]["remote"], key);
 
-    // B has the same changes, same change ids and commits, with the moved
-    // `@` as its working copy and the bookmark where A had it.
     let bdir = PathBuf::from(moved["workspace"]["path"].as_str().unwrap_or_default());
     assert!(bdir.starts_with(b.dir.path().canonicalize()?), "{bdir:?}");
     assert_eq!(changes(&bdir, "trunk()..@"), stack);
@@ -320,11 +303,8 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     assert_eq!(read(&bdir.join("new/untracked.txt")), "untracked\n");
     assert!(!bdir.join("gone.txt").exists());
     assert!(!bdir.join("ignored").exists(), "ignored files stay behind");
-    // A snapshot on B finds nothing new: the files on disk are `@`.
     jj(&bdir, &["util", "snapshot"]);
     assert_eq!(changes(&bdir, "@"), changes(&wdir, "@"));
-    // The source keeps its work; temporary refs and bookmarks are gone on
-    // both sides.
     assert_eq!(read(&wdir.join("a.txt")), "one\nmodified\n");
     let bclone = PathBuf::from(moved["project"]["path"].as_str().unwrap_or_default());
     eventually("temporary refs removed", || async {
@@ -338,7 +318,6 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     })
     .await?;
 
-    // Progress went to the `clone` topic and ended done.
     eventually("clone progress done", || async {
         states(&seen)
             .last()
@@ -353,15 +332,11 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
         states(&seen)
     );
 
-    // B finds the project by its remote; a local path is kept verbatim
-    // apart from a trailing slash.
     let found = b
         .call("project.list", json!({"remote": format!("{remote_s}/")}))
         .await?;
     assert_eq!(found.as_array().map(Vec::len), Some(1), "{found}");
 
-    // A second workspace moves into the same project, addressed through B
-    // with a host-qualified id; the source is archived.
     let w2 = a
         .call(
             "workspace.create",
@@ -398,9 +373,6 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
         "{archived}"
     );
 
-    // The first workspace again, to B by name. B already has its `@` as the
-    // first moved workspace's working copy, so the new one starts on top of
-    // it instead of sharing it, under a new bookmark.
     let again = a
         .call(
             "workspace.move",
@@ -419,8 +391,6 @@ async fn a_workspace_moves_to_another_host() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A target that lacks the commits trunk has on the source gets the full
-/// bundle: here trunk moved after the target cloned.
 #[tokio::test]
 async fn a_thin_bundle_falls_back_to_the_full_history() -> anyhow::Result<()> {
     let (a, b) = pair().await?;
@@ -464,9 +434,6 @@ async fn a_thin_bundle_falls_back_to_the_full_history() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `workspace.move.receive` takes the move id, commit and bookmark from its
-/// peer: each is checked before it reaches a path, a ref, a revset or a
-/// refspec.
 #[tokio::test]
 async fn receive_rejects_a_bad_move_id_commit_or_bookmark() -> anyhow::Result<()> {
     let h = Host::new("target").await?;
@@ -523,7 +490,6 @@ async fn receive_rejects_a_bad_move_id_commit_or_bookmark() -> anyhow::Result<()
         );
     }
     assert!(!h.dir.path().join("moves").exists());
-    // A well-formed one gets past the checks (and fails later: no repo).
     let err = h
         .ctx
         .call_local(
@@ -539,8 +505,6 @@ async fn receive_rejects_a_bad_move_id_commit_or_bookmark() -> anyhow::Result<()
     Ok(())
 }
 
-/// Stand-in agents for `workspace.move {agents: "handoff"}`: `agent.list`
-/// returns `list`, `agent.handoff` records its params.
 #[derive(Default)]
 struct FakeAgents {
     list: Mutex<Vec<Value>>,
@@ -611,8 +575,6 @@ async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
         .await?;
     let ws = w["id"].as_str().unwrap_or_default().to_string();
 
-    // A running agent (or one waiting on a permission) refuses the move,
-    // before anything reaches B, and the error names it.
     if let Ok(mut l) = fake.list.lock() {
         *l = vec![
             fake_agent("agt_idle", &ws, "idle"),
@@ -641,8 +603,6 @@ async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
         "B got the workspace"
     );
 
-    // With every agent idle, each is handed off to the moved workspace on B;
-    // a failed handoff is reported, the move still stands.
     if let Ok(mut l) = fake.list.lock() {
         *l = vec![
             fake_agent("agt_idle", &ws, "idle"),
@@ -674,7 +634,6 @@ async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
         "{moved}"
     );
 
-    // The default leaves agents alone, running or not.
     fake.handoffs.lock().map(|mut h| h.clear()).ok();
     if let Ok(mut l) = fake.list.lock() {
         *l = vec![fake_agent("agt_busy", &ws, "running")];
@@ -690,8 +649,6 @@ async fn agents_are_handed_off_with_the_workspace() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A workspace on A's `pid` project with one commit on `bookmark`, pushed
-/// to A's remote so the bookmark tracks it. Returns (workspace id, path).
 async fn pushed_workspace(
     a: &Host,
     pid: &str,
@@ -723,8 +680,6 @@ async fn move_matches_the_checkout_by_remote_then_by_root() -> anyhow::Result<()
         .unwrap_or_default()
         .to_string();
 
-    // B's checkout of a mirror: the same history under another remote, so
-    // the same root and no shared remote with A.
     let mirror_s = b
         .dir
         .path()
@@ -744,7 +699,6 @@ async fn move_matches_the_checkout_by_remote_then_by_root() -> anyhow::Result<()
     let mirror_pid = mirror["project"]["id"].clone();
     let mirror_dir = PathBuf::from(mirror["project"]["path"].as_str().unwrap_or_default());
 
-    // Only the mirror has A's root: the move finds it, without cloning.
     let (w1, _) = pushed_workspace(&a, &pid, "feat/one").await?;
     let moved = a
         .call(
@@ -755,8 +709,6 @@ async fn move_matches_the_checkout_by_remote_then_by_root() -> anyhow::Result<()
     assert_eq!(moved["cloned"], json!(false), "{moved}");
     assert_eq!(moved["project"]["id"], mirror_pid, "{moved}");
 
-    // Then a checkout with A's remote appears: it wins over the mirror, even
-    // though the mirror is the older one.
     let same = b
         .call(
             "project.clone",
@@ -802,7 +754,6 @@ async fn move_adds_the_missing_remote_and_keeps_the_push_target() -> anyhow::Res
         )
         .await?;
     let mirror_dir = PathBuf::from(mirror["project"]["path"].as_str().unwrap_or_default());
-    // The mirror's own remote is named `origin` too, so A's remote gets a new name.
     let (w1, _) = pushed_workspace(&a, &pid, "feat/push").await?;
     let moved = a
         .call(
@@ -817,7 +768,6 @@ async fn move_adds_the_missing_remote_and_keeps_the_push_target() -> anyhow::Res
         .unwrap_or_default()
         .to_string();
     assert!(added.starts_with("origin-"), "{remotes}");
-    // The moved bookmark tracks the remote A pushed it to, not the mirror's origin.
     let target = jj(
         &mirror_dir,
         &[

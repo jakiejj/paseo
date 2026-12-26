@@ -1,7 +1,3 @@
-//! Agent subscriptions (TS agent-subscriptions.test.ts and
-//! agent-subscriptions/integration.test.ts, #13335): notices about another
-//! agent's turns reach the subscriber through its prompt queue.
-
 use std::time::Duration;
 
 use paseo_core::db::Db;
@@ -11,7 +7,6 @@ use serde_json::{Value, json};
 
 use super::{Env, WS, as_agent, boot, call_as, env, phone, read_log, write_config};
 
-/// The notices in `id`'s timeline, oldest first: `(event, from_agent, text)`.
 async fn notices(ctx: &Ctx, id: &str) -> anyhow::Result<Vec<(String, String, String)>> {
     let items: Vec<TimelineItem> = serde_json::from_value(
         call_as(ctx, &phone(), "agent.timeline.get", json!({"id": id})).await?,
@@ -29,8 +24,6 @@ async fn notices(ctx: &Ctx, id: &str) -> anyhow::Result<Vec<(String, String, Str
         .collect())
 }
 
-/// Until the subscription listener has handled every event so far and
-/// `id` has `n` notices; then a quiet moment for any that should not come.
 pub(super) async fn wait_notices(
     ctx: &Ctx,
     id: &str,
@@ -96,8 +89,6 @@ fn agent_ref(ctx: &Ctx, a: &Agent) -> String {
     format!("{}/{}", ctx.host_id, a.id)
 }
 
-/// create_agent subscribes an agent caller by default; the parent hears its
-/// child finish with the child's reply, in a notification envelope.
 #[tokio::test]
 async fn a_child_created_by_an_agent_reports_its_finish_to_the_parent() -> anyhow::Result<()> {
     let e = env().await?;
@@ -123,7 +114,6 @@ async fn a_child_created_by_an_agent_reports_its_finish_to_the_parent() -> anyho
             child.id, e.ctx.host_id
         )
     );
-    // The adapter gets it as a notification from the child.
     wait(&e, &parent.id).await?;
     let sent = read_log(e.dir.path())
         .into_iter()
@@ -157,8 +147,6 @@ async fn a_child_created_by_an_agent_reports_its_finish_to_the_parent() -> anyho
     Ok(())
 }
 
-/// `detached` makes no parent and no subscription unless asked; `subscribe:
-/// false` keeps an attached child silent.
 #[tokio::test]
 async fn detached_and_unsubscribed_children_send_no_notice() -> anyhow::Result<()> {
     let e = env().await?;
@@ -188,9 +176,6 @@ async fn detached_and_unsubscribed_children_send_no_notice() -> anyhow::Result<(
     Ok(())
 }
 
-/// subscribe_agent / unsubscribe_agent / list_agent_subscriptions: an agent
-/// subscribes to a peer, hears its next turn, and stops hearing after
-/// unsubscribing. Only agents subscribe, never to themselves.
 #[tokio::test]
 async fn an_agent_subscribes_to_and_unsubscribes_from_a_peer() -> anyhow::Result<()> {
     let e = env().await?;
@@ -201,9 +186,7 @@ async fn an_agent_subscribes_to_and_unsubscribes_from_a_peer() -> anyhow::Result
     let added = subscribe(&e, &watcher, &worker).await?;
     assert_eq!(added["agent"], json!(worker.id));
     assert_eq!(added["bound_to_parent"], json!(false));
-    // Subscribing again keeps the one subscription.
     subscribe(&e, &watcher, &worker).await?;
-    // The turn before the subscription is not reported.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(notices(&e.ctx, &watcher.id).await?.is_empty());
 
@@ -256,9 +239,6 @@ async fn an_agent_subscribes_to_and_unsubscribes_from_a_peer() -> anyhow::Result
     Ok(())
 }
 
-/// #13128 / waitingOn: a lead that ends its turn while a child it subscribes
-/// to still runs has not settled. Its own subscriber hears once, after the
-/// lead handled the child's notice.
 #[tokio::test]
 async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -275,7 +255,6 @@ async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()
     })
     .await?;
     prompt(&e, &lead.id, "plan").await?;
-    // The lead's own turn ends first: the root hears nothing yet.
     wait(&e, &lead.id).await?;
     paseo_core::agent_api::settled(&e.ctx, paseo_agents::SUBSCRIPTIONS_LISTENER).await?;
     assert!(notices(&e.ctx, &root.id).await?.is_empty());
@@ -309,7 +288,6 @@ async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()
     )
     .await?;
     assert_eq!(settled[0]["target_waiting_on"], 0);
-    // The lead's last turn answered the child's notice.
     assert!(
         to_root[0].2.contains("<agent-response>\nDone."),
         "{to_root:?}"
@@ -319,9 +297,6 @@ async fn a_lead_settles_only_after_the_children_it_awaits() -> anyhow::Result<()
     Ok(())
 }
 
-/// Archive rules (TS `onAgentClosed`): a working target archived by someone
-/// else sends `closed`; the subscriber's own archive and an idle target's
-/// archive are silent. Either way the subscription ends.
 #[tokio::test]
 async fn archiving_a_working_target_tells_its_other_subscribers() -> anyhow::Result<()> {
     let e = env().await?;
@@ -342,7 +317,6 @@ async fn archiving_a_working_target_tells_its_other_subscribers() -> anyhow::Res
             busy.id, e.ctx.host_id
         )
     );
-    // The parent archived it itself: no notice to it.
     assert!(notices(&e.ctx, &parent.id).await?.is_empty());
 
     let idle = create(&e, &me, json!({"prompt": "done soon"})).await?;
@@ -366,7 +340,6 @@ async fn archiving_a_working_target_tells_its_other_subscribers() -> anyhow::Res
     Ok(())
 }
 
-/// A permission request reaches the subscriber with its request id.
 #[tokio::test]
 async fn a_permission_request_is_reported_to_subscribers() -> anyhow::Result<()> {
     let e = env().await?;
@@ -398,8 +371,6 @@ async fn a_permission_request_is_reported_to_subscribers() -> anyhow::Result<()>
     Ok(())
 }
 
-/// Subscriptions are durable (SQLite): after a restart the subscriber still
-/// hears its target's next turn.
 #[tokio::test]
 async fn a_subscription_survives_a_restart() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -442,7 +413,6 @@ async fn a_subscription_survives_a_restart() -> anyhow::Result<()> {
 async fn a_busy_subscriber_gets_a_queued_notice_and_create_retry_respects_unsubscribe()
 -> anyhow::Result<()> {
     let e = env().await?;
-    // The fake checks the entire envelope for "hang", including the sender's title.
     let parent = create(&e, &phone(), json!({"title":"Lead","prompt":"hang"})).await?;
     let me = as_agent(&e.ctx, &parent);
     let params = json!({"title":"Worker","prompt":"first","op":"spawn"});
@@ -490,8 +460,6 @@ async fn a_busy_subscriber_gets_a_queued_notice_and_create_retry_respects_unsubs
     paseo_agents::shutdown(&e.ctx).await;
     Ok(())
 }
-/// Two agents subscribed to each other: a turn made only of one's notice is
-/// not reported back to it, so they do not wake each other forever.
 #[tokio::test]
 async fn mutual_subscribers_do_not_loop_on_each_others_notices() -> anyhow::Result<()> {
     let e = env().await?;
@@ -511,7 +479,6 @@ async fn mutual_subscribers_do_not_loop_on_each_others_notices() -> anyhow::Resu
         notices(&e.ctx, &a.id).await?.is_empty(),
         "b's notice-only turn reported back to a"
     );
-    // A real prompt to b still reaches a.
     prompt(&e, &b.id, "real work").await?;
     wait(&e, &b.id).await?;
     let to_a = wait_notices(&e.ctx, &a.id, 1).await?;
@@ -549,8 +516,6 @@ async fn a_tool_only_turn_never_repeats_an_old_reply() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS #13284: local senders get a receipt even without a subscription.
-/// A subscribed sender gets only the receipt, never a second closed notice.
 #[tokio::test]
 async fn archive_reports_dropped_messages_once_to_each_local_sender() -> anyhow::Result<()> {
     let e = env().await?;
@@ -597,8 +562,6 @@ async fn archive_reports_dropped_messages_once_to_each_local_sender() -> anyhow:
     Ok(())
 }
 
-/// A final direct message replaces the finish notice for that recipient
-/// only, and does not unsubscribe it from the next turn.
 #[tokio::test]
 async fn direct_report_suppresses_only_the_matching_finish() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -675,8 +638,6 @@ async fn detach_drops_only_parent_bound_subscriptions() -> anyhow::Result<()> {
     Ok(())
 }
 
-// Real registries on both ends. Only the link (including losing the reply
-// *after* queue admission) is controlled by the test.
 struct Peer {
     source: String,
     destination: std::sync::Mutex<paseo_core::WeakCtx>,
@@ -800,7 +761,6 @@ async fn remote_waits_follow_local_children_without_recirculating() -> anyhow::R
     assert_eq!(mirror[0]["host"], b.ctx.host_id);
     assert_eq!(mirror[0]["target_waiting_on"], 1);
     assert_eq!(list(&a, &root).await?[0]["target_waiting_on"], 1);
-    // The reverse edge must not include the remote wait on B in A's count.
     add_remote(&b, &other, &a, &lead).await?;
     let reverse = list(&b, &other).await?;
     let back = reverse

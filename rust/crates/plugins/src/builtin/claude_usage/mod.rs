@@ -1,9 +1,3 @@
-//! Port of `plugins/claude-usage-source`: Claude subscription quota for the Claude Code login.
-//!
-//! Stores: `$CLAUDE_CONFIG_DIR/.credentials.json` (default `~/.claude`) and, on macOS, the
-//! Keychain item. Pi and OMP stores are deferred. The login is read, never written: Claude Code
-//! owns token refresh, so an expired or rejected token is reported, not refreshed.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -34,18 +28,9 @@ use store::{Credentials, Env, Route, UsageInput};
 pub const API_BASE: &str = "https://api.anthropic.com";
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
-/// A profile names the account a token belongs to, which changes only on a new login, and every
-/// profile call counts against the same OAuth rate limit as usage.
 const PROFILE_TTL_MS: i64 = 24 * 60 * 60_000;
 const PROFILE_CACHE_LIMIT: usize = 128;
-/// How long the engine keeps a usage reading before asking the OAuth API again.
 pub const CACHE_TTL_MS: u64 = 15 * 60_000;
-/// After a 429 a login waits before either OAuth endpoint is called for it again. The wait belongs
-/// to the login's locator, not its token: Claude Code refreshes the token on its own, and a fresh
-/// token must not end the wait. Each 429 in a row waits longer, from five minutes up to an hour,
-/// because the API often sends `Retry-After: 0` or nothing. A longer `Retry-After` wins, within
-/// the same hour cap. Positive jitter keeps daemons from retrying in lockstep. Each successful
-/// usage read takes one strike off, so `429 -> OK -> 429` does not start over at five minutes.
 const WAIT_FLOOR_MS: [f64; 4] = [
     5.0 * 60_000.0,
     15.0 * 60_000.0,
@@ -57,9 +42,7 @@ const JITTER_RATIO: f64 = 0.2;
 const MAX_JITTER_MS: f64 = 2.0 * 60_000.0;
 const ICON: &str = include_str!("../../../../../../plugins/claude-usage-source/icon.svg");
 
-/// Milliseconds since the Unix epoch.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
-/// A sample in `[0, 1)`, for retry jitter.
 pub type Random = Arc<dyn Fn() -> f64 + Send + Sync>;
 
 struct P;
@@ -92,21 +75,14 @@ fn system_now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// Who an OAuth token belongs to, per `/api/oauth/profile`.
 #[derive(Debug, Clone, PartialEq)]
 enum Identity {
-    Account {
-        key: String,
-        label: Option<String>,
-    },
-    /// 401 or 403.
+    Account { key: String, label: Option<String> },
     Rejected(u16),
 }
 
-/// Why an OAuth call gave no answer.
 #[derive(Debug, Clone, PartialEq)]
 enum CallError {
-    /// The login waits after a 429 until this epoch ms.
     RateLimited(f64),
     Failed(String),
 }
@@ -117,7 +93,6 @@ impl From<String> for CallError {
     }
 }
 
-/// A profile request's failure, before the 429 is recorded against the login.
 #[derive(Debug, Clone)]
 enum ProfileError {
     TooManyRequests(Option<String>),
@@ -134,17 +109,13 @@ struct CachedProfile {
 
 struct LoginWait {
     until: f64,
-    /// 429 pressure, `1..=WAIT_FLOOR_MS.len()`, less one per successful usage read.
     strikes: usize,
 }
 
 #[derive(Default)]
 struct State {
-    /// Login locator hash → its wait after a 429.
     waits: HashMap<String, LoginWait>,
-    // Only online discovery may fall back to a previously verified login during an outage.
     known: HashMap<String, Identity>,
-    /// Token hash → profile lookup, oldest first; in-flight lookups are shared.
     profiles: Vec<(String, CachedProfile)>,
 }
 
@@ -153,7 +124,6 @@ enum UsageCall {
     Rejected(u16),
 }
 
-/// The `claude` usage source.
 pub struct ClaudeUsage {
     api_base: String,
     http: reqwest::Client,
@@ -175,7 +145,6 @@ impl ClaudeUsage {
         Self::with(API_BASE.into(), default_keychain(), Arc::new(system_now_ms))
     }
 
-    /// `api_base` without a trailing slash; `keychain` is `None` where Claude Code does not use one.
     pub fn with(api_base: String, keychain: Option<Arc<dyn Keychain>>, clock: Clock) -> Self {
         Self {
             api_base,
@@ -188,7 +157,6 @@ impl ClaudeUsage {
         }
     }
 
-    /// Replaces the jitter source; tests pin it.
     pub fn with_random(mut self, random: Random) -> Self {
         self.random = random;
         self
@@ -207,7 +175,6 @@ impl ClaudeUsage {
         store::credential_record(&value)
     }
 
-    /// Re-read the selected login; Claude Code owns token refresh.
     async fn resolve_credentials(&self, route: &Route, env: &Env) -> Option<Credentials> {
         match route {
             Route::Claude { path } => store::read_credential_file(path).await,
@@ -221,7 +188,6 @@ impl ClaudeUsage {
         }
     }
 
-    /// The Keychain item when it holds a login, else the credential file.
     async fn claude_route(&self, home: &str, env: &Env) -> Route {
         let route = store::keychain_route(env);
         if let Route::Keychain {
@@ -238,7 +204,6 @@ impl ClaudeUsage {
     }
 
     async fn routes(&self, scope: &UsageScope) -> Vec<Route> {
-        // Pi and OMP routes are deferred.
         if matches!(&scope.kind, ScopeKind::Session { provider, .. } if provider != "claude") {
             return Vec::new();
         }
@@ -319,7 +284,6 @@ impl ClaudeUsage {
                         input: serde_json::to_value(&input).unwrap_or(Value::Null),
                     });
                 }
-                // Keep the login visible; fetching usage reports the vendor failure.
                 _ if offline => continue,
                 _ => accounts.push(fallback(&input)),
             }
@@ -389,7 +353,6 @@ impl ClaudeUsage {
             .map_err(|err| err.to_string())
     }
 
-    /// `Err(RateLimited)` while the login waits after a 429.
     fn assert_not_rate_limited(&self, login: &str) -> Result<(), CallError> {
         let now = self.now() as f64;
         match self.state().waits.get(login) {
@@ -398,7 +361,6 @@ impl ClaudeUsage {
         }
     }
 
-    /// Records a 429 for the login and returns when it may call again.
     fn record_rate_limit_locked(
         &self,
         state: &mut State,
@@ -429,7 +391,6 @@ impl ClaudeUsage {
         CallError::RateLimited(until)
     }
 
-    /// Ends the login's wait and takes one strike off.
     fn decay_rate_limit(&self, login: &str) {
         let mut state = self.state();
         let Some(wait) = state.waits.get_mut(login) else {
@@ -472,8 +433,6 @@ impl ClaudeUsage {
             .retain(|(_, entry)| now - entry.at < PROFILE_TTL_MS);
     }
 
-    /// A profile already read (or being read) for this token; never calls the API, and a failed
-    /// read counts as none.
     async fn cached_profile(&self, token: &str) -> Option<Identity> {
         self.prune_profiles(self.now());
         let hash = sha256_hex(token);
@@ -486,9 +445,6 @@ impl ClaudeUsage {
         cached.await.ok()
     }
 
-    /// The usage endpoint meters the organization the token selects, so a fetch for an account
-    /// first checks the token still belongs to it. A login that names its account is checked
-    /// against that first. Without an account key only a cached answer is consulted.
     async fn verify_login_account(
         &self,
         credentials: &Credentials,
@@ -594,7 +550,6 @@ impl ClaudeUsage {
     }
 }
 
-/// The login's locator, hashed: the key its 429 wait belongs to.
 fn login_key(route: &Route) -> String {
     sha256_hex(&serde_json::to_string(route).unwrap_or_default())
 }
@@ -662,7 +617,6 @@ fn rejected(status: u16, refreshed_by: Option<String>) -> UsageReport {
     }
 }
 
-/// `Retry-After` as delta seconds or an HTTP date, in ms from `now`.
 fn retry_after_ms(header: Option<&str>, now: f64) -> Option<f64> {
     let header = header.filter(|h| !h.is_empty())?;
     let seconds = json::js_string_to_number(header);
@@ -674,7 +628,6 @@ fn retry_after_ms(header: Option<&str>, now: f64) -> Option<f64> {
     Some((at - now).max(0.0))
 }
 
-/// JS `new Date(ms).toISOString()`; `None` where JS throws `RangeError`.
 fn iso_from_ms(ms: f64) -> Option<String> {
     if !ms.is_finite() || ms.abs() > 8.64e15 {
         return None;
@@ -682,7 +635,6 @@ fn iso_from_ms(ms: f64) -> Option<String> {
     let ms = ms.trunc() as i64;
     let days = ms.div_euclid(86_400_000);
     let rem = ms.rem_euclid(86_400_000);
-    // Howard Hinnant's civil_from_days.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

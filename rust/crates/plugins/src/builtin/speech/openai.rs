@@ -1,6 +1,3 @@
-//! The `openai` engine: speech-to-text and text-to-speech over the OpenAI audio API
-//! (`openai/stt.ts`, `openai/tts.ts`). `baseUrl` points it at any compatible service.
-
 use std::sync::Arc;
 
 use paseo_plugin::{
@@ -12,9 +9,7 @@ use serde_json::json;
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_STT_MODEL: &str = "gpt-transcribe";
-/// For services that speak OpenAI's protocol.
 const DEFAULT_CUSTOM_STT_MODEL: &str = "whisper-1";
-/// OpenAI ends its own text-to-speech; services that speak its protocol keep working.
 const TTS_DISCONTINUED: &str = "OpenAI discontinued Text-to-Speech on Jan 6, 2027. Switch to Local or set an OpenAI-compatible server URL.";
 const DEFAULT_TTS_MODEL: &str = "tts-1";
 const DEFAULT_VOICE: &str = "alloy";
@@ -47,8 +42,6 @@ fn api_key(site: &SpeechSite) -> Option<String> {
     site.api_key.clone().filter(|k| !k.trim().is_empty())
 }
 
-/// OpenAI retires these; a site that names one gets the model that replaces them
-/// (`isRetiringOpenAiSttModel`).
 fn is_retiring(model: &str) -> bool {
     model == "whisper-1"
         || ["gpt-4o-transcribe", "gpt-4o-mini-transcribe"]
@@ -75,7 +68,6 @@ fn stt_model(site: &SpeechSite) -> &str {
     }
 }
 
-/// `de-AT` as `de`; nothing for `auto`.
 fn iso639(language: &str) -> Option<String> {
     let language = language.trim();
     let primary = language.split(['-', '_']).next().unwrap_or_default();
@@ -83,9 +75,7 @@ fn iso639(language: &str) -> Option<String> {
         .then(|| primary.to_ascii_lowercase())
 }
 
-/// Below this peak a clip is silence and stays as it is.
 const SILENCE_PEAK: u16 = 300;
-/// Quiet speech is raised toward this peak, by at most `MAX_GAIN` (`normalizePcm16lePeakGain`).
 const TARGET_PEAK: f64 = 0.6;
 const MAX_GAIN: f64 = 50.0;
 
@@ -107,7 +97,6 @@ fn raise_quiet_speech(mut pcm16le: Vec<u8>) -> Vec<u8> {
     pcm16le
 }
 
-/// OpenAI refuses a clip under about 0.1 s, which holds no words.
 fn is_too_short(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
     error.contains("audio file is too short") || error.contains("minimum audio length")
@@ -155,7 +144,6 @@ impl SpeechEngine for OpenAiEngine {
 struct OpenAiStt {
     http: reqwest::Client,
     url: String,
-    /// A compatible service may need none.
     key: Option<String>,
     model: String,
     confidence_threshold: f64,
@@ -171,7 +159,6 @@ struct TranscriptionResponse {
     text: String,
     #[serde(default)]
     language: Option<String>,
-    /// What `gpt-transcribe` heard, in place of `language`.
     #[serde(default)]
     languages: Vec<HeardLanguage>,
     #[serde(default)]
@@ -184,12 +171,10 @@ struct HeardLanguage {
     code: String,
 }
 
-/// OpenAI's transcription models return token log-probabilities when asked.
 fn supports_logprobs(model: &str) -> bool {
     is_gpt_transcribe(model) || matches!(model, "gpt-4o-transcribe" | "gpt-4o-mini-transcribe")
 }
 
-/// A PCM16 mono WAV file around `pcm`.
 pub fn wav(pcm: &[u8], rate: u32) -> Vec<u8> {
     let len = u32::try_from(pcm.len()).unwrap_or(u32::MAX);
     let mut out = Vec::with_capacity(44 + pcm.len());
@@ -256,7 +241,6 @@ impl OpenAiStt {
         language: Option<&str>,
         prompt: Option<&str>,
     ) -> anyhow::Result<Transcript> {
-        // A long recording takes longer to send and to transcribe than the client's own limit.
         let timeout = REQUEST_TIMEOUT
             + std::time::Duration::from_secs(
                 file.bytes.len() as u64 / (2 * 2 * u64::from(STT_SAMPLE_RATE)),
@@ -327,13 +311,11 @@ impl OpenAiStt {
 struct OpenAiTts {
     http: reqwest::Client,
     url: String,
-    /// A compatible service may need none.
     key: Option<String>,
     model: String,
     voice: String,
 }
 
-/// `pcm;rate=N` when the response names its rate; the app reads plain `pcm` as 24 kHz.
 fn pcm_format(content_type: Option<&str>) -> String {
     let rate = content_type.and_then(|ct| {
         ct.split(';').find_map(|p| {
@@ -405,10 +387,8 @@ mod tests {
             ..SpeechSite::default()
         };
         assert!(e.speech_to_text(&site)?.is_some());
-        // OpenAI ended its own text-to-speech, key or not.
         assert!(e.text_to_speech(&site)?.is_none());
         assert!(e.text_to_speech_gone(&site).is_some());
-        // A compatible service may need no key.
         let custom = site_with(json!({"baseUrl": "http://localhost:8000/v1"}));
         assert!(e.speech_to_text(&custom)?.is_some());
         assert!(e.text_to_speech(&custom)?.is_some());

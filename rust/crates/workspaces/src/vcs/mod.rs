@@ -1,8 +1,3 @@
-//! jj for projects and workspaces (docs/jj.md): status, log, diff, changes,
-//! bookmarks, and git push/fetch through jj. Everything here runs the `jj`
-//! CLI through `paseo-jj`; nothing here speaks git except the colocated
-//! checkout's own files, which the watcher observes.
-
 mod bookmarks;
 mod changes;
 mod conflict;
@@ -25,29 +20,22 @@ use serde::Deserialize;
 
 use crate::store;
 
-/// What the workspaces crate knows about the host's jj: found and
-/// version-checked once at start, and the watchers of `jj.status`.
 pub struct Vcs {
     jj: ApiResult<Jj>,
     watchers: Arc<watch::Watchers>,
     ops_watchers: Arc<ops::OpsWatchers>,
 }
 
-/// jj and git on the daemon's `PATH`, looked up once per process.
 pub(crate) async fn tools() -> &'static Tools {
     static TOOLS: tokio::sync::OnceCell<Tools> = tokio::sync::OnceCell::const_new();
     TOOLS.get_or_init(|| Tools::detect_from_env(None)).await
 }
 
-/// The host's jj, or `failed_precondition` with the install hint.
 pub(crate) async fn host_jj() -> ApiResult<Jj> {
     tools().await.jj()
 }
 
 impl Vcs {
-    /// Look up jj on the daemon's `PATH`. A missing or too-old jj is kept as
-    /// an error: every method that needs it answers `failed_precondition`
-    /// with the install hint, and the daemon keeps running.
     pub async fn detect() -> Vcs {
         Vcs {
             jj: host_jj().await,
@@ -66,16 +54,11 @@ pub struct WsParams {
     pub workspace_id: String,
 }
 
-/// The jj workspace behind a Paseo workspace, `None` without one (a plain
-/// directory, or a git worktree from before jj).
 pub(crate) fn jj_workspace(jj: &Jj, w: &Workspace) -> Option<paseo_jj::Workspace> {
     let name = &w.jj.as_ref()?.name;
     Some(paseo_jj::Workspace::new(jj.clone(), &w.path, name))
 }
 
-/// jj workspace names of one project, mapped to Paseo workspace ids. jj
-/// reports working copies by name; the API reports Paseo workspace ids, and
-/// drops jj workspaces Paseo doesn't know.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Names(HashMap<String, String>);
 
@@ -99,7 +82,6 @@ impl Names {
         c
     }
 
-    /// The Paseo workspace id of jj workspace `name`.
     pub(crate) fn id(&self, name: &str) -> Option<&String> {
         self.0.get(name)
     }
@@ -109,7 +91,6 @@ impl Names {
     }
 }
 
-/// A Paseo workspace resolved to its jj workspace.
 pub(crate) struct JjWs {
     pub w: Workspace,
     pub ws: paseo_jj::Workspace,
@@ -117,7 +98,6 @@ pub(crate) struct JjWs {
 }
 
 impl JjWs {
-    /// Changes in `revset`, with working copies as Paseo workspace ids.
     pub(crate) async fn log(
         &self,
         revset: &str,
@@ -127,7 +107,6 @@ impl JjWs {
         Ok(self.names.changes(self.ws.log(revset, limit, stats).await?))
     }
 
-    /// The one change `revset` names; jj's revset errors are `bad_request`.
     pub(crate) async fn change(&self, revset: &str) -> ApiResult<Change> {
         self.log(revset, 1, true)
             .await?
@@ -137,7 +116,6 @@ impl JjWs {
     }
 }
 
-/// The destination of an implicit push, shared by status, push and forge.
 pub fn default_bookmark(w: &Workspace) -> String {
     w.bookmark.clone().unwrap_or_else(|| match w.kind {
         WorkspaceKind::Main => "main".into(),
@@ -152,8 +130,6 @@ fn dir_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// A Paseo workspace the caller may use, as a jj workspace. A workspace with
-/// no jj workspace behind it answers `failed_precondition`.
 pub(crate) async fn jj_ws(ctx: &Ctx, caller: &Caller, vcs: &Vcs, id: &str) -> ApiResult<JjWs> {
     let w = crate::ws_for(ctx, caller, id).await?;
     let jj = vcs.jj()?;
@@ -170,8 +146,6 @@ pub(crate) async fn jj_ws(ctx: &Ctx, caller: &Caller, vcs: &Vcs, id: &str) -> Ap
     Ok(JjWs { w, ws, names })
 }
 
-/// Register every jj method and the `jj.status` and `jj.ops` topics, and
-/// start labelling turn checkpoints.
 pub fn register(ctx: &Ctx, reg: &mut Registry, vcs: Arc<Vcs>) {
     status::register(reg, vcs.clone());
     changes::register(reg, vcs.clone());

@@ -1,7 +1,3 @@
-//! Provider sessions started outside Paseo, for `agent.sessions.list` (the
-//! import sheet). Read straight from the transcripts the CLIs write: the
-//! [`Transcripts`] impls of the built-in providers, [`Claude`] and [`Codex`].
-
 use paseo_claude::sessions::{claude_transcript, encode, is_js_space, js_trim, user_prompt_text};
 use paseo_provider::transcript::{canonical, home_state, parse_line, sanitize, skip_line};
 use std::collections::HashMap;
@@ -18,15 +14,9 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Transcripts read per call at most (newest first).
 const SCAN_LIMIT: usize = 500;
-/// Prompt previews are cut to this many characters.
 const PREVIEW_CHARS: usize = 160;
-/// A title taken from the first prompt is cut to this many characters.
 const TITLE_CHARS: usize = 200;
-/// Codex transcript lines this long are skipped unread (pasted images, huge
-/// tool output). Discovery stream-parses Claude lines this long instead, and a
-/// Claude conversation reads them whole ([`paseo_claude::sessions::ClaudeRecords`]).
 const MAX_LINE: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Serialize, JsonSchema, PartialEq)]
@@ -47,7 +37,6 @@ pub struct ProviderSession {
 }
 
 impl ProviderSession {
-    /// A session from provider `provider`'s transcripts.
     pub fn new(provider: &str, s: TranscriptSession) -> Self {
         Self {
             provider: provider.into(),
@@ -74,8 +63,6 @@ impl From<ProviderSession> for TranscriptSession {
     }
 }
 
-/// Claude Code's transcripts, under `$CLAUDE_CONFIG_DIR` (default `~/.claude`)
-/// `/projects/<encoded cwd>/<session id>.jsonl`.
 pub(crate) struct Claude;
 
 impl Transcripts for Claude {
@@ -94,13 +81,10 @@ impl Transcripts for Claude {
         ran_in(&[file], parse_claude, cwd, session_id)
     }
 
-    /// Whether or not it exists yet.
     fn path(&self, state_dir: &Path, cwd: &Path, session_id: &str) -> Option<PathBuf> {
         Some(claude_transcript(state_dir, cwd, session_id))
     }
 
-    /// Sidechain records (a subagent's) are skipped; `crate::subagents`
-    /// reads them from the subagent's own file.
     fn items(&self, bytes: &[u8]) -> Vec<TranscriptItem> {
         crate::external_sessions::items(bytes, |v, out| {
             if v["isSidechain"] != true {
@@ -123,7 +107,6 @@ impl Transcripts for Claude {
         crate::subagents::claude_items(state_dir, cwd, session_id, id)
     }
 
-    /// The transcript and the project folder Claude Code made for `cwd`.
     fn discard(&self, state_dir: &Path, cwd: &Path, session_id: &str) {
         let path = claude_transcript(state_dir, cwd, session_id);
         let _ = std::fs::remove_file(&path);
@@ -132,9 +115,6 @@ impl Transcripts for Claude {
         }
     }
 
-    /// Claude Code makes `<config>/projects/<cwd>/memory/` for every session,
-    /// even one that never ran a turn (no transcript, so nothing to import).
-    /// Removed when that empty directory is all there is.
     fn discard_unused(&self, state_dir: &Path, cwd: &Path) {
         let slug: String = cwd
             .to_string_lossy()
@@ -142,14 +122,11 @@ impl Transcripts for Claude {
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
         let project = state_dir.join("projects").join(slug);
-        // `remove_dir` leaves anything that is not empty.
         let _ = std::fs::remove_dir(project.join("memory"));
         let _ = std::fs::remove_dir(&project);
     }
 }
 
-/// Codex's transcripts, under `$CODEX_HOME` (default `~/.codex`)
-/// `/sessions/YYYY/MM/DD/rollout-*-<session id>.jsonl`.
 pub(crate) struct Codex;
 
 impl Transcripts for Codex {
@@ -172,7 +149,6 @@ impl Transcripts for Codex {
         ran_in(&files, parse_codex, cwd, session_id)
     }
 
-    /// Once it exists.
     fn path(&self, state_dir: &Path, _cwd: &Path, session_id: &str) -> Option<PathBuf> {
         codex_rollouts(state_dir, session_id).next()
     }
@@ -196,7 +172,6 @@ impl Transcripts for Codex {
     }
 }
 
-/// Codex's `rollout-*-<id>.jsonl` files.
 pub(crate) fn codex_rollouts(state_dir: &Path, session_id: &str) -> impl Iterator<Item = PathBuf> {
     let suffix = format!("-{session_id}.jsonl");
     jsonl_files(&state_dir.join("sessions"), 3)
@@ -208,30 +183,19 @@ pub(crate) fn codex_rollouts(state_dir: &Path, session_id: &str) -> impl Iterato
         })
 }
 
-/// `(transcript, wanted cwd)`: a parser may stop early on another cwd.
 type Parser = fn(&Path, &Path) -> Option<ProviderSession>;
 
-/// A transcript's parse, valid while its mtime and length are unchanged.
 struct Cached {
     mtime: Timestamp,
     len: u64,
     session: Option<ProviderSession>,
 }
 
-/// Directories (with their wanted cwd) whose parses are kept, most recently
-/// listed last.
 const CACHE_DIRS: usize = 16;
 
-/// Parses by scanned directory and wanted cwd (a Codex parse depends on
-/// it), then transcript. Each `list` keeps only the transcripts it read, so
-/// an entry is bounded by [`SCAN_LIMIT`], and only the last [`CACHE_DIRS`]
-/// listed directories are kept.
 type Cache = Vec<((PathBuf, PathBuf), HashMap<PathBuf, Cached>)>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
-/// Sessions in the transcripts under `root` (`depth` directory levels down)
-/// whose cwd is `cwd` (canonical), newest first. Transcripts unchanged since
-/// the last call are not parsed again.
 fn list(
     root: PathBuf,
     depth: usize,
@@ -280,7 +244,6 @@ fn list(
         .take(limit)
         .collect();
     let mut cache = paseo_core::lock(&CACHE);
-    // A concurrent `list` of the same directory may have put it back.
     cache.retain(|(k, _)| *k != key);
     if cache.len() >= CACHE_DIRS {
         cache.remove(0);
@@ -290,8 +253,6 @@ fn list(
     out
 }
 
-/// Whether session `session_id` ran in `cwd` (the import's cwd check),
-/// looking only at `files`, the transcripts named after the session.
 fn ran_in(files: &[PathBuf], parse: Parser, cwd: &Path, session_id: &str) -> bool {
     let cwd = canonical(cwd);
     files.iter().filter(|p| p.is_file()).any(|p| {
@@ -305,7 +266,6 @@ fn mtime(m: &std::fs::Metadata) -> Option<Timestamp> {
     Some(t.duration_since(UNIX_EPOCH).ok()?.as_millis() as Timestamp)
 }
 
-/// `*.jsonl` files under `dir`, descending `depth` more directory levels.
 pub(crate) fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return vec![];
@@ -323,8 +283,6 @@ pub(crate) fn jsonl_files(dir: &Path, depth: usize) -> Vec<PathBuf> {
     out
 }
 
-/// Each JSON line of a Codex rollout; unparsable lines and lines over
-/// [`MAX_LINE`] are skipped.
 pub(crate) fn records(path: &Path) -> impl Iterator<Item = Value> {
     let reader = std::fs::File::open(path).ok().map(BufReader::new);
     reader.into_iter().flat_map(|mut r| {
@@ -348,7 +306,6 @@ pub(crate) fn records(path: &Path) -> impl Iterator<Item = Value> {
     })
 }
 
-/// `inner` passed through [`sanitize`] as it streams.
 struct Sanitized<R> {
     inner: R,
     raw: Vec<u8>,
@@ -438,21 +395,11 @@ impl Acc {
     }
 }
 
-/// Text Codex injects as a user message (context, instructions).
 pub(crate) fn is_codex_noise(text: &str) -> bool {
     let t = text.trim_start();
     t.starts_with('<') || t.starts_with("# AGENTS.md") || t.starts_with("Caveat:")
 }
 
-// ---------------------------------------------------------------- Claude
-//
-// A port of the TS daemon's `parseClaudeSessionDescriptor`
-// (packages/server/.../claude/agent.ts), plus one fix: whole
-// `<system-reminder>` blocks are not prompts (TS titled such sessions with
-// the reminder text).
-
-/// The first `n` UTF-16 units of `s` (JS `slice(0, n)`), backing off one
-/// unit rather than splitting a surrogate pair.
 fn utf16_prefix(s: &str, n: usize) -> &str {
     let mut units = 0;
     for (i, c) in s.char_indices() {
@@ -464,8 +411,6 @@ fn utf16_prefix(s: &str, n: usize) -> &str {
     s
 }
 
-/// `normalizeImportablePromptPreview`: whitespace runs become one space, cut
-/// to [`PREVIEW_CHARS`] UTF-16 units.
 fn import_preview(text: &str) -> Option<String> {
     let mut out = String::with_capacity(text.len().min(4 * PREVIEW_CHARS));
     let mut in_space = false;
@@ -490,16 +435,12 @@ fn import_preview(text: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-/// "[Request interrupted by user]", "... for tool use]", ...
 fn is_interrupt_placeholder(t: &str) -> bool {
     t.strip_prefix("[Request interrupted by user")
         .and_then(|rest| rest.strip_suffix(']'))
         .is_some_and(|middle| !middle.contains(']'))
 }
 
-/// Text Claude Code writes as a user message that the user did not type:
-/// interrupt placeholders, "No response requested.", command output echoes
-/// and background task notifications.
 fn is_transcript_noise(t: &str) -> bool {
     is_interrupt_placeholder(t)
         || t == "No response requested."
@@ -507,8 +448,6 @@ fn is_transcript_noise(t: &str) -> bool {
         || is_task_notification(t)
 }
 
-/// A `<task-notification>` Claude Code delivers as a user message when a
-/// background task finishes. `t` is already stripped of reminders.
 pub(crate) fn is_task_notification(t: &str) -> bool {
     t.starts_with("<task-notification>") && t.ends_with("</task-notification>")
 }
@@ -516,8 +455,6 @@ pub(crate) fn is_task_notification(t: &str) -> bool {
 const REMINDER_OPEN: &str = "<system-reminder>";
 const REMINDER_CLOSE: &str = "</system-reminder>";
 
-/// `t` without the whole `<system-reminder>` blocks Claude Code puts before
-/// or after a prompt.
 pub(crate) fn strip_reminders(mut t: &str) -> &str {
     loop {
         t = js_trim(t);
@@ -538,15 +475,11 @@ pub(crate) fn strip_reminders(mut t: &str) -> &str {
     }
 }
 
-/// A text the user typed, trimmed and without reminder blocks; `None` for
-/// blanks and noise.
 pub(crate) fn typed_text(text: &str) -> Option<&str> {
     let t = strip_reminders(text);
     (!t.is_empty() && !is_transcript_noise(t)).then_some(t)
 }
 
-/// One JSON value of a transcript record, reduced to what the import reads.
-/// Arrays and objects are skipped without buffering them.
 enum Peek {
     Str(String),
     Bool(bool),
@@ -556,7 +489,6 @@ enum Peek {
 }
 
 impl Peek {
-    /// JS truthiness.
     fn truthy(&self) -> bool {
         match self {
             Peek::Str(s) => !s.is_empty(),
@@ -623,8 +555,6 @@ impl<'de> Deserialize<'de> for Peek {
     }
 }
 
-/// `message.content`: a string, the prompt found in a block list (the first
-/// typed text block decides), or anything else.
 enum Content {
     Str(String),
     Blocks(Option<String>),
@@ -679,8 +609,6 @@ impl<'de> Deserialize<'de> for Content {
     }
 }
 
-/// A content block's string `text`; the rest of the block (image data) is
-/// skipped unread.
 struct BlockText(Option<String>);
 
 impl<'de> Deserialize<'de> for BlockText {
@@ -728,7 +656,6 @@ impl<'de> Deserialize<'de> for BlockText {
     }
 }
 
-/// An object key (keys are short; borrowed or not).
 struct KeyName(String);
 
 impl<'de> Deserialize<'de> for KeyName {
@@ -737,8 +664,6 @@ impl<'de> Deserialize<'de> for KeyName {
     }
 }
 
-/// A record's `message`: whether it is truthy, and the prompt it carries
-/// (`extractClaudeUserText`).
 struct Message {
     truthy: bool,
     text: Option<String>,
@@ -807,7 +732,6 @@ impl Message {
     }
 }
 
-/// The fields of one transcript record that the import reads.
 #[derive(Default)]
 struct Entry {
     is_object: bool,
@@ -851,8 +775,6 @@ impl<'de> Deserialize<'de> for Entry {
                         "cwd" => e.cwd = peek(&mut map)?.into_string(),
                         "customTitle" => e.custom_title = peek(&mut map)?.into_string(),
                         "aiTitle" => e.ai_title = peek(&mut map)?.into_string(),
-                        // Only user records' messages are read; an assistant
-                        // message is skipped when its type came first.
                         "message" if e.ty.as_deref().is_none_or(|t| t == "user") => {
                             e.message = Some(map.next_value()?);
                         }
@@ -890,13 +812,11 @@ impl<'de> Deserialize<'de> for Entry {
     }
 }
 
-/// `normalizeClaudeSessionTitle`, cut to [`TITLE_CHARS`].
 fn session_title(title: &str) -> Option<String> {
     let t = js_trim(title);
     (!t.is_empty()).then(|| cap_title(t))
 }
 
-/// `t` cut to [`TITLE_CHARS`] characters.
 fn cap_title(t: &str) -> String {
     match t.char_indices().nth(TITLE_CHARS) {
         Some((i, _)) => t[..i].to_string(),
@@ -907,8 +827,6 @@ fn cap_title(t: &str) -> String {
 #[derive(Default)]
 struct ClaudeAcc {
     session_id: Option<String>,
-    /// `session_id` came from the transcript's UUID file name, so records
-    /// do not change it.
     file_session_id: bool,
     cwd: Option<String>,
     custom_title: Option<String>,
@@ -918,15 +836,11 @@ struct ClaudeAcc {
     last_preview: Option<String>,
 }
 
-/// JS `!value` for the accumulator's string slots.
 fn unset(v: &Option<String>) -> bool {
     v.as_deref().is_none_or(str::is_empty)
 }
 
 impl ClaudeAcc {
-    /// `applyClaudeSessionEntryToAccumulator`: sidechain and synthetic
-    /// (`isMeta`, `isSynthetic`, a `/model` switch's `noCommandRan`, tool
-    /// result) user records count for nothing, not even their cwd.
     fn apply(&mut self, e: Entry) {
         if !e.is_object || e.sidechain {
             return;
@@ -935,10 +849,6 @@ impl ClaudeAcc {
         if ty == Some("user") && e.synthetic {
             return;
         }
-        // Claude Code names a transcript `<sessionId>.jsonl`. A fork's
-        // transcript starts with lines copied from the parent, which carry
-        // the parent's `sessionId`, so a UUID file name decides; otherwise
-        // the latest non-blank `sessionId` does.
         if !self.file_session_id
             && e.session_id
                 .as_deref()
@@ -950,7 +860,6 @@ impl ClaudeAcc {
             self.cwd = e.cwd;
         }
         match ty {
-            // A blank rename clears the title, as in TS.
             Some("custom-title") if e.custom_title.is_some() => {
                 self.custom_title = e.custom_title.as_deref().and_then(session_title);
             }
@@ -991,7 +900,6 @@ impl ClaudeAcc {
     }
 }
 
-/// The rest of the current line, then EOF.
 struct LineRead<'a, R> {
     inner: &'a mut R,
     done: bool,
@@ -1019,7 +927,6 @@ impl<R: BufRead> Read for LineRead<'_, R> {
     }
 }
 
-/// `"<key>"\s*:` at each match of `key` in `line`: the bytes after the colon.
 fn after_key<'a>(line: &'a [u8], key: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + 'a {
     let ws = |b: &&u8| b.is_ascii_whitespace();
     (0..line.len()).filter_map(move |i| {
@@ -1032,8 +939,6 @@ fn after_key<'a>(line: &'a [u8], key: &'a [u8]) -> impl Iterator<Item = &'a [u8]
 }
 
 impl ClaudeAcc {
-    /// `shouldParseClaudeSessionDescriptorLine`: only a line that can change
-    /// the descriptor is parsed (an assistant reply is not).
     fn wants(&self, line: &[u8]) -> bool {
         let titled = |v: &[u8]| {
             [&b"\"user\""[..], b"\"custom-title\"", b"\"ai-title\""]
@@ -1046,14 +951,9 @@ impl ClaudeAcc {
     }
 }
 
-/// Each record of a Claude transcript that can change `acc`. A line of
-/// [`MAX_LINE`] or more (a prompt with a pasted image) is parsed as it
-/// streams in, so its prompt is still read while image data is skipped
-/// unbuffered.
 fn claude_entries(r: &mut impl BufRead, acc: &mut ClaudeAcc, discovery: bool) {
     let mut buf = vec![];
     loop {
-        // Project discovery only needs the first prompt to reject metadata sessions.
         if discovery && acc.first_preview.is_some() && !unset(&acc.cwd) && !unset(&acc.session_id) {
             return;
         }
@@ -1091,8 +991,6 @@ fn parse_claude(path: &Path, _cwd: &Path) -> Option<ProviderSession> {
     claude_session(path, false)
 }
 
-/// The session id a transcript's file name gives: its stem, when that is a
-/// UUID (`resolveClaudeSessionIdFromFilePath`).
 fn claude_file_session_id(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     let stem = name.strip_suffix(".jsonl").unwrap_or(name);
@@ -1122,12 +1020,8 @@ fn parse_codex(path: &Path, cwd: &Path) -> Option<ProviderSession> {
 
 fn codex_session(path: &Path, cwd: Option<&Path>) -> Option<ProviderSession> {
     let mut acc = Acc::default();
-    // Older rollouts log typed prompts as `event_msg/user_message`; newer
-    // ones only as `response_item` messages (mixed with injected context).
     let mut events = Acc::default();
     let mut records = records(path);
-    // The first line is the `session_meta`: skip other directories' rollouts
-    // without reading them.
     let meta = records.next()?;
     let p = &meta["payload"];
     if meta["type"] != "session_meta" {
@@ -1280,11 +1174,6 @@ mod tests {
         }))
     }
 
-    /// Cases recorded from the TS daemon (`parseClaudeSessionDescriptor`,
-    /// `extractClaudeUserText`, `normalizeImportablePromptPreview`). Three
-    /// deliberate differences are baked into the expectations: a preview cut
-    /// never splits a surrogate pair, whole `<system-reminder>` blocks are
-    /// not prompts, and a title is cut to [`TITLE_CHARS`].
     #[test]
     fn matches_the_recorded_ts_cases() -> std::io::Result<()> {
         let cases = include_str!("../tests/fixtures/claude_sessions.jsonl");
@@ -1335,7 +1224,6 @@ mod tests {
         assert_eq!(got["firstPromptPreview"], "what is in this screenshot?");
         assert_eq!(got["lastPromptPreview"], "thanks");
 
-        // A long assistant line, a long broken line, then a prompt.
         let long = "b".repeat(MAX_LINE as usize * 2);
         let assistant = serde_json::json!({
             "type": "assistant", "sessionId": "5f1c2a9e-1111", "cwd": "/p",
@@ -1394,8 +1282,6 @@ mod tests {
         Ok(())
     }
 
-    /// Upstream `claude/agent.model-switch-history.test.ts`: the `/model`
-    /// row a model switch leaves (`noCommandRan`) is not the last prompt.
     #[test]
     fn a_model_switch_is_not_a_prompt() -> std::io::Result<()> {
         let switched = include_str!("../tests/fixtures/claude_model_switch.jsonl");
@@ -1419,7 +1305,6 @@ mod tests {
             fix(br#"a\ud83d b\ud83d\ude00 \\ud83d \\\udc00 \ud83d\ud83d\ude00 \u00e9"#),
             br#"a\uFFFD b\ud83d\ude00 \\ud83d \\\uFFFD \uFFFD\ud83d\ude00 \u00e9"#
         );
-        // Invalid UTF-8, as `String::from_utf8_lossy` decodes it.
         let bad: &[u8] = b"a\xE9b\xF0\x9F\x98c\xFF\xC3\xA9\xED\xA0\x80 \xE2\x82";
         assert_eq!(fix(bad), String::from_utf8_lossy(bad).as_bytes());
         let lone = r#"{"type":"user","sessionId":"s","cwd":"/p","message":{"content":"fix emoji \ud83d bug"}}"#;
@@ -1440,7 +1325,6 @@ mod tests {
 
     #[test]
     fn the_stream_is_sanitized_across_chunk_boundaries() -> std::io::Result<()> {
-        /// Hands out one byte per read.
         struct Trickle<'a>(&'a [u8]);
         impl Read for Trickle<'_> {
             fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
@@ -1479,7 +1363,7 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         let mut bytes = line("caf\u{E9}");
         let n = bytes.len();
-        bytes[n - 7] = 0xE9; // `é` cut to its lead byte, then `"}]}}`
+        bytes[n - 7] = 0xE9;
         bytes.remove(n - 6);
         bytes.push(b'\n');
         bytes.extend(line(r"emoji \ud83d bug"));
@@ -1505,14 +1389,11 @@ mod tests {
         assert!(acc.wants(br#"{"type":"summary","cwd" :"/p"}"#));
         acc.session_id = Some("s".into());
         acc.cwd = Some("/p".into());
-        // Without a UUID file name the latest `sessionId` wins, so every
-        // line carrying one is read.
         assert!(acc.wants(br#"{"type":"assistant","sessionId":"s","cwd":"/p"}"#));
         acc.file_session_id = true;
         assert!(!acc.wants(br#"{"type":"assistant","sessionId":"s","cwd":"/p"}"#));
         assert!(!acc.wants(br#"{"type":"assistant","text":"\"type\":\"user\""}"#));
         assert!(acc.wants(br#"{"type":"custom-title","customTitle":"t"}"#));
-        // A skipped line is not even valid JSON-checked, as in TS.
         let got = claude_json(&[
             user(serde_json::json!("hello")),
             r#"{"type":"assistant","message":"#.into(),
@@ -1593,7 +1474,6 @@ mod tests {
                 .collect()
         };
         assert_eq!(titles(), [Some("first".to_string())]);
-        // Same mtime and length: the cached parse is returned.
         let mtime = std::fs::metadata(&path)?.modified()?;
         std::fs::write(&path, line("other") + "\n")?;
         std::fs::File::options()
@@ -1601,10 +1481,8 @@ mod tests {
             .open(&path)?
             .set_modified(mtime)?;
         assert_eq!(titles(), [Some("first".to_string())]);
-        // A longer file is parsed again.
         std::fs::write(&path, line("changed") + "\n")?;
         assert_eq!(titles(), [Some("changed".to_string())]);
-        // Only the transcripts listed stay cached.
         std::fs::remove_file(&path)?;
         assert!(titles().is_empty());
         let key = (dir, canonical(cwd.path()));
@@ -1613,13 +1491,10 @@ mod tests {
         Ok(())
     }
 
-    /// Lines of a transcript, one JSON record each.
     fn jsonl(records: &[Value]) -> String {
         records.iter().map(|r| format!("{r}\n")).collect()
     }
 
-    /// A Claude transcript `<name>.jsonl` in `cwd`'s project folder, with
-    /// mtime `secs` after the epoch.
     fn write_claude(
         state: &Path,
         cwd: &Path,
@@ -1652,9 +1527,6 @@ mod tests {
             "timestamp": "2026-06-12T10:00:00.000Z", "sessionId": session, "content": text})
     }
 
-    /// Upstream `claude/agent.test.ts` "lists and imports a forked Claude
-    /// session when its parent is already imported": the fork is listed
-    /// under its own id, so hiding the adopted parent leaves it.
     #[test]
     fn a_forked_session_is_listed_under_its_own_id() -> std::io::Result<()> {
         let (state, cwd) = (tempfile::tempdir()?, tempfile::tempdir()?);
@@ -1710,16 +1582,12 @@ mod tests {
                 ),
             ]
         );
-        // `agent.sessions.list` hides the adopted parent by id.
         let unadopted: Vec<_> = listed.iter().filter(|s| s.session_id != parent).collect();
         assert_eq!(unadopted.len(), 1);
         assert_eq!(unadopted[0].session_id, fork);
         Ok(())
     }
 
-    /// Upstream "imports a forked Claude session's own transcript rather
-    /// than its unimported parent": the import's check finds the fork under
-    /// its own id, and it resolves to the fork's own transcript.
     #[test]
     fn a_forked_session_imports_from_its_own_transcript() -> std::io::Result<()> {
         let (state, cwd) = (tempfile::tempdir()?, tempfile::tempdir()?);
@@ -1773,9 +1641,6 @@ mod tests {
         Ok(())
     }
 
-    /// Upstream "derives providerHandleId from UUID filename even when all
-    /// transcript entries carry parent sessionId, and falls back on non-UUID
-    /// filenames".
     #[test]
     fn a_uuid_file_name_decides_else_the_latest_session_id() -> std::io::Result<()> {
         let (state, cwd) = (tempfile::tempdir()?, tempfile::tempdir()?);

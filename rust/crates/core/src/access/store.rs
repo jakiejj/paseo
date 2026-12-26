@@ -1,13 +1,9 @@
-//! Account and credential rows for the `access.*` methods. A credential is a
-//! client token (`tokens`); the tables belong to [`crate::auth`].
-
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 
 use crate::auth::{LINK_TOKEN_PREFIX, OWNER_ACCOUNT};
 use crate::permissions::PermissionSet;
 
-/// One row of `accounts`.
 #[derive(Debug, Clone)]
 pub(super) struct AccountRow {
     pub id: String,
@@ -19,7 +15,6 @@ pub(super) struct AccountRow {
     pub metadata: Map<String, Value>,
 }
 
-/// One live client token of an account.
 #[derive(Debug, Clone)]
 pub(super) struct CredentialRow {
     pub id: String,
@@ -62,7 +57,6 @@ pub(super) fn account(c: &Connection, id: &str) -> anyhow::Result<Option<Account
     Ok(row.map(parse_account))
 }
 
-/// Live accounts, the owner first, then oldest first (as TS lists them).
 pub(super) fn live_accounts(c: &Connection) -> anyhow::Result<Vec<AccountRow>> {
     let mut s = c.prepare(&format!(
         "{SELECT_ACCOUNTS} WHERE revoked_at IS NULL
@@ -74,8 +68,6 @@ pub(super) fn live_accounts(c: &Connection) -> anyhow::Result<Vec<AccountRow>> {
     Ok(rows.into_iter().map(parse_account).collect())
 }
 
-/// Live client tokens that belong to an account: not revoked, not the CLI's
-/// short-lived bootstrap tokens, not cluster link tokens.
 const CREDENTIALS: &str = "SELECT id, account_id, name, created_at FROM tokens
      WHERE kind='client' AND revoked_at IS NULL AND expires_at IS NULL
        AND account_id IS NOT NULL AND substr(name, 1, 5) <> ?1";
@@ -95,8 +87,6 @@ pub(super) fn credentials(c: &Connection) -> anyhow::Result<Vec<CredentialRow>> 
     Ok(rows)
 }
 
-/// The account a client token belongs to, revoked or not; `None` for an
-/// unknown id or a token that is not a credential (agent, link).
 pub(super) fn credential_account(c: &Connection, id: &str) -> anyhow::Result<Option<String>> {
     Ok(c.query_row(
         "SELECT account_id FROM tokens
@@ -107,7 +97,6 @@ pub(super) fn credential_account(c: &Connection, id: &str) -> anyhow::Result<Opt
     .optional()?)
 }
 
-/// Ids of the account's tokens that are not yet revoked.
 pub(super) fn live_token_ids(c: &Connection, account_id: &str) -> anyhow::Result<Vec<String>> {
     let mut s = c.prepare("SELECT id FROM tokens WHERE account_id=?1 AND revoked_at IS NULL")?;
     let ids = s
@@ -116,7 +105,6 @@ pub(super) fn live_token_ids(c: &Connection, account_id: &str) -> anyhow::Result
     Ok(ids)
 }
 
-/// Write an account's label, service flag, grants and plugin data.
 pub(super) fn write_account(c: &Connection, row: &AccountRow) -> anyhow::Result<()> {
     c.execute(
         "UPDATE accounts SET label=?2, service=?3, permissions_json=?4, metadata_json=?5 WHERE id=?1",
@@ -131,9 +119,6 @@ pub(super) fn write_account(c: &Connection, row: &AccountRow) -> anyhow::Result<
     Ok(())
 }
 
-/// Core migration step 5 ([`crate::ctx::MIGRATIONS`]): the external identity
-/// an account is linked to (TS `external_provider`, `external_subject`), at
-/// most one account per identity. Local to this host: it does not replicate.
 pub(crate) fn add_external_identity(c: &Connection) -> anyhow::Result<()> {
     for column in ["external_provider", "external_subject"] {
         let has = c
@@ -151,7 +136,6 @@ pub(crate) fn add_external_identity(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The account linked to `(provider, subject)`, revoked or not.
 pub(super) fn external_account(
     c: &Connection,
     provider: &str,
@@ -167,7 +151,6 @@ pub(super) fn external_account(
     Ok(row.map(parse_account))
 }
 
-/// Link account `id` to `(provider, subject)`, or unlink it with `None`.
 pub(super) fn link_external(
     c: &Connection,
     id: &str,
@@ -181,7 +164,6 @@ pub(super) fn link_external(
     Ok(())
 }
 
-/// Apply a metadata patch: top-level keys replace, `null` removes the key.
 pub(super) fn patch_metadata(metadata: &mut Map<String, Value>, patch: Map<String, Value>) {
     for (key, value) in patch {
         if value.is_null() {

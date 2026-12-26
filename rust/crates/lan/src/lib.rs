@@ -1,4 +1,3 @@
-//! LAN protocol shared by the daemon and the iOS Network.framework adapter.
 use sha2::{Digest, Sha256};
 
 pub fn fingerprint(der: &[u8]) -> String {
@@ -9,8 +8,6 @@ pub fn matches_peer(der: &[u8], pin: &str) -> bool {
     !der.is_empty() && fingerprint(der).eq_ignore_ascii_case(pin)
 }
 
-// The original iPhone service name stores only the first 128 bits.
-// Never allow a truncated pin on a daemon link.
 #[cfg(any(target_os = "ios", test))]
 fn matches_phone(der: &[u8], name: &str) -> bool {
     let Some((label, pin)) = name.split_once('-') else {
@@ -35,9 +32,8 @@ pub fn accepted(reply: &[u8]) -> bool {
     reply == ACCEPTED
 }
 
-// The Swift caller borrows each buffer synchronously for the duration of the call.
 #[cfg(any(target_os = "ios", test))]
-#[allow(unsafe_code)] // C ABI for Network.framework. No unsafe code in protocol handling.
+#[allow(unsafe_code)]
 mod ios {
     use super::*;
     use std::ffi::{CStr, c_char};

@@ -23,11 +23,7 @@ pub const OWNER: &str = "PASEO_E2E_HOLDER_OWNER";
 pub const FAKE_CODEX: &str = "PASEO_E2E_HOLDER_CODEX";
 pub(super) const STORE: &str = "agent-runtime/paseo.db";
 pub(super) const WS: &str = "wks_holder_fixture";
-/// A second workspace of the same project, for cross-workspace scope.
 pub(super) const WS_B: &str = "wks_holder_fixture_b";
-/// A bound on waits for a holder-fixture step (a daemon or holder start or
-/// stop, a turn, a report). Generous so a loaded host does not fail a run;
-/// every wait polls its condition and returns as soon as it holds.
 pub(super) const TIMEOUT: Duration = Duration::from_secs(120);
 
 struct FixtureWorkspace(PathBuf);
@@ -73,8 +69,6 @@ pub async fn run_owner() -> anyhow::Result<()> {
     ensure!(home.join("agent-store.owner").canonicalize()? == store);
     let owner_lock = holder::OwnerLock::claim(&home)?;
 
-    // As `daemon holder-run` does: the store keeps the host's id, so the
-    // agents' refs and tokens name this host.
     let host = paseo_core::ctx::host_id(&Db::open(&home.join("paseo.db"))?)?;
     let db = Db::open(&store)?;
     db.migrate(&[&paseo_core::ctx::MIGRATIONS])?;
@@ -200,9 +194,6 @@ pub(super) fn provider_requests(home: &Path) -> anyhow::Result<Vec<Value>> {
         .collect::<Result<_, _>>()?)
 }
 
-/// The Paseo MCP endpoint and agent token the runtime gave the provider at
-/// its last launch (Codex's `mcp_servers` config). In a holder these come
-/// from the holder: the daemon only answers for them.
 pub(super) fn launch_token(home: &Path) -> anyhow::Result<(String, String)> {
     let launched = provider_requests(home)?
         .into_iter()
@@ -304,7 +295,6 @@ pub async fn boots_and_reattaches() -> anyhow::Result<()> {
         ws.call("agent.permissions", id.clone(), None).await?,
         permissions
     );
-    // The app reads every agent's pending permissions with no id.
     assert_eq!(
         ws.call("agent.permissions", json!({}), None).await?,
         permissions

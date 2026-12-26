@@ -1,16 +1,3 @@
-//! Change-request watches: an agent subscribes to a pull request (or another
-//! forge's change request) and gets its check failures, passing checks,
-//! comments, reviews and closure as queued messages (TS
-//! `change-request-watches`).
-//!
-//! One poller per change request serves every agent watching it. Updates
-//! for each agent coalesce for [`DIGEST_WINDOW`] into one message, queued
-//! through the agent's normal queue (sent once its turn ends). The watches
-//! and every buffered digest are saved on each change, so a restart, or a
-//! crash mid-window, resumes them: a recovered digest is queued at start.
-//! Each digest is queued with an `op` key, so one queued before a crash is
-//! not queued again after it.
-
 pub mod describe;
 pub mod github;
 pub mod source;
@@ -40,25 +27,17 @@ use source::{
 };
 pub use store::{SqliteStore, WaitSource};
 
-/// How long updates for one change request coalesce before they are queued.
 pub const DIGEST_WINDOW: Duration = Duration::from_secs(30);
-/// Longest wait between polls after repeated read failures.
 const MAX_ERROR_BACKOFF: Duration = Duration::from_secs(300);
-/// The `sender` of a queued update: `change-request:<url>`.
 const SENDER_PREFIX: &str = "change-request:";
-
-// ---------------------------------------------------------------- records
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watcher {
     pub agent_id: String,
-    /// Unix ms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
 }
 
-/// One watched change request: the baseline its updates are measured from
-/// and the agents watching it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
     pub forge: String,
@@ -76,15 +55,12 @@ pub struct Recipient {
     pub events: Vec<String>,
 }
 
-/// A digest buffered but not queued yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingDigest {
     pub id: String,
     pub recipients: Vec<Recipient>,
 }
 
-/// What the store keeps per change request: a watched group, a group whose
-/// watchers all left while its digest waits (`watchers` empty), or both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     #[serde(flatten)]
@@ -93,23 +69,16 @@ pub struct Record {
     pub pending_digest: Option<PendingDigest>,
 }
 
-/// Where the records live: rewritten whole on each change, as TS rewrites
-/// its file.
 #[async_trait]
 pub trait WatchStore: Send + Sync {
     async fn load(&self) -> ApiResult<Vec<Record>>;
     async fn save(&self, records: &[Record]) -> ApiResult<()>;
 }
 
-/// The agents a watch talks to.
 #[async_trait]
 pub trait WatchHost: Send + Sync {
-    /// Not archived (and known).
     async fn is_active(&self, agent_id: &str) -> bool;
-    /// Queue `text` for the agent through its normal queue. A retry with the
-    /// same `op` returns without queueing again.
     async fn enqueue(&self, agent_id: &str, url: &str, op: &str, text: &str) -> ApiResult<()>;
-    /// Drop the agent's queued updates whose URL `matches`; the first such URL.
     async fn withdraw(
         &self,
         agent_id: &str,
@@ -140,23 +109,18 @@ pub struct Unsubscribed {
     pub removed: bool,
 }
 
-// ---------------------------------------------------------------- state
-
 #[derive(Clone)]
 struct Window {
     id: String,
     due: Instant,
     recipients: Vec<(String, Vec<String>)>,
-    /// The watch baseline, so the digest stays durable after every watcher left.
     group: Group,
-    /// Which timer may hand it off.
     generation: u64,
 }
 
 struct Observation {
     id: u64,
     cancel: CancellationToken,
-    /// The initial read is pending or the latest read failed.
     stale: bool,
 }
 
@@ -165,14 +129,10 @@ type InitialRead = tokio::sync::OnceCell<ApiResult<ChangeRequestSnapshot>>;
 #[derive(Default)]
 struct State {
     groups: Vec<Group>,
-    /// Restored watches whose forge this host has no source for: kept as is.
     unrestored: Vec<Group>,
     windows: Vec<(String, Window)>,
     observations: HashMap<String, Observation>,
-    // Concurrent first subscriptions share the same read without blocking other URLs.
     starting: HashMap<String, Weak<InitialRead>>,
-    /// Handed-off digests still on disk because clearing them failed; the
-    /// next write rewrites them.
     stale_digest_urls: HashSet<String>,
     closed: bool,
     recovery_error: Option<String>,
@@ -258,8 +218,6 @@ fn build_records(
     records
 }
 
-/// Add `changes` for each watcher to the digest open for the change request,
-/// or start a new one.
 fn next_window(
     active: Option<&Window>,
     reuse: bool,
@@ -290,8 +248,6 @@ fn next_window(
     }
 }
 
-// ---------------------------------------------------------------- service
-
 pub struct Watches {
     router: Router,
     host: Arc<dyn WatchHost>,
@@ -321,8 +277,6 @@ impl Watches {
         })
     }
 
-    /// Commit group and window changes: write them, then apply them. A
-    /// failed write changes nothing.
     async fn commit(
         &self,
         st: &mut State,
@@ -370,7 +324,6 @@ impl Watches {
         Ok(())
     }
 
-    /// Hand the window off when it is due, unless it changed since.
     fn schedule(&self, url: &str, due: Instant, generation: u64) {
         let me = self.me.clone();
         let url = url.to_string();
@@ -389,8 +342,6 @@ impl Watches {
         });
     }
 
-    /// Queue each recipient's events; `(handled, failed)`. An agent that is
-    /// no longer active is dropped instead of retried.
     async fn enqueue_recipients(
         &self,
         url: &str,
@@ -432,8 +383,6 @@ impl Watches {
         (handled, failed)
     }
 
-    /// Queue a window's digests; keeps the failed ones for a retry. Whether
-    /// anything changed.
     async fn flush_window(&self, st: &mut State, url: &str, reschedule: bool) -> bool {
         let Some(w) = st.window(url).cloned() else {
             return false;
@@ -448,8 +397,6 @@ impl Watches {
         if let Some((_, slot)) = st.windows.iter_mut().find(|(u, _)| u == url) {
             slot.recipients = failed;
             if handled > 0 {
-                // Rotate the digest id so the recipients already queued do not
-                // collide with a retry that more events joined.
                 slot.id = new_id("crd");
             }
             if reschedule && !closed {
@@ -505,8 +452,6 @@ impl Watches {
         }
     }
 
-    /// The agent's buffered events for matching URLs, removed: the window
-    /// updates and the first URL.
     fn window_withdrawals(
         st: &State,
         agent_id: &str,
@@ -525,8 +470,6 @@ impl Watches {
         }
         (updates, first)
     }
-
-    // ------------------------------------------------------------ polling
 
     fn observe(&self, st: &mut State, forge: &str, url: &str, first_delay: Duration) {
         if st.observations.contains_key(url) {
@@ -601,8 +544,6 @@ impl Watches {
         });
     }
 
-    /// A new read of a watched change request (from its poller; tests call
-    /// it directly with `observation: None`).
     pub(crate) async fn apply(
         &self,
         url: &str,
@@ -684,10 +625,6 @@ impl Watches {
         mark_fresh(&mut st);
     }
 
-    // ------------------------------------------------------------ API
-
-    /// The watched change request `input` names, by its URL or any form its
-    /// forge resolves to it.
     fn match_active(&self, st: &State, input: &str) -> Option<String> {
         let trimmed = input.trim();
         if st.group(trimmed).is_some() {
@@ -702,10 +639,10 @@ impl Watches {
                 .router
                 .source(&g.forge)
                 .and_then(|s| s.resolve(trimmed));
-            if let Some(found) = canonical.as_deref().and_then(|c| st.group(c)) {
-                if found.forge == g.forge {
-                    return Some(found.url.clone());
-                }
+            if let Some(found) = canonical.as_deref().and_then(|c| st.group(c))
+                && found.forge == g.forge
+            {
+                return Some(found.url.clone());
             }
         }
         None
@@ -723,8 +660,6 @@ impl Watches {
         Ok(())
     }
 
-    /// Watch `input` for `agent_id`: the current status, and future updates
-    /// queued after the agent's turn.
     pub async fn subscribe(&self, agent_id: &str, input: &str) -> ApiResult<Subscribed> {
         {
             let mut st = self.st.lock().await;
@@ -823,7 +758,6 @@ impl Watches {
         Ok(answer(url, &read.status, open, false))
     }
 
-    /// Stop `agent_id`'s watch of `input` and drop its unsent updates.
     pub async fn unsubscribe(&self, agent_id: &str, input: &str) -> ApiResult<Unsubscribed> {
         {
             let mut st = self.st.lock().await;
@@ -839,9 +773,6 @@ impl Watches {
         self.unsubscribe_url(&mut st, agent_id, &url).await
     }
 
-    /// Unsent updates for a change request no longer watched (it closed, or
-    /// the agent's watch ended), matched by the URL as given or as any
-    /// source resolves it, without a network probe.
     async fn withdraw_by_input(
         &self,
         st: &mut State,
@@ -897,7 +828,6 @@ impl Watches {
         })
     }
 
-    /// The agent was archived: end its watches and drop its unsent updates.
     pub async fn archive(&self, agent_id: &str) -> ApiResult<()> {
         let mut st = self.st.lock().await;
         if st.closed {
@@ -921,8 +851,6 @@ impl Watches {
         Ok(())
     }
 
-    /// Restore the saved watches: queue the digests a restart interrupted,
-    /// drop archived agents, and start polling.
     pub async fn start(&self) {
         let mut st = self.st.lock().await;
         let records = match self.store.load().await {
@@ -1037,7 +965,6 @@ impl Watches {
         a
     }
 
-    /// Stop polling and queue every buffered digest now (daemon shutdown).
     pub async fn close(&self) {
         let mut st = self.st.lock().await;
         st.closed = true;
@@ -1053,7 +980,6 @@ impl Watches {
         self.st.lock().await.observations.contains_key(url)
     }
 
-    /// `(agent, url)` of every watch.
     pub async fn list(&self) -> Vec<(String, String)> {
         let st = self.st.lock().await;
         st.groups
@@ -1086,11 +1012,6 @@ fn answer(url: &str, s: &ChangeRequestStatus, subscribed: bool, stale: bool) -> 
     }
 }
 
-// ---------------------------------------------------------------- the daemon's agents
-
-/// [`WatchHost`] over this host's agent runtime (in process or in the agent
-/// session holder): updates go through `agent.queue_prompt` as
-/// `change-request:<url>`.
 pub struct AgentsHost {
     pub ctx: Ctx,
 }
@@ -1107,7 +1028,6 @@ impl WatchHost for AgentsHost {
         match self.ctx.agent_get(&Caller::Internal, agent_id).await {
             Ok(a) => !a.archived,
             Err(e) if e.code == "not_found" => false,
-            // Unknown for now: keep the watch.
             Err(_) => true,
         }
     }
@@ -1170,15 +1090,12 @@ impl WatchHost for AgentsHost {
     }
 }
 
-// ---------------------------------------------------------------- methods
-
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct UrlParams {
     /// URL of a pull request or merge request on a supported forge.
     pub url: String,
 }
 
-/// The calling agent, on this host.
 fn own_agent(ctx: &Ctx, caller: &Caller) -> ApiResult<String> {
     match caller {
         Caller::Agent { agent_id, host, .. } if *host == ctx.host_id => Ok(agent_id.clone()),
@@ -1188,7 +1105,6 @@ fn own_agent(ctx: &Ctx, caller: &Caller) -> ApiResult<String> {
     }
 }
 
-/// `change_request.subscribe` and `change_request.unsubscribe`, for agents.
 pub fn register(reg: &mut Registry, watches: &Arc<Watches>) {
     let w = watches.clone();
     reg.method(

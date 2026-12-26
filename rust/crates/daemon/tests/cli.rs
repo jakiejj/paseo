@@ -1,6 +1,3 @@
-//! The `paseo` binary against a real daemon: single instance, stop, the log
-//! file, `sub` ending on revoke, `terminal attach`, `--json` and broken pipes.
-
 mod common;
 
 use std::path::Path;
@@ -70,7 +67,6 @@ async fn a_blank_home_is_the_default_home() -> anyhow::Result<()> {
             c.env("HOME", &user).current_dir(&cwd).args(args);
             output(c)
         };
-        // Loading the config creates the home.
         let (_, out, err) = run(&["daemon", "install", "--print"]).await?;
         assert!(out.contains("daemon"), "{err}");
         assert!(!out.contains("PASEO_RS_HOME"), "{out}");
@@ -87,7 +83,6 @@ async fn relay_pair_turns_the_relay_on_only_when_told() -> anyhow::Result<()> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?
         .local_addr()?
         .port();
-    // Nothing answers on port 1, so the daemon never leaves this machine.
     let relay = "[relay]\nendpoint = \"127.0.0.1:1\"\nuse_tls = false\n";
     write_config(home, &format!("127.0.0.1:{port}"), relay)?;
     let mut daemon = paseo(home);
@@ -204,7 +199,6 @@ async fn daemon_is_single_instance_logs_and_stops() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The CLI pointed at `d` with its token.
 fn cli(d: &Daemon, args: &[&str]) -> Command {
     let mut c = paseo(&d.home);
     c.args(["--url", &d.url, "--token", &d.token]).args(args);
@@ -230,7 +224,6 @@ async fn sub_exits_nonzero_when_its_token_is_revoked() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Wait for `child` to exit; its status and stderr.
 async fn finish(child: &mut Child) -> anyhow::Result<(std::process::ExitStatus, String)> {
     let exit = tokio::time::timeout(WAIT, child.wait()).await??;
     let mut err = String::new();
@@ -295,7 +288,6 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
     let term: Value = serde_json::from_str(&out)?;
     let id = term["id"].as_str().context("terminal id")?.to_string();
 
-    // `terminal create` runs the command after `--` with its args; `kill` ends it.
     let (code, out, err) = output(cli(
         &d,
         &[
@@ -321,7 +313,6 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
     assert_eq!(code, 0, "{err}");
     assert!(out.contains(&sleeper) && out.contains("exited"), "{out}");
 
-    // --json and the table agree.
     let (code, out, err) = output(cli(&d, &["--json", "terminal", "ls"])).await?;
     assert_eq!(code, 0, "{err}");
     let list: Value = serde_json::from_str(&out)?;
@@ -340,7 +331,6 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
     assert_eq!(code, 0);
     assert!(serde_json::from_str::<Value>(&out)?.is_array());
 
-    // Attach with piped stdin: input reaches `cat`, its echo comes back, Ctrl-] detaches.
     let mut c = cli(&d, &["terminal", "attach", &id]);
     c.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -358,7 +348,6 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
         "{err}"
     );
 
-    // Attaching to a terminal that goes away ends with a message and exit 1.
     let mut c = cli(&d, &["terminal", "attach", &id]);
     c.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -366,7 +355,6 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
     let mut child = c.spawn()?;
     let _keep_stdin_open = child.stdin.take();
     let mut seen = Vec::new();
-    // The replay of the screen arrives first.
     read_until(&mut child, &mut seen, "attach-ping").await?;
     client
         .call("terminal.remove", json!({ "id": id }), None)
@@ -375,7 +363,6 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
     assert_eq!(exit.code(), Some(1), "{err}");
     assert!(err.contains("terminal closed"), "{err}");
 
-    // A reader that goes away early is not a panic.
     let mut c = cli(&d, &["methods"]);
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn()?;
@@ -387,8 +374,6 @@ async fn terminal_attach_json_and_broken_pipe() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `daemon status` does not wait for provider catalog probes: a provider
-/// whose adapter never answers would hold `provider.list` for seconds.
 #[tokio::test]
 async fn daemon_status_does_not_wait_for_provider_probes() -> anyhow::Result<()> {
     let d = Daemon::start_with(|_| {
@@ -409,7 +394,6 @@ async fn daemon_status_does_not_wait_for_provider_probes() -> anyhow::Result<()>
     );
     let info: Value = serde_json::from_str(&out)?;
     assert!(info["providers"].is_array(), "{out}");
-    // Once the slow call answers, status reports the provider.
     let client = d.client().await?;
     let seen = tokio::time::timeout(WAIT, async {
         loop {
@@ -429,8 +413,6 @@ async fn daemon_status_does_not_wait_for_provider_probes() -> anyhow::Result<()>
     Ok(())
 }
 
-/// The app rewrites loopback IPs to `localhost`, so the login link must use
-/// `localhost` or its cookie is never sent.
 #[tokio::test]
 async fn web_login_link_uses_localhost_for_loopback() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -443,7 +425,6 @@ async fn web_login_link_uses_localhost_for_loopback() -> anyhow::Result<()> {
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    // The link shows a confirm page; the same-origin POST sets the cookie.
     let page = http.get(link).send().await?;
     assert_eq!(page.status(), 200);
     assert!(page.headers().get(reqwest::header::SET_COOKIE).is_none());
@@ -464,9 +445,6 @@ async fn web_login_link_uses_localhost_for_loopback() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `pair --invite viewer` prints a direct link with `invite=`; `host add` on
-/// another machine redeems it once, saves the token, and later commands with
-/// `--url` use it as the new viewer account.
 #[tokio::test]
 async fn pair_invite_and_host_add_redeem_a_viewer() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -509,8 +487,6 @@ async fn pair_invite_and_host_add_redeem_a_viewer() -> anyhow::Result<()> {
     assert_ne!(code, 0);
     assert!(err.contains("invite_used"), "{err}");
 
-    // `token redeem` (the desktop's LAN pairing) takes the invitation from the
-    // environment and prints the token it chose.
     let (_, out, _) = output(cli(
         &d,
         &["--json", "pair", "--invite", "owner", "--address", &d.addr],
@@ -538,7 +514,6 @@ async fn pair_invite_and_host_add_redeem_a_viewer() -> anyhow::Result<()> {
         .collect();
     assert!(names.contains(&"lan-iphone-1".to_string()), "{names:?}");
 
-    // The saved token still works after the refused second add.
     let mut status = paseo(other.path());
     status.args(["--json", "--url", &d.url, "call", "access.status.get"]);
     let (code, out, err) = output(status).await?;
@@ -552,8 +527,6 @@ async fn pair_invite_and_host_add_redeem_a_viewer() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `project trust` trusts the hash `project.trust.status` returned; the
-/// agent commands added for v1 reach their methods.
 #[tokio::test]
 async fn project_trust_and_agent_commands() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -693,8 +666,6 @@ async fn project_and_workspace_commands() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// With `--host` a path is on that host: the local working directory is not
-/// sent, and a relative path is refused.
 #[tokio::test]
 async fn host_commands_need_an_absolute_path() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -713,8 +684,6 @@ async fn host_commands_need_an_absolute_path() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A terminal started by the real `paseo` daemon finds that same binary
-/// first: its directory leads `PATH`, so `paseo` inside resolves to it.
 #[cfg(unix)]
 #[tokio::test]
 async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
@@ -728,8 +697,6 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
         &format!("127.0.0.1:{port}"),
         "[terminals]\nholder_linger_ms = 500\n",
     )?;
-    // A PATH that does not start with the binary's directory, as a login shell's would not. jj is
-    // often outside the system directories, such as in Homebrew's.
     let jj_dir = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .find(|dir| dir.join("jj").is_file())
         .unwrap_or_default();
@@ -793,8 +760,6 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     let term: Value = serde_json::from_str(&out).context(out.clone())?;
     let id = term["id"].as_str().context("terminal id")?;
 
-    // Attaching replays the screen (after its escape codes), which holds
-    // the script's output.
     let mut c = run(&["terminal", "attach", id]);
     c.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -818,7 +783,6 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     let dir = bin.parent().context("binary dir")?;
     assert_eq!(std::fs::canonicalize(field("FIRST=")?)?, dir, "{screen:?}");
     assert_eq!(std::fs::canonicalize(field("PASEO=")?)?, bin, "{screen:?}");
-    // `exec cat` keeps the shell's pid.
     let pid = field("PID=")?;
     let alive = |pid: &str| {
         std::process::Command::new("kill")
@@ -833,7 +797,6 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     assert_eq!(code, 0, "{err}");
     let exit = tokio::time::timeout(WAIT, daemon.wait()).await??;
     assert!(exit.success(), "graceful stop exits 0: {exit:?}");
-    // The pty-holder keeps the terminal across the restart (V6).
     assert!(alive(&pid), "terminal child {pid} died with the daemon");
 
     let mut daemon = start().await?;
@@ -844,7 +807,6 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     assert_eq!(holders.len(), 1, "{out}");
     assert_eq!(holders[0]["terminals"], json!(1), "{out}");
     let holder_pid = holders[0]["pid"].to_string();
-    // The restarted daemon rebuilt the screen from the holder's ring.
     let (code, out, err) = output(run(&["terminal", "capture", id])).await?;
     assert_eq!(code, 0, "{err}");
     assert!(out.contains("END"), "{out}");
@@ -855,8 +817,6 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     assert_eq!(code, 0, "{err}");
     let exit = tokio::time::timeout(WAIT, daemon.wait()).await??;
     assert!(exit.success(), "graceful stop exits 0: {exit:?}");
-    // The daemon still lists the exited terminal, but with no daemon for
-    // `holder_linger_ms` the holder exits by itself.
     let gone = tokio::time::timeout(WAIT, async {
         while alive(&pid) || alive(&holder_pid) {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -871,7 +831,6 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
         "terminal {pid} or pty-holder {holder_pid} still runs"
     );
 
-    // `paseo terminal rm` kills and forgets; the holder exits right away.
     let mut daemon = start().await?;
     let (code, out, err) = output(run(&["--json", "terminal", "ls"])).await?;
     assert_eq!(code, 0, "{err}");
@@ -919,16 +878,12 @@ async fn terminals_run_the_daemons_own_paseo() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `paseo daemon stop --kill-terminals` (the desktop app's quit with "keep
-/// running" off) ends the terminals too: the shell and the pty-holder exit,
-/// and the next daemon forgets the terminal.
 #[cfg(unix)]
 #[tokio::test]
 async fn daemon_stop_kill_terminals_ends_shells_and_holder() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let home = tmp.path();
     let port = free_port()?;
-    // A linger far past WAIT: the holder must exit because it holds nothing.
     write_config(
         home,
         &format!("127.0.0.1:{port}"),
@@ -1031,7 +986,6 @@ async fn health(port: u16) -> bool {
         .is_ok_and(|r| r.status().is_success())
 }
 
-/// `paseo daemon run` with `envs` and `args`, once every port in `up` answers /health.
 async fn run_daemon(
     home: &Path,
     envs: &[(&str, &str)],
@@ -1065,8 +1019,6 @@ async fn stop_daemon(home: &Path, mut child: Child) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `[server] listen` takes a list and the daemon binds each address;
-/// `--listen` beats `PASEO_LISTEN`, which beats the file.
 #[tokio::test]
 async fn listen_addresses_and_their_precedence() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -1088,8 +1040,6 @@ async fn listen_addresses_and_their_precedence() -> anyhow::Result<()> {
     let child = run_daemon(home, &[], &[], &[a, b]).await?;
     stop_daemon(home, child).await?;
 
-    // The env var replaces the file's addresses for every command: `pair`
-    // (no daemon running) prints its first address.
     let mut pair = paseo(home);
     pair.env("PASEO_LISTEN", format!("127.0.0.1:{c}, 127.0.0.1:{d}"))
         .args(["--json", "pair", "--name", "env"]);
@@ -1100,7 +1050,6 @@ async fn listen_addresses_and_their_precedence() -> anyhow::Result<()> {
         json!(format!("127.0.0.1:{c}"))
     );
 
-    // The flag (repeated, or a comma list) beats the env var.
     let listen = format!("127.0.0.1:{d},127.0.0.1:{e}");
     let env = format!("127.0.0.1:{c}");
     let child = run_daemon(
@@ -1117,8 +1066,6 @@ async fn listen_addresses_and_their_precedence() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `daemon run --allow-origin` adds exact origins to `[server] allowed_origins`
-/// (the desktop app passes `paseo://app`); other foreign origins stay refused.
 #[tokio::test]
 async fn allow_origin_flag_admits_that_origin_only() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -1157,8 +1104,6 @@ async fn allow_origin_flag_admits_that_origin_only() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A misspelled key stops the daemon with an error naming it, in `[server]`,
-/// in a feature crate's section, and at the top level.
 #[tokio::test]
 async fn config_typos_refuse_to_start() -> anyhow::Result<()> {
     for (config, needle) in [
@@ -1187,7 +1132,6 @@ async fn config_typos_refuse_to_start() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `debug dump` reads the database without the daemon's help and hides secrets.
 #[tokio::test]
 async fn debug_dump_prints_tables_and_redacts_secrets() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -1235,7 +1179,6 @@ async fn debug_dump_prints_tables_and_redacts_secrets() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `paseo call` prints the method's result as JSON.
 #[tokio::test]
 async fn call_prints_the_result() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -1268,8 +1211,6 @@ async fn call_prints_the_result() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `token issue`, `list` and `revoke` through the daemon; a revoked token
-/// can no longer connect.
 #[tokio::test]
 async fn token_issue_list_revoke() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -1310,9 +1251,6 @@ async fn token_issue_list_revoke() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Serve a signed release feed on an ephemeral port: `/manifest.json` lists
-/// `version` for this host's target, `/bin` is `bytes`. Returns the feed URL
-/// and the base64 public key of the test key it was signed with.
 async fn signed_feed(version: &str, bytes: Vec<u8>) -> anyhow::Result<(String, String)> {
     use base64::Engine as _;
     use ring::signature::KeyPair as _;
@@ -1355,7 +1293,6 @@ fn write_exe(path: &Path, contents: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `paseo call <method> <params>` on the daemon of `home`, as JSON.
 async fn call_json(home: &Path, method: &str, params: Value) -> anyhow::Result<Value> {
     let mut c = paseo(home);
     c.args(["call", method, &params.to_string()]);
@@ -1366,11 +1303,6 @@ async fn call_json(home: &Path, method: &str, params: Value) -> anyhow::Result<V
     Ok(serde_json::from_str(&out)?)
 }
 
-/// `cluster.update` across two real daemons, each started from its own
-/// installed "binary" (a script that execs the test build). Each host
-/// downloads the signed release from a local feed, swaps its binary keeping
-/// `.prev`, restarts in place under the same pid, and rejoins reporting the
-/// new version; the coordinator goes last.
 #[cfg(unix)]
 #[tokio::test]
 async fn cluster_update_rolls_every_host_to_a_signed_release() -> anyhow::Result<()> {
@@ -1462,8 +1394,6 @@ async fn cluster_update_rolls_every_host_to_a_signed_release() -> anyhow::Result
     .context("the cluster never formed")?;
     let pids: Vec<Value> = [a, b].iter().map(|h| json!(h.3.id())).collect();
 
-    // Seed the host that updates first with real state and a terminal that is
-    // still running when the new daemon takes over.
     let repo = common::init_repo(&b.0)?;
     let opened = call_json(&b.0, "project.open", json!({"path": repo})).await?;
     let workspace = opened["workspace"]["id"].as_str().context("workspace id")?;
@@ -1515,8 +1445,6 @@ async fn cluster_update_rolls_every_host_to_a_signed_release() -> anyhow::Result
         .map(|h| h.iter().map(|h| &h["status"]).collect())
         .unwrap_or_default();
     assert_eq!(statuses, [&json!("updated"), &json!("restarting")], "{r}");
-    // Beta is back on the new version when the call returns; alpha restarts
-    // after the reply.
     tokio::time::timeout(Duration::from_secs(60), async {
         while !reachable(&a.0, NEW).await {
             tokio::time::sleep(Duration::from_millis(200)).await;

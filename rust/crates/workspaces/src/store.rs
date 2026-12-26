@@ -1,5 +1,3 @@
-//! `projects` and `workspaces` tables, plus their collection topics.
-
 use paseo_core::db::Migrations;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
@@ -13,31 +11,18 @@ use serde_json::json;
 pub const PROJECTS: &str = "projects";
 pub const WORKSPACES: &str = "workspaces";
 
-/// This crate's tables (W2): `projects`, `workspaces`, `jj_op_labels`
-/// (`checkpoints` is the pre-jj one, unused).
-/// Append steps; never edit a released one.
 pub static MIGRATIONS: Migrations = Migrations {
     owner: "workspaces",
     steps: &[
-        // 1: the v3.0 baseline.
         baseline,
-        // 2: checkpoints are labelled jj operations (docs/jj.md).
         crate::vcs::ops::migrate,
-        // 3: favorites.
         add_favorite,
-        // 4: jj (docs/jj.md): branches become bookmarks, worktrees jj workspaces.
         jj,
-        // 5: when a client last opened the workspace (`workspace.open`).
         add_last_opened_at,
-        // 6: what an archive took down, so unarchive can bring it back; who created it.
         add_archive_record,
-        // 7: preserve the derived name across project renames and resets.
         add_custom_name,
-        // 8: background workspaces: hidden from default listings until asked for.
         add_background,
-        // 9: hidden workspaces, kept out of the app's sidebar until opened.
         add_hidden,
-        // 10: Git placement for a managed directory, including a detached HEAD.
         add_local_checkout,
     ],
 };
@@ -46,14 +31,11 @@ pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
     ctx.db.migrate(&[&MIGRATIONS])
 }
 
-/// `favorite` first shipped inside the baseline by mistake, so databases made
-/// by that build already have it, and bakery's was added by hand; skip it then.
 fn add_favorite(c: &Connection) -> anyhow::Result<()> {
     let has: bool = c
         .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'favorite'")?
         .exists([])?;
     if !has {
-        // 1: starred by a user; shown in the Favorites group on every device.
         c.execute_batch("ALTER TABLE workspaces ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0;")?;
     }
     Ok(())
@@ -69,9 +51,6 @@ fn add_last_opened_at(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Step 6. `archived_at`: unix ms of the last archive. `archived_change`: the jj change a
-/// daemon-made workspace is recreated on. `archived_agents`: JSON array of the agent ids the
-/// archive took down. `origin`: JSON `MessageOrigin` of whoever created the workspace.
 fn add_archive_record(c: &Connection) -> anyhow::Result<()> {
     for (name, ty) in [
         ("archived_at", "INTEGER"),
@@ -89,7 +68,6 @@ fn add_archive_record(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Step 9. Existing workspaces are shown.
 fn add_hidden(c: &Connection) -> anyhow::Result<()> {
     let has: bool = c
         .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'hidden'")?
@@ -100,7 +78,6 @@ fn add_hidden(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Step 8. Existing workspaces are foreground.
 fn add_background(c: &Connection) -> anyhow::Result<()> {
     let has: bool = c
         .prepare("SELECT 1 FROM pragma_table_info('workspaces') WHERE name = 'background'")?
@@ -176,10 +153,6 @@ fn baseline(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Step 4. A git worktree's branch is a bookmark once its repo is
-/// converted (`jj git init` imports branches), so `branch` carries over as
-/// `bookmark`. The Main workspace's branch was whatever it had checked out,
-/// usually trunk: never a default push target, so it goes.
 fn jj(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "ALTER TABLE projects DROP COLUMN git;
@@ -266,8 +239,6 @@ fn ws_row(r: &Row) -> rusqlite::Result<Workspace> {
     })
 }
 
-/// The stored origin; a workspace an agent created before origins were recorded still names
-/// that agent through `created_by`.
 fn origin(stored: Option<String>, created_by: Option<String>) -> Option<MessageOrigin> {
     stored
         .and_then(|o| serde_json::from_str(&o).ok())
@@ -280,8 +251,6 @@ fn kind_str(k: WorkspaceKind) -> &'static str {
         WorkspaceKind::Added => "added",
     }
 }
-
-// ---------------------------------------------------------------- projects
 
 pub async fn project(ctx: &Ctx, id: &str) -> ApiResult<Project> {
     let id = id.to_string();
@@ -303,7 +272,6 @@ pub async fn project_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Project>
         .map_err(internal)
 }
 
-/// Projects whose normalized remote is `remote`, oldest first.
 pub async fn projects_by_remote(ctx: &Ctx, remote: &str) -> ApiResult<Vec<Project>> {
     let remote = remote.to_string();
     let q = format!("SELECT {PROJECT_COLS} FROM projects WHERE remote=?1 ORDER BY created_at");
@@ -317,9 +285,6 @@ pub async fn projects_by_remote(ctx: &Ctx, remote: &str) -> ApiResult<Vec<Projec
         .map_err(internal)
 }
 
-/// Record what a reopen found: whether the project is a jj repo now, and its
-/// normalized remote. Publishes the row when it changed, or when
-/// `republish` (a derived field such as `root_commit` changed).
 pub async fn refresh_project(
     ctx: &Ctx,
     id: &str,
@@ -379,8 +344,6 @@ pub async fn projects(ctx: &Ctx) -> ApiResult<Vec<Project>> {
         .map_err(internal)
 }
 
-/// Insert a project together with its Main workspace (`main_jj`: the jj
-/// workspace at the project root).
 pub async fn insert_project(
     ctx: &Ctx,
     path: &str,
@@ -443,7 +406,6 @@ pub async fn insert_project(
     Ok((p, w))
 }
 
-/// Forget a project and its workspaces. Files are untouched.
 pub async fn remove_project(ctx: &Ctx, id: &str) -> ApiResult<()> {
     let id = id.to_string();
     let found = ctx
@@ -472,8 +434,6 @@ pub async fn remove_project(ctx: &Ctx, id: &str) -> ApiResult<()> {
     }
 }
 
-/// Bind full ancestor paths, so e.g. /repo never matches /repo-copy. For
-/// multiple workspaces at the same path use the same order as workspace_by_path.
 pub(super) async fn active_workspace_containing(
     ctx: &Ctx,
     path: &std::path::Path,
@@ -495,7 +455,6 @@ pub(super) async fn active_workspace_containing(
         .map_err(internal)
 }
 
-/// The workspace at `path`, archived or not.
 pub async fn workspace_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Workspace>> {
     let path = path.to_string();
     let q = format!(
@@ -507,18 +466,11 @@ pub async fn workspace_by_path(ctx: &Ctx, path: &str) -> ApiResult<Option<Worksp
         .map_err(internal)
 }
 
-// ---------------------------------------------------------------- workspaces
-
-/// Stored columns a `Workspace` does not carry.
 #[derive(Default)]
 pub struct Insert {
-    /// The creating agent's `<host>/<agent id>`.
     pub created_by: Option<String>,
-    /// `workspace.create`'s idempotency key.
     pub create_op: Option<String>,
-    /// The bookmark name is a generated placeholder that autoname may rename.
     pub auto_bookmark: bool,
-    /// The title is a placeholder the daemon picked, which autoname may replace.
     pub title_auto: bool,
 }
 
@@ -562,46 +514,29 @@ pub async fn insert_workspace(ctx: &Ctx, w: &Workspace, x: Insert) -> ApiResult<
         .map_err(internal)
 }
 
-/// One field of a workspace. Writers change only the column they own, so a
-/// slow writer (autoname waiting on an LLM, the status watcher) never puts
-/// back fields someone else changed meanwhile.
 pub enum WsField {
     ManagedCheckout {
         checkout: Option<paseo_protocol::types::LocalCheckout>,
         jj: Option<WorkspaceJjInfo>,
     },
-    /// A title someone chose; autoname never replaces it.
     Title(String),
-    /// Autoname's title: set only while the title is still the placeholder
-    /// `old` and the workspace is active. Once set it is no placeholder.
     AutoTitle {
         title: String,
         old: String,
     },
     Bookmark(String),
-    /// Archived at `at` (unix ms), taking down agents `agents`. Only an active workspace
-    /// changes: archiving again keeps the first archive's record.
     Archive {
         at: i64,
         agents: Vec<String>,
     },
-    /// Active again; the archive record is cleared.
     Unarchived,
-    /// A client opened the workspace at this time (unix ms).
     LastOpened(i64),
-    /// The jj workspace behind it (its name changes on autoname, and a Main
-    /// workspace gains one when its repo is converted).
     Jj(Option<WorkspaceJjInfo>),
-    /// Archive when the workspace's pull request merges (paseo-forge watches it).
     AutoArchiveOnMerge(bool),
-    /// Starred (Favorites group).
     Favorite(bool),
-    /// Kept out of the app's sidebar.
     Hidden(bool),
 }
 
-/// Apply one field change; publishes the row when it changed. Returns the
-/// current row either way.
 pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspace> {
     let id = id.to_string();
     let found = ctx
@@ -609,7 +544,6 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
         .write(move |tx| {
             let n = match &field {
                 WsField::ManagedCheckout{checkout,jj} => {
-                    // NULL is no repository. The empty string denotes a detached HEAD.
                     let branch = checkout.as_ref().map(|c|c.branch.as_deref().unwrap_or_default());
                     let name = jj.as_ref().map(|j|&j.name);
                     let colocated = jj.as_ref().is_some_and(|j|j.colocated);
@@ -649,8 +583,6 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
                     "UPDATE workspaces SET hidden=?2 WHERE id=?1 AND hidden<>?2",
                     params![id, h],
                 )?,
-                // At most once a minute: a write inside the minute changes no row, so it
-                // neither persists nor publishes.
                 WsField::LastOpened(at) => tx.execute(
                     "UPDATE workspaces SET last_opened_at=?2 WHERE id=?1
                      AND (last_opened_at IS NULL OR last_opened_at <= ?2 - 60000)",
@@ -679,13 +611,9 @@ pub async fn set_field(ctx: &Ctx, id: &str, field: WsField) -> ApiResult<Workspa
     found.ok_or_else(|| ApiError::not_found("no such workspace"))
 }
 
-/// What an archive took down, kept until the workspace is active again.
 #[derive(Debug, Default)]
 pub struct ArchiveRecord {
-    /// The jj change a daemon-made workspace is recreated on.
     pub change: Option<String>,
-    /// The agents the archive archived; `None` when nothing was recorded: the workspace is
-    /// active, or an archive from before the daemon recorded them.
     pub agents: Option<Vec<String>>,
 }
 
@@ -710,8 +638,6 @@ pub async fn archive_record(ctx: &Ctx, id: &str) -> ApiResult<ArchiveRecord> {
     })
 }
 
-/// Record the change an archived workspace is recreated on. Clients never see it, so
-/// nothing is published.
 pub async fn set_archived_change(ctx: &Ctx, id: &str, change: &str) -> ApiResult<()> {
     let (id, change) = (id.to_string(), change.to_string());
     ctx.db
@@ -726,7 +652,6 @@ pub async fn set_archived_change(ctx: &Ctx, id: &str, change: &str) -> ApiResult
         .map_err(internal)
 }
 
-/// The workspace an earlier `workspace.create` with this `op` made.
 pub async fn workspace_by_op(ctx: &Ctx, op: &str) -> ApiResult<Option<Workspace>> {
     let op = op.to_string();
     let q = format!("SELECT {WS_COLS} FROM workspaces WHERE create_op=?1");
@@ -736,9 +661,6 @@ pub async fn workspace_by_op(ctx: &Ctx, op: &str) -> ApiResult<Option<Workspace>
         .map_err(internal)
 }
 
-/// Take the right to rename workspace `id`'s placeholder bookmark
-/// `bookmark`: true once, while the bookmark is still that placeholder and
-/// the workspace is active.
 pub async fn claim_auto_bookmark(ctx: &Ctx, id: &str, bookmark: &str) -> ApiResult<bool> {
     let (id, bookmark) = (id.to_string(), bookmark.to_string());
     ctx.db
@@ -752,7 +674,6 @@ pub async fn claim_auto_bookmark(ctx: &Ctx, id: &str, bookmark: &str) -> ApiResu
         .map_err(internal)
 }
 
-/// True when `agent` (`<host>/<agent id>`) created workspace `id`.
 pub async fn created_by(ctx: &Ctx, id: &str, agent: &str) -> ApiResult<bool> {
     let (id, agent) = (id.to_string(), agent.to_string());
     ctx.db
@@ -769,8 +690,6 @@ pub async fn created_by(ctx: &Ctx, id: &str, agent: &str) -> ApiResult<bool> {
         .map_err(internal)
 }
 
-/// Whether autoname has anything left to replace: an active workspace whose
-/// title or bookmark is still a placeholder.
 pub async fn has_placeholder(ctx: &Ctx, id: &str) -> ApiResult<bool> {
     let id = id.to_string();
     ctx.db
@@ -798,9 +717,6 @@ pub async fn workspace(ctx: &Ctx, id: &str) -> ApiResult<Workspace> {
     found.ok_or_else(|| ApiError::not_found("no such workspace"))
 }
 
-/// One workspace read from the host database at `path` without taking a
-/// writer: for a process that does not own that database, such as the agent
-/// session holder, which keeps workspace references by stable id.
 pub fn read_workspace(path: &std::path::Path, id: &str) -> ApiResult<Workspace> {
     paseo_core::db::read_host(path, |c| {
         let q = format!("SELECT {WS_COLS} FROM workspaces WHERE id=?1");
@@ -810,8 +726,6 @@ pub fn read_workspace(path: &std::path::Path, id: &str) -> ApiResult<Workspace> 
     .ok_or_else(|| ApiError::not_found("no such workspace"))
 }
 
-/// [`created_by`] from the host database at `path`, read without a writer:
-/// for the agent holder, which does not own the workspaces.
 pub fn read_created_by(path: &std::path::Path, id: &str, agent: &str) -> ApiResult<bool> {
     paseo_core::db::read_host(path, |c| {
         c.query_row(
@@ -825,7 +739,6 @@ pub fn read_created_by(path: &std::path::Path, id: &str, agent: &str) -> ApiResu
     .map_err(internal)
 }
 
-/// Workspaces, optionally for one project. `archived = None` lists all.
 pub async fn workspaces(
     ctx: &Ctx,
     project_id: Option<String>,
@@ -850,7 +763,6 @@ pub async fn main_workspace(ctx: &Ctx, project_id: &str) -> ApiResult<Workspace>
         .await?
         .into_iter()
         .filter(|w| w.kind == WorkspaceKind::Main)
-        // Opening a directory should not resurrect archived sessions when a sibling is active.
         .min_by_key(|w| w.archived)
         .ok_or_else(|| ApiError::not_found("project has no main workspace"))
 }
@@ -912,7 +824,6 @@ mod migration_tests {
             columns(&c)?.iter().filter(|n| *n == "background").count(),
             1
         );
-        // Existing rows read as visible workspaces.
         c.execute_batch(
             "INSERT INTO projects (id, path, name, created_at) VALUES ('p', '/p', 'p', 0);
              INSERT INTO workspaces (id, project_id, kind, path, title, archived, created_by_daemon, created_at, favorite, auto_archive_on_merge)
@@ -943,7 +854,6 @@ mod migration_tests {
         assert_eq!(columns(&c)?.iter().filter(|n| *n == "hidden").count(), 1);
         add_local_checkout(&c)?;
         c.prepare(&format!("SELECT {WS_COLS} FROM workspaces"))?;
-        // Existing rows read as shown in the sidebar.
         c.execute_batch(
             "INSERT INTO projects (id, path, name, created_at) VALUES ('p', '/p', 'p', 0);
              INSERT INTO workspaces (id, project_id, kind, path, title, archived, created_by_daemon, created_at, favorite, auto_archive_on_merge)
@@ -961,8 +871,6 @@ mod migration_tests {
 mod tests {
     use super::*;
 
-    /// A v3.0 store: a worktree's branch becomes its bookmark, Main's goes,
-    /// and nothing has a jj workspace until the repo is opened again.
     #[test]
     fn jj_step_carries_branches_over_as_bookmarks() -> anyhow::Result<()> {
         let c = Connection::open_in_memory()?;

@@ -1,46 +1,29 @@
-//! ACP form elicitations (`elicitation/create`) shown as question permission
-//! items. claude-agent-acp asks AskUserQuestion this way (fields
-//! `question_<n>` plus a free-text `question_<n>_custom`), codex-acp asks its
-//! user-input questions this way (fields named by question id plus a
-//! `<id>_note` free-text field). Any other form whose fields are all strings,
-//! single selects or multi selects is shown the same way; forms with other
-//! field types, or larger than the caps below, are not supported.
-
 use std::collections::{BTreeMap, HashSet};
 
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value, json};
 
-/// The options of the question item: answer with `answers`, or skip.
 pub const SUBMIT: &str = "submit";
 pub const DISMISS: &str = "dismiss";
 
-/// Where [`property_order`] leaves the form's field order in the params.
 pub const ORDER_KEY: &str = "_paseo_property_order";
 
-/// Caps on a form Paseo shows: questions, schema properties, options per
-/// question, and bytes per string (field names, titles, labels, message).
 const MAX_QUESTIONS: usize = 20;
 const MAX_PROPERTIES: usize = 2 * MAX_QUESTIONS;
 const MAX_OPTIONS: usize = 100;
 const MAX_TEXT: usize = 4096;
-/// Bytes per answer.
 pub const MAX_ANSWER: usize = 8192;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
-    /// What the form shows (the option's `title`).
     pub label: String,
-    /// What goes in the reply (the option's `const`).
     pub value: String,
     pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Question {
-    /// The form field the answer goes in.
     pub field: String,
-    /// The free-text field for an answer that is not an option.
     pub custom_field: Option<String>,
     pub question: String,
     pub header: Option<String>,
@@ -48,9 +31,6 @@ pub struct Question {
     pub multi_select: bool,
 }
 
-/// The keys of `params.requestedSchema.properties` in the order the agent
-/// sent them, from the raw `elicitation/create` message (`serde_json::Value`
-/// sorts object keys). `None` when the line has no such object.
 pub fn property_order(line: &str) -> Option<Vec<String>> {
     #[derive(serde::Deserialize)]
     struct Msg {
@@ -93,10 +73,6 @@ fn long(s: &str) -> bool {
     s.len() > MAX_TEXT
 }
 
-/// The questions of a form request (`elicitation/create` params), or `None`
-/// when it is not a form Paseo can show. `tool_input` is the asking tool
-/// call's input: AskUserQuestion's `questions` there carry the full question
-/// text and header, and their order.
 pub fn parse(params: &Value, tool_input: Option<&Value>) -> Option<Vec<Question>> {
     if params.get("mode").and_then(Value::as_str).unwrap_or("form") != "form" {
         return None;
@@ -110,7 +86,6 @@ pub fn parse(params: &Value, tool_input: Option<&Value>) -> Option<Vec<Question>
         return None;
     }
 
-    // Free-text companions of a select field.
     let mut custom: BTreeMap<String, String> = BTreeMap::new();
     for (key, p) in props {
         let codex = &p["_meta"]["codex"];
@@ -130,8 +105,6 @@ pub fn parse(params: &Value, tool_input: Option<&Value>) -> Option<Vec<Question>
             custom.insert(key.clone(), base);
         }
     }
-    // The agent's order; `question_10` after `question_9` when every field
-    // is numbered (the order may be unknown).
     let mut keys: Vec<&String> = props.keys().filter(|k| !custom.contains_key(*k)).collect();
     if keys.iter().all(|k| numbered(k).is_some()) {
         keys.sort_by_key(|k| numbered(k));
@@ -143,7 +116,6 @@ pub fn parse(params: &Value, tool_input: Option<&Value>) -> Option<Vec<Question>
         return None;
     }
 
-    // AskUserQuestion's own questions, matched to fields by id or index.
     let tool: Vec<&Value> = tool_input
         .and_then(|i| i["questions"].as_array())
         .map(|q| q.iter().collect())
@@ -182,8 +154,6 @@ pub fn parse(params: &Value, tool_input: Option<&Value>) -> Option<Vec<Question>
                 .map(|(c, _)| c.clone());
             let title = str_of(&p["title"]);
             let description = str_of(&p["description"]);
-            // claude-agent-acp titles a field with the header and describes
-            // it with the question (none for a lone question: the message).
             let claude = custom_field
                 .as_ref()
                 .is_some_and(|c| c.ends_with("_custom"));
@@ -230,10 +200,6 @@ pub fn parse(params: &Value, tool_input: Option<&Value>) -> Option<Vec<Question>
     (!questions.iter().any(too_big)).then_some(questions)
 }
 
-/// The options of a select field and whether it is a multi select; no
-/// options for a plain string field (or an unsupported one). Each option is
-/// labelled by its title (`enumNames` for a legacy enum), or by its value
-/// when titles are missing or two options share one.
 fn select(p: &Value) -> (Vec<Choice>, bool) {
     let multi = p["type"] == "array";
     let src = if multi { &p["items"] } else { p };
@@ -273,7 +239,6 @@ fn str_of(v: &Value) -> Option<String> {
     v.as_str().filter(|s| !s.is_empty()).map(String::from)
 }
 
-/// `Some(n)` for `question_<n>`.
 fn numbered(key: &str) -> Option<u64> {
     key.strip_prefix("question_")
         .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?
@@ -281,8 +246,6 @@ fn numbered(key: &str) -> Option<u64> {
         .ok()
 }
 
-/// The questions as the item's `detail.questions`: `[{field, question,
-/// header?, options:[{label, description?}], multi_select, allow_other}]`.
 pub fn detail_questions(questions: &[Question]) -> Vec<Value> {
     questions
         .iter()
@@ -310,9 +273,6 @@ pub fn detail_questions(questions: &[Question]) -> Vec<Value> {
         .collect()
 }
 
-/// Where the answers go, aligned with [`detail_questions`]: `[{field,
-/// custom_field?, values?}]`, `values` being the options' reply values
-/// when one differs from its label.
 pub fn fields(questions: &[Question]) -> Vec<Value> {
     questions
         .iter()
@@ -329,8 +289,6 @@ pub fn fields(questions: &[Question]) -> Vec<Value> {
         .collect()
 }
 
-/// The position of the question `key` names: its field name, question text
-/// or header, in that order of preference.
 fn question_index(questions: &[Value], fields: &[Value], key: &str) -> Option<usize> {
     fields
         .iter()
@@ -339,9 +297,6 @@ fn question_index(questions: &[Value], fields: &[Value], key: &str) -> Option<us
         .or_else(|| questions.iter().position(|q| q["header"] == key))
 }
 
-/// The answers of a question item's `data`, one per question in order:
-/// the trimmed text answered (keyed as `accept_content` takes them), `None`
-/// when left blank.
 pub fn answer_list(data: &Value, answers: &BTreeMap<String, String>) -> Vec<Option<String>> {
     let questions = data["detail"]["questions"]
         .as_array()
@@ -359,15 +314,6 @@ pub fn answer_list(data: &Value, answers: &BTreeMap<String, String>) -> Vec<Opti
     out
 }
 
-/// The `content` of an `accept` reply from a question item's `data` and the
-/// answers keyed by field name, question text or header (in that order of
-/// preference). A select answer that is not an option goes in the free-text
-/// field. A multi-select answer is the chosen labels joined with `", "`,
-/// then any free text (as the app's question form sends it): the leading
-/// parts that are labels are picks (a label may itself contain `", "`, the
-/// longest match wins) and the rest is free text. Free text that starts
-/// with `"<label>, "` reads as that pick plus the rest; nothing in the
-/// joined string can tell the two apart.
 pub fn accept_content(data: &Value, answers: &BTreeMap<String, String>) -> Result<Value, String> {
     let questions = data["detail"]["questions"].as_array();
     let fields = data["fields"].as_array();
@@ -438,15 +384,11 @@ pub fn accept_content(data: &Value, answers: &BTreeMap<String, String>) -> Resul
     Ok(Value::Object(content))
 }
 
-/// Split `"A, B, typed text"` into the leading option labels and the free
-/// text after them. A label may itself contain `", "`: the longest run of
-/// parts that is a label wins.
 fn split_picks<'a>(text: &str, labels: &[&'a str]) -> (Vec<&'a str>, Option<String>) {
     if let Some(l) = labels.iter().find(|l| **l == text) {
         return (vec![l], None);
     }
     let parts: Vec<&str> = text.split(", ").collect();
-    // No label spans more parts than this.
     let span = labels
         .iter()
         .map(|l| l.matches(", ").count() + 1)
@@ -527,7 +469,6 @@ mod tests {
             accept_content(&data, &typed)?,
             json!({"question_0_custom": "Neither"})
         );
-        // Keyed by field name.
         let by_field = answers(&[("question_0", "Narrow")]);
         assert_eq!(
             accept_content(&data, &by_field)?,
@@ -537,7 +478,6 @@ mod tests {
         assert!(accept_content(&data, &unknown).is_err());
         let twice = answers(&[("question_0", "Wide"), ("Path", "Wide")]);
         assert!(accept_content(&data, &twice).is_err());
-        // In question order, whichever way each is keyed.
         let mixed = answers(&[("Langs", " Rust, Go "), ("question_0", "Narrow")]);
         assert_eq!(
             answer_list(&data, &mixed),
@@ -553,7 +493,6 @@ mod tests {
         let qs = parse(&claude_params(), None).ok_or("no form")?;
         assert_eq!(qs[0].question, "Which path?");
         assert_eq!(qs[0].header.as_deref(), Some("Path"));
-        // A lone question's text is the message.
         let one = json!({"mode": "form", "message": "Which path?", "requestedSchema": {"properties": {
             "question_0": {"type": "string", "title": "Path", "oneOf": [{"const": "A", "title": "A"}]},
             "question_0_custom": {"type": "string", "title": "Other"}}}});
@@ -590,7 +529,6 @@ mod tests {
             accept_content(&data_of(&qs), &a)?,
             json!({"q_a": "Mo", "q_b_note": "Teal"})
         );
-        // Without the order the keys sort.
         params[ORDER_KEY] = Value::Null;
         assert_eq!(parse(&params, None).ok_or("no form")?[0].field, "q_a");
         Ok(())
@@ -651,7 +589,6 @@ mod tests {
         let qs = parse(&claude_params(), None).ok_or("no form")?;
         let data = data_of(&qs);
         let cases = [
-            // Free text that mentions a label stays free text.
             (
                 "Zig, then Rust",
                 json!({"question_1_custom": "Zig, then Rust"}),

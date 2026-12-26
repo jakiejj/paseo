@@ -1,6 +1,3 @@
-//! The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. A port of
-//! `internal/storage.ts` and `internal/directories.ts`.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::io;
@@ -17,8 +14,6 @@ use tokio_util::sync::CancellationToken;
 use super::secrets::InstanceSecrets;
 use super::{InstanceError, InstanceResult};
 
-/// `PROVIDER_ID_PATTERN`, `/^[a-z][a-z0-9-]*$/`. It has no separators or dots, so a valid id
-/// cannot leave `providers/`.
 pub fn valid_id(id: &str) -> bool {
     id.starts_with(|c: char| c.is_ascii_lowercase())
         && id
@@ -26,29 +21,23 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Work one state registered, until its guard drops.
 struct Running {
     generation: u64,
     done: CancellationToken,
 }
 
-/// The one state of an id that may be used.
 struct Current {
     generation: u64,
-    /// Cancelled when the state is retired or replaced.
     gone: CancellationToken,
 }
 
 pub struct InstanceStorage {
     root: PathBuf,
     secrets: InstanceSecrets,
-    /// Everything that deletes an id's state holds its lane, so a claim and a retirement of the
-    /// same id never interleave. Fair: they run in the order they were asked for.
     lanes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     current: Mutex<HashMap<String, Current>>,
     generations: AtomicU64,
     running: Mutex<HashMap<String, Vec<Running>>>,
-    /// Ids whose removal failed in this process: the next claim of one removes it first.
     failed: Mutex<HashSet<String>>,
 }
 
@@ -65,7 +54,6 @@ impl InstanceStorage {
         })
     }
 
-    /// The directory of instance `id`, without creating it or claiming its state.
     pub fn directory_path(&self, id: &str) -> InstanceResult<PathBuf> {
         if !valid_id(id) {
             return Err(InstanceError::Failed(format!(
@@ -75,10 +63,7 @@ impl InstanceStorage {
         Ok(self.root.join(id))
     }
 
-    /// The state of instance `id` when it runs as `base`. Asking for the same id again replaces
-    /// the earlier state: only the newest one can be used or retired.
     pub fn for_instance(self: &Arc<Self>, id: &str, base: &str) -> InstanceResult<InstanceState> {
-        // An invalid id never reaches the secrets file or the filesystem.
         let directory = self.directory_path(id)?;
         let mut current = lock(&self.current);
         let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
@@ -106,7 +91,6 @@ impl InstanceStorage {
         lock(&self.lanes).entry(id.to_owned()).or_default().clone()
     }
 
-    /// Wait for the work of every state of `id` up to `generation`; newer states wait on us.
     async fn settle_work(&self, id: &str, generation: u64) {
         let waits: Vec<_> = lock(&self.running)
             .get(id)
@@ -125,7 +109,6 @@ impl InstanceStorage {
             return Ok(());
         }
         let directory = self.directory_path(id)?;
-        // Links inside are unlinked, never followed.
         tokio::task::spawn_blocking(move || std::fs::remove_dir_all(directory))
             .await
             .map_err(|error| InstanceError::Failed(error.to_string()))?
@@ -135,8 +118,6 @@ impl InstanceStorage {
             })
     }
 
-    /// Delete the directory and the keys, both even when the first fails, so one stuck file never
-    /// keeps the keys.
     async fn remove_state(&self, id: &str) -> InstanceResult<()> {
         let directory = self.remove_owned_directory(id).await;
         let secrets = match directory {
@@ -151,8 +132,6 @@ impl InstanceStorage {
         }
     }
 
-    /// Take the id over for `base`. Nothing is handed over while anything of a previous state may
-    /// remain.
     async fn claim(&self, id: &str, base: &str) -> InstanceResult<()> {
         let owner = self.secrets.owner(id)?;
         let pending = lock(&self.failed).contains(id) || self.secrets.has_pending_deletion(id)?;
@@ -178,7 +157,6 @@ impl InstanceStorage {
         self.secrets.set_owner(id, base)
     }
 
-    /// Create the directory (mode 0700) if needed. A folder Paseo did not create is never adopted.
     fn ensure_directory(&self, id: &str, directory: &Path) -> InstanceResult<()> {
         fsutil::private_dir(&self.root)?;
         if self.secrets.owns_directory(id)? {
@@ -201,13 +179,11 @@ impl InstanceStorage {
             _ => error.into(),
         })?;
         self.secrets.record_directory(id).inspect_err(|_| {
-            // Only undo our exclusive creation, and only while the directory is empty.
             let _ = std::fs::remove_dir(directory);
         })
     }
 }
 
-/// Keeps a retirement, and a newer state taking the id over, waiting while it lives.
 pub struct WorkGuard {
     storage: Arc<InstanceStorage>,
     id: String,
@@ -227,9 +203,6 @@ impl Drop for WorkGuard {
     }
 }
 
-/// The saved state of one instance as one provider sees it. Every operation first waits for any
-/// removal of the id, refuses after a failed one, and takes the id over from another provider, so
-/// a caller cannot read or write state that belongs to someone else.
 pub struct InstanceState {
     storage: Arc<InstanceStorage>,
     id: String,
@@ -237,13 +210,11 @@ pub struct InstanceState {
     directory: PathBuf,
     generation: u64,
     gone: CancellationToken,
-    /// Set under the id's lane.
     claimed: Mutex<bool>,
     ensuring: tokio::sync::Mutex<()>,
 }
 
 impl InstanceState {
-    /// Register work that uses this state, such as a launch running provider hooks.
     pub fn track(&self) -> WorkGuard {
         let done = CancellationToken::new();
         lock(&self.storage.running)
@@ -260,7 +231,6 @@ impl InstanceState {
         }
     }
 
-    /// Whether this state was retired or replaced by a newer one. Neither accepts further use.
     pub fn is_retired(&self) -> bool {
         self.gone.is_cancelled()
     }
@@ -279,14 +249,12 @@ impl InstanceState {
     async fn open(&self) -> InstanceResult<()> {
         self.assert_not_retired()?;
         let lane = self.storage.lane(&self.id);
-        // A retirement holds the lane while it waits for this state's work, which may be us.
         let _guard = tokio::select! {
             biased;
             _ = self.gone.cancelled() => return Err(self.removed()),
             guard = lane.lock() => guard,
         };
         if !*lock(&self.claimed) {
-            // A hook of the state this one replaced may still be using the directory.
             tokio::select! {
                 biased;
                 _ = self.gone.cancelled() => return Err(self.removed()),
@@ -298,23 +266,19 @@ impl InstanceState {
         self.assert_not_retired()
     }
 
-    /// Create the directory if needed and return its path.
     pub async fn ensure_directory(&self) -> InstanceResult<PathBuf> {
         self.open().await?;
-        // Between creating the directory and recording it, it looks like a folder the user owns.
         let _ensuring = self.ensuring.lock().await;
         self.assert_not_retired()?;
         self.storage.ensure_directory(&self.id, &self.directory)?;
         Ok(self.directory.clone())
     }
 
-    /// Everything stored for the instance.
     pub async fn read_secrets(&self) -> InstanceResult<BTreeMap<String, String>> {
         self.open().await?;
         self.storage.secrets.get(&self.id)
     }
 
-    /// A string stores a secret, `None` clears it, and keys left out stay as they are.
     pub async fn set_secrets(
         &self,
         updates: &BTreeMap<String, Option<String>>,
@@ -323,18 +287,14 @@ impl InstanceState {
         self.storage.secrets.set(&self.id, updates)
     }
 
-    /// Whether each of `keys` has a stored value.
     pub async fn secret_status(&self, keys: &[String]) -> InstanceResult<BTreeMap<String, bool>> {
         self.open().await?;
         self.storage.secrets.status(&self.id, keys)
     }
 
-    /// Retire the id: from here on this state refuses use, and a replacement waits for
-    /// [`Retirement::run`]. The place in the id's lane is taken now, not when `run` is polled.
     pub fn retire(&self) -> InstanceResult<Retirement> {
         {
             let current = lock(&self.storage.current);
-            // A state that was replaced must not delete what its replacement saved.
             if current
                 .get(&self.id)
                 .is_none_or(|current| current.generation != self.generation)
@@ -346,7 +306,6 @@ impl InstanceState {
             }
             self.gone.cancel();
         }
-        // Unconstrained: a spent task budget must not keep the first poll from queueing us.
         let mut lane = tokio::task::unconstrained(self.storage.lane(&self.id).lock_owned()).boxed();
         let turn = match (&mut lane).now_or_never() {
             Some(guard) => futures::future::ready(guard).boxed(),
@@ -364,7 +323,6 @@ impl InstanceState {
     }
 }
 
-/// What the removal of an instance may read while it runs.
 #[derive(Clone)]
 pub struct OwnedState {
     storage: Arc<InstanceStorage>,
@@ -377,8 +335,6 @@ impl OwnedState {
         self.storage.secrets.owns_directory(&self.id)
     }
 
-    /// The instance's stored secrets, or `None` when the state on disk does not belong to this
-    /// instance's provider: another provider used the id last, or nothing was ever saved under it.
     pub fn read_secrets(&self) -> InstanceResult<Option<BTreeMap<String, String>>> {
         if self.storage.secrets.owner(&self.id)?.as_deref() != Some(self.base.as_str()) {
             return Ok(None);
@@ -387,7 +343,6 @@ impl OwnedState {
     }
 }
 
-/// A retired id's removal, holding its place among the id's other work.
 pub struct Retirement {
     turn: BoxFuture<'static, OwnedMutexGuard<()>>,
     generation: u64,
@@ -395,8 +350,6 @@ pub struct Retirement {
 }
 
 impl Retirement {
-    /// Wait for the id's running work, run `before_removal`, then delete the directory and the
-    /// secrets. A failing `before_removal` is reported once they are gone.
     pub async fn run<F: Future<Output = InstanceResult<()>>>(
         self,
         before_removal: impl FnOnce(OwnedState) -> F,

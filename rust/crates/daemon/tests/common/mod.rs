@@ -1,5 +1,3 @@
-//! Shared by the daemon's test binaries: an in-process daemon on a random port.
-
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
@@ -8,14 +6,11 @@ use anyhow::bail;
 use paseo_core::client::Client;
 use paseo_core::config::Config;
 
-/// Token name the harness issues; revoke it by name.
 pub const TOKEN_NAME: &str = "test";
 
-/// A daemon from `paseo_daemon::build`, cancelled on drop.
 pub struct Daemon {
     _dir: tempfile::TempDir,
     pub home: PathBuf,
-    /// `127.0.0.1:<port>`.
     pub addr: String,
     pub url: String,
     pub token: String,
@@ -27,12 +22,9 @@ impl Daemon {
         Self::start_with(|_| String::new()).await
     }
 
-    /// `extra(home)` is appended to the config, which listens on the bound
-    /// port and keeps skills out of the real home.
     pub async fn start_with(extra: impl FnOnce(&Path) -> String) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         let home = dir.path().to_path_buf();
-        // Bind first so the MCP URL handed to agents points at the real port.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?.to_string();
         write_config(&home, &addr, &extra(&home))?;
@@ -60,10 +52,6 @@ impl Drop for Daemon {
     }
 }
 
-/// Config listening on `listen`, with skills installed under `home`, plus `extra`.
-///
-/// Provider probes are off unless `extra` has an `[agents]` table: they start the real provider
-/// CLIs installed here, whose helper processes outlive a test that is killed.
 pub fn write_config(home: &Path, listen: &str, extra: &str) -> anyhow::Result<()> {
     let agents = if extra.contains("[agents]") {
         ""
@@ -93,7 +81,6 @@ pub fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `dir/repo` with one commit of `README.md`.
 pub fn init_repo(dir: &Path) -> anyhow::Result<PathBuf> {
     let repo = dir.join("repo");
     std::fs::create_dir_all(&repo)?;
@@ -101,7 +88,6 @@ pub fn init_repo(dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::write(repo.join("README.md"), "hi\n")?;
     git(&repo, &["add", "."])?;
     git(&repo, &["commit", "-qm", "init"])?;
-    // An origin with `main`, so `trunk()` (where workspaces start) has it.
     let origin = dir.join("origin.git");
     git(dir, &["init", "-q", "--bare", &origin.to_string_lossy()])?;
     git(
@@ -110,7 +96,6 @@ pub fn init_repo(dir: &Path) -> anyhow::Result<PathBuf> {
     )?;
     git(&repo, &["push", "-q", "origin", "main"])?;
     git(&repo, &["fetch", "-q", "origin"])?;
-    // Paseo opens only jj repos; users colocate once.
     let out = std::process::Command::new("jj")
         .args(["git", "init", "--colocate"])
         .current_dir(&repo)

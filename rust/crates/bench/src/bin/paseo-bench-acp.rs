@@ -1,9 +1,3 @@
-//! ACP agent for load tests. A prompt `stream <chunks> <per_sec> <bytes> [tool_every]`
-//! streams `<chunks>` `agent_message_chunk`s of `<bytes>` bytes at `<per_sec>`
-//! chunks per second; with `tool_every`, a completed tool call is interleaved
-//! every that many chunks (each closes the open text item, like a real agent
-//! alternating text and tools). A prompt without `stream` answers "ok". Cancel stops a stream.
-
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -73,7 +67,6 @@ fn stream(
                 json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"completed","rawOutput":{"bytes":3}}),
             );
         }
-        // Pace against the start so the rate holds on average.
         let due = start + Duration::from_micros((i + 1) * 1_000_000 / rate);
         let now = Instant::now();
         if due > now {
@@ -136,8 +129,6 @@ fn main() {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let words: Vec<&str> = text.split_whitespace().collect();
-                // The daemon puts its own instructions before the user's text, so the command
-                // is the last `stream` in the prompt, not its first word.
                 let reason = match words.iter().rposition(|w| *w == "stream") {
                     Some(at) => stream(&out, &sid, &words[at + 1..], &cancelled),
                     None => {

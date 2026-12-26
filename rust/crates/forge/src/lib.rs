@@ -1,17 +1,3 @@
-//! GitHub forge through the `gh` CLI (V7, spec 3.8a and 3.8d): pull request
-//! status, create and merge, the `forge.status` topic and change-request
-//! watches that archive a workspace when its pull request merges.
-//!
-//! A pull request points at the workspace's jj bookmark (docs/jj.md,
-//! "Changed methods"): create pushes it through `jj.git.push` and passes
-//! `--head`, status asks gh for that bookmark's pull request, and the
-//! change-request watch compares the merged head with the bookmark's commit.
-//! jj workspaces keep git's `HEAD` detached, so nothing here reads it.
-//!
-//! Every `gh` call goes through a [`GhRunner`] so tests run on recorded
-//! output. gh runs in a git checkout of the repository: the workspace when it
-//! is colocated, else the project's Main workspace.
-
 mod details;
 pub mod gh;
 pub mod model;
@@ -41,29 +27,20 @@ pub use model::{ForgeStatus, PrState, PullRequest};
 pub use store::MIGRATIONS;
 
 pub const TOPIC: &str = "forge.status";
-/// Advertised while `gh` is on `PATH` and `gh auth status` succeeds.
 pub const CAPABILITY: &str = "github";
 
-/// `[forge]` in the daemon config.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ForgeConfig {
-    /// `forge.status` topic poll interval; default 60.
     #[serde(default)]
     pub status_poll_secs: Option<u64>,
-    /// Change-request watch poll interval; default 300.
     #[serde(default)]
     pub watch_poll_secs: Option<u64>,
-    /// Per `gh` run; default 30.
     #[serde(default)]
     pub gh_timeout_secs: Option<u64>,
-    /// Agent change-request watch (`change_request.subscribe`) poll
-    /// interval; default 15, as TS.
     #[serde(default)]
     pub change_request_poll_secs: Option<u64>,
 }
-
-// ---------------------------------------------------------------- params
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct WsParams {
@@ -115,8 +92,6 @@ pub struct Created {
     pub status: Option<ForgeStatus>,
 }
 
-// ---------------------------------------------------------------- service
-
 #[derive(Default)]
 struct AuthCache {
     ok: bool,
@@ -124,13 +99,10 @@ struct AuthCache {
     probing: bool,
 }
 
-/// How long a `gh auth status` answer is reused.
 const AUTH_TTL: Duration = Duration::from_secs(300);
-/// Caps on what goes into PR text generation.
 const MAX_CHANGES: usize = 50;
 const MAX_GEN_INPUT: usize = 12_000;
 
-/// A workspace's poller: (holders, wake, stop).
 type Poller = (usize, Arc<Notify>, CancellationToken);
 
 pub struct Forge {
@@ -138,14 +110,11 @@ pub struct Forge {
     gh: Arc<dyn GhRunner>,
     status_every: Duration,
     watch_every: Duration,
-    /// Workspaces with a `forge.status` subscriber.
     pollers: Mutex<HashMap<String, Poller>>,
-    /// Last status emitted per workspace, to skip unchanged ones.
     last: Mutex<HashMap<String, Value>>,
     auth: Mutex<AuthCache>,
 }
 
-/// Keeps a workspace's poller alive; dropping the last one stops it.
 struct PollGuard {
     forge: Arc<Forge>,
     workspace_id: String,
@@ -183,7 +152,6 @@ impl Forge {
         self.gh.run(dir, &args).await
     }
 
-    /// A workspace the caller may use, with its directory on disk.
     async fn workspace(&self, caller: &Caller, id: &str) -> ApiResult<Workspace> {
         self.ctx.check_workspace(caller, id).await?;
         let w = self.ctx.workspace(id).await?;
@@ -196,9 +164,6 @@ impl Forge {
         Ok(w)
     }
 
-    /// The checkout gh runs in: the workspace when it is a git worktree too,
-    /// else the project's Main workspace (non-colocated workspaces, on hosts
-    /// with git older than 2.42, have no `.git`).
     async fn gh_dir(&self, w: &Workspace) -> ApiResult<PathBuf> {
         if w.jj.as_ref().is_none_or(|j| j.colocated) {
             return Ok(PathBuf::from(&w.path));
@@ -215,8 +180,6 @@ impl Forge {
             })
     }
 
-    /// `gh pr view <bookmark>` once the workspace's bookmark is on a remote;
-    /// `bookmark: None` and `pr: None` before that.
     pub async fn fetch(&self, w: &Workspace) -> ApiResult<ForgeStatus> {
         let mut status = ForgeStatus {
             workspace_id: w.id.clone(),
@@ -227,7 +190,7 @@ impl Forge {
             return Ok(status);
         };
         if bm.remotes.is_empty() {
-            return Ok(status); // not pushed: gh has nothing to look up
+            return Ok(status);
         }
         let dir = self.gh_dir(w).await?;
         let out = self
@@ -246,7 +209,6 @@ impl Forge {
         Ok(status)
     }
 
-    /// Fetch, act on a merge transition, and publish to subscribers when it changed.
     pub async fn refresh(&self, workspace_id: &str) -> ApiResult<ForgeStatus> {
         let w = self.workspace(&Caller::Internal, workspace_id).await?;
         let status = self.fetch(&w).await?;
@@ -255,9 +217,6 @@ impl Forge {
         Ok(status)
     }
 
-    /// A topic snapshot: like `refresh`, but the result goes to the new
-    /// subscriber as its snapshot, so it is only remembered as the last sent
-    /// value instead of being emitted as a delta too.
     async fn snapshot(&self, workspace_id: &str) -> ApiResult<ForgeStatus> {
         let w = self.workspace(&Caller::Internal, workspace_id).await?;
         let status = self.fetch(&w).await?;
@@ -288,9 +247,6 @@ impl Forge {
         Ok(())
     }
 
-    /// Record the PR state; archive on an open-to-merged transition when the
-    /// workspace asked for it, its bookmark is at the merged head, and no
-    /// work sits on top of the bookmark (spec 3.8d).
     async fn observe(&self, w: &Workspace, status: &ForgeStatus) {
         let Some(pr) = &status.pr else {
             return;
@@ -338,7 +294,6 @@ impl Forge {
         }
     }
 
-    /// One pass over the change-request watches.
     pub async fn watch_pass(&self) {
         let list: Vec<Workspace> = match self
             .ctx
@@ -388,7 +343,6 @@ impl Forge {
         }
     }
 
-    /// Wake the poller of a subscribed workspace now.
     fn poke(&self, workspace_id: &str) -> bool {
         match lock(&self.pollers).get(workspace_id) {
             Some((_, wake, _)) => {
@@ -399,7 +353,6 @@ impl Forge {
         }
     }
 
-    /// `gh auth status` (gh missing counts as not authenticated).
     pub async fn probe_auth(&self) -> bool {
         let dir = std::env::temp_dir();
         let ok = match self.gh(&dir, &["auth", "status"]).await {
@@ -413,7 +366,6 @@ impl Forge {
         ok
     }
 
-    /// The cached answer; starts a probe in the background when stale.
     fn cached_auth(self: &Arc<Self>) -> bool {
         let mut a = lock(&self.auth);
         let stale = a.checked.is_none_or(|t| t.elapsed() > AUTH_TTL);
@@ -429,7 +381,6 @@ impl Forge {
 
     async fn create(&self, caller: &Caller, p: CreateParams) -> ApiResult<Created> {
         let w = self.workspace(caller, &p.workspace).await?;
-        // Creating a PR must not publish directly to its base before gh runs.
         let base = clean(p.base.clone());
         if base.as_deref().is_some_and(|b| b.starts_with('-')) {
             return Err(ApiError::bad_request("base must be a branch name"));
@@ -439,8 +390,6 @@ impl Forge {
                 "Create the pull request from a workspace with a separate bookmark",
             ));
         }
-        // gh needs the head on the remote: set the workspace's bookmark on the
-        // top of its stack and push it.
         let pushed: Pushed = self
             .ctx
             .call_internal("jj.git.push", json!({ "workspace_id": w.id }))
@@ -490,9 +439,6 @@ impl Forge {
         })
     }
 
-    /// Title and body from the pushed changes' descriptions: through the LLM
-    /// (2.17) when one is configured, else like `gh pr create --fill` (one
-    /// change: its subject and body; several: the bookmark and a list).
     async fn pr_text(
         &self,
         w: &Workspace,
@@ -526,8 +472,6 @@ impl Forge {
 
     async fn merge(&self, caller: &Caller, p: MergeParams) -> ApiResult<ForgeStatus> {
         let w = self.workspace(caller, &p.workspace).await?;
-        // Records `open` first, so the merge below is a transition the
-        // change-request watch acts on.
         let before = self.refresh(&w.id).await?;
         let pr = before
             .pr
@@ -545,11 +489,8 @@ impl Forge {
             MergeMethod::Squash => "--squash",
             MergeMethod::Rebase => "--rebase",
         };
-        // No `--delete-branch`: it checks out the base locally, which a
-        // worktree cannot do while another checkout holds it.
         let mut args = vec!["pr", "merge", &number, flag];
         if let Some(sha) = &pr.head_sha {
-            // Merge what the user saw, not a commit pushed since.
             args.extend(["--match-head-commit", sha.as_str()]);
         }
         let dir = self.gh_dir(&w).await?;
@@ -560,7 +501,6 @@ impl Forge {
         tracing::info!(workspace_id = %w.id, number = pr.number, "forge: pull request merged by request");
         match self.refresh(&w.id).await {
             Ok(s) => Ok(s),
-            // Archived on merge: the directory is gone.
             Err(_) => Ok(ForgeStatus {
                 workspace_id: w.id,
                 bookmark: before.bookmark,
@@ -574,14 +514,12 @@ fn clean(s: Option<String>) -> Option<String> {
     s.map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
-/// What `jj.git.push` answers.
 #[derive(Debug, Deserialize)]
 struct Pushed {
     bookmark: String,
     commit_id: String,
 }
 
-/// jj on the daemon's `PATH`, looked up once per process.
 async fn host_jj() -> ApiResult<Jj> {
     static TOOLS: tokio::sync::OnceCell<Tools> = tokio::sync::OnceCell::const_new();
     TOOLS
@@ -590,8 +528,6 @@ async fn host_jj() -> ApiResult<Jj> {
         .jj()
 }
 
-/// The jj workspace behind `w`; `failed_precondition` for a directory that
-/// is not one (a plain directory, or a git worktree from before jj).
 async fn jj_workspace(w: &Workspace) -> ApiResult<paseo_jj::Workspace> {
     let name = w.jj.as_ref().map(|j| j.name.clone()).ok_or_else(|| {
         ApiError::failed_precondition(format!("{} is not a jj workspace", w.path))
@@ -599,8 +535,6 @@ async fn jj_workspace(w: &Workspace) -> ApiResult<paseo_jj::Workspace> {
     Ok(paseo_jj::Workspace::new(host_jj().await?, &w.path, name))
 }
 
-/// The workspace's bookmark as jj has it; `None` before jj knows it (it
-/// exists once pushed or set) or when `w` is not a jj workspace.
 async fn bookmark(w: &Workspace) -> ApiResult<Option<Bookmark>> {
     if w.jj.is_none() {
         return Ok(None);
@@ -610,9 +544,6 @@ async fn bookmark(w: &Workspace) -> ApiResult<Option<Bookmark>> {
     Ok(ws.bookmarks().await?.into_iter().find(|b| b.name == name))
 }
 
-/// Ok when the workspace is done with the merged pull request: its bookmark
-/// is at `head`, and nothing non-empty sits between the bookmark and `@`.
-/// Else why not.
 async fn merged_and_done(w: &Workspace, head: Option<&str>) -> Result<(), String> {
     let bm = bookmark(w).await.map_err(|e| e.message)?;
     let at = bm.as_ref().and_then(|b| b.commit_id.as_deref());
@@ -628,12 +559,9 @@ async fn merged_and_done(w: &Workspace, head: Option<&str>) -> Result<(), String
     }
 }
 
-/// The changes a pull request from `commit` into `base` carries: ancestors of
-/// `commit` not on trunk, nor on `base` when one is given.
 fn pr_range(commit: &str, base: Option<&str>) -> String {
     let mut on = "trunk()".to_string();
     if let Some(b) = base {
-        // A jj string literal: JSON's escapes are a subset jj reads.
         let q = serde_json::Value::from(b).to_string();
         on.push_str(&format!(
             " | bookmarks(exact:{q}) | remote_bookmarks(exact:{q})"
@@ -642,14 +570,12 @@ fn pr_range(commit: &str, base: Option<&str>) -> String {
     format!("::{commit} ~ ::({on})")
 }
 
-/// A change on the bookmark: its description's first line and the rest.
 #[derive(Debug, Clone)]
 struct Commit {
     subject: String,
     body: String,
 }
 
-/// The described changes in `range`, oldest first, at most [`MAX_CHANGES`].
 async fn pr_commits(ws: &paseo_jj::Workspace, range: &str) -> Vec<Commit> {
     match ws.log(range, MAX_CHANGES, false).await {
         Ok(changes) => changes.iter().rev().filter_map(commit).collect(),
@@ -672,7 +598,6 @@ fn commit(c: &Change) -> Option<Commit> {
     })
 }
 
-/// `jj diff --stat` over `range`.
 async fn diff_stat(ws: &paseo_jj::Workspace, range: &str) -> Option<String> {
     let out = ws
         .read()
@@ -755,9 +680,6 @@ async fn generate(
     Ok((title, body))
 }
 
-// ---------------------------------------------------------------- registration
-
-/// Register methods, the topic and the capability with the real `gh`.
 pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     let cfg = ctx.config.section::<ForgeConfig>("forge")?;
     let gh = Arc::new(SystemGh::new(Duration::from_secs(
@@ -767,7 +689,6 @@ pub async fn init(ctx: &Ctx, reg: &mut Registry) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// [`init`] with a given gh runner (tests use recorded output).
 pub fn init_with(
     ctx: &Ctx,
     reg: &mut Registry,
@@ -886,8 +807,6 @@ pub fn init_with(
     Ok(forge)
 }
 
-/// Background work: the change-request watch loop, refresh after pushes and
-/// when a watch is turned on, and the first `gh auth status` probe.
 pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let Some(forge) = ctx.services.get::<Forge>() else {
         tracing::warn!("forge::start called without init");
@@ -899,8 +818,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     });
 
     if let Some(w) = ctx.services.get::<watches::Watches>() {
-        // Restores the saved watches and queues the digests a restart
-        // interrupted.
         w.start().await;
     }
 
@@ -908,7 +825,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     let cancel = ctx.cancel.clone();
     tokio::spawn(async move {
         loop {
-            // First pass right away: catches PRs merged while the daemon was down.
             f.watch_pass().await;
             tokio::select! {
                 _ = cancel.cancelled() => return,
@@ -955,8 +871,6 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
                         }
                     });
                 }
-                // A new watch records the PR's state now, so a later merge is
-                // a transition.
                 "workspace.updated" if ev.data["auto_archive_on_merge"] == json!(true) => {
                     let f = forge.clone();
                     tokio::spawn(async move {
@@ -972,18 +886,15 @@ pub async fn start(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Daemon shutdown: queue the change-request digests still buffered, so
-/// they reach the agents now rather than at the next start.
 pub async fn shutdown(ctx: &Ctx) {
-    if let Some(w) = ctx.services.get::<watches::Watches>() {
-        if tokio::time::timeout(Duration::from_secs(5), w.close())
+    if let Some(w) = ctx.services.get::<watches::Watches>()
+        && tokio::time::timeout(Duration::from_secs(5), w.close())
             .await
             .is_err()
-        {
-            tracing::warn!(
-                "change request digests not queued within 5s; they are queued at the next start"
-            );
-        }
+    {
+        tracing::warn!(
+            "change request digests not queued within 5s; they are queued at the next start"
+        );
     }
 }
 

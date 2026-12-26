@@ -20,6 +20,11 @@ For testing rules, see [testing.md](testing.md).
 
 ## Comments and noise
 
+- Write no comments in Rust code (`rust/crates`). The code is the source of truth, and comments make agents read everything twice. Put intent in names, types and tests. Three kinds stay:
+  - `///` on types that derive `JsonSchema` or a clap trait. That text ships as API, tool and CLI help descriptions.
+  - `COMPAT(...)`, `TEMP(...)` and `FORK(...)` tags. Removal and upstream sync search for them.
+  - `SAFETY:` on `unsafe` blocks.
+- The rules below cover the TypeScript code, which stays close to upstream.
 - Delete any comment where removing it loses zero information. Comments explain _why_, not _what_.
 - No tutorial comments explaining language features (`// Use destructuring to...`).
 - No decorative section dividers (`// ===== Helpers =====`). Use files and modules to organize, not ASCII art.

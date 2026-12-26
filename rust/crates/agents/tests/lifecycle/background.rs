@@ -1,13 +1,5 @@
-//! Work that outlives a turn, and the native Claude client.
-
 use super::*;
 
-/// A turn the adapter starts on its own, as Claude Code does when a
-/// background task it ran finishes (an AIR `turn` async task, which the
-/// runtime asks for at `initialize`), runs the agent like a prompt turn:
-/// Running until the task ends, its text one item through a pause longer
-/// than the out-of-turn quiet, then a turn end and Idle. The session's
-/// background shell task starts no turn.
 #[tokio::test]
 async fn a_turn_the_adapter_starts_runs_the_agent() -> anyhow::Result<()> {
     let e = env().await?;
@@ -61,9 +53,6 @@ async fn a_turn_the_adapter_starts_runs_the_agent() -> anyhow::Result<()> {
     Ok(())
 }
 
-// Compare the protocol boundaries of a direct Agent SDK session, recorded in
-// claude-resume.jsonl (frozen: its TypeScript recorder is gone).
-// A resolved permission updates its original row, so compare cumulative events.
 #[cfg(unix)]
 async fn claude_native_resume(e: &Env) -> anyhow::Result<()> {
     let a: Agent = serde_json::from_value(
@@ -155,8 +144,6 @@ async fn claude_native_resume(e: &Env) -> anyhow::Result<()> {
                 e.call("agent.prompt", json!({"id":a.id,"text":"finish"}))
                     .await?;
             }
-            // The context size and the cost reach the agent, through the daemon's own reading of
-            // the numbers in the update.
             4 => assert_eq!(
                 serde_json::to_value(&state.last_usage)?,
                 json!({
@@ -172,8 +159,6 @@ async fn claude_native_resume(e: &Env) -> anyhow::Result<()> {
     Ok(())
 }
 
-// The native transport against a scripted CLI: a prompt blocked on a permission, an interrupt that denies it, a
-// resume in a new process, an approval and a follow-up prompt.
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_native_transport() -> anyhow::Result<()> {
@@ -232,7 +217,6 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         dir,
     };
     claude_native_resume(&e).await?;
-    // The tool policy approves the plan at once each time, so asking again would never end.
     let policy = json!({"preapproved":[{"kind":"tool","name":"ExitPlanMode"}]});
     let planned: Agent = serde_json::from_value(
         e.call(
@@ -251,7 +235,6 @@ async fn claude_native_transport() -> anyhow::Result<()> {
         reply.contains("acceptEdits") && reply.contains("no such mode"),
         "{reply}"
     );
-    // An imported session's timeline is the conversation `session/load` replays.
     let repo = e.dir.path().join("repo").canonicalize()?;
     let folder: String = repo
         .to_string_lossy()
@@ -303,8 +286,6 @@ async fn claude_native_transport() -> anyhow::Result<()> {
     Ok(())
 }
 
-// The background work of a native session, through the daemon: what it lists, what may be
-// stopped, and what keeps an idle holder.
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_native_inventory() -> anyhow::Result<()> {
@@ -346,8 +327,6 @@ async fn claude_native_inventory() -> anyhow::Result<()> {
             .await?;
         e.wait(&a.id).await
     };
-    // The scripted CLI answers model discovery only once a session runs, so this also checks
-    // that a session does not open as a catalog probe, which waits for discovery.
     let idle = prompt("active inventory").await?;
     assert_eq!(idle.status, AgentStatus::Idle);
     assert_eq!(idle.background_tasks, 2);
@@ -378,7 +357,6 @@ async fn claude_native_inventory() -> anyhow::Result<()> {
     assert_eq!(subs["subagents"][0]["id"], "child-call", "{subs}");
     assert_eq!(subs["subagents"][0]["status"], "running", "{subs}");
 
-    // The roster is empty and the child done, but Claude has not read the completion yet.
     let waiting = prompt("empty inventory").await?;
     assert_eq!(waiting.background_tasks, 0);
     let subs = e.call("agent.subagents", json!({"id":a.id})).await?;
@@ -490,8 +468,6 @@ async fn claude_air_wakeup_waits_between_turns() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Live task events pass through the real ACP reader and the registered Claude provider.
-/// The fixture never writes a transcript. Stop sends its terminal event between turns.
 #[tokio::test]
 async fn claude_air_tasks_survive_the_turn_and_stop_on_the_adapter() -> anyhow::Result<()> {
     let e = claude_air_env().await?;
@@ -514,10 +490,6 @@ async fn claude_air_tasks_survive_the_turn_and_stop_on_the_adapter() -> anyhow::
     Ok(())
 }
 
-/// A turn that spawned a background subagent ends at its result, as the TS
-/// daemon's Claude turn does: the runtime advertises AIR
-/// `backgroundSubagents`, so claude-agent-acp does not hold the prompt reply
-/// (and the agent `running`, with no turn end) until the subagent finishes.
 #[tokio::test]
 async fn a_turn_with_a_background_subagent_ends_at_its_result() -> anyhow::Result<()> {
     let e = env().await?;
@@ -533,9 +505,6 @@ async fn a_turn_with_a_background_subagent_ends_at_its_result() -> anyhow::Resul
     Ok(())
 }
 
-/// Assistant text the adapter streams after the prompt reply (background
-/// work finishing between turns) becomes its own finished item, and the next
-/// reply does not continue it.
 #[tokio::test]
 async fn text_between_turns_is_its_own_finished_item() -> anyhow::Result<()> {
     let e = env().await?;
@@ -571,7 +540,6 @@ async fn text_between_turns_is_its_own_finished_item() -> anyhow::Result<()> {
         })
         .collect();
     assert!(texts.iter().all(|(_, done)| *done), "{texts:?}");
-    // Only the out-of-turn item carries the background text.
     let bg: Vec<_> = texts.iter().filter(|(t, _)| t.contains("bg")).collect();
     assert_eq!(bg, [&("bg done".to_string(), true)], "{texts:?}");
     assert!(texts.iter().any(|(t, _)| t == "Echo: next"), "{texts:?}");

@@ -1,11 +1,3 @@
-//! The PTY reader thread's loop, stoppable from outside.
-//!
-//! A blocking `read` on the pty master returns only once every holder of the
-//! slave is gone. A process that escaped the terminal (and could not be
-//! killed) would keep it blocked, and the thread would keep the terminal's
-//! mirror alive forever. So the reader polls the master together with a stop
-//! pipe, and removal drops the pipe's write end.
-
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, RawFd};
 
@@ -19,13 +11,10 @@ impl AsRawFd for Raw {
     }
 }
 
-/// Our own copy of an open descriptor (the pty master, which the caller keeps open).
 pub fn dup(fd: RawFd) -> io::Result<FileDescriptor> {
     FileDescriptor::dup(&Raw(fd)).map_err(io::Error::other)
 }
 
-/// Read `src` until EOF, an error, or the write end of the `stop` pipe is
-/// dropped, handing each chunk to `f`.
 pub fn pump(mut src: FileDescriptor, stop: FileDescriptor, mut f: impl FnMut(&[u8])) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -58,7 +47,6 @@ pub fn pump(mut src: FileDescriptor, stop: FileDescriptor, mut f: impl FnMut(&[u
             continue;
         }
         match src.read(&mut buf) {
-            // Linux reports EIO once the last slave fd closes; treat as EOF.
             Ok(0) | Err(_) => break,
             Ok(n) => f(&buf[..n]),
         }
@@ -85,7 +73,6 @@ mod tests {
         });
         src.write.write_all(b"hi")?;
         assert_eq!(rx.recv_timeout(Duration::from_secs(5))?, b"hi");
-        // The writer is still open: only the stop pipe can end the loop.
         drop(stop.write);
         assert!(
             done.recv_timeout(Duration::from_secs(5)).is_ok(),

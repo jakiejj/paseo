@@ -1,6 +1,3 @@
-//! A session's conversation from its transcript, as `session/load` replays it: port of
-//! `ingestPersistedHistoryEntry` and `convertClaudeHistoryEntry` (agent.ts).
-
 use super::super::history::Replay;
 use super::super::notification::{self, Envelope};
 use super::super::tool_detail::Detail;
@@ -9,8 +6,6 @@ use crate::sessions::user_prompt_text;
 use paseo_provider::limit;
 
 impl Timeline {
-    /// The updates for one transcript record. A subagent's records, and the notifications that
-    /// belong to one, are in its panel.
     pub(in crate::claude_native) fn replay(
         &mut self,
         entry: &Value,
@@ -30,15 +25,12 @@ impl Timeline {
                 Item::Tool(call) => history.launches.get(&call.call_id),
                 _ => None,
             };
-            let id = message_id(entry).filter(|_| {
-                // An image in a tool result has no id.
-                entry["type"] != "user" || matches!(item, Item::UserMessage(_))
-            });
+            let id = message_id(entry)
+                .filter(|_| entry["type"] != "user" || matches!(item, Item::UserMessage(_)));
             let item = limited(item, id);
             let Some(mut update) = self.frame(item) else {
                 continue;
             };
-            // Port of `labelReplayedSubagentCard`: live, the task protocol names the card.
             if let Some(launch) = launch {
                 let mut input = Map::new();
                 for (key, value) in [
@@ -62,7 +54,6 @@ impl Timeline {
         out
     }
 
-    /// Port of `convertClaudeHistoryEntry` and its preamble. A compaction has no update.
     fn history_items(&mut self, entry: &Value) -> Vec<Item> {
         let kind = entry["type"].as_str().unwrap_or_default();
         if kind == "system" && entry["subtype"] == "compact_boundary" {
@@ -77,8 +68,6 @@ impl Timeline {
         {
             return vec![];
         }
-        // Port of `readSteeredPromptHistoryItem`: a message steered into a running turn has no
-        // user entry. Other command modes carry task notifications.
         let attachment = &entry["attachment"];
         if kind == "attachment"
             && attachment["type"] == "queued_command"
@@ -92,7 +81,6 @@ impl Timeline {
         if let Some(text) = goal_acknowledgement(entry) {
             return vec![Item::Assistant(text)];
         }
-        // Claude Code also journals each API request, whose message replays the system context.
         if kind != "user" && kind != "assistant" {
             return vec![];
         }
@@ -100,7 +88,6 @@ impl Timeline {
         if is_noise(content) {
             return vec![];
         }
-        // `toolUseResult ?? tool_use_result`
         let structured = [&entry["toolUseResult"], &entry["tool_use_result"]]
             .into_iter()
             .find(|v| !v.is_null())
@@ -117,7 +104,6 @@ impl Timeline {
             let blocks = chunks(content);
             let at = structured_result_index(&blocks, structured);
             for (i, block) in blocks.iter().enumerate() {
-                // The acknowledgement of a subagent handback is hidden (`mapBlocksToTimeline`).
                 if self.handback(block, &mut items) {
                     continue;
                 }
@@ -152,12 +138,10 @@ impl Timeline {
     }
 }
 
-/// The id the worker's item carries beside its text, which counts towards the size limit.
 fn message_id(entry: &Value) -> Option<&str> {
     match entry["type"].as_str()? {
         "attachment" => entry["attachment"]["source_uuid"].as_str().map(js_trim),
         "system" => entry["uuid"].as_str().map(js_trim),
-        // Text beside a tool call has no id.
         "assistant"
             if chunks(&entry["message"]["content"]).iter().any(|b| {
                 let kind = b["type"].as_str().unwrap_or_default();
@@ -171,7 +155,6 @@ fn message_id(entry: &Value) -> Option<&str> {
     .filter(|t| !t.is_empty())
 }
 
-/// An item within the size limit: its longest strings are cut when it is over.
 fn limited(item: Item, id: Option<&str>) -> Item {
     let text = |kind: &str, text: &str, id: Option<&str>| {
         let mut item = json!({"type": kind, "text": text});
@@ -195,7 +178,6 @@ fn limited(item: Item, id: Option<&str>) -> Item {
     }
 }
 
-/// Assistant text, unless it is a placeholder Claude Code wrote.
 fn shown(text: &str) -> Option<Item> {
     (!text.is_empty() && !is_transcript_noise_text(text)).then(|| Item::Assistant(text.into()))
 }
@@ -206,7 +188,6 @@ fn content_has(entry: &Value, kind: &str) -> bool {
         .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == kind))
 }
 
-/// Port of `normalizeHistoryBlocks`.
 fn chunks(content: &Value) -> Vec<Value> {
     match content {
         Value::Array(blocks) => blocks
@@ -219,7 +200,6 @@ fn chunks(content: &Value) -> Vec<Value> {
     }
 }
 
-/// `block.text`, else `block.input`: the first that is not blank, trimmed.
 fn block_text(block: &Value) -> Option<&str> {
     [&block["text"], &block["input"]]
         .into_iter()
@@ -228,7 +208,6 @@ fn block_text(block: &Value) -> Option<&str> {
         .find(|t| !t.is_empty())
 }
 
-/// Port of `isClaudeTranscriptNoiseContent`.
 fn is_noise(content: &Value) -> bool {
     let parts: Vec<&str> = match content {
         Value::String(s) => Some(js_trim(s))
@@ -241,7 +220,6 @@ fn is_noise(content: &Value) -> bool {
     !parts.is_empty() && parts.iter().all(|p| is_transcript_noise_text(p))
 }
 
-/// Port of `extractUserMessageText`.
 fn user_text(content: &Value) -> Option<String> {
     let read = |text: &str| {
         (!text.is_empty() && !is_transcript_noise_text(text))
@@ -260,7 +238,6 @@ fn user_text(content: &Value) -> Option<String> {
     Some(js_trim(&parts.join("\n\n")).to_string()).filter(|t| !t.is_empty())
 }
 
-/// Port of `readGoalAcknowledgement`.
 fn goal_acknowledgement(entry: &Value) -> Option<String> {
     if entry["type"] != "system"
         || entry["subtype"] != "local_command"
@@ -272,12 +249,10 @@ fn goal_acknowledgement(entry: &Value) -> Option<String> {
         .as_str()?
         .strip_prefix("<local-command-stdout>")?
         .strip_suffix("</local-command-stdout>")?;
-    // `Goal set: [\s\S]+`
     (text.len() > "Goal set: ".len() && text.starts_with("Goal set: "))
         .then(|| js_trim(text).to_string())
 }
 
-/// A task notification's row (`toTaskNotificationToolCall`).
 pub(super) fn notice(e: &Envelope) -> Item {
     let row = notification::tool_call(e);
     let text = |v: &Value| v.as_str().map(String::from);

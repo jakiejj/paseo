@@ -1,5 +1,3 @@
-//! The pty-holder (V6): its protocol, and terminals outliving the daemon side.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,13 +52,10 @@ impl WorkspaceService for FakeWorkspaces {
     }
 }
 
-/// A daemon's terminal side over `dir` (home and database file shared
-/// across "restarts"), starting holders of `version` in this process.
 async fn daemon(dir: &Path, version: &str) -> anyhow::Result<Ctx> {
     daemon_with(dir, version, None).await
 }
 
-/// [`daemon`] with `[terminals] holder_linger_ms`.
 async fn daemon_with(dir: &Path, version: &str, linger_ms: Option<u64>) -> anyhow::Result<Ctx> {
     let mut config = Config {
         home: dir.join("home"),
@@ -92,7 +87,6 @@ async fn daemon_with(dir: &Path, version: &str, linger_ms: Option<u64>) -> anyho
     Ok(ctx)
 }
 
-/// The daemon goes away: background work stops and the holder connections close.
 fn stop(ctx: Ctx) {
     ctx.cancel.cancel();
     if let Some(m) = ctx.services.get::<Manager>() {
@@ -173,7 +167,6 @@ impl Raw {
             .ok_or_else(|| anyhow::anyhow!("holder closed"))
     }
 
-    /// One request and its result; stream events of other requests are skipped.
     async fn call(&mut self, head: Value, data: &[u8]) -> anyhow::Result<Value> {
         let req = self.send(head, data).await?;
         loop {
@@ -189,7 +182,6 @@ impl Raw {
     }
 }
 
-/// Every operation over the wire, against a holder serving its socket.
 #[tokio::test]
 async fn holder_protocol_round_trip() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -268,7 +260,6 @@ async fn holder_protocol_round_trip() -> anyhow::Result<()> {
     let list = raw.call(json!({"op": "list"}), b"").await?;
     assert_eq!(list, json!([]));
     drop(raw);
-    // Nothing left and no daemon of its version connected: it exits.
     eventually("holder exit", || async {
         Ok((!socket.exists()).then_some(()))
     })
@@ -284,8 +275,6 @@ fn socket(dir: &Path, version: &str) -> PathBuf {
     proto::socket_path(&dir.join("home"), version)
 }
 
-/// The daemon side goes away and comes back: the terminal is still running,
-/// with its title, and output resumes from the byte offset a client reached.
 #[tokio::test]
 async fn terminals_survive_a_daemon_restart() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -316,7 +305,6 @@ async fn terminals_survive_a_daemon_restart() -> anyhow::Result<()> {
     assert_eq!(t["title"], "kept");
     assert_eq!(t["running"], true);
 
-    // A client that got to `offset` before the restart gets only what follows.
     let mut resumed = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": id}), Some(offset))
         .await?;
@@ -328,7 +316,6 @@ async fn terminals_survive_a_daemon_restart() -> anyhow::Result<()> {
         !String::from_utf8_lossy(&rest).contains("one"),
         "replayed bytes before the offset: {rest:?}"
     );
-    // A new client gets the rebuilt screen.
     let fresh = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": id}), None)
         .await?;
@@ -343,15 +330,12 @@ async fn terminals_survive_a_daemon_restart() -> anyhow::Result<()> {
 
     call(&ctx, "terminal.remove", json!({"id": id})).await?;
     stop(ctx);
-    // The removed terminal stays gone after another restart.
     let ctx = daemon(dir.path(), "v1").await?;
     assert_eq!(call(&ctx, "terminal.list", json!({})).await?, json!([]));
     stop(ctx);
     Ok(())
 }
 
-/// A held terminal's agent hook token outlives the daemon: the next daemon
-/// accepts the report the terminal's `paseo hooks` sends.
 #[tokio::test]
 async fn agent_hooks_report_after_a_daemon_restart() -> anyhow::Result<()> {
     use paseo_terminals::agent_hooks;
@@ -402,7 +386,6 @@ async fn agent_hooks_report_after_a_daemon_restart() -> anyhow::Result<()> {
     assert_eq!(report(token).await?, Some(204));
     let list = call(&ctx, "terminal.list", json!({})).await?;
     assert_eq!(list[0]["activity"], "running", "{list}");
-    // Input still reaches the program.
     let mut sub = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": id}), None)
         .await?;
@@ -414,8 +397,6 @@ async fn agent_hooks_report_after_a_daemon_restart() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// After an upgrade the old holder keeps its terminals, new ones go to the
-/// new holder, and the old one exits once its last terminal is gone.
 #[tokio::test]
 async fn version_mismatch_keeps_old_terminals() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -464,7 +445,6 @@ async fn version_mismatch_keeps_old_terminals() -> anyhow::Result<()> {
     assert_eq!(holders, vec![("new".into(), 1), ("old".into(), 1)]);
     assert!(socket(dir.path(), "old").exists() && socket(dir.path(), "new").exists());
 
-    // The old holder's terminal still works.
     let mut sub = ctx
         .subscribe_local(client(), "terminal.output", json!({"id": old}), None)
         .await?;
@@ -477,7 +457,6 @@ async fn version_mismatch_keeps_old_terminals() -> anyhow::Result<()> {
     read_until(&mut sub, "still\r\nstill").await?;
     drop(sub);
 
-    // Its last terminal exits: the old holder goes.
     call(&ctx, "terminal.kill", json!({"id": old})).await?;
     let old_socket = socket(dir.path(), "old");
     eventually("old holder exit", || async {
@@ -485,7 +464,6 @@ async fn version_mismatch_keeps_old_terminals() -> anyhow::Result<()> {
     })
     .await?;
     assert!(socket(dir.path(), "new").exists());
-    // The exited terminal stays listed with its output.
     let list = call(&ctx, "terminal.list", json!({})).await?;
     assert!(
         list.as_array()
@@ -499,9 +477,6 @@ async fn version_mismatch_keeps_old_terminals() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A killed terminal stays listed, and its holder waits (the linger time)
-/// for a daemon to come back for its output. With no daemon for that long,
-/// the holder exits; the next daemon drops the row.
 #[tokio::test]
 async fn holder_with_only_exited_terminals_exits_after_linger() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -524,12 +499,10 @@ async fn holder_with_only_exited_terminals_exits_after_linger() -> anyhow::Resul
     let killed = call(&ctx, "terminal.kill", json!({"id": id})).await?;
     assert_eq!(killed["running"], false, "{killed}");
     let sock = socket(dir.path(), "v1");
-    // A daemon is connected: the exited terminal keeps the holder up.
     tokio::time::sleep(Duration::from_millis(2000)).await;
     assert!(sock.exists(), "holder left while a daemon was connected");
     stop(ctx);
 
-    // Back within the linger time: the exited terminal and its output return.
     let ctx = daemon_with(dir.path(), "v1", linger).await?;
     let list = call(&ctx, "terminal.list", json!({})).await?;
     assert!(
@@ -546,7 +519,6 @@ async fn holder_with_only_exited_terminals_exits_after_linger() -> anyhow::Resul
     );
     stop(ctx);
 
-    // No daemon for the linger time: the holder exits by itself.
     eventually("holder exit", || async {
         Ok((!sock.exists()).then_some(()))
     })

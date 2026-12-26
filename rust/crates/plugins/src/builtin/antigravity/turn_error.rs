@@ -1,5 +1,3 @@
-//! The error agy reports in its reply (TS `plugins/antigravity-provider/server/turn-error.ts`).
-
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -9,7 +7,6 @@ fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a constant pattern")
 }
 
-// After prose, require both newline boundaries to avoid matching quoted warnings.
 static TRAILING_WARNING: LazyLock<Regex> =
     LazyLock::new(|| regex(r"\r?\n⚠\x{fe0f}?[ \t]+([^\r\n]+)\r?\n$"));
 static STANDALONE_WARNING: LazyLock<Regex> =
@@ -20,7 +17,6 @@ static EXECUTOR_ERROR: LazyLock<Regex> =
     LazyLock::new(|| regex(r"^(?:agent executor error|failed to construct executor): [^\r\n]+$"));
 static LEGACY_ICON: LazyLock<Regex> = LazyLock::new(|| regex(r"^⚠\x{fe0f}?\s*"));
 
-/// agy can end a failed turn with `end_turn` and put the error in assistant text.
 pub fn parse_turn_error(text: &str) -> Option<String> {
     let warning = |pattern: &Regex| {
         pattern
@@ -38,7 +34,6 @@ pub fn parse_turn_error(text: &str) -> Option<String> {
     {
         return Some(error.to_string());
     }
-    // Older executor errors can omit the icon or separate it with arbitrary whitespace.
     let legacy = LEGACY_ICON.replace(text, "");
     let legacy = legacy
         .strip_suffix("\r\n")

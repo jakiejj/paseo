@@ -1,10 +1,3 @@
-//! A marked home whose daemon-started holder stops answering, then dies,
-//! while a failed upgrade hands back: the standby fails closed with the
-//! diagnosis, `paseo daemon holder-status` reads the state without changing
-//! the home, and a start succeeds only in the states it calls safe. A holder
-//! that stopped answering is never replaced; one that died is, by the next
-//! start, which takes the owner lock first.
-
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -53,7 +46,6 @@ pub async fn recovers() -> anyhow::Result<()> {
             );
         }
     }
-    // Whatever is left: a daemon, the holder (maybe stopped), its adapters.
     if let Some(pid) = owner(home) {
         let _ = signal(pid, "-KILL");
     }
@@ -75,7 +67,6 @@ fn kill_group(group: u32) {
         .status();
 }
 
-/// `paseo daemon holder-status` as JSON; it always exits 0.
 async fn status(home: &Path) -> anyhow::Result<Value> {
     let out = command(home, &["daemon", "holder-status"]).output().await?;
     ensure!(out.status.success(), "holder-status: {out:?}");
@@ -95,7 +86,6 @@ fn expect(status: &Value, state: &str, retry: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What a read-only status check must leave alone.
 fn snapshot(home: &Path) -> anyhow::Result<Vec<String>> {
     let mut seen = vec![format!(
         "marker {}",
@@ -126,7 +116,6 @@ fn snapshot(home: &Path) -> anyhow::Result<Vec<String>> {
     Ok(seen)
 }
 
-/// The service daemon, from the stable path an upgrade installs over.
 fn service(bin: &Path, home: &Path, run: usize) -> anyhow::Result<Child> {
     let mut command = Command::new(bin);
     command.args([
@@ -148,9 +137,6 @@ fn service(bin: &Path, home: &Path, run: usize) -> anyhow::Result<Child> {
         .spawn()?)
 }
 
-/// A failed-trial attempt whose candidate attached to the holder, then
-/// `fault` hits the holder. Returns the attempt's final record, after the
-/// standby has tried to serve again.
 async fn hand_back_with(
     home: &Path,
     bin: &Path,
@@ -168,7 +154,6 @@ async fn hand_back_with(
     .await?;
     record(home, &attempt, |r| r.outcome == UpgradeOutcome::Trial).await?;
     client.shutdown().await;
-    // The candidate serves on the handed-over sockets, attached to the holder.
     let trial = local(home).await?;
     let candidate = owner(home).context("trial candidate")?;
     ensure!(candidate != service_pid && command_of(candidate).contains("--child"));
@@ -185,8 +170,6 @@ async fn hand_back_with(
 }
 
 async fn run(home: &Path) -> anyhow::Result<()> {
-    // A home that was never cut over has nothing to diagnose, and the
-    // check creates nothing in it.
     let legacy = status(home).await?;
     expect(&legacy, "not_marked", "safe")?;
     ensure!(
@@ -236,8 +219,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     .context("the first turn did not block on its permission")??;
     let provider = provider_pid(&store, &agent)?;
 
-    // Serving: the lock owner, the recorded holder and the process that
-    // answers the probe are one pid, and the check leaves the lease alone.
     let serving = status(home).await?;
     expect(&serving, "serving", "safe")?;
     let facts = &serving["facts"];
@@ -253,8 +234,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     );
     assert_eq!(get(&client, &id).await?, agent);
 
-    // 1. The holder stops answering during a failed trial: the candidate's
-    // holder check fails the trial, and the standby will not serve again.
     let failed = hand_back_with(home, &bin, client, first_pid, || signal(holder, "-STOP")).await?;
     let reason = failed.reason.clone().unwrap_or_default();
     for needle in ["agent holder", "agent holder unreachable", "SIGCONT"] {
@@ -276,7 +255,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
             .is_some_and(|n| n.contains("SIGCONT")),
         "{unreachable:#}"
     );
-    // A retry now fails closed the same way and starts no second owner.
     let snap = snapshot(home)?;
     let refused = tokio::time::timeout(TIMEOUT, daemon(home, 2)?.wait_with_output()).await??;
     ensure!(
@@ -291,8 +269,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(snapshot(home)?, snap);
     assert_eq!(endpoint(home)?, published);
 
-    // 2. Resumed, it is safe to retry: the next daemon attaches to the same
-    // holder, agent and provider.
     signal(holder, "-CONT")?;
     expect(&status(home).await?, "serving", "safe")?;
     let mut second = service(&bin, home, 3)?;
@@ -302,8 +278,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(get(&client, &id).await?, agent);
     assert_eq!(provider_pid(&store, &agent)?, provider);
 
-    // 3. The holder dies during a failed trial: same fail-closed standby,
-    // now with a stale endpoint and no lock owner.
     let failed = hand_back_with(home, &bin, client, second_pid, || signal(holder, "-KILL")).await?;
     until("the killed holder to exit", || !alive(holder)).await?;
     let reason = failed.reason.clone().unwrap_or_default();
@@ -339,9 +313,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         })
         .collect::<anyhow::Result<_>>()?;
 
-    // 4. The next start recovers on its own: a new holder takes the owner
-    // lock, clears the stale endpoint, stops the adapters the dead one left
-    // and reopens the same store.
     let marker = std::fs::read_link(home.join("agent-store.owner"))?;
     let stale = std::fs::read(home.join(ENDPOINT))?;
     let mut third = daemon(home, 4)?;
@@ -366,7 +337,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     expect(&after, "serving", "safe")?;
     ensure!(after["facts"]["daemon_pid"].is_null() && after["facts"]["lock_pid"] == restarted);
 
-    // A clean stop leaves nothing behind: safe to start again.
     signal(restarted, "-TERM")?;
     until("the holder to stop", || !alive(restarted)).await?;
     let stopped = status(home).await?;

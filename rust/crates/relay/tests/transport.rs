@@ -1,10 +1,3 @@
-//! Port of `packages/server/src/server/relay-transport.test.ts` against an in-process
-//! fake relay (a tokio-tungstenite server on an ephemeral port), plus the pure URL,
-//! control-message and backoff rules of relay-transport.ts.
-//!
-//! Waits end when the event happens. Timers are injected with short values. The only
-//! fixed-length waits are bounded absence checks, marked where they occur.
-
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,19 +21,14 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::{WebSocketStream, accept_hdr_async};
 use tokio_util::sync::CancellationToken;
 
-/// Upper bound on any wait for a relay event. A passing wait returns as soon as the
-/// event happens, so this only bounds a failing one.
 const WAIT: Duration = Duration::from_secs(10);
 
-/// Window for a bounded absence check: the daemon must not dial in this long.
 const ABSENCE_WINDOW: Duration = Duration::from_millis(300);
 
-/// Bound for "closes at once" on cancel: the sockets close without any timer firing.
 const PROMPT: Duration = Duration::from_secs(2);
 
 type Query = HashMap<String, String>;
 
-/// A socket the fake relay accepted from the daemon.
 struct RelayConn {
     query: Query,
     ws: WebSocketStream<TcpStream>,
@@ -52,7 +40,6 @@ impl RelayConn {
     }
 }
 
-/// Every upgrade request reaches `attempts`. Accepted sockets reach `conns`.
 struct FakeRelay {
     endpoint: String,
     attempts: mpsc::UnboundedReceiver<Query>,
@@ -156,13 +143,11 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Short timers so the timing rules run in tens of milliseconds.
 fn fast_timings() -> Timings {
     Timings {
         handshake: Duration::from_secs(5),
         control_ready: Duration::from_millis(300),
         control_ping: Duration::from_millis(50),
-        // Generous, so only the stale test sees a stale socket.
         control_stale: Duration::from_secs(5),
         data_open: Duration::from_secs(5),
         reconnect_step: Duration::from_millis(10),
@@ -232,7 +217,6 @@ async fn send_text(ws: &mut WebSocketStream<TcpStream>, text: &str) {
     ws.send(Message::text(text)).await.expect("send to daemon");
 }
 
-/// Reads until the daemon's close frame, or the socket ends without one.
 async fn read_close(ws: &mut WebSocketStream<TcpStream>) -> Option<Option<CloseCode>> {
     timeout(WAIT, async {
         loop {
@@ -249,7 +233,6 @@ async fn read_close(ws: &mut WebSocketStream<TcpStream>) -> Option<Option<CloseC
     .expect("socket ended in time")
 }
 
-/// Reads until the first text frame and returns it.
 async fn next_text(ws: &mut WebSocketStream<TcpStream>) -> String {
     timeout(WAIT, async {
         loop {
@@ -264,8 +247,6 @@ async fn next_text(ws: &mut WebSocketStream<TcpStream>) -> String {
     .expect("text frame in time")
 }
 
-/// Waits for a protocol pong. The daemon sends one only after it has handled every
-/// frame before the ping, so a pong proves the earlier frames were processed.
 async fn expect_pong(ws: &mut WebSocketStream<TcpStream>) {
     timeout(WAIT, async {
         loop {
@@ -280,8 +261,6 @@ async fn expect_pong(ws: &mut WebSocketStream<TcpStream>) {
     .expect("pong in time");
 }
 
-/// A round trip through the control socket: the JSON pong proves the control loop
-/// has processed everything sent before the ping.
 async fn control_barrier(ws: &mut WebSocketStream<TcpStream>) {
     send_text(ws, r#"{"type":"ping"}"#).await;
     let text = next_text(ws).await;
@@ -307,8 +286,6 @@ async fn control_is_connected_only_after_the_first_valid_control_message() {
         Some(SERVER_ID)
     );
 
-    // Not a control message: the socket stays unready. The relay's protocol ping
-    // comes after it, and the pong proves the garbage was read first.
     send_text(&mut control.ws, r#"{"type":"nope"}"#).await;
     control
         .ws
@@ -328,8 +305,6 @@ async fn terminates_and_reconnects_when_control_never_becomes_ready() {
     let mut harness = Harness::start(fast_timings(), Vec::new()).await;
     let mut first = harness.next_conn().await;
 
-    // Nothing is sent. The daemon gives up after the ready timeout. The status is read
-    // before the next dial, since the next loop iteration replaces it with Connecting.
     let status = harness
         .wait_status(|status| matches!(status, Status::Disconnected { error: Some(_) }))
         .await;
@@ -337,7 +312,6 @@ async fn terminates_and_reconnects_when_control_never_becomes_ready() {
         panic!("expected a disconnect reason");
     };
     assert!(error.contains("never became ready"), "reason: {error}");
-    // TS "never logs raw relay URLs": the reason surfaces through status, so check it.
     assert!(
         !error.contains("://") && !error.contains(SERVER_ID),
         "reason: {error}"
@@ -361,8 +335,6 @@ async fn terminates_stale_control_sockets() {
     send_text(&mut first.ws, r#"{"type":"sync","connectionIds":[]}"#).await;
     harness.wait_status(is_connected).await;
 
-    // The test never reads again, so no protocol pong comes back. The daemon treats
-    // the socket as stale and drops it, then dials again.
     let status = harness
         .wait_status(|status| matches!(status, Status::Disconnected { error: Some(_) }))
         .await;
@@ -405,7 +377,6 @@ async fn data_socket_handshake_hands_the_stream_to_the_daemon_with_its_connectio
     assert_eq!(data.connection_id(), Some("clt_test"));
     assert_eq!(data.query.get("role").map(String::as_str), Some("server"));
 
-    // The client side of the Noise handshake, over the socket the relay holds.
     let public_key = harness.key.public_key_b64();
     let mut client = stream::connect(data.ws, &public_key)
         .await
@@ -445,7 +416,6 @@ async fn sync_and_connected_dial_each_connection_id_once() {
         r#"{"type":"sync","connectionIds":["clt_a","  ","clt_b"]}"#,
     )
     .await;
-    // A duplicate `connected` for a live id must not dial again.
     send_text(
         &mut control.ws,
         r#"{"type":"connected","connectionId":"clt_a"}"#,
@@ -463,7 +433,6 @@ async fn sync_and_connected_dial_each_connection_id_once() {
         vec![Some("clt_a".to_owned()), Some("clt_b".to_owned())]
     );
 
-    // Bounded absence check: no third dial shows up.
     assert!(
         timeout(ABSENCE_WINDOW, harness.relay.conns.recv())
             .await
@@ -502,7 +471,6 @@ async fn disconnected_closes_the_data_socket_with_1001() {
 async fn a_failed_data_dial_is_forgotten_so_the_next_connected_dials_again() {
     let mut harness = Harness::start(fast_timings(), vec!["clt_flaky".to_owned()]).await;
     let mut control = harness.next_conn().await;
-    // The control upgrade is an attempt too; the data dials come after it.
     let _control_attempt = harness.relay.attempts.recv().await;
 
     send_text(
@@ -519,8 +487,6 @@ async fn a_failed_data_dial_is_forgotten_so_the_next_connected_dials_again() {
         Some("clt_flaky")
     );
 
-    // The refused dial frees the id. A `connected` for a live id is ignored, so resend
-    // until a second dial shows the refusal has been handled.
     let mut retry_wait = Duration::from_millis(20);
     let second = loop {
         send_text(
@@ -545,7 +511,6 @@ async fn a_full_handshake_queue_drops_new_connections_until_one_finishes() {
     let mut harness = Harness::start(fast_timings(), Vec::new()).await;
     let mut control = harness.next_conn().await;
 
-    // Dials 32 connections whose handshakes never start, then one more.
     let ids: Vec<String> = (0..33).map(|n| format!("clt_{n:02}")).collect();
     for id in &ids[..33] {
         send_text(
@@ -567,8 +532,6 @@ async fn a_full_handshake_queue_drops_new_connections_until_one_finishes() {
         "the 33rd connection was dialed while 32 handshakes were pending"
     );
 
-    // The control loop handles messages in order, so the first 32 ids were dialed and
-    // clt_32 was dropped. Dial tasks run concurrently, so compare as sets.
     let mut dialed: Vec<String> = pending
         .iter()
         .map(|conn| conn.connection_id().unwrap_or_default().to_owned())
@@ -577,7 +540,6 @@ async fn a_full_handshake_queue_drops_new_connections_until_one_finishes() {
     let expected: Vec<String> = ids[..32].to_vec();
     assert_eq!(dialed, expected);
 
-    // One handshake finishes, which frees a slot. The next connection dials.
     let first = pending.remove(0);
     let public_key = harness.key.public_key_b64();
     stream::connect(first.ws, &public_key)
@@ -614,7 +576,6 @@ async fn cancel_closes_every_socket_promptly_even_while_a_stream_is_held() {
         .expect("stream delivered")
         .stream;
 
-    // The daemon still holds `_daemon`, so only the transport's close can end the client.
     harness.cancel.cancel();
     timeout(PROMPT, &mut harness.run)
         .await
@@ -646,8 +607,6 @@ async fn inbound_messages_are_capped_at_32_mib() {
     let mut harness = Harness::start(fast_timings(), Vec::new()).await;
     let mut control = harness.next_conn().await;
 
-    // A binary first message is an invalid hello. Under the cap, a 1 MiB one reaches
-    // the handshake, which refuses it with 1011 (DAEMON_FAILURE_CLOSE_CODE).
     send_text(
         &mut control.ws,
         r#"{"type":"connected","connectionId":"clt_small"}"#,
@@ -665,16 +624,12 @@ async fn inbound_messages_are_capped_at_32_mib() {
         "a 1 MiB message reaches the handshake"
     );
 
-    // Over the cap, the read fails before the handshake sees the message, so the socket
-    // ends without a close frame.
     send_text(
         &mut control.ws,
         r#"{"type":"connected","connectionId":"clt_huge"}"#,
     )
     .await;
     let mut huge = harness.next_conn().await;
-    // The daemon can drop the socket while the 33 MiB is still in flight, so the send
-    // may fail with a broken pipe. What counts is how the socket ends.
     let _ = huge
         .ws
         .send(Message::Binary(vec![0u8; 33 * 1024 * 1024].into()))
@@ -723,8 +678,6 @@ fn control_url_matches_the_ts_builder_for_tls_and_ports() {
     );
 }
 
-/// Goldens from `buildRelayWebSocketUrl` in packages/protocol/src/daemon-endpoints.ts,
-/// run with node, for hosts the WHATWG URL parser rewrites.
 #[test]
 fn host_forms_serialize_like_the_whatwg_url_parser() {
     let cases = [
@@ -766,7 +719,6 @@ fn host_forms_serialize_like_the_whatwg_url_parser() {
             .expect("endpoint accepted");
         assert_eq!(got, want, "endpoint {endpoint:?}");
     }
-    // TS throws `TypeError: Invalid URL` for these.
     for endpoint in [
         "1.2.3.999:80",
         "4294967296:80",

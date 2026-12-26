@@ -1,6 +1,3 @@
-//! Port of `plugins/antigravity-provider`: runs `agy acp`, refuses agy older than 1.5.1, says
-//! which sign-in agy uses, maps agy's tool calls and slash commands, and reports agy's quota.
-
 mod subagents;
 mod tool_calls;
 mod turn_error;
@@ -26,10 +23,8 @@ const MIN_VERSION_LABEL: &str = "1.5.1";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const VERSION_MAX_BYTES: u64 = 8192;
 const VERSION_CACHE_LIMIT: usize = 32;
-/// TS `loadReplayQuietPeriodMs`.
 const LOAD_REPLAY_QUIET: Duration = Duration::from_millis(200);
 
-/// `<uuid>:<call-id>`: a hyphenated hex UUID (any case), a colon, then at least one character.
 fn is_relayed_subagent_call(id: &str) -> bool {
     let Some((uuid, call)) = id.split_once(':') else {
         return false;
@@ -43,13 +38,10 @@ fn is_relayed_subagent_call(id: &str) -> bool {
             .all(|(g, n)| g.len() == n && g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// agy 1.5.13 advertises these built-in commands and its invocable skills in one ACP list.
 const BUILT_IN_COMMANDS: &[&str] = &[
     "goal", "compact", "schedule", "browser", "plan", "grill-me", "teamwork", "learn", "boost",
 ];
 
-/// agy 1.5.14 reads its sign-in from a token file when any of these is set, and from the OS
-/// keyring otherwise. https://github.com/google-antigravity/antigravity-cli/issues/1336
 const SSH_SESSION_VARIABLES: &[&str] = &["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
 
 struct P;
@@ -76,7 +68,6 @@ pub fn plugin() -> Arc<dyn Plugin> {
     Arc::new(P)
 }
 
-/// The Antigravity provider on its own, for tests that boot `paseo-agents` without the registry.
 pub fn provider() -> Arc<dyn ProviderPlugin> {
     Arc::new(Antigravity::default())
 }
@@ -84,8 +75,6 @@ pub fn provider() -> Arc<dyn ProviderPlugin> {
 #[derive(Default)]
 struct Antigravity {
     children: Arc<subagents::Cache>,
-    /// `agy --version` output by binary (and wrapper script) stat signature. Held while `agy
-    /// --version` runs, so concurrent checks of one binary run it once.
     versions: tokio::sync::Mutex<HashMap<String, Option<String>>>,
 }
 
@@ -110,7 +99,6 @@ impl ProviderPlugin for Antigravity {
                 diagnostic: Some(format!("Install Antigravity {MIN_VERSION_LABEL} or later.")),
             };
         };
-        // A sign-in problem can stop ACP from starting, so the report says which sign-in either way.
         let sign_in = describe_sign_in(launch);
         let unavailable = |msg: String| ProviderStatus {
             available: false,
@@ -134,7 +122,6 @@ impl ProviderPlugin for Antigravity {
         }
     }
 
-    // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
     fn thinking_per_model(&self) -> bool {
         true
     }
@@ -151,14 +138,10 @@ impl ProviderPlugin for Antigravity {
         tool_calls::map(call, cx)
     }
 
-    /// agy 1.5.21 relays a subagent's or workflow worker's approval-gated tool calls onto the
-    /// parent session as `<child-session-uuid>:<call-id>` and leaves them out of `session/load`.
-    /// The parent's own calls are `call_<id>`. https://github.com/getpaseo/paseo/issues/11541
     fn include_tool_call(&self, call: &ToolCall<'_>) -> bool {
         !is_relayed_subagent_call(call.id)
     }
 
-    /// agy streams the loaded session's history after its `session/load` response.
     fn load_replay_quiet_period(&self) -> Option<Duration> {
         Some(LOAD_REPLAY_QUIET)
     }
@@ -189,8 +172,6 @@ impl ProviderPlugin for Antigravity {
         }
     }
 
-    /// As TS's Antigravity plugin ranks them. `plan` can still edit and run commands once
-    /// approved, so it ranks with `default`.
     fn mode_permission(&self, id: &str) -> Option<ModePermission> {
         match id {
             "default" | "plan" => Some(ModePermission::SAFE),
@@ -200,8 +181,6 @@ impl ProviderPlugin for Antigravity {
         }
     }
 
-    /// Full access, the default: agy runs in its `default` mode and the daemon approves its
-    /// `allow_once` requests (TS `autoAcceptMode`). Its questions are still asked.
     fn auto_accept_mode(&self) -> Option<AutoAcceptMode> {
         Some(AutoAcceptMode {
             mode: ProviderChoice {
@@ -223,7 +202,6 @@ impl ProviderPlugin for Antigravity {
         if input.get("IsDaemon") == Some(&Value::Bool(true)) {
             return false;
         }
-        // agy leaves recurring schedules in progress after registering them.
         let recurring_schedule = call.name == Some("schedule")
             && input
                 .get("CronExpression")
@@ -232,7 +210,6 @@ impl ProviderPlugin for Antigravity {
         !recurring_schedule
     }
 
-    /// agy answers the pending prompt with `end_turn` and carries on under the new one.
     fn steers_with_prompts(&self) -> bool {
         true
     }
@@ -243,10 +220,7 @@ impl ProviderPlugin for Antigravity {
 }
 
 impl Antigravity {
-    /// The release `agy --version` reports, or its first line when it names no release. `Err` when
-    /// it could not run, timed out or failed; errors are not cached.
     async fn version(&self, launch: &ProviderLaunch) -> anyhow::Result<Option<String>> {
-        // The launch ends with the `acp` subcommand and its flags; the version comes from the CLI.
         let prefix = match launch.args.iter().position(|a| a == "acp") {
             Some(i) => &launch.args[..i],
             None => &launch.args[..],
@@ -311,17 +285,12 @@ fn stat_signature(path: &str) -> Option<String> {
     Some(format!("{mtime}:{}", meta.len()))
 }
 
-/// `None` when the binary cannot be stat'ed: the version is then read every time.
 fn cache_key(launch: &ProviderLaunch, prefix: &[String]) -> Option<String> {
     let binary = stat_signature(&launch.command)?;
-    // Wrappers or test harnesses may invoke `[node, script.cjs, "acp"]`; include the script stat
-    // when the first prefix arg points to an existing file so edits invalidate the cache.
     let script = prefix.first().and_then(|p| stat_signature(p));
     Some(serde_json::json!([launch.command, binary, prefix, script]).to_string())
 }
 
-/// Report rows that say whether agy runs in an SSH session, because that decides which sign-in it
-/// uses. The report does not wrap, so each row stays short.
 fn describe_sign_in(launch: &ProviderLaunch) -> String {
     let variable = SSH_SESSION_VARIABLES
         .iter()

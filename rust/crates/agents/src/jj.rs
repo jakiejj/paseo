@@ -1,9 +1,3 @@
-//! Agents in jj workspaces (docs/jj.md, "Agent integration"): the shim
-//! `PATH` and env an adapter starts with, the `.jj/paseo-agents` list the
-//! shim reads to tell a shared working copy, and the instruction blocks.
-//!
-//! Provider-agnostic: every adapter gets the same env and the same text.
-
 #[cfg(unix)]
 mod shell;
 
@@ -17,8 +11,6 @@ use paseo_protocol::types::Workspace;
 
 use paseo_provider::acp::Launch;
 
-/// The jj instructions, sent with the first prompt of each adapter
-/// connection. `<bookmark>` becomes the workspace's bookmark.
 pub const INSTRUCTIONS: &str = r#"This project uses Jujutsu (jj) instead of git. Your working directory is a jj workspace.
 
 How jj differs: there is no staging area. Every file you change is already part of the
@@ -60,7 +52,6 @@ rather than commit hashes.
 - Do not run `jj op restore`, `jj op abandon`, `jj util gc` or `jj workspace ...`; Paseo
   manages those. Ask the user instead."#;
 
-/// Sent on the next prompt while another agent shares the working copy.
 pub const SHARED_ADDENDUM: &str = r#"Other agent sessions share this directory and @. Check `jj team status`, claim paths before editing,
 and coordinate handoffs. A snapshot can include everyone's edits. Review shared files together.
 - Always pass the paths you changed: `jj commit -m "..." <paths>`, `jj squash <paths>`.
@@ -68,29 +59,23 @@ and coordinate handoffs. A snapshot can include everyone's edits. Review shared 
   if a move would disrupt their work. The shim blocks `jj abandon @` while sharing.
 - Your jj commands wait for the other agent's to finish; that is expected."#;
 
-/// The workspace's `.jj` root, when it is a jj workspace.
 pub fn root(ws_path: &Path) -> Option<&Path> {
     ws_path.join(".jj").is_dir().then_some(ws_path)
 }
 
-/// [`INSTRUCTIONS`] for `ws`, or `None` outside jj.
 pub fn instructions(ws: &Workspace) -> Option<String> {
     root(Path::new(&ws.path))?;
     let bookmark = ws.bookmark.as_deref().unwrap_or("<bookmark>");
     Some(INSTRUCTIONS.replace("<bookmark>", bookmark))
 }
 
-/// True while `.jj/paseo-agents` in `ws` lists more than one agent.
 pub fn shared(ws: &Workspace) -> bool {
     root(Path::new(&ws.path)).is_some_and(is_shared)
 }
 
-/// The shim directory and the real tools, and which agents run where.
 pub struct JjAgents {
     shims: PathBuf,
-    /// The real jj and git, found on first use with the shims left out.
     tools: tokio::sync::OnceCell<paseo_jj::Tools>,
-    /// Live agents and the jj workspace each runs in.
     live: Mutex<HashMap<String, PathBuf>>,
 }
 
@@ -109,13 +94,10 @@ impl JjAgents {
             .await
     }
 
-    /// The version-checked jj, for the daemon's own commands.
     pub async fn jj(&self) -> ApiResult<paseo_jj::Jj> {
         self.tools().await.jj()
     }
 
-    /// Snapshot `ws` (under its working-copy lock) and return its `@`
-    /// commit: what a fork starts from, so it carries the source's work.
     pub async fn fork_base(&self, ws: &Workspace) -> ApiResult<String> {
         let path = Path::new(&ws.path);
         if root(path).is_none() {
@@ -134,9 +116,6 @@ impl JjAgents {
             .ok_or_else(|| ApiError::internal("jj log -r @ returned nothing"))
     }
 
-    /// Point an adapter for `agent_id` in `ws_path` at the shims: their
-    /// directory first on `PATH`, the agent id and the real tools in the
-    /// env. Leaves `launch` alone outside jj.
     pub async fn launch_env(&self, ws_path: &Path, agent_id: &str, launch: &mut Launch) {
         if root(ws_path).is_none() {
             return;
@@ -151,7 +130,6 @@ impl JjAgents {
             env.insert(ENV_GIT.into(), git.path.to_string_lossy().into_owned());
         }
         let shim = if cfg!(windows) { "jj.exe" } else { "jj" };
-        // `exists` follows the link: one to a binary that's gone counts as missing.
         if self.shims.join(shim).exists() {
             prepend_path(env, &self.shims);
             env.insert(
@@ -163,13 +141,10 @@ impl JjAgents {
                 tracing::warn!(agent_id, "could not install agent shell startup files: {e}");
             }
         } else {
-            // Without the shims the agent's jj runs unlocked, as the user,
-            // and may run the commands Paseo owns (`jj workspace forget`).
             tracing::warn!(agent_id, shims = %self.shims.display(), "no working jj shim; the agent runs jj directly");
         }
     }
 
-    /// `agent_id`'s adapter is running in `ws_path`.
     pub fn enter(&self, ws_path: &Path, agent_id: &str) {
         let Some(root) = root(ws_path) else { return };
         let mut live = paseo_core::lock(&self.live);
@@ -177,7 +152,6 @@ impl JjAgents {
         write(&live, root);
     }
 
-    /// `agent_id`'s adapter stopped.
     pub fn leave(&self, agent_id: &str) {
         let mut live = paseo_core::lock(&self.live);
         if let Some(root) = live.remove(agent_id) {
@@ -186,8 +160,6 @@ impl JjAgents {
     }
 }
 
-/// Rewrite `root`'s list from memory, so ids a previous daemon left behind
-/// drop out at the next change.
 fn write(live: &HashMap<String, PathBuf>, root: &Path) {
     let mut ids: Vec<String> = live
         .iter()

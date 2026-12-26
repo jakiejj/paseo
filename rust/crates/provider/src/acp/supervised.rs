@@ -1,33 +1,22 @@
-//! A process that is given time to clean up: the native Claude CLI. It is driven the way the
-//! TypeScript daemon drives it through the Claude Agent SDK and `tree-kill.ts`.
 use super::*;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// How long output that was already written is read before an exit is reported.
 const DRAIN: Duration = Duration::from_millis(100);
-/// How long a process that closed its stdout may live on.
 const EXIT_WAIT: Duration = Duration::from_secs(2);
-/// `forceTimeoutMs`: how long SIGKILL may take.
 const FORCE_WAIT: Duration = Duration::from_secs(2);
 
 pub(super) struct Supervised {
     grace: Duration,
-    /// Lines for its stdin. `ProcessTransport.write` in the SDK queues them too: the reader
-    /// answers hooks and MCP calls, so it must not wait for a process that is itself writing.
     outbox: mpsc::UnboundedSender<String>,
-    /// Ends the writer, which closes stdin.
     closing: CancellationToken,
-    /// Ends the process from the task that owns it.
     force: CancellationToken,
     stdout_closed: CancellationToken,
-    /// [`Handler::process_exited`] returned.
     reported: CancellationToken,
     status: OnceLock<Option<std::process::ExitStatus>>,
 }
 
 impl Supervised {
-    /// The connection's part, and the lines its writer sends.
     pub(super) fn new(grace: Duration) -> (Self, mpsc::UnboundedReceiver<String>) {
         let (outbox, lines) = mpsc::unbounded_channel();
         let this = Self {
@@ -49,7 +38,6 @@ impl Supervised {
         Ok(())
     }
 
-    /// Write queued lines until the connection closes or the process stops reading.
     pub(super) fn start_writer(&self, mut lines: mpsc::UnboundedReceiver<String>, stdin: Writer) {
         let closing = self.closing.clone();
         tokio::spawn(async move {
@@ -76,8 +64,6 @@ impl Supervised {
         self.status.get().copied().flatten()
     }
 
-    /// Before [`Handler::closed`]: the exit comes first. A process that lives on without its
-    /// stdout is killed.
     pub(super) async fn stdout_closed(&self, conn: &Conn) {
         self.stdout_closed.cancel();
         let exited = conn.process_exited.cancelled();
@@ -87,8 +73,6 @@ impl Supervised {
         self.reported.cancelled().await;
     }
 
-    /// `terminateWithTreeKill`, up to its first signal. The rest goes on by itself; see
-    /// [`Supervised::ended`].
     pub(super) async fn terminate(&self, conn: &Arc<Conn>) {
         self.closing.cancel();
         self.signal(conn, Signal::Term).await;
@@ -103,7 +87,6 @@ impl Supervised {
         });
     }
 
-    /// Wait for a terminated process, at most as long as TypeScript does.
     pub(super) async fn ended(&self, conn: &Conn) {
         let limit = self.grace + FORCE_WAIT;
         let exited = conn.process_exited.cancelled();
@@ -123,8 +106,6 @@ impl Supervised {
     }
 }
 
-/// Own `child` until it exits, and report the exit without waiting for its stdout to close,
-/// as Node's `exit` event does.
 pub(super) fn watch(conn: Arc<Conn>, mut child: Child, handler: Arc<dyn Handler>) {
     tokio::spawn(async move {
         let Some(this) = &conn.supervised else { return };
@@ -161,12 +142,6 @@ mod tree {
     use std::collections::{HashMap, HashSet};
     use tokio_util::sync::CancellationToken;
 
-    /// Signal the process `leader`, all it started, and its process group, each once. Claude
-    /// Code runs its shells in groups of their own, so the group alone misses them.
-    ///
-    /// Nothing once the leader `exited`, as in TypeScript ("already-exited"): only until it is
-    /// reaped do its pid and its group's number surely mean our processes. What it left running
-    /// is left alone.
     pub(super) async fn signal(leader: u32, exited: &CancellationToken, signal: Signal) {
         if exited.is_cancelled() {
             return;
@@ -179,7 +154,6 @@ mod tree {
             return;
         };
         let targets = members(leader).await;
-        // It can have exited while the processes were listed.
         if exited.is_cancelled() {
             return;
         }
@@ -192,7 +166,6 @@ mod tree {
         }
     }
 
-    /// Children before their parents. None when they cannot be listed.
     async fn members(leader: u32) -> Option<Vec<i32>> {
         let out = tokio::process::Command::new("ps")
             .args(["-axo", "pid=,ppid=,pgid="])
@@ -221,7 +194,6 @@ mod tree {
         }
         let mut found = vec![];
         let mut seen = HashSet::new();
-        // The tree first, then what lost its parent but kept the group.
         for root in std::iter::once(leader).chain(group_members) {
             let mut at = found.len();
             if seen.insert(root) {
@@ -244,7 +216,6 @@ mod tree {
     mod tests {
         #[test]
         fn the_tree_and_the_group_come_before_the_leader() {
-            // 12 left the group, 13 is its child, 14 lost its parent but kept the group.
             let ps = " 1 0 1\n 10 1 10\n 11 10 10\n 12 11 12\n 13 12 12\n 14 1 10\n 20 1 20\n";
             assert_eq!(super::order(ps, 10), [14, 13, 12, 11, 10]);
         }

@@ -1,8 +1,3 @@
-//! Agent methods and topics the holder serves and this front has no route
-//! of its own for. Each runs in the holder's registry for the caller this
-//! daemon authenticated, so the in-process handlers apply their own scope,
-//! lineage and permission rules.
-
 use std::future::Future;
 
 use async_trait::async_trait;
@@ -12,8 +7,6 @@ use paseo_core::{Caller, Method, ScopeProvider, SubReq, Topic};
 use super::*;
 
 impl Front {
-    /// Run `f` with a call client, renewing the controller lease once when
-    /// the holder dropped it after losing the controller socket.
     async fn with_client<T, F, Fut>(&self, f: F) -> ApiResult<T>
     where
         F: Fn(CallClient) -> Fut,
@@ -64,7 +57,6 @@ impl Front {
         .await
     }
 
-    /// Register every holder method and topic this front has no route for.
     pub(super) fn register_forwarded(self: &Arc<Self>, reg: &mut Registry) {
         for remote in &self.methods {
             if remote.topic {
@@ -80,8 +72,6 @@ impl Front {
                 reg.methods.insert(remote.name.clone(), method);
             }
         }
-        // The holder's method table carries no capabilities: advertise each
-        // one the in-process runtime would, once its methods are forwarded.
         for (cap, methods) in paseo_agents::METHOD_CAPABILITIES {
             if methods.iter().all(|m| reg.methods.contains_key(*m)) {
                 reg.capability(cap);
@@ -121,12 +111,9 @@ impl Front {
     }
 }
 
-/// The holder's method table is read once per daemon process, at attach.
 fn opts(remote: &RemoteMethod) -> MethodOpts {
     MethodOpts {
         perm: remote.perm,
-        // Every holder this daemon attaches to (protocol 14 on) declares one;
-        // a method without needs every permission.
         permission: remote.permission,
         doc: Box::leak(remote.doc.clone().into_boxed_str()),
         mcp: remote.mcp,
@@ -134,9 +121,6 @@ fn opts(remote: &RemoteMethod) -> MethodOpts {
     }
 }
 
-/// The scope rule's agents half, answered by the holder: an agent owns a
-/// workspace that holds one of its descendants. In-process, `paseo-agents`
-/// installs it beside the workspaces half.
 pub(crate) struct HolderScope(pub Arc<Front>);
 
 #[async_trait]

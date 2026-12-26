@@ -1,5 +1,3 @@
-//! Codex can announce one completion as both a thread notification and an
-//! item, in either order. Only opposite kinds of completion pair up.
 use paseo_core::ids::new_id;
 use serde_json::{Value, json};
 

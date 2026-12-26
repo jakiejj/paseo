@@ -1,5 +1,3 @@
-//! Antigravity sessions, modes and relayed subagent calls.
-
 use super::*;
 
 #[tokio::test]
@@ -30,7 +28,6 @@ async fn antigravity_provider_opens_an_acp_session() -> anyhow::Result<()> {
     let entry = provider(call("provider.list", json!({ "probe": false })).await?)?;
     assert_eq!(entry["name"], "Antigravity");
     assert_eq!(entry["available"], true);
-    // A plugin's provider starts off.
     assert_eq!(entry["enabled"], false);
     call(
         "provider.settings.set_enabled",
@@ -53,7 +50,6 @@ async fn antigravity_provider_opens_an_acp_session() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A phone can read a provider's installation; a provider with no CLI to read reports none.
 #[tokio::test]
 async fn provider_installation_inspect_is_a_client_method() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -69,7 +65,6 @@ async fn provider_installation_inspect_is_a_client_method() -> anyhow::Result<()
     Ok(())
 }
 
-/// A built-in provider reports the adapter and CLI pair it was verified against.
 #[tokio::test]
 async fn provider_installation_inspect_reports_the_verified_pair() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -140,8 +135,6 @@ async fn antigravity_older_than_1_5_1_is_unavailable() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// agy over ACP v1 ends a prompt while a background `run_command` still runs; the turn stays
-/// open until the call completes and agy replies.
 #[tokio::test]
 async fn antigravity_background_tool_keeps_the_turn_open() -> anyhow::Result<()> {
     let dir = antigravity_home("")?;
@@ -196,7 +189,6 @@ async fn antigravity_background_tool_keeps_the_turn_open() -> anyhow::Result<()>
         "the turn ended before agy's reply: {items:?}"
     );
 
-    // A daemon (`IsDaemon`) runs on after the turn.
     let started = std::time::Instant::now();
     let items = run("background daemon").await?;
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -211,7 +203,6 @@ async fn antigravity_background_tool_keeps_the_turn_open() -> anyhow::Result<()>
     Ok(())
 }
 
-/// agy ends a failed turn with `end_turn` and the error in its reply: the turn fails with it.
 #[tokio::test]
 async fn antigravity_error_reply_fails_the_turn() -> anyhow::Result<()> {
     let dir = antigravity_home("")?;
@@ -253,7 +244,6 @@ async fn antigravity_error_reply_fails_the_turn() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// [`antigravity_home`] whose fake agy logs every message it receives to `acp.log`.
 fn antigravity_logged_home() -> anyhow::Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     std::fs::create_dir(dir.path().join("repo"))?;
@@ -268,7 +258,6 @@ fn antigravity_logged_home() -> anyhow::Result<tempfile::TempDir> {
     Ok(dir)
 }
 
-/// The answers the fake agy got to its `session/request_permission`s.
 fn permission_answers(home: &Path) -> Vec<Value> {
     read_log(home)
         .into_iter()
@@ -277,10 +266,6 @@ fn permission_answers(home: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// agy 1.5.21 relays a subagent's approval-gated tool call onto the parent session as
-/// `<child-session-uuid>:<call-id>`. It stays off the parent's timeline, yet still backs the
-/// permission it asks for (`default` mode) or is approved unasked (Full access). TS: "keeps
-/// relayed subagent tool calls off the parent timeline in $mode mode".
 async fn relayed_subagent_call(mode: &str) -> anyhow::Result<()> {
     let asks = mode == "default";
     let dir = antigravity_logged_home()?;
@@ -305,7 +290,6 @@ async fn relayed_subagent_call(mode: &str) -> anyhow::Result<()> {
             .iter()
             .find(|i| i.kind == TimelineKind::Permission)
             .ok_or_else(|| anyhow::anyhow!("no permission: {items:?}"))?;
-        // The request sent only the call's id: the rest is the relayed call's own data.
         assert_eq!(perm.data["title"], "Run cat /etc/hostname");
         assert_eq!(perm.data["kind"], "execute");
         assert_eq!(perm.data["input"]["CommandLine"], "cat /etc/hostname");
@@ -346,8 +330,6 @@ async fn relayed_subagent_call(mode: &str) -> anyhow::Result<()> {
         text,
         "Compare against [local.txt](file:///tmp/agy-probe-11541/local.txt) after `SIGINT`."
     );
-    // A permission item ends the first part of the reply (TS shows permissions outside the
-    // timeline, so its reply stays one message). The relayed call adds no split of its own.
     let messages = items
         .iter()
         .filter(|i| i.kind == TimelineKind::AssistantMessage)
@@ -358,9 +340,6 @@ async fn relayed_subagent_call(mode: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A daemon whose agents run in the holder advertises capabilities from
-/// `METHOD_CAPABILITIES`, since the holder's method table carries none. Every
-/// capability the runtime registers must be there, keyed to methods it serves.
 #[tokio::test]
 async fn every_runtime_capability_reaches_a_holder_front() -> anyhow::Result<()> {
     let env = env().await?;
@@ -405,9 +384,6 @@ async fn antigravity_relayed_subagent_calls_are_approved_in_full_access() -> any
     relayed_subagent_call("full-access").await
 }
 
-/// Antigravity's Full access (TS `autoAcceptMode`): listed last and as the default, with the
-/// app's danger styling; a new agent starts in it with agy in its `default` mode. It approves
-/// `allow_once` unasked, still asks questions, and is entered or left only between turns.
 #[tokio::test]
 async fn antigravity_full_access_mode() -> anyhow::Result<()> {
     let dir = antigravity_logged_home()?;
@@ -438,7 +414,6 @@ async fn antigravity_full_access_mode() -> anyhow::Result<()> {
         .find(|e| e["id"] == "antigravity")
         .cloned()
         .unwrap_or_default();
-    // The app starts new agents in it too (`defaultModeId`).
     assert_eq!(entry["default_mode"], "full-access");
     let modes = entry["modes"].clone();
     assert_eq!(
@@ -454,18 +429,15 @@ async fn antigravity_full_access_mode() -> anyhow::Result<()> {
         ])
     );
 
-    // Questions are still asked.
     call("agent.prompt", json!({"id": id, "text": "question"})).await?;
     let blocked = call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
     assert_eq!(blocked["status"], "blocked");
-    // Not while a permission waits, nor while a turn runs.
     let refused = call("agent.set_mode", json!({"id": id, "mode": "plan"})).await;
     assert!(refused.is_err(), "{refused:?}");
     call("agent.cancel", json!({"id": id})).await?;
     call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
     call("agent.prompt", json!({"id": id, "text": "hang"})).await?;
     let home = dir.path().to_path_buf();
-    // The create prompt, "question", then "hang".
     until("hang prompt", || {
         read_log(&home)
             .iter()
@@ -479,7 +451,6 @@ async fn antigravity_full_access_mode() -> anyhow::Result<()> {
     call("agent.cancel", json!({"id": id})).await?;
     call("agent.wait", json!({"id": id, "timeout_ms": 10_000})).await?;
 
-    // Between turns: out of it and back. Out of it, permissions are asked.
     let left = call("agent.set_mode", json!({"id": id, "mode": "plan"})).await?;
     assert_eq!(left["mode"], "plan");
     let back = call("agent.set_mode", json!({"id": id, "mode": "full-access"})).await?;
@@ -504,8 +475,6 @@ async fn antigravity_full_access_mode() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// agy can ask for a permission while `session/set_mode` is still on its way back: the session
-/// already runs in the new mode, so Full access must not approve it.
 #[tokio::test]
 async fn antigravity_full_access_approves_nothing_while_leaving() -> anyhow::Result<()> {
     let dir = antigravity_home("FAKE_ACP_PERMISSION_ON_SET_MODE = \"1\"")?;
@@ -536,8 +505,6 @@ async fn antigravity_full_access_approves_nothing_while_leaving() -> anyhow::Res
     Ok(())
 }
 
-/// Full access is Antigravity's default, but it approves unasked: only an agent that runs
-/// unattended itself gets a child in it by naming no mode (TS "cannot inherit mode").
 #[tokio::test]
 async fn antigravity_child_of_an_unattended_agent_starts_in_full_access() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -582,8 +549,6 @@ async fn antigravity_child_of_an_unattended_agent_starts_in_full_access() -> any
     Ok(())
 }
 
-/// Moving agents to another provider is no way around the permission prompts: an agent that asks
-/// cannot move one that asks, itself included, to a mode that does not. The user can.
 #[tokio::test]
 async fn an_asking_agent_cannot_switch_agents_to_an_unattended_mode() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -629,8 +594,6 @@ async fn an_asking_agent_cannot_switch_agents_to_an_unattended_mode() -> anyhow:
     Ok(())
 }
 
-/// agy streams a loaded session's history after its `session/load` reply. The resumed turn
-/// waits it out instead of taking it for the turn's output (TS `loadReplayQuietPeriodMs`).
 #[tokio::test]
 async fn antigravity_history_streamed_after_load_is_not_duplicated() -> anyhow::Result<()> {
     let dir = antigravity_home("FAKE_ACP_REPLAY_AFTER_LOAD = \"1\"")?;
@@ -684,9 +647,6 @@ async fn antigravity_history_streamed_after_load_is_not_duplicated() -> anyhow::
     Ok(())
 }
 
-/// Status updates (`session_info_update`) after `session/load` do not extend the replay's
-/// quiet period, or an adapter sending them often would hold the session open for good. TS:
-/// "does not extend the load replay wait for session_info_update notifications".
 #[tokio::test]
 async fn antigravity_status_updates_do_not_hold_the_load_replay_open() -> anyhow::Result<()> {
     let dir = antigravity_home("FAKE_ACP_STATUS_AFTER_LOAD = \"1\"")?;
@@ -698,15 +658,12 @@ async fn antigravity_status_updates_do_not_hold_the_load_replay_open() -> anyhow
     Ok(())
 }
 
-/// History agy replays after the quiet period is skipped until the next prompt, as TS does
-/// (`replayWindow = "skip"`); it does not reach the timeline as stray output.
 #[tokio::test]
 async fn antigravity_late_replay_after_the_quiet_period_is_skipped() -> anyhow::Result<()> {
     let dir = antigravity_home("FAKE_ACP_REPLAY_AFTER_LOAD = \"pause\"")?;
     let ctx = boot(dir.path(), Db::open_in_memory()?).await?;
     let agent = import_antigravity(&ctx).await?;
     let id = agent["id"].clone();
-    // The second history item comes 500ms after the first, long after the quiet period.
     tokio::time::sleep(Duration::from_millis(900)).await;
     let texts = |items: &[TimelineItem]| -> Vec<String> {
         items
@@ -721,7 +678,6 @@ async fn antigravity_late_replay_after_the_quiet_period_is_skipped() -> anyhow::
     assert!(seen.iter().any(|t| t == "earlier question"), "{seen:?}");
     assert!(!seen.iter().any(|t| t == "earlier answer"), "{seen:?}");
 
-    // The next prompt's reply is not skipped.
     call_as(
         &ctx,
         &phone(),

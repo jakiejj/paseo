@@ -1,28 +1,17 @@
-//! `paseo daemon install`: a systemd user unit (Linux) or launchd agent (macOS)
-//! that runs `paseo daemon run`.
-
 use std::path::{Path, PathBuf};
 
-/// launchd label, also the plist's file stem.
 pub const LAUNCHD_LABEL: &str = "sh.paseo.rs.daemon";
 
-/// systemd unit name. Not `paseo`: the TypeScript Paseo installs `paseo.service`.
 pub const SYSTEMD_UNIT: &str = "paseo-rs";
 
-/// What the unit needs from the installing shell.
 #[derive(Debug, Clone)]
 pub struct UnitSpec {
-    /// Absolute path of the `paseo` binary.
     pub exe: PathBuf,
-    /// `PATH` the daemon (and the agents it starts) runs with.
     pub path_env: String,
-    /// `$PASEO_RS_HOME` when set, so the service uses the same home.
     pub paseo_home: Option<PathBuf>,
-    /// Where launchd writes stdout/stderr.
     pub log_file: PathBuf,
 }
 
-/// The unit file for this OS, where it goes, and how to turn it on.
 pub struct Unit {
     pub path: PathBuf,
     pub contents: String,
@@ -59,7 +48,6 @@ pub fn unit_for_os(spec: &UnitSpec, user_home: &Path) -> anyhow::Result<Unit> {
     }
 }
 
-/// Quote one systemd command-line or `Environment=` word.
 fn systemd_quote(s: &str) -> String {
     let escaped = s
         .replace('\\', "\\\\")

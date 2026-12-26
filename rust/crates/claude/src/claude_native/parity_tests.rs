@@ -1,18 +1,3 @@
-//! The native transport against the TypeScript worker. Each case in
-//! `../agents/tests/fixtures/claude-native/<case>.case.jsonl` scripts the runtime and the
-//! `claude` CLI. `<case>.jsonl` is what the worker (real agent.ts and Claude Agent
-//! SDK) sent for it; these tests play the same case against the native transport.
-//!
-//! The recordings are frozen: the worker that made them is gone. Never write or edit one
-//! by hand. Cover new behavior with a unit test beside the code.
-//!
-//! A part listed as differing must differ: once it matches, its test fails until
-//! you remove it from the list. `CLAUDE_NATIVE_PARITY_DUMP=<dir>` writes what native
-//! sent to `<dir>/<case>.jsonl`, to diff with the recording.
-//!
-//! Both sides are normalized by one script, which is JavaScript and so reads `1.0` as `1`.
-//! The daemon does not, so every frame is first checked as native wrote it ([`js_form`]).
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -25,28 +10,17 @@ use tokio::time::Instant;
 use super::{AcpSide, Inner};
 use paseo_provider::acp::{Adapter, Conn, Launch};
 
-/// A part of a case, compared on its own so that a gap in one area does not hide another.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Part {
-    /// The response to `session/new` or `session/load`: modes, models and options.
     Open,
-    /// Text, thinking, tool calls, plans and replayed prompts.
     Timeline,
-    /// Context usage and session metrics.
     Usage,
-    /// Background tasks, subagents, idleness and Claude's own turns.
     Work,
-    /// Commands, mode, options and resume metadata.
     State,
-    /// Permission requests and questions, and their withdrawal.
     Asks,
-    /// The other responses.
     Replies,
-    /// How the CLI is launched.
     Launch,
-    /// What the CLI receives.
     Stdin,
-    /// The order of all frames, compared once every part before it matches.
     Order,
 }
 use Part::*;
@@ -54,7 +28,6 @@ use Part::*;
 const FRAMES: [Part; 7] = [Open, Timeline, Usage, Work, State, Asks, Replies];
 
 impl Part {
-    /// The part a normalized line belongs to. `Order` holds no lines of its own.
     fn of(line: &Value) -> Part {
         if line.get("launch").is_some() {
             return if line.get("stdin").is_some() {
@@ -81,7 +54,6 @@ impl Part {
     }
 }
 
-/// One test per case, and the parts of it that still differ.
 macro_rules! cases {
     ($($test:ident: [$($gap:expr),*],)*) => {
         const TESTS: &[&str] = &[$(stringify!($test)),*];
@@ -94,16 +66,6 @@ macro_rules! cases {
     };
 }
 
-// The recordings predate upstream's f124705e8, which native follows. These gaps are its changes:
-// - autonomous_prompt: a turn of Claude's own ends with its own result, not when a prompt is sent
-//   behind it, and that result no longer answers the prompt.
-// - cancel_before_start: the runtime is idle once Claude gave the prompt back, just after the
-//   answer. The normalizer folds that frame into the next prompt's.
-// - cancel_subagent: the runtime is idle once Claude finished the turn it was told to stop.
-// - crash_mid_turn, crash_plan: nothing runs once Claude is gone, so the runtime is idle.
-// Those of its fe8ba9f23:
-// - resume_oversized, resume_long_records: an item's limit counts the bytes of its JSON, not
-//   UTF-16 units, so long items are cut elsewhere. `paseo_provider::limit` tests the cuts.
 cases! {
     claude_native_parity_autonomous_cancel: [],
     claude_native_parity_autonomous_prompt: [Timeline, Work],
@@ -169,9 +131,7 @@ cases! {
     claude_native_parity_whole_reply: [],
 }
 
-/// How long a step waits for a frame. A gap often means that it never comes.
 const WAIT: Duration = Duration::from_secs(8);
-/// The last frames follow the response, such as the inventory once the runtime may stop.
 const SETTLE: Duration = Duration::from_millis(300);
 
 fn case_name(test: &str) -> &str {
@@ -197,23 +157,18 @@ fn every_case_has_a_test() {
     assert_eq!(files, tests);
 }
 
-/// A frame native sends and the worker does not, on purpose.
 struct Extra {
     name: &'static str,
     cases: &'static [&'static str],
     update: &'static str,
 }
 
-/// The worker never tells the daemon which mode an approved plan put Claude in: AgentManager,
-/// in the TypeScript daemon, reads the mode again after the answer, and Rust has no such read.
-/// An agent on the worker so stays shown in plan mode while Claude edits files. Native reports it.
 const EXTRAS: &[Extra] = &[Extra {
     name: "mode of an approved plan",
     cases: &["plan_approve"],
     update: r#"{"sessionUpdate":"current_mode_update","currentModeId":"acceptEdits"}"#,
 }];
 
-/// An error text that native words differently, on purpose.
 struct Reworded {
     name: &'static str,
     case: &'static str,
@@ -221,7 +176,6 @@ struct Reworded {
     native: &'static str,
 }
 
-/// People see these texts, and there is no worker anymore.
 const REWORDED: &[Reworded] = &[
     Reworded {
         name: "request with bad parameters",
@@ -237,7 +191,6 @@ const REWORDED: &[Reworded] = &[
     },
 ];
 
-/// Puts the [`REWORDED`] texts of a case in its recording. Each must be there.
 fn reword(case: &str, lines: &mut [Value], failures: &mut Vec<String>) {
     for text in REWORDED.iter().filter(|t| t.case == case) {
         let mut found = false;
@@ -256,8 +209,6 @@ fn reword(case: &str, lines: &mut [Value], failures: &mut Vec<String>) {
     }
 }
 
-/// The worker's code for every failure means "sign in" to the daemon. Native answers with
-/// JSON-RPC's internal error.
 fn recode(lines: &mut [Value]) {
     for code in lines
         .iter_mut()
@@ -269,7 +220,6 @@ fn recode(lines: &mut [Value]) {
     }
 }
 
-/// Takes the [`EXTRAS`] of a case out of what native sent. Each must be there exactly once.
 fn without_extras(case: &str, lines: &mut Vec<Value>, failures: &mut Vec<String>) {
     for extra in EXTRAS.iter().filter(|e| e.cases.contains(&case)) {
         let update: Value = serde_json::from_str(extra.update).unwrap();
@@ -346,7 +296,6 @@ async fn check(case: &str, gaps: &[Part]) {
     assert!(failures.is_empty(), "{case}\n{}", failures.join("\n"));
 }
 
-/// The first line that differs, with the fields that do.
 fn difference(expected: &[Value], actual: &[Value]) -> Option<String> {
     let n = (0..expected.len().max(actual.len())).find(|&n| expected.get(n) != actual.get(n))?;
     let show = |v: Option<&Value>| v.map_or("nothing".into(), short);
@@ -397,7 +346,6 @@ fn fields(path: &str, expected: Option<&Value>, actual: Option<&Value>, out: &mu
     );
 }
 
-/// Expand each `$REPEAT(<n>,<text>)`.
 fn repeat(text: &str) -> String {
     let mut parts = text.split("$REPEAT(");
     let mut out = parts.next().unwrap().to_string();
@@ -410,13 +358,11 @@ fn repeat(text: &str) -> String {
     out
 }
 
-/// The runtime's end of the transport, reading raw frames in the order sent.
 struct Runtime {
     lines: tokio::io::Lines<BufReader<ReadHalf<DuplexStream>>>,
     write: WriteHalf<DuplexStream>,
     inner: Arc<Inner>,
     frames: Vec<Value>,
-    /// The same frames as they were written.
     raw: Vec<String>,
     seen: usize,
     session: String,
@@ -444,7 +390,6 @@ impl Runtime {
         let _ = self.write.write_all(format!("{frame}\n").as_bytes()).await;
     }
 
-    /// Read one frame. False when none came in time.
     async fn read(&mut self, deadline: Instant) -> bool {
         let Ok(Ok(Some(line))) = tokio::time::timeout_at(deadline, self.lines.next_line()).await
         else {
@@ -459,7 +404,6 @@ impl Runtime {
         true
     }
 
-    /// The next frame that contains `pattern`; for a response, any.
     async fn wait(&mut self, pattern: &Value) -> Result<Value, String> {
         if pattern.get("id").is_some() {
             self.seen = 0;
@@ -484,7 +428,6 @@ impl Runtime {
     }
 }
 
-/// `contains` in claude-native-cli.cjs.
 fn contains(value: &Value, pattern: &Value) -> bool {
     match (value, pattern) {
         (Value::Object(v), Value::Object(p)) => p
@@ -498,13 +441,9 @@ fn contains(value: &Value, pattern: &Value) -> bool {
     }
 }
 
-/// What native did in a case.
 struct Played {
-    /// What it sent, and what the CLI received, normalized.
     log: String,
-    /// The frames that normalizing changed ([`js_form`]).
     altered: Vec<String>,
-    /// The step it stalled at.
     stalled: Option<String>,
 }
 
@@ -521,7 +460,6 @@ async fn run(case: &str) -> Played {
     std::fs::write(dir.join("case.jsonl"), &script).unwrap();
     let paths = json!({"cwd": cwd, "config": config});
     std::fs::write(dir.join("paths.json"), paths.to_string()).unwrap();
-    // Run through node: executing a file this process just wrote can fail with ETXTBSY.
     let play = dir.join("claude.cjs");
     let source = format!("require({}).play({});\n", json!(cli), json!(dir));
     std::fs::write(&play, source).unwrap();
@@ -535,8 +473,6 @@ async fn run(case: &str) -> Played {
         ]
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap().to_string()))
         .into_iter()
-        // Empty, so a gateway set in the caller's shell does not change the catalog. The
-        // worker's recordings were made without one.
         .chain([("ANTHROPIC_BASE_URL".to_string(), String::new())])
         .collect(),
         adapter: Adapter::Native(super::spawn),
@@ -547,7 +483,6 @@ async fn run(case: &str) -> Played {
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
         .filter(|s| s.get("rs").is_some())
         .collect();
-    // The daemon probes the catalog before it opens a session.
     if !steps.iter().any(|s| s["rs"] == "cold") {
         let mut probe = Runtime::start(&launch);
         let params = json!({"cwd": cwd, "mcpServers": []});
@@ -640,8 +575,6 @@ async fn run(case: &str) -> Played {
     }
 }
 
-/// Whether JavaScript reads `line` and writes it back without changing what serde reads from
-/// it. The normalizing script would hide any such change from the comparison.
 fn js_form(line: &str) -> Result<(), String> {
     use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
@@ -662,7 +595,6 @@ fn js_form(line: &str) -> Result<(), String> {
         fn visit_bool<E: Error>(self, _: bool) -> Result<Js, E> {
             Ok(Js)
         }
-        // serde_json refuses a lone surrogate before it gets here.
         fn visit_str<E: Error>(self, _: &str) -> Result<Js, E> {
             Ok(Js)
         }
@@ -676,7 +608,6 @@ fn js_form(line: &str) -> Result<(), String> {
                 Err(E::custom(format!("JavaScript cannot hold {n}")))
             }
         }
-        // JavaScript writes a whole number without a fraction, and -0 as 0.
         fn visit_f64<E: Error>(self, n: f64) -> Result<Js, E> {
             if super::js::json_number(n).is_f64() {
                 Ok(Js)

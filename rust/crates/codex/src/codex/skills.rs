@@ -1,42 +1,28 @@
-//! Codex composer skills. A `/name` or `$name` mention in user text loads the skill
-//! only when it arrives as a structured `skill` input at turn start; Codex ignores both
-//! skill items and `$name` mentions on `turn/steer`.
-//!
-//! Mirrors `packages/server/src/server/agent/providers/codex/skill-mentions.ts`.
-
 use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-/// An enabled skill Codex lists for the session's directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skill {
     pub name: String,
     pub path: String,
 }
 
-/// A prompt after its skill mentions are rewritten to `$name`.
 #[derive(Debug, PartialEq)]
 pub struct Resolved {
-    /// The skills the prompt mentions, in first-mention order.
     pub mentioned: Vec<Skill>,
-    /// The prompt's blocks, with each mention in user text rewritten to `$name`.
     pub blocks: Vec<Value>,
 }
 
-/// Trailing punctuation that closes a mention (`/deploy.` is `/deploy`).
 const TRAILING: &[char] = &['.', ',', '!', '?', ';', ':', ')', ']', '}'];
-/// Characters a skill name never contains, so paths and quoted text never match.
 const DISALLOWED: &[char] = &['/', '"', '\''];
 
 impl Skill {
-    /// The `UserInput` that loads this skill.
     pub fn to_input(&self) -> Value {
         json!({"type": "skill", "name": self.name, "path": self.path})
     }
 }
 
-/// The enabled skills from a `skills/list` response (`data[].skills`), first name wins.
 pub fn from_list(response: &Value) -> Vec<Skill> {
     let mut seen = HashSet::new();
     let mut out = vec![];
@@ -59,8 +45,6 @@ pub fn from_list(response: &Value) -> Vec<Skill> {
     out
 }
 
-/// Whether any user text block has a `/token` that could name a skill. Lets callers
-/// skip the `skills/list` round trip for prompts that cannot mention one.
 pub fn has_candidate(blocks: &[Value]) -> bool {
     blocks
         .iter()
@@ -68,7 +52,6 @@ pub fn has_candidate(blocks: &[Value]) -> bool {
         .any(|b| slash_tokens(text_of(b)).any(|(s, e)| parse(&text_of(b)[s + 1..e]).is_some()))
 }
 
-/// Rewrite every mention of `skills` in the user text blocks to `$name`.
 pub fn resolve(blocks: &[Value], skills: &[Skill]) -> Resolved {
     let mut mentioned: Vec<Skill> = vec![];
     let blocks = blocks
@@ -84,8 +67,6 @@ pub fn resolve(blocks: &[Value], skills: &[Skill]) -> Resolved {
     Resolved { mentioned, blocks }
 }
 
-/// Only plain user text is a prompt. Attachments (images, resources, resource links,
-/// and text marked as context or a file) are not, even when they carry `/` paths.
 fn is_user_text(block: &Value) -> bool {
     block["type"] == "text"
         && block.get("contextKind").is_none()
@@ -97,8 +78,6 @@ fn text_of(block: &Value) -> &str {
     block["text"].as_str().unwrap_or_default()
 }
 
-/// Byte ranges of each whitespace-delimited run that starts with `/` and has more
-/// after it: the `/token` a mention is written as.
 fn slash_tokens(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
     let mut runs = vec![];
     let mut start: Option<usize> = None;
@@ -118,7 +97,6 @@ fn slash_tokens(text: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
         .filter(move |(s, e)| text[*s..*e].starts_with('/') && e - s > 1)
 }
 
-/// The skill name a mention body names, and the punctuation after it.
 fn parse(body: &str) -> Option<(&str, &str)> {
     let name_end = body.trim_end_matches(TRAILING).len();
     let (name, trailing) = body.split_at(name_end);
@@ -195,7 +173,6 @@ mod tests {
 
     #[test]
     fn trailing_punctuation_stays_after_the_mention() {
-        // A mention must begin a whitespace-delimited token, as in the TS resolver.
         let r = resolve(
             &[text("ship it, /deploy! Then /deploy?")],
             &[skill("deploy")],

@@ -1,18 +1,3 @@
-//! Workspace creation's file steps (docs/jj.md, "Workspace creation"):
-//!
-//! 1. **Add empty**: `jj workspace add --sparse-patterns empty`, which
-//!    writes no files.
-//! 2. **Populate**: clone the source workspace into the new one with the
-//!    filesystem's copy-on-write call, ignored files included: a btrfs
-//!    snapshot where it can ([`btrfs`]), else a per-file clone. Without one
-//!    (another device, ext4, tmpfs) this step is skipped.
-//! 3. **Adopt**: `jj sparse reset` (or `set`). jj keeps every file already
-//!    on disk that matches, and writes the rest from the store.
-//! 4. **Clean**: `jj restore`, which drops what the source had uncommitted.
-//!    Ignored files stay. A fork or a move skips this to carry the work.
-//!
-//! [`add_workspace`] runs all four and reports what ran as a [`Populate`].
-
 use super::nested;
 use std::collections::HashMap;
 use std::io;
@@ -26,38 +11,22 @@ use paseo_jj::{ApiResult, Jj};
 use paseo_protocol::ApiError;
 use paseo_protocol::types::{Populate, PopulateMethod};
 
-/// What [`add_workspace`] creates.
 #[derive(Debug, Clone, Copy)]
 pub struct AddWorkspace<'a> {
-    /// Root of the workspace whose files are cloned: the Main workspace, or
-    /// the source agent's workspace for a fork.
     pub source: &'a Path,
-    /// The new workspace's directory. It must not exist; its parent must.
     pub dest: &'a Path,
-    /// The jj workspace name (`paseo-<slug>`).
     pub name: &'a str,
-    /// Revset the new workspace starts on: its `@` is a new change on top.
     pub on: &'a str,
-    /// `--colocate` (a git worktree too; needs git ≥ 2.42) or
-    /// `--no-colocate`.
     pub colocate: bool,
-    /// Sparse patterns (paths relative to the root). `None` is the whole
-    /// tree. Only these paths are cloned.
     pub sparse: Option<&'a [String]>,
-    /// gitignore-style patterns, relative to `source`, left out of the
-    /// clone (`[workspaces] populate_exclude`).
     pub exclude: &'a [String],
-    /// Run step 4. False carries the source's uncommitted work.
     pub clean: bool,
 }
 
-/// Create the jj workspace `spec.name` at `spec.dest`, filled from
-/// `spec.source` by the cheapest method the filesystem offers.
 pub async fn add_workspace(jj: &Jj, spec: &AddWorkspace<'_>) -> ApiResult<Populate> {
     add_with(jj, spec, PLATFORM).await
 }
 
-/// [`add_workspace`] with the platform's clone call swapped, for tests.
 pub(crate) async fn add_with(
     jj: &Jj,
     spec: &AddWorkspace<'_>,
@@ -72,7 +41,6 @@ pub(crate) async fn add_with(
         "--no-colocate"
     };
 
-    // 1. Add empty. jj snapshots the source here, under its lock.
     let t = Instant::now();
     jj.write(spec.source)
         .run(&[
@@ -91,14 +59,11 @@ pub(crate) async fn add_with(
         .await?;
     let add_ms = t.elapsed().as_millis();
 
-    // 2. Populate.
     let t = Instant::now();
     let source = spec.source.to_path_buf();
     let roots: Option<Vec<PathBuf>> = spec.sparse.map(|s| s.iter().map(PathBuf::from).collect());
     let method = blocking(move || {
         let Some(platform) = platform else { return Ok(PopulateMethod::Checkout); };
-        // Whole-tree clones cannot filter individual paths. Walk only the branches
-        // leading to nested checkouts and still bulk-clone their clean siblings.
         let nested = match nested::scan(&source, &source) {
             Ok(paths) => paths,
             Err(e) => {
@@ -132,11 +97,7 @@ pub(crate) async fn add_with(
     .await?;
     let fill_ms = t.elapsed().as_millis();
 
-    // 3. Adopt: jj keeps the matching files on disk (warning that it
-    // skipped them) and writes the rest.
     let t = Instant::now();
-    // The new workspace holds no work yet, so bringing it up to date cannot lose anything. Another
-    // workspace's operation can leave it stale before this call; the Main workspace is never touched.
     jj.write(spec.dest)
         .run(&["workspace", "update-stale"])
         .await?;
@@ -153,7 +114,6 @@ pub(crate) async fn add_with(
     jj.write(spec.dest).run(&args).await?;
     let adopt_ms = t.elapsed().as_millis();
 
-    // 4. Clean: `@` is the new empty change, so this restores it to `on`.
     let t = Instant::now();
     if spec.clean {
         jj.write(spec.dest).run(&["restore"]).await?;
@@ -190,23 +150,14 @@ fn exclude_matcher(source: &Path, patterns: &[String]) -> ApiResult<Gitignore> {
         .map_err(|e| ApiError::bad_request(format!("bad populate_exclude: {e}")))
 }
 
-// ---------------------------------------------------------------- cloning
-
-/// One platform's copy-on-write calls.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Cloner {
     pub method: PopulateMethod,
-    /// Clone one regular file to a path that doesn't exist yet.
     pub file: fn(&Path, &Path) -> io::Result<()>,
-    /// Clone a whole directory tree in one call, where the platform can.
     pub tree: Option<fn(&Path, &Path) -> io::Result<()>>,
-    /// Fill a new workspace (`source`, `dest`, `exclude`) by filesystem
-    /// snapshot, tried before the per-file walk when there are no sparse
-    /// paths. `Unsupported` means this pair can't, and leaves `dest` as is.
     pub snapshot: Option<SnapshotFn>,
 }
 
-/// [`Cloner::snapshot`]: `(source, dest, exclude)`.
 pub(crate) type SnapshotFn = fn(&Path, &Path, &Gitignore) -> io::Result<()>;
 
 #[cfg(target_os = "macos")]
@@ -244,18 +195,10 @@ pub(crate) const PLATFORM: Option<Cloner> = Some(Cloner {
 )))]
 pub(crate) const PLATFORM: Option<Cloner> = None;
 
-/// One copy-on-write clone, never a byte copy: `clonefile(2)` on macOS
-/// (files, or a whole directory tree in one call; modes and timestamps
-/// come along), `FICLONE` on Linux, `FSCTL_DUPLICATE_EXTENTS_TO_FILE` on
-/// Windows.
 pub(crate) fn reflink(src: &Path, dst: &Path) -> io::Result<()> {
     reflink_copy::reflink(src, dst)
 }
 
-/// The cloner to use from `source` into `dest`, or `None` for `checkout`.
-/// Different devices never clone. Otherwise the clone call is probed once
-/// per device next to `dest`: filesystem names lie (XFS without reflink,
-/// ZFS with block cloning off), the call doesn't.
 pub(crate) fn detect(cloner: Cloner, source: &Path, dest: &Path) -> Option<Cloner> {
     static PROBED: Mutex<Option<HashMap<u64, bool>>> = Mutex::new(None);
 
@@ -297,7 +240,6 @@ fn device(_: &Path) -> Option<u64> {
     None
 }
 
-/// Clone a scratch file in `dir`; true when the clone call works there.
 pub(crate) fn probe(cloner: Cloner, dir: &Path) -> bool {
     static N: AtomicU64 = AtomicU64::new(0);
     let scratch = dir.join(format!(
@@ -316,8 +258,6 @@ pub(crate) fn probe(cloner: Cloner, dir: &Path) -> bool {
     ok
 }
 
-/// Clone `source` into `dest`: the top-level entries, or the `sparse`
-/// paths, minus `.jj`, `.git` and `exclude`.
 pub(crate) fn fill(
     cloner: &Cloner,
     source: &Path,
@@ -341,7 +281,7 @@ pub(crate) fn fill(
         }
         let src = source.join(&rel);
         if std::fs::symlink_metadata(&src).is_err() {
-            continue; // a sparse path the source doesn't have
+            continue;
         }
         if exclude
             .matched_path_or_any_parents(&rel, src.is_dir())
@@ -402,7 +342,7 @@ fn copy_entry(
     } else if kind.is_symlink() {
         symlink(&std::fs::read_link(src)?, src, dst)
     } else {
-        Ok(()) // sockets, fifos and devices aren't workspace content
+        Ok(())
     }
 }
 
@@ -425,8 +365,6 @@ fn symlink(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Undo a partial populate: remove everything in `dest` but `.jj` and
-/// `.git`, which step 1 made.
 fn clear(dest: &Path) -> io::Result<()> {
     for entry in std::fs::read_dir(dest)? {
         let entry = entry?;
@@ -442,10 +380,6 @@ fn clear(dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Clone `rel` (a file or folder under `source`) into `dest` with the
-/// platform's copy-on-write call, for the workspace caches step. `Ok(None)`
-/// when this pair has no copy-on-write: the caller skips, it never byte-copies.
-/// `dest/rel` must not exist yet.
 pub(crate) fn clone_into(
     platform: Option<Cloner>,
     source: &Path,

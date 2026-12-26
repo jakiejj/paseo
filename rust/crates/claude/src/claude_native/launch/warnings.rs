@@ -1,8 +1,5 @@
-//! External MCP delivery checks and messages from model-manifest.ts and agent.ts.
-
 const MIN_VERSION: &str = "2.1.326";
 
-// JS \s and trim include BOM and exclude NEXT LINE.
 fn space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
@@ -23,8 +20,6 @@ fn version_prefix(text: &str) -> Option<([u64; 3], &str)> {
     Some(([major, minor, patch], rest))
 }
 
-/// Port of parseClaudeCodeVersion (model-manifest.ts). Prefer a labelled version
-/// anywhere in the output over the first bare version printed by a wrapper.
 pub(in super::super) fn parse_claude_code_version(value: &str) -> Option<[u64; 3]> {
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut bare = None;
@@ -49,7 +44,6 @@ pub(in super::super) fn parse_claude_code_version(value: &str) -> Option<[u64; 3
     bare
 }
 
-/// Port of compareVersions (model-manifest.ts), including -1 for either invalid input.
 fn compare_versions(left: &str, right: &str) -> i128 {
     let (Some(left), Some(right)) = (
         parse_claude_code_version(left),
@@ -64,13 +58,10 @@ fn compare_versions(left: &str, right: &str) -> i128 {
         .unwrap_or(0)
 }
 
-/// Port of supportsClaudeMcpServersViaInitialize (model-manifest.ts).
 pub(in super::super) fn supports_mcp_servers_via_initialize(version: Option<&str>) -> bool {
     version.is_none_or(|v| compare_versions(v, MIN_VERSION) >= 0)
 }
 
-/// Port of matchClaudeSdkMcpInitializeVersionError (agent.ts). JS /i without
-/// /u folds ASCII only for these literals. Byte offsets preserve the original capture.
 pub(in super::super) fn match_initialize_version_error(message: &str) -> Option<Option<String>> {
     fn delivery(rest: &str) -> bool {
         let Some(tail) = rest.strip_prefix("is too old to read mcp servers ") else {
@@ -92,8 +83,6 @@ pub(in super::super) fn match_initialize_version_error(message: &str) -> Option<
         let Some(version) = after_space(raw) else {
             continue;
         };
-        // .+? cannot cross line breaks. For a blank capture, \s+ must be
-        // able to give its last character back to the dot.
         let breaks = ['\n', '\r', '\u{2028}', '\u{2029}'];
         let whitespace = &raw[..raw.len() - version.len()];
         let line = version.split(breaks).next()?;
@@ -111,7 +100,6 @@ pub(in super::super) fn match_initialize_version_error(message: &str) -> Option<
     None
 }
 
-/// Port of formatSkippedExternalMcpServersWarning (agent.ts).
 pub(in super::super) fn skipped_external_servers_warning(
     names: &[String],
     version: Option<&str>,
@@ -135,7 +123,6 @@ pub(in super::super) fn skipped_external_servers_warning(
     )
 }
 
-/// Port of formatClaudeMcpVersionUpdateMessage (agent.ts).
 pub(in super::super) fn version_update_message(version: Option<&str>) -> String {
     let suffix = match version {
         Some(v) if !v.is_empty() => format!(" (found {v})"),
@@ -144,7 +131,6 @@ pub(in super::super) fn version_update_message(version: Option<&str>) -> String 
     format!("Update Claude Code to {MIN_VERSION} or later to use MCP servers with Paseo{suffix}.")
 }
 
-/// Port of normalizeClaudeSdkErrorMessage (agent.ts).
 pub(in super::super) fn normalize_sdk_error_message(message: &str) -> String {
     match match_initialize_version_error(message) {
         None => message.to_owned(),

@@ -1,8 +1,3 @@
-//! Background tasks: what an agent's session left running outside its turn. Each provider's own
-//! source runs behind [`paseo_plugin::BackgroundTasks`] (see [`crate::background`]). The runtime
-//! follows a live session through it and lists the `background_tasks` capability when the watch
-//! started. Nothing here knows where a provider's tasks come from.
-
 pub(crate) mod worker;
 use super::*;
 use paseo_plugin::{AdapterLink, Task, TaskSession, TaskSink, TaskWatch};
@@ -42,14 +37,11 @@ pub struct BackgroundTasks {
     pub tasks: Vec<BackgroundTask>,
 }
 
-/// A live session's watch. Dropping it stops reporting and clears the agent's task list.
 pub(crate) struct TaskGuard {
     pub(crate) watch: Arc<dyn TaskWatch>,
     pub(super) worker: Option<Arc<worker::Worker>>,
     alive: Arc<AtomicBool>,
     tx: watch::Sender<Vec<BackgroundTask>>,
-    /// Which of the agent's watches this is, and the agent's newest: a replaced session's
-    /// guard that drops late must not clear its successor's list.
     generation: u64,
     newest: Arc<AtomicU64>,
 }
@@ -70,7 +62,6 @@ impl Drop for TaskGuard {
     }
 }
 
-/// The adapter connection as a provider's watch sees it.
 struct Adapter {
     conn: Arc<Conn>,
     notes: broadcast::Sender<(String, Value)>,
@@ -97,8 +88,6 @@ impl Live {
 }
 
 impl AgentRt {
-    /// Start following the background tasks of the session just opened. `None` when the
-    /// provider reports none for it (the agent then lacks the capability).
     pub(super) async fn start_tasks(
         &self,
         conn: &Arc<Conn>,
@@ -152,8 +141,6 @@ impl AgentRt {
         }
     }
 
-    /// The sink a watch reports to: converts the provider's tasks, fills in `started_at` for
-    /// the ones that do not say, and publishes changes (`agent.tasks`).
     fn task_sink(&self, agent_id: &str, alive: Arc<AtomicBool>) -> TaskSink {
         let tx = self.tasks_tx.clone();
         let ctx = self.ctx.clone();
@@ -202,12 +189,10 @@ impl AgentRt {
         })
     }
 
-    /// Watch the background tasks (the `agent.tasks` topic).
     pub fn tasks_watch(&self) -> watch::Receiver<Vec<BackgroundTask>> {
         self.tasks_tx.subscribe()
     }
 
-    /// The agent's live task watch; errors when the agent lacks the capability.
     async fn task_watch(&self) -> ApiResult<Option<Arc<TaskGuard>>> {
         let st = self.st.lock().await;
         if !st
@@ -224,7 +209,6 @@ impl AgentRt {
         Ok(st.live.as_ref().and_then(|l| l.tasks.clone()))
     }
 
-    /// The agent's background tasks (`agent.tasks`); empty without a live session.
     pub async fn tasks(&self) -> ApiResult<BackgroundTasks> {
         self.task_watch().await?;
         Ok(BackgroundTasks {
@@ -232,7 +216,6 @@ impl AgentRt {
         })
     }
 
-    /// Stop background task `task`, or every one when `None` (`agent.task.stop`).
     pub async fn stop_task(&self, task: Option<&str>) -> ApiResult<()> {
         let guard = self.task_watch().await?;
         let Some(guard) = guard else {
@@ -255,7 +238,6 @@ impl TaskGuard {
             if self.newest.load(Ordering::SeqCst) != self.generation {
                 return Err(ApiError::conflict("the agent session changed"));
             }
-            // A previous stop can refresh the list and change the next task's policy.
             if self
                 .tx
                 .borrow()

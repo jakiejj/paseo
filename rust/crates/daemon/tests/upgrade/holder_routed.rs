@@ -1,11 +1,3 @@
-//! A client of another cluster member follows a holder-attached host's agent
-//! timeline across a failed upgrade, as the M2 app followed Bakery's: the
-//! member dials the host (which answers on a reverse half, having no way to
-//! dial back), the candidate exits at startup, and the standby serves again.
-//! The routed subscription opened before the attempt must end with `closed`
-//! or `resync` so the client reopens it, or keep delivering; then the turn
-//! the handback lets run reaches the client.
-
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -24,10 +16,8 @@ use super::holder_prompt::Fixture;
 use super::holder_upgrade::{UPGRADE, clean_env, local, owner, record, upgrade};
 
 const MEMBER_CLIENT: &str = "member-app";
-/// How soon the app's store reopens a subscription that ended.
 const REOPEN: Duration = Duration::from_millis(250);
 
-/// What the member's client saw of the host's agent timeline.
 enum Seen {
     Opened(u64),
     Refused(String),
@@ -35,9 +25,6 @@ enum Seen {
     Ended(String),
 }
 
-/// Follow `id`'s timeline on `host` through `client`'s daemon like the app's
-/// store: reopen 250 ms after `closed`, `resync`, a dropped stream or a
-/// refused subscribe, with `since_rev` past the largest rev held.
 fn follow(client: Client, host: String, id: String, mut rev: u64) -> mpsc::UnboundedReceiver<Seen> {
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -97,7 +84,6 @@ fn follow(client: Client, host: String, id: String, mut rev: u64) -> mpsc::Unbou
     rx
 }
 
-/// A plain daemon on its own home and port: the cluster member.
 struct Member {
     _temp: tempfile::TempDir,
     home: std::path::PathBuf,
@@ -156,7 +142,6 @@ impl Member {
     }
 }
 
-/// Whether `client`'s daemon reaches `host` now.
 async fn reaches(client: &Client, host: &str) -> anyhow::Result<bool> {
     let hosts = client.call("host.list", json!({}), None).await?;
     Ok(hosts
@@ -177,7 +162,6 @@ async fn until_reaches(client: &Client, host: &str) -> anyhow::Result<()> {
     .with_context(|| format!("the member never reached {host}"))?
 }
 
-/// The next item past `rev` the follower sees, with everything it saw.
 async fn next_item(
     seen: &mut mpsc::UnboundedReceiver<Seen>,
     rev: u64,
@@ -206,8 +190,6 @@ async fn next_item(
     }
 }
 
-/// A candidate that answers the holder probe and version checks as the real
-/// binary but exits at startup, as the crashing build did.
 fn crashing_candidate(home: &Path) -> anyhow::Result<std::path::PathBuf> {
     let path = home.join("bin/crashing");
     std::fs::write(
@@ -307,7 +289,6 @@ async fn run(fixture: &mut Fixture, member: &mut Member, scenario: Scenario) -> 
         .context("host id")?
         .to_owned();
 
-    // The member joins and dials the host; the host cannot dial back.
     host.call(
         "cluster.create",
         json!({"name": "routed", "address": host_url}),
@@ -346,7 +327,6 @@ async fn run(fixture: &mut Fixture, member: &mut Member, scenario: Scenario) -> 
             .context("nested agent routes stalled")?;
     }
 
-    // The member's client follows the agent before the attempt.
     let page = app
         .call(
             "agent.timeline.page",
@@ -369,7 +349,6 @@ async fn run(fixture: &mut Fixture, member: &mut Member, scenario: Scenario) -> 
         _ => anyhow::bail!("the routed subscription did not open"),
     }
 
-    // The upgrade drains, the candidate exits at startup, the standby serves again.
     let attempt = upgrade(
         &host,
         json!({
@@ -385,7 +364,6 @@ async fn run(fixture: &mut Fixture, member: &mut Member, scenario: Scenario) -> 
     ensure!(owner(home) == Some(serving), "the standby serves again");
     until_reaches(&app, &host_id).await?;
 
-    // The handback lets the blocked turn run: its items reach the member.
     let ws = Client::connect(&host_url, &fixture.token).await?;
     let pending = ws
         .call("agent.permissions", json!({"id": id}), None)
@@ -431,7 +409,6 @@ async fn switch_approval(member: &Member, app: &Client, host_id: &str) -> anyhow
         .await?
         .1;
     let caller = Client::connect(&member.url, &token).await?;
-    // The holder must consult the calling agent's host before applying a preview.
     let switch = "agent.provider.switch_many";
     let mut params = json!({"from": "claude", "to": "codex", "ids": []});
     let preview = caller
@@ -454,8 +431,6 @@ async fn switch_approval(member: &Member, app: &Client, host_id: &str) -> anyhow
     Ok(())
 }
 
-/// The ancestor and grandchild live on the holder. Only the other host
-/// knows that the middle agent belongs to the ancestor.
 async fn agent_scope(
     fixture: &Fixture,
     member: &Member,
@@ -483,7 +458,6 @@ async fn agent_scope(
         .context("middle agent")?;
     let middle_id = middle["id"].as_str().context("middle id")?;
     let middle_ref = format!("{peer}/{middle_id}");
-    // Give the middle agent scope over WS_B through an existing child.
     host.call(
         "agent.create",
         json!({"workspace_id": WS_B, "provider": "codex", "parent": middle_ref}),
@@ -546,7 +520,6 @@ async fn agent_scope(
     )
     .await?;
 
-    // Each handoff makes a nested call back to its source for the seed.
     let moved = host
         .call(
             "agent.handoff",
@@ -585,8 +558,6 @@ async fn agent_scope(
     Ok(())
 }
 
-/// The holder fetches the seed and creates the destination as the caller.
-/// Cross-project creation keeps the same parent and permission ceiling.
 async fn agent_handoff(
     member: &Member,
     app: &Client,
@@ -610,9 +581,6 @@ async fn agent_handoff(
             "workspace_id":super::holder_boot::WS_B, "provider":"codex", "seed":{"agent":source}
         })
     };
-    // Any agent may read any agent's timeline (d2ad0f461), so a seed from an
-    // agent in another workspace succeeds. It runs as the caller: the child
-    // still records the caller as its parent and keeps its read-only mode.
     let other = caller
         .call(
             "agent.create",

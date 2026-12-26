@@ -1,7 +1,3 @@
-//! Thread methods against a real database and registry. `agent.get` and
-//! `agent.queue_prompt` are stand-ins for `paseo-agents`: a fixed set of agents,
-//! and a log of the prompts that would be queued.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -18,8 +14,6 @@ struct Fixture {
     prompts: Arc<Mutex<Vec<(String, String, String)>>>,
 }
 
-/// Agents `agt_a` (title "Builder"), its child `agt_c` ("Tester") and the
-/// unrelated `agt_b` ("Reviewer"), all on this host.
 fn fixture() -> anyhow::Result<Fixture> {
     let ctx = Ctx::with_db(Config::default(), Db::open_in_memory()?)?;
     crate::store::init_schema(&ctx)?;
@@ -124,7 +118,6 @@ async fn create_post_get_wait() -> anyhow::Result<()> {
     )
     .await?;
 
-    // The bare local id works as well as the qualified one.
     let local = id.rsplit('/').next().unwrap_or_default();
     let got = call(
         &f,
@@ -142,7 +135,6 @@ async fn create_post_get_wait() -> anyhow::Result<()> {
     let latest = call(&f, &client(), "thread.get", json!({"id": id, "limit": 1})).await?;
     assert_eq!(latest["posts"][0]["text"], "second");
 
-    // Nothing new: times out.
     let w = call(
         &f,
         &client(),
@@ -151,7 +143,6 @@ async fn create_post_get_wait() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(w["timed_out"], true);
-    // A post while waiting ends the wait.
     let waiter = {
         let ctx = f.ctx.clone();
         let id = id.clone();
@@ -179,7 +170,6 @@ async fn create_post_get_wait() -> anyhow::Result<()> {
     assert_eq!(w["posts"][0]["text"], "third");
     assert_eq!(w["posts"][0]["seq"], 3);
 
-    // Another host's thread goes along the cluster route (none here).
     let err = call(
         &f,
         &client(),
@@ -222,7 +212,6 @@ async fn mentions_queue_prompts_and_raise_attention() -> anyhow::Result<()> {
     let local = id.rsplit('/').next().unwrap_or_default().to_string();
     assert_eq!(t["members"].as_array().map(Vec::len), Some(2));
 
-    // No mention: nobody is prompted.
     let r = call(
         &f,
         &client(),
@@ -233,7 +222,6 @@ async fn mentions_queue_prompts_and_raise_attention() -> anyhow::Result<()> {
     assert_eq!(r["delivered"], json!([]));
     assert!(prompts(&f).is_empty());
 
-    // By id and by member name.
     let r = call(
         &f,
         &client(),
@@ -259,8 +247,6 @@ async fn mentions_queue_prompts_and_raise_attention() -> anyhow::Result<()> {
     assert!(sent[0].1.contains(&id));
     assert_eq!(sent[0].2, format!("thread:{local}"));
 
-    // An agent's post reaches the others it mentions, not itself; it raises
-    // attention in the user's unwatched thread.
     let a = agent(&f.ctx, "agt_a");
     call(
         &f,
@@ -278,7 +264,6 @@ async fn mentions_queue_prompts_and_raise_attention() -> anyhow::Result<()> {
     assert_eq!(att[0].kind, AttentionKind::ThreadPost);
     assert_eq!(att[0].target, local);
 
-    // The user posting clears it.
     call(
         &f,
         &client(),
@@ -288,7 +273,6 @@ async fn mentions_queue_prompts_and_raise_attention() -> anyhow::Result<()> {
     .await?;
     assert!(attention::list(&f.ctx).await?.is_empty());
 
-    // In an agent's thread, only `@user` raises attention.
     let t2 = call(&f, &a, "thread.create", json!({"title": "Notes"})).await?;
     let id2 = t2["id"].as_str().unwrap_or_default().to_string();
     call(&f, &a, "thread.post", json!({"id": id2, "text": "quiet"})).await?;
@@ -302,7 +286,6 @@ async fn mentions_queue_prompts_and_raise_attention() -> anyhow::Result<()> {
     .await?;
     assert_eq!(attention::list(&f.ctx).await?.len(), 1);
 
-    // A client mentioning a non-member adds it, so it can reply.
     let r = call(
         &f,
         &client(),
@@ -330,7 +313,6 @@ async fn agent_tokens_stay_in_scope() -> anyhow::Result<()> {
     let b = agent(&f.ctx, "agt_b");
     let forbidden = |r: ApiResult<Value>| r.err().map(|e| e.code) == Some(code::FORBIDDEN.into());
 
-    // Members may be any agents, not only the creator's descendants.
     let pair = call(
         &f,
         &a,
@@ -354,7 +336,6 @@ async fn agent_tokens_stay_in_scope() -> anyhow::Result<()> {
     assert_eq!(t["created_by"], format!("{host}/agt_a"));
     let id = t["id"].as_str().unwrap_or_default().to_string();
 
-    // A non-member agent cannot read, post, wait or join others in.
     assert!(forbidden(
         call(&f, &b, "thread.get", json!({"id": id})).await
     ));
@@ -380,16 +361,13 @@ async fn agent_tokens_stay_in_scope() -> anyhow::Result<()> {
             .map(Vec::len),
         Some(1)
     );
-    // Only the creator archives.
     let c = agent(&f.ctx, "agt_c");
     assert!(forbidden(
         call(&f, &c, "thread.archive", json!({"id": id})).await
     ));
 
-    // A member adds any agent; that agent may then read and post.
     call(&f, &c, "thread.join", json!({"id": id, "agent": "agt_b"})).await?;
     call(&f, &b, "thread.post", json!({"id": id, "text": "joined"})).await?;
-    // It may leave by itself, but not remove others.
     assert!(forbidden(
         call(&f, &b, "thread.leave", json!({"id": id, "agent": "agt_c"})).await
     ));
@@ -397,7 +375,6 @@ async fn agent_tokens_stay_in_scope() -> anyhow::Result<()> {
     assert!(forbidden(
         call(&f, &b, "thread.get", json!({"id": id})).await
     ));
-    // Mentioning a non-member pulls it back in.
     let r = call(
         &f,
         &c,

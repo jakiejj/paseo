@@ -1,5 +1,3 @@
-//! End-to-end: real daemon on a random port, real client.
-
 mod common;
 
 use common::Daemon;
@@ -52,7 +50,6 @@ async fn cli_token_is_issued_by_the_daemon_and_private() -> anyhow::Result<()> {
     let config = Config::load(&d.home)?;
     let token = paseo_daemon::cli_token(&config, url).await?;
 
-    // Issued through the daemon's Auth, so replication hears about it.
     let changed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             if let Ok(e) = events.recv().await
@@ -85,11 +82,9 @@ async fn cli_token_is_issued_by_the_daemon_and_private() -> anyhow::Result<()> {
             .cloned()
             .collect::<Vec<_>>()
     };
-    // Deleted, not left behind as a revoked row.
     assert_eq!(by_name("cli-bootstrap"), Vec::<Value>::new());
     assert_eq!(by_name("cli").len(), 1);
 
-    // Cached afterwards.
     assert_eq!(paseo_daemon::cli_token(&config, url).await?, token);
     paseo_daemon::shutdown(ctx).await;
     assert!(ctx.cancel.is_cancelled());
@@ -99,7 +94,6 @@ async fn cli_token_is_issued_by_the_daemon_and_private() -> anyhow::Result<()> {
 #[tokio::test]
 async fn cli_token_fails_cleanly_without_a_daemon() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    // Nothing listens on a port we just released.
     let addr = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     common::write_config(dir.path(), &addr.to_string(), "")?;
     let config = Config::load(dir.path())?;
@@ -115,8 +109,6 @@ async fn cli_token_fails_cleanly_without_a_daemon() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A `--url` that is not this home's daemon gets no bootstrap token: it
-/// would be minted here and sent to another server.
 #[tokio::test]
 async fn cli_token_is_not_bootstrapped_for_another_daemon() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -134,7 +126,6 @@ async fn cli_token_is_not_bootstrapped_for_another_daemon() -> anyhow::Result<()
     Ok(())
 }
 
-/// A cached token the daemon rejects is replaced by a fresh one, once.
 #[tokio::test]
 async fn cli_connect_replaces_a_rejected_cached_token() -> anyhow::Result<()> {
     let d = Daemon::start().await?;
@@ -157,8 +148,6 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
     assert_eq!(st["host_id"], json!(d.ctx.host_id));
     assert_eq!(st["pid"], json!(std::process::id()));
     assert_eq!(st["version"], json!(paseo_protocol::BUILD_VERSION));
-    // The label is the one string every surface shows: the daemon's status and its host info
-    // must name the same build identically.
     let info = client.call("host.info", Value::Null, None).await?;
     assert_eq!(st["version_label"], info["version_label"]);
     assert_eq!(st["version_label"], json!(paseo_protocol::build_label()));
@@ -177,7 +166,6 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
     assert_eq!(st["agents"], json!(0));
     assert_eq!(st["terminals"], json!(0));
     assert_eq!(st["workspaces"], json!(0));
-    // Status leaves out providers that have not answered yet.
     let listed = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             let st = client.call("daemon.status", Value::Null, None).await?;
@@ -192,7 +180,6 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
     });
     listed.await??;
 
-    // Client tokens only.
     let agent = paseo_core::Caller::Agent {
         name: "a".into(),
         agent_id: "agt_x".into(),
@@ -210,7 +197,6 @@ async fn daemon_status_reports_process_paths_and_counts() -> anyhow::Result<()> 
     Ok(())
 }
 
-/// Tables as a v1 build made them (no `user_version` stamp), with a row in each.
 const OLD_SCHEMA: &str = "
     CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
         git INTEGER NOT NULL, created_at INTEGER NOT NULL);
@@ -220,9 +206,6 @@ const OLD_SCHEMA: &str = "
     INSERT INTO tokens VALUES ('tok_0000000000000001', 'x', 'old', 'client', NULL, NULL, 1, NULL);
 ";
 
-/// W2: a database from before migrations (v1 never stamped one, so version
-/// 0) is the last one not upgraded. It is renamed to `paseo.db.<version>.bak`,
-/// kept intact, and the daemon starts empty and writes.
 #[tokio::test]
 async fn a_pre_migrations_database_is_set_aside() -> anyhow::Result<()> {
     let repo_dir = tempfile::tempdir()?;
@@ -244,7 +227,6 @@ async fn a_pre_migrations_database_is_set_aside() -> anyhow::Result<()> {
     .await?;
     setup?;
 
-    // The old file is kept, rows and all.
     let bak = d.home.join("paseo.db.0.bak");
     let old = rusqlite::Connection::open(&bak)?;
     let n: i64 = old.query_row("SELECT count(*) FROM projects", [], |r| r.get(0))?;
@@ -256,7 +238,6 @@ async fn a_pre_migrations_database_is_set_aside() -> anyhow::Result<()> {
     )?;
     assert_eq!(v, paseo_core::db::FORMAT_VERSION);
 
-    // The daemon starts empty and writes.
     let client = d.client().await?;
     let projects = client.call("project.list", Value::Null, None).await?;
     assert_eq!(projects, json!([]), "{projects}");
@@ -269,8 +250,6 @@ async fn a_pre_migrations_database_is_set_aside() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// W2: a restart keeps projects and tokens, and every table owner the daemon
-/// recorded is one `paseo_daemon::migrations()` applies at start.
 #[tokio::test]
 async fn a_restart_keeps_data() -> anyhow::Result<()> {
     let repo_dir = tempfile::tempdir()?;
@@ -289,7 +268,6 @@ async fn a_restart_keeps_data() -> anyhow::Result<()> {
             "{o} missing from migrations()"
         );
     }
-    // Restart: stop the first daemon, build a second one on the same home.
     d.ctx.cancel.cancel();
     let ctx = paseo_daemon::build(Config::load(&d.home)?).await?;
     let projects = ctx
@@ -314,8 +292,6 @@ async fn a_restart_keeps_data() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// W2: a database written by a newer build is refused with its version, and
-/// left as it was.
 #[tokio::test]
 async fn a_newer_database_is_refused() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

@@ -1,44 +1,19 @@
-//! Fast-forward-only pushes of protected bookmarks (docs/jj.md, "Protected
-//! bookmarks"). Shared by the agent `jj` shim and the daemon's `jj.git.push`.
-//!
-//! jj pushes with a lease on the remote bookmark it last saw. Agents in jj
-//! workspaces of one repo share those remote bookmarks, so after agent A pushes
-//! `main`, agent B's lease already matches A's commit, and a sideways move of
-//! `main` replaces A's commit on the remote without an error. The guard runs the
-//! push with `--dry-run` first and refuses one that moves a protected bookmark
-//! backward or sideways, or deletes it.
-//!
-//! No fetch first: a remote that moved since jj last saw it fails the push's
-//! lease anyway, so the dry run's view of the remote is either current or moot.
-//!
-//! The one place Paseo reads jj's human output: no template describes a push.
-//! `daemon/tests/shim.rs` pins the format against the real jj.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// The flag that lets a push move a protected bookmark backward or sideways.
-/// The shim removes it before running jj.
 pub const OVERRIDE_FLAG: &str = "--paseo-allow-rewrite";
 
-/// `jj log -r 'trunk()' -T TRUNK_NAMES`: the trunk bookmark's names, one per line.
 pub const TRUNK_NAMES: &str = r#"remote_bookmarks.map(|b| b.name()).join("\n") ++ "\n""#;
 
-/// Where the project lists extra protected bookmarks:
-/// `[jj] protected_bookmarks = ["release"]` in `.paseo/config.toml`.
 pub const PROJECT_CONFIG: &str = ".paseo/config.toml";
 
-/// What a push would do to one bookmark that loses commits on the remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LossyMove {
     pub remote: String,
     pub bookmark: String,
-    /// `move backward from 1a2b to 3c4d`, as jj wrote it.
     pub what: String,
 }
 
-/// The `jj git push` args for the dry run: the agent's args without output
-/// controls that hide or colour the plan, then `--dry-run --color=never`.
 pub fn dry_run_args(push_args: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(push_args.len() + 2);
     let mut skip_value = false;
@@ -59,9 +34,6 @@ pub fn dry_run_args(push_args: &[String]) -> Vec<String> {
     out
 }
 
-/// The protected bookmarks: the trunk's names (`trunk_names`, the output of
-/// [`TRUNK_NAMES`]) and the project's `[jj] protected_bookmarks` at `root`.
-/// A project file that does not parse adds nothing.
 pub fn protected(root: &Path, trunk_names: &str) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = trunk_names
         .lines()
@@ -91,13 +63,6 @@ fn project_protected(root: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The moves in a `jj git push --dry-run` report that drop commits from the
-/// remote, for bookmarks in `protected`. jj writes the plan as
-///
-/// ```text
-/// Changes to push to origin:
-///   bookmark: main [move sideways from c9d26569e215 to ec4e3d34237d]
-/// ```
 pub fn lossy_moves(report: &str, protected: &BTreeSet<String>) -> Vec<LossyMove> {
     let mut remote = String::new();
     let mut out = Vec::new();
@@ -119,7 +84,6 @@ pub fn lossy_moves(report: &str, protected: &BTreeSet<String>) -> Vec<LossyMove>
         let lossy = what.starts_with("move sideways")
             || what.starts_with("move backward")
             || what.starts_with("delete");
-        // jj quotes a name that is not a plain symbol; the project's list has it as it is.
         let listed = || {
             protected.contains(name) || protected.iter().any(|p| crate::symbol::quote(p) == name)
         };
@@ -134,7 +98,6 @@ pub fn lossy_moves(report: &str, protected: &BTreeSet<String>) -> Vec<LossyMove>
     out
 }
 
-/// What the agent reads when the guard refuses a push.
 pub fn refusal(moves: &[LossyMove]) -> String {
     let list = moves
         .iter()
@@ -220,7 +183,6 @@ Dry-run requested, not pushing.
         let msg = refusal(&lossy_moves(REPORT, &set(&["main"])));
         assert!(msg.contains("main@origin (move sideways"), "{msg}");
         assert!(msg.contains(OVERRIDE_FLAG), "{msg}");
-        // -s and -b also move other agents' changes stacked on the agent's own.
         assert!(msg.contains("jj rebase -r '<your changes>'"), "{msg}");
     }
 }

@@ -1,15 +1,3 @@
-//! The production switch, on a build without the `holder-fixture` feature: a
-//! home whose agents run in process gets `[holder] enabled = true`, and the
-//! CI's ordinary deploy (`paseo --json daemon upgrade`, then `paseo daemon
-//! upgrades --wait`) cuts it over. Before the drain, a home the holder cannot
-//! carry and a candidate that cannot run holder mode stop the upgrade with
-//! nothing changed. The deploy that cuts over passes with the holder started
-//! by the standby and the agent's provider session kept; the next ordinary
-//! deploy keeps a turn blocked on its approval, its queue and its provider
-//! process. With the config off, the marked home refuses to start. A
-//! cutover deploy whose trial fails hands back to a standby that serves the
-//! marked home through the holder ([`hands_back_after_cutover`]).
-
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -43,8 +31,6 @@ pub async fn hands_back_after_cutover() -> anyhow::Result<()> {
 
 pub(super) type Body = std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>>>>;
 
-/// Run `body` on a temp home; on failure print its history and logs, and
-/// always kill what it left running.
 pub(super) async fn isolated(body: impl FnOnce(std::path::PathBuf) -> Body) -> anyhow::Result<()> {
     let temp = tempfile::Builder::new().prefix("pe").tempdir_in("/tmp")?;
     let home = temp.path().canonicalize()?;
@@ -65,7 +51,6 @@ pub(super) async fn isolated(body: impl FnOnce(std::path::PathBuf) -> Body) -> a
     {
         let _ = signal(pid, "-KILL");
     }
-    // Whatever is left runs a binary under the temp home.
     let _ = std::process::Command::new("pkill")
         .args(["-f", &home.display().to_string()])
         .status();
@@ -76,8 +61,6 @@ pub(super) fn config(home: &Path, port: u16, extra: &str) -> anyhow::Result<()> 
     config_upgrade(home, port, "", extra)
 }
 
-/// [`config`] with `upgrade` appended to its `[upgrade]` section. Keys only
-/// this build knows break older builds, which reject unknown keys.
 pub(super) fn config_upgrade(
     home: &Path,
     port: u16,
@@ -96,16 +79,12 @@ pub(super) fn config_upgrade(
              args = [\"app-server\"]\nenv = {{ {FAKE_CODEX} = \"1\", FAKE_CODEX_LOG = {log:?} }}\n\n\
              [agents.providers.other]\ncommand = {executable:?}\nname = \"Other\"\n\
              env = {{ {} = \"1\" }}\n{UPGRADE}{upgrade}{extra}",
-            // An ACP provider the holder is not qualified for: a live agent of
-            // it fences the cutover.
             super::FAKE_ENV,
         ),
     )?;
     Ok(())
 }
 
-/// A stopped, idle agent row as a legacy daemon leaves it. Here, not in
-/// `holder_cutover`: this module builds without `holder-fixture`.
 pub(super) fn insert_stopped(
     home: &Path,
     workspace: &str,
@@ -134,9 +113,6 @@ pub(super) fn cli(bin: &Path, home: &Path, args: &[&str]) -> Command {
     command
 }
 
-/// What the Linux deploy wrapper does: start the upgrade with the installed
-/// CLI and read the attempt from its JSON. Then the follower's wait, whose
-/// exit status says whether the attempt passed.
 pub(super) async fn deploy(
     bin: &Path,
     home: &Path,
@@ -149,7 +125,6 @@ pub(super) async fn deploy(
     Ok((attempt, passed))
 }
 
-/// The follower's wait for a started deploy: whether it passed.
 pub(super) async fn finish_deploy(bin: &Path, home: &Path, attempt: &str) -> anyhow::Result<bool> {
     let waited = tokio::time::timeout(
         Duration::from_secs(180),
@@ -160,8 +135,6 @@ pub(super) async fn finish_deploy(bin: &Path, home: &Path, attempt: &str) -> any
     Ok(waited.status.success())
 }
 
-/// The deploy wrapper's start: `paseo --json daemon upgrade`, and the attempt
-/// from its JSON.
 pub(super) async fn start_deploy(
     bin: &Path,
     home: &Path,
@@ -205,7 +178,6 @@ fn marked(home: &Path) -> bool {
     std::fs::symlink_metadata(home.join("agent-store.owner")).is_ok()
 }
 
-/// A refused attempt: preflight_failed, never drained, the same daemon serving.
 fn refused_before_drain(home: &Path, attempt: &str, serving: u32) -> anyhow::Result<String> {
     let records: Vec<_> = history(home)
         .into_iter()
@@ -243,7 +215,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let client = local(home).await?;
     ensure!(owner(home) == Some(first));
 
-    // Agents run in process, as today.
     let opened = client
         .call("project.open", json!({"path": home.join("work")}), None)
         .await?;
@@ -260,18 +231,12 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let id = created.id.clone();
     let before = idle(&client, &id).await?;
     let session = before.session_id.clone().context("no provider session")?;
-    // A live agent of a provider the config no longer declares.
     insert_stopped(home, workspace, "agt_opencode", "opencode")?;
     ensure!(!marked(home) && !home.join("agent-runtime").exists());
 
-    // The switch. The running daemon reads it at its next upgrade; nothing
-    // changes before then.
     config(home, port, ENABLED)?;
     ensure!(!marked(home));
 
-    // A live agent of a provider the holder does not carry: the read-only
-    // check says so on the running home, and the deploy is refused before
-    // the drain.
     let checked = cli(&bin, home, &["daemon", "holder-cutover", "--check"])
         .output()
         .await?;
@@ -297,8 +262,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     ensure!(checked.status.success(), "{checked:?}");
     ensure!(!marked(home), "the check changed the home");
 
-    // A candidate that cannot run holder mode: refused before the drain,
-    // even with the preflight skipped.
     let bad = home.join("bin/incompatible");
     std::fs::write(&bad, "#!/bin/sh\necho no holder support >&2\nexit 3\n")?;
     std::fs::set_permissions(&bad, std::os::unix::fs::PermissionsExt::from_mode(0o755))?;
@@ -312,8 +275,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(get(&client, &id).await?.session_id, Some(session.clone()));
     client.shutdown().await;
 
-    // The ordinary deploy, preflight included: drain, cutover, the holder
-    // started by the standby, trial, pass.
     let (attempt, passed) = deploy(
         &bin,
         home,
@@ -360,12 +321,10 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         home.join("paseo.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    // The legacy row stays where it was, inert behind the marker.
     let rows: i64 = host.query_row("SELECT count(*) FROM agents", [], |r| r.get(0))?;
     ensure!(rows == 1, "legacy agent rows: {rows}");
     drop(host);
 
-    // An active turn in the holder: blocked on its approval, a prompt queued.
     client
         .call(
             "agent.prompt",
@@ -395,7 +354,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let interrupts = count(&provider_requests(home)?, "turn/interrupt");
     client.shutdown().await;
 
-    // The next ordinary deploy: the holder keeps the turn running.
     let (attempt, passed) = deploy(
         &bin,
         home,
@@ -450,8 +408,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     );
     client.shutdown().await;
 
-    // Stop the service: the anchor exits with the daemon it follows. The
-    // holder and its agents stay.
     tokio::time::sleep(Duration::from_millis(1200)).await;
     paseo_daemon::pidfile::stop(home, TIMEOUT).await?;
     let anchor = tokio::time::timeout(TIMEOUT, service.wait())
@@ -462,8 +418,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     }
     ensure!(alive(holder), "the holder stopped with the daemon");
 
-    // With the config off, the marked home refuses to start instead of
-    // running the stale legacy rows.
     config(home, port, "")?;
     let refused = cli(&bin, home, &["daemon", "run"]).output().await?;
     ensure!(
@@ -478,7 +432,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     );
     ensure!(owner(home).is_none() && alive(holder));
 
-    // The holder stops on its own request, leaving the marked store.
     let stopped = cli(&bin, home, &["daemon", "holder-stop"]).output().await?;
     ensure!(stopped.status.success(), "{stopped:?}");
     until("the holder to exit", || !alive(holder)).await?;
@@ -486,10 +439,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A cutover deploy whose trial fails: the marker stays (the holder may have
-/// written), and the standby, which ran the agents in process before, serves
-/// again attached to the holder it started. The agent keeps its provider
-/// session and runs its next turn in the holder.
 async fn hand_back(home: &Path) -> anyhow::Result<()> {
     let port = super::free_port()?;
     std::fs::create_dir(home.join("work"))?;
@@ -544,7 +493,6 @@ async fn hand_back(home: &Path) -> anyhow::Result<()> {
     let failed = record(home, &attempt, |r| r.outcome.finished()).await?;
     ensure!(failed.outcome == UpgradeOutcome::Fail, "{failed:?}");
 
-    // The same process serves again, now through the holder.
     let client = local(home).await?;
     ensure!(
         owner(home) == Some(first),

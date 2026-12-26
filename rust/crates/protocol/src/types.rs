@@ -1,13 +1,8 @@
-//! Domain types shared by daemon crates and generated clients (D5).
-//!
-//! IDs are opaque strings with a kind prefix (`prj_`, `wks_`, `agt_`, `trm_`,
-//! `att_`). Across a cluster, an object is addressed by `(host, id)`.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub type Timestamp = i64; // unix millis
+pub type Timestamp = i64;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct Project {

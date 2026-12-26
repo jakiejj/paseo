@@ -1,6 +1,3 @@
-//! Translated from `plugins/codex-usage-source/server/keyring-login.test.ts`. Codex is
-//! `tests/fixtures/fake_codex.sh`; none of these tests runs a real one.
-
 use std::path::{Path, PathBuf};
 
 use paseo_plugin::usage::{ScopeKind, UsageAccount, UsageReport, UsageScope, UsageSource};
@@ -50,7 +47,6 @@ fn limits_of(account_id: &str) -> String {
     format!(r#""result":{limits}"#)
 }
 
-/// A temporary home, and a `codex` signed in to `acct-work` with its answers and log of starts.
 struct Fixture {
     root: tempfile::TempDir,
     clock: Arc<Mutex<Duration>>,
@@ -127,7 +123,6 @@ impl Fixture {
         }
     }
 
-    /// `pid home args` of every start.
     fn starts(&self) -> Vec<String> {
         starts(self.root.path())
     }
@@ -435,8 +430,6 @@ async fn a_codex_that_is_not_installed_shows_no_account() {
     assert!(discover(&f.source(), &missing).await.is_empty());
 }
 
-/// Not in TypeScript: `[agents.providers.codex]` can name the native adapter's whole command, or
-/// pick the binary with `CODEX_PATH`. All of these are the same Codex, asked once.
 #[tokio::test]
 async fn every_way_to_configure_one_codex_asks_it_once() {
     let f = Fixture::new();

@@ -1,20 +1,14 @@
-//! Which sessions restart recovery may open at once, as TS restart-recovery/index.ts. A host with
-//! many interrupted agents opens a few at a time. An agent waiting here is `starting` and `busy`,
-//! so prompts sent to it queue; a prompt or Stop ends the wait ([`State::take_over`]).
 use super::*;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::DropGuard;
 
 const CONCURRENCY: usize = 4;
-/// How long one agent may hold the next one back. It carries on after losing its slot.
 const SLOT_LEASE: Duration = Duration::from_secs(30);
-/// How often an agent that got its slot during an upgrade drain looks for the drain's end.
 const DRAIN_POLL: Duration = Duration::from_millis(100);
 
 #[derive(Clone)]
 pub(super) struct Slots(Arc<Semaphore>);
 
-/// Held until dropped or until its lease runs out, whichever is first.
 pub(super) struct Slot {
     _done: DropGuard,
 }
@@ -24,7 +18,6 @@ impl Slots {
         Self(Arc::new(Semaphore::new(CONCURRENCY)))
     }
 
-    /// Wait for a free slot, first come first served.
     async fn acquire(&self) -> Option<Slot> {
         let permit = self.0.clone().acquire_owned().await.ok()?;
         Some(Self::lease(permit))
@@ -44,7 +37,6 @@ impl Slots {
 }
 
 impl State {
-    /// A prompt, Stop or archive reached an agent waiting for its slot: it goes on without one.
     pub(super) fn take_over(&self) {
         if let Some(waiting) = &self.recovery_wait {
             waiting.cancel();
@@ -53,8 +45,6 @@ impl State {
 }
 
 impl AgentRt {
-    /// Reserve the runtime before returning from startup so incoming calls
-    /// see that recovery owns the next turn.
     pub(super) async fn start_recovery(self: &Arc<Self>, resume: Option<Prompt>, slots: &Slots) {
         let mut st = self.st.lock().await;
         if st.busy || st.agent.archived || (st.agent.session_id.is_none() && st.queue.is_empty()) {
@@ -64,7 +54,6 @@ impl AgentRt {
         st.resume = resume;
         let waiting = CancellationToken::new();
         st.recovery_wait = Some(waiting.clone());
-        // Saved now, so a daemon that stops before the slot comes recovers the agent again.
         self.update(&mut st, |a| a.status = AgentStatus::Starting)
             .await;
         let (rt, slots) = (self.clone(), slots.clone());
@@ -75,8 +64,6 @@ impl AgentRt {
         });
     }
 
-    /// Wait for a slot or a takeover. False when no session is to be opened: the daemon stops, or
-    /// the agent was archived or stopped with nothing left to send.
     async fn wait_for_slot(&self, slots: &Slots, waiting: CancellationToken) -> bool {
         let mut slot = tokio::select! {
             biased;
@@ -101,8 +88,6 @@ impl AgentRt {
                     }
                     return false;
                 }
-                // A drain does not wait for this agent (`Agents::busy`): the next daemon
-                // recovers it, or it goes on here once the drain is called off.
                 if !self.draining() {
                     st.recovery_wait = None;
                     st.recovery_slot = slot.take();
@@ -144,7 +129,6 @@ impl AgentRt {
             st.busy = false;
             return;
         }
-        // Stop dropped the resume and paused the queue; what was sent after it still goes out.
         let next = match &res {
             Ok(()) => self.pop_queue(&mut st).await,
             Err(_) => None,
@@ -170,12 +154,10 @@ impl AgentRt {
     }
 }
 
-/// The limit and the lease of TS restart-recovery/index.test.ts, on a paused clock.
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Agents that ask for a slot in order and hold it until finished.
     #[derive(Default)]
     struct Held {
         started: Vec<usize>,
@@ -197,7 +179,6 @@ mod tests {
         held
     }
 
-    /// Let every task that can run do so. The clock moves by a millisecond.
     async fn settle() {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
@@ -237,7 +218,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert_eq!(started(&held), 8);
 
-        // The four stuck agents finish at last. Their slots are already in use.
         for id in 0..4 {
             finish(&held, id);
         }

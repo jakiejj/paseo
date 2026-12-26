@@ -1,26 +1,17 @@
-//! Runtime reads backed by provider catalogs and transcripts.
-
 use super::*;
 use crate::providers::{Fingerprint, ProviderInfo};
 use crate::sessions::ProviderSession;
 use crate::subagents;
 
-/// How long after starting a probe that failed a read tries again. Longer than
-/// [`PROBE_TIMEOUT`], so an adapter that hangs is not restarted back to back.
 const PROBE_RETRY: Duration = Duration::from_secs(120);
 
 type Probe<T> = Shared<BoxFuture<'static, Result<T, String>>>;
 
-/// The last probe of a provider's host-wide catalog.
 pub(super) struct HostProbe {
     probe: Probe<()>,
-    /// What it reads the catalog from, taken before it started: an upgrade
-    /// during the probe still counts as a change.
     fingerprint: Fingerprint,
     started: Instant,
-    /// Reads wait for it: it is the first attempt at a catalog nobody has yet.
     awaited: bool,
-    /// Set when a probe of a newer CLI takes its place.
     replaced: Arc<AtomicBool>,
 }
 
@@ -45,12 +36,9 @@ impl HostProbe {
     }
 }
 
-/// The last probe of a provider's catalog in one folder.
 pub(super) struct WorkspaceProbe {
     probe: Probe<Catalog>,
-    /// The provider's CLI changed since it started.
     outdated: bool,
-    /// Reads wait for it: the folder never had an answer.
     awaited: bool,
 }
 
@@ -70,17 +58,11 @@ impl Agents {
         cfg.probe.unwrap_or(true) && !self.probe_stop.is_cancelled()
     }
 
-    /// Learn the models and modes of every enabled, installed provider: start
-    /// its adapter, open a session, read them, stop it. Once per provider per
-    /// run, whatever is saved, again when its CLI changes, and later when it
-    /// failed; off with `agents.probe = false`. Waits up to `wait` for the
-    /// providers with no saved catalog; probes go on past it.
     pub(crate) async fn probe_catalogs(&self, wait: Duration) {
         let pending = self.start_catalog_probes().await;
         let _ = tokio::time::timeout(wait, futures::future::join_all(pending)).await;
     }
 
-    /// Start the probes that are due; returns the ones a read waits for.
     async fn start_catalog_probes(&self) -> Vec<Probe<()>> {
         if !self.probing() {
             return vec![];
@@ -88,7 +70,6 @@ impl Agents {
         let _scan = self.catalog_scan.lock().await;
         let providers = self.providers.clone();
         let launches = providers.launches().await;
-        // Reads files.
         let read = move || {
             let launches = launches.into_iter().map(|(id, launch)| {
                 let plugin = providers.plugin(&id);
@@ -128,9 +109,6 @@ impl Agents {
         pending
     }
 
-    /// Start a probe in place of the provider's last one. A running one of an
-    /// older CLI goes on without effect, and the workspace catalogs of that CLI
-    /// are out of date.
     fn start_catalog_probe(
         &self,
         probes: &mut HashMap<String, HostProbe>,
@@ -152,7 +130,6 @@ impl Agents {
         let (stop, id, dropped) = (self.probe_stop.clone(), id.to_owned(), replaced.clone());
         let provider = id.clone();
         let task = self.probe_tasks.spawn(async move {
-            // A provider its plugin reports unavailable (agy too old, say) is not started.
             let status = tokio::select! {
                 status = providers.check(&id, &launch) => status,
                 _ = stop.cancelled() => return Err("catalog probe cancelled".into()),
@@ -208,7 +185,6 @@ impl Agents {
         };
         loop {
             let result = probe.await;
-            // The CLI changed meanwhile: the probe that counts is the newer one.
             let newer = paseo_core::lock(&self.probes)
                 .get(&id)
                 .filter(|last| last.fingerprint != fingerprint)
@@ -231,17 +207,12 @@ impl Agents {
         self.providers.list().await
     }
 
-    /// The catalog as an agent working in `cwd` sees it (TS `listModels({cwd})`):
-    /// each provider's models from a session opened in that folder, which reads
-    /// its project settings; the host-wide catalog's where no such probe has
-    /// answered. `probe`: start the missing probes and wait for them that long.
     pub(crate) async fn workspace_catalog(
         &self,
         cwd: PathBuf,
         probe: Option<Duration>,
     ) -> Vec<ProviderInfo> {
         if let Some(wait) = probe {
-            // First: it finds the workspace catalogs a changed CLI made out of date.
             let host = self.start_catalog_probes().await;
             let workspace = if self.probing() {
                 self.start_workspace_probes(&cwd).await
@@ -268,9 +239,6 @@ impl Agents {
         list
     }
 
-    /// A probe in `cwd` for every enabled provider that can run, reusing one
-    /// that answered or still runs. A failed or outdated probe is tried again.
-    /// Returns the ones a read waits for.
     async fn start_workspace_probes(&self, cwd: &Path) -> Vec<Probe<Catalog>> {
         let mut pending = vec![];
         for id in self.providers.ids() {
@@ -297,7 +265,6 @@ impl Agents {
                 pending.extend(p.awaits());
                 continue;
             }
-            // A folder that had an answer shows the host catalog meanwhile.
             let awaited = last.is_none_or(|p| p.awaited && !matches!(p.probe.peek(), Some(Ok(_))));
             let (ctx, providers) = (self.ctx.clone(), self.providers.clone());
             let (stop, dir) = (self.probe_stop.clone(), cwd.to_path_buf());
@@ -319,7 +286,6 @@ impl Agents {
         pending
     }
 
-    /// The host resolves the directory inside the workspace before this check.
     pub(crate) async fn verify_session(
         &self,
         cwd: &Path,
@@ -352,7 +318,6 @@ impl Agents {
         {
             return Err(ApiError::bad_request(format!("unknown provider {id}")));
         }
-        // Hidden: sessions an agent here already resumes.
         let providers = self.providers.clone();
         let stores = tokio::task::spawn_blocking(move || providers.stores())
             .await
@@ -419,8 +384,6 @@ impl Agents {
         agent: &Agent,
         archive: Option<subagents::SubagentArchiveParams>,
     ) -> ApiResult<(subagents::SubagentList, subagents::SubagentArchiveResult)> {
-        // Serialize the roster read too. An older running snapshot must not
-        // clear an archive made against a newer terminal snapshot.
         let id = agent.id.clone();
         let _guard = self
             .lock_operation(control::Operation::Subagents(id.clone()))
@@ -443,8 +406,6 @@ impl Agents {
     }
 
     pub(crate) async fn subagents(&self, agent: &Agent) -> ApiResult<subagents::SubagentList> {
-        // A live SDK session publishes the full roster. Its CLI sidecars can
-        // lag, and their absence says nothing about running work.
         if let Some(rt) = self.cached(&agent.id)
             && let Some(worker) = rt.st.lock().await.live.as_ref().and_then(Live::worker)
         {
@@ -474,15 +435,10 @@ impl Agents {
         Ok(subagents::SubagentList { subagents, active })
     }
 
-    /// The adapter runs and its session has subagents still running (TS
-    /// `canStopRuntime`: a live background agent keeps the runtime). They
-    /// live in the adapter's process, so stopping it ends them.
     pub(super) async fn subagents_running(&self, rt: &AgentRt) -> bool {
         if !rt.adapter_running() {
             return false;
         }
-        // A workspace lookup failure or a failed reader is no evidence
-        // that the adapter is safe to release. Retry on the next check.
         self.subagents(&rt.agent()).await.map_or(true, |list| {
             list.subagents
                 .iter()
@@ -513,8 +469,6 @@ impl Agents {
         Ok(timeline)
     }
 
-    /// The provider session an agent's subagents are read from, when its
-    /// provider keeps transcripts and it has a session yet.
     async fn subagent_session(&self, agent: &Agent) -> ApiResult<Option<subagents::Session>> {
         let Some(session_id) = agent.session_id.clone() else {
             return Ok(None);
@@ -541,8 +495,6 @@ impl Agents {
     }
 }
 
-// A listing starts a disposable ACP runtime, never a throwaway session. Share
-// concurrent requests, but allow a later request to see newly saved sessions.
 type ListingKey = (String, String, usize);
 type Listing = Shared<BoxFuture<'static, ApiResult<Vec<ProviderSession>>>>;
 
@@ -589,8 +541,6 @@ impl Agents {
     }
 }
 
-/// A probe's result for any number of readers. It is polled on its own, so
-/// `peek` answers even when nobody waits.
 fn shared<T: Clone + Send + Sync + 'static>(
     task: tokio::task::JoinHandle<Result<T, String>>,
 ) -> Probe<T> {
@@ -673,8 +623,6 @@ async fn list_pages(
     let mut scanned = 0;
     for _ in 0..SCAN_LIMIT {
         let request = conn.request("session/list", params.clone());
-        // ACP does not order pages by recency. Spend up to two seconds
-        // from the start on extra pages once the requested count is met.
         let page = if found.len() >= limit {
             let deadline = started + Duration::from_secs(2);
             if tokio::time::Instant::now() >= deadline {
@@ -719,8 +667,6 @@ async fn list_pages(
         }
         params["cursor"] = json!(next);
     }
-    // Some adapters ignore cwd. Filter off the async thread because resolving
-    // symlinks can touch a network filesystem.
     let cwd = cwd.to_owned();
     tokio::task::spawn_blocking(move || {
         let dir = paseo_provider::transcript::canonical(Path::new(&cwd));

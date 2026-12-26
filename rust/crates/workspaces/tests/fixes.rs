@@ -1,5 +1,3 @@
-//! Regression tests for review findings, through a real `Ctx` and jj repos.
-
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -106,7 +104,6 @@ struct WsIdParams {
 
 #[tokio::test]
 async fn archive_stops_terminals_and_agents_before_removing_the_worktree() -> anyhow::Result<()> {
-    // (method, workspace id, worktree still present at call time)
     let calls: Arc<Mutex<Vec<(String, String, bool)>>> = Arc::default();
     let paths: Arc<Mutex<Vec<(String, PathBuf)>>> = Arc::default();
     let (c, pp) = (calls.clone(), paths.clone());
@@ -164,7 +161,6 @@ async fn archive_stops_terminals_and_agents_before_removing_the_worktree() -> an
         ]
     );
 
-    // Archiving it again is a no-op: nothing is stopped or removed twice.
     let again = e.call("workspace.archive", json!({"id": id})).await?;
     assert_eq!(again["archived"], json!(true));
     assert_eq!(calls.lock().map(|v| v.len()).unwrap_or_default(), 2);
@@ -237,7 +233,6 @@ async fn git_errors_do_not_leak_url_credentials() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Names in `dir` that look like clone staging dirs.
 fn staging_dirs(dir: &Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .map(|d| {
@@ -264,7 +259,6 @@ async fn clone_goes_through_staging_and_reports_progress() -> anyhow::Result<()>
     let e = env().await?;
     let dest = tempfile::tempdir()?;
     let target = dest.path().join("cloned");
-    // Subscribing before the call is the normal order.
     let mut sub = e
         .ctx
         .subscribe(&client(), None, "clone", json!({"clone_id": "c1"}), None)
@@ -295,14 +289,12 @@ async fn clone_goes_through_staging_and_reports_progress() -> anyhow::Result<()>
         seen.iter().any(|d| d["phase"].is_string()),
         "no progress phase in {seen:?}"
     );
-    // The stream ends after the final state.
     assert!(
         tokio::time::timeout(Duration::from_secs(5), sub.events.next())
             .await?
             .is_none()
     );
 
-    // A non-empty target is refused before anything runs.
     let err = e
         .call("project.clone", json!({"url": url, "dir": target}))
         .await
@@ -317,7 +309,6 @@ async fn failed_or_cancelled_clones_leave_nothing_behind() -> anyhow::Result<()>
     let e = env().await?;
     let dest = tempfile::tempdir()?;
 
-    // Failure: git creates the staging dir, then the fetch fails.
     let err = e
         .call(
             "project.clone",
@@ -330,7 +321,6 @@ async fn failed_or_cancelled_clones_leave_nothing_behind() -> anyhow::Result<()>
     assert!(wait_for(|| staging_dirs(dest.path()).is_empty()).await);
     assert!(!dest.path().join("bad").exists());
 
-    // Cancel: a server that accepts and never answers keeps git waiting.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let held = tokio::spawn(async move {
@@ -360,7 +350,6 @@ async fn failed_or_cancelled_clones_leave_nothing_behind() -> anyhow::Result<()>
         wait_for(|| !staging_dirs(dest.path()).is_empty()).await,
         "git never created the staging dir"
     );
-    // A second clone under the same id is refused while the first runs.
     let dup = e
         .call(
             "project.clone",
@@ -413,7 +402,6 @@ async fn concurrent_creates_with_one_title_both_succeed() -> anyhow::Result<()> 
 async fn a_users_jj_workspace_opens_into_the_repos_project() -> anyhow::Result<()> {
     let e = env().await?;
     let (pid, _) = e.open().await?;
-    // The same repo opened through a jj workspace made outside Paseo.
     let linked = e.repo.with_file_name("linked");
     jj(
         &e.repo,
@@ -450,7 +438,6 @@ async fn archive_forgets_only_its_own_jj_workspace() -> anyhow::Result<()> {
             json!({"project_id": pid, "bookmark": "feat"}),
         )
         .await?;
-    // A user's workspace whose directory is away (an unmounted drive).
     let away = e.repo.with_file_name("away");
     jj(
         &e.repo,
@@ -474,10 +461,6 @@ async fn archive_forgets_only_its_own_jj_workspace() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// DESIGN D5: workspace ownership lives in the database. After a restart on
-/// a wiped database the daemon's old workspaces are ordinary jj workspaces:
-/// never adopted as daemon-made, never forgotten or removed by an archive or
-/// a project removal.
 #[tokio::test]
 async fn workspaces_survive_a_wiped_database() -> anyhow::Result<()> {
     let e = env().await?;
@@ -491,7 +474,6 @@ async fn workspaces_survive_a_wiped_database() -> anyhow::Result<()> {
     let kept_dir = PathBuf::from(kept["path"].as_str().unwrap_or_default());
     write(&kept_dir.join("wip.txt"), "uncommitted\n");
 
-    // Same home, fresh database.
     let ctx =
         paseo_core::Ctx::with_db(e.ctx.config.clone(), paseo_core::db::Db::open_in_memory()?)?;
     let mut reg = ctx.new_registry();
@@ -518,7 +500,6 @@ async fn workspaces_survive_a_wiped_database() -> anyhow::Result<()> {
         "nothing adopted as daemon-made: {listed:?}"
     );
 
-    // A new workspace never reuses the old directory or jj name.
     let fresh = call(
         "workspace.create",
         json!({"project_id": pid, "bookmark": "kept"}),
@@ -527,8 +508,6 @@ async fn workspaces_survive_a_wiped_database() -> anyhow::Result<()> {
     assert_ne!(fresh["path"], kept["path"], "{fresh}");
     assert_eq!(fresh["jj"]["name"], json!("paseo-kept-1"));
 
-    // Removing the project archives what this database knows; the old
-    // workspace is untouched.
     call("project.remove", json!({"id": pid})).await?;
     assert_eq!(
         std::fs::read_to_string(kept_dir.join("wip.txt"))?,
@@ -536,8 +515,6 @@ async fn workspaces_survive_a_wiped_database() -> anyhow::Result<()> {
     );
     assert!(jj_workspaces(&e.repo).contains(&"paseo-kept".to_string()));
 
-    // Opened on its own, the old workspace joins its repo's project as one
-    // nobody made here: archiving and removing it leave it on disk.
     let own = call("project.open", json!({"path": kept_dir})).await?;
     assert_eq!(own["project"]["path"], json!(e.repo.to_string_lossy()));
     assert_eq!(own["workspace"]["path"], json!(kept_dir.to_string_lossy()));
@@ -629,7 +606,6 @@ async fn nested_legacy_copies_must_still_match_main_at_archive() -> anyhow::Resu
         write(&dir.join("draft"), "saved");
     }
     let inspect = || e.call("workspace.nested", params.clone());
-    // Matching contents alone cannot exempt a checkout created later.
     e.ctx
         .db
         .call(|c| {
@@ -641,7 +617,6 @@ async fn nested_legacy_copies_must_still_match_main_at_archive() -> anyhow::Resu
         })
         .await?;
     assert_eq!(inspect().await?["paths"], json!([rel]));
-    // Simulate a pre-fix CoW population recorded after the files were cloned.
     e.ctx
         .db
         .call(|c| {

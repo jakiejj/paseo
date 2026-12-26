@@ -1,20 +1,3 @@
-//! The `jj` and `git` shims agents get first on their `PATH` (docs/jj.md,
-//! "Shims"). Both are links to this binary, which dispatches on `argv[0]`
-//! before anything else starts.
-//!
-//! - `jj` takes the working-copy lock (`.jj/paseo.lock`), refuses the
-//!   commands Paseo owns, and in a shared working copy commands that discard or
-//!   consume everyone’s edits. A `jj git push` that would move a protected
-//!   bookmark backward or sideways is refused (`paseo_jj::push_guard`), and
-//!   `jj workspace update-stale` keeps unrecorded edits (`paseo_jj::stale`).
-//!   Then it becomes the real jj (`exec`), with the
-//!   agent as `operation.username` and the real git as
-//!   `git.executable-path`, still holding the lock.
-//! - `git` runs read-only commands with the real git and refuses the rest
-//!   with the jj equivalent, inside jj workspaces only.
-//!
-//! The shims are guidance, not a sandbox: an agent can run `/usr/bin/git`.
-
 mod team;
 
 use std::ffi::{OsStr, OsString};
@@ -27,13 +10,9 @@ use paseo_jj::agents::{
 };
 use paseo_jj::{WcLock, push_guard, stale};
 
-/// How long a jj command waits for the working-copy lock before giving up.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
-/// When it says that it is waiting.
 const LOCK_NOTICE: Duration = Duration::from_secs(2);
 
-/// Run as a shim when invoked as `jj` or `git`; `None` for anything else.
-/// Returns the exit code (an `exec` that works never returns).
 pub fn dispatch() -> Option<i32> {
     let mut args = std::env::args_os();
     let argv0 = PathBuf::from(args.next()?);
@@ -47,8 +26,6 @@ pub fn dispatch() -> Option<i32> {
     }
 }
 
-/// Link `jj` and `git` in `<home>/shims` to `exe` (the daemon binary). Run
-/// at every daemon start, so the links follow the binary.
 pub fn install(home: &Path, exe: &Path) -> std::io::Result<PathBuf> {
     let dir = home.join(SHIM_DIR);
     std::fs::create_dir_all(&dir)?;
@@ -63,8 +40,6 @@ pub fn install(home: &Path, exe: &Path) -> std::io::Result<PathBuf> {
         let _ = std::fs::remove_file(&tmp);
         #[cfg(unix)]
         std::os::unix::fs::symlink(exe, &tmp)?;
-        // Windows symlinks need a privilege; a hard link (same volume) or a
-        // copy does the job, since dispatch reads argv[0], not the target.
         #[cfg(not(unix))]
         if std::fs::hard_link(exe, &tmp).is_err() {
             std::fs::copy(exe, &tmp)?;
@@ -73,8 +48,6 @@ pub fn install(home: &Path, exe: &Path) -> std::io::Result<PathBuf> {
     }
     Ok(dir)
 }
-
-// ------------------------------------------------------------------ jj
 
 fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
     let Some(real) = real_tool("jj", ENV_JJ) else {
@@ -96,7 +69,6 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
             }
         };
     }
-    // The push guard's override is the shim's, not jj's: take it out of the args.
     let is_push = {
         let p = JjArgs::parse(&strs);
         p.command() == Some("git") && p.sub() == Some("push") && !p.is_help()
@@ -133,7 +105,6 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
     let prefix = jj_prefix(agent.as_deref(), real_tool("git", ENV_GIT).as_deref());
     let mut cmd = Command::new(&real);
     cmd.args(&prefix).args(&args);
-    // Reads that skip the working copy can't race a snapshot.
     let lock = match &root {
         Some(root) if !parsed.ignore_working_copy => {
             match WcLock::acquire_blocking(root, LOCK_TIMEOUT, LOCK_NOTICE, || {
@@ -185,9 +156,6 @@ fn jj_main(args: &[OsString], cwd: &Path) -> i32 {
     exec_holding(cmd, lock)
 }
 
-/// `jj workspace update-stale` without losing edits ([`stale`]): update, then
-/// squash the copy of `@` that holds the edits made since the last snapshot
-/// back into `@`. Runs under the working-copy lock; returns the report.
 pub(crate) fn recover_stale(
     real: &Path,
     root: &Path,
@@ -253,10 +221,6 @@ pub(crate) fn recover_stale(
     Ok(stale::report(&stale::ops_since(&ops, &since), &outcome))
 }
 
-/// Refuse a push that moves a protected bookmark backward or sideways, or
-/// deletes it ([`push_guard`]). Runs under the working-copy lock, so the dry
-/// run sees the snapshot the push will. A dry run that fails lets the push
-/// run and report the same error itself.
 fn check_push(
     real: &Path,
     root: &Path,
@@ -305,14 +269,12 @@ fn check_push(
     }
 }
 
-/// `--config` options the shim puts ahead of the agent's own.
 pub fn jj_prefix(agent: Option<&str>, git: Option<&Path>) -> Vec<OsString> {
     let mut out = Vec::new();
     if let Some(a) = agent {
         out.push("--config".into());
         out.push(format!("operation.username={a}").into());
     }
-    // jj's own fetch and push would otherwise find the git shim on PATH.
     if let Some(g) = git {
         out.push("--config".into());
         let mut kv = OsString::from("git.executable-path=");
@@ -322,13 +284,11 @@ pub fn jj_prefix(agent: Option<&str>, git: Option<&Path>) -> Vec<OsString> {
     out
 }
 
-/// A path as a TOML string, so backslashes on Windows survive jj's parse.
 fn toml_string(p: &Path) -> String {
     let s = p.to_string_lossy();
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// `jj undo` only undoes this agent's own newest operation.
 fn check_undo(real: &Path, root: &Path, agent: Option<&str>) -> Result<(), String> {
     let Some(agent) = agent else { return Ok(()) };
     let out = Command::new(real)
@@ -364,21 +324,14 @@ fn check_undo(real: &Path, root: &Path, agent: Option<&str>) -> Result<(), Strin
     }
 }
 
-/// A jj command line, split enough to classify it. Global options can come
-/// anywhere (clap globals), so options are recognised wherever they are.
 #[derive(Debug, Default)]
 pub struct JjArgs {
-    /// Words that are neither options nor option values: the command,
-    /// subcommand, then revsets or paths.
     pub positional: Vec<String>,
-    /// Options as given, with their values.
     pub options: Vec<(String, Option<String>)>,
     pub repository: Option<String>,
     pub ignore_working_copy: bool,
 }
 
-/// Options that take a value, global and per command. A wrong guess only
-/// matters for the commands classified below.
 const JJ_VALUE_OPTS: &[&str] = &[
     "-R",
     "--repository",
@@ -463,7 +416,6 @@ impl JjArgs {
         out
     }
 
-    /// The command, with jj's built-in aliases resolved.
     pub fn command(&self) -> Option<&str> {
         self.positional.first().map(|c| match c.as_str() {
             "ci" => "commit",
@@ -479,7 +431,6 @@ impl JjArgs {
         self.positional.get(1).map(String::as_str)
     }
 
-    /// Everything after the command word.
     fn rest(&self) -> &[String] {
         self.positional.get(1..).unwrap_or_default()
     }
@@ -503,8 +454,6 @@ impl JjArgs {
     }
 }
 
-/// Whether the shim lets `args` through in a jj workspace. `Err` is the
-/// message for the agent.
 pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
     if args.is_help() {
         return Ok(());
@@ -529,7 +478,6 @@ pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
     }
     let at = |v: &str| v.trim() == "@";
     let takes_all = match cmd {
-        // Default revision: @.
         "abandon" => {
             let revs: Vec<&str> = args
                 .rest()
@@ -560,8 +508,6 @@ pub fn jj_verdict(args: &JjArgs, shared: bool) -> Result<(), String> {
     Ok(())
 }
 
-// ------------------------------------------------------------------ git
-
 fn git_main(args: &[OsString], cwd: &Path) -> i32 {
     let Some(real) = real_tool("git", ENV_GIT) else {
         eprintln!("paseo git shim: no real git found on PATH");
@@ -582,19 +528,16 @@ fn git_main(args: &[OsString], cwd: &Path) -> i32 {
             eprintln!("{msg}");
             return 1;
         }
-        // `git status` refreshes the index otherwise; leave jj's checkout alone.
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
     exec_holding(cmd, None)
 }
 
-/// A git command line: global options, the subcommand and its arguments.
 #[derive(Debug, Default)]
 pub struct GitArgs {
     pub dir: Option<String>,
     pub sub: Option<String>,
     pub rest: Vec<String>,
-    /// Global options that can send git's writes somewhere else.
     pub redirected: bool,
 }
 
@@ -604,7 +547,6 @@ impl GitArgs {
         let mut it = args.iter().map(AsRef::as_ref);
         while let Some(a) = it.next() {
             match a {
-                // git applies each `-C` to the directory the last one gave.
                 "-C" => {
                     if let Some(d) = it.next() {
                         let from = PathBuf::from(out.dir.take().unwrap_or_default());
@@ -644,7 +586,6 @@ impl GitArgs {
     }
 }
 
-/// git subcommands that never write, in any form.
 const GIT_READ_ONLY: &[&str] = &[
     "status",
     "diff",
@@ -669,8 +610,6 @@ const GIT_READ_ONLY: &[&str] = &[
     "help",
 ];
 
-/// Whether the git shim runs `args` in a jj workspace. `Err` is the one-line
-/// refusal with the jj equivalent.
 pub fn git_verdict(args: &GitArgs) -> Result<(), String> {
     let Some(sub) = args.sub.as_deref() else {
         return Ok(());
@@ -744,9 +683,6 @@ pub fn git_verdict(args: &GitArgs) -> Result<(), String> {
     ))
 }
 
-/// `git init <dir>` or `git clone <repo> <dir>` that makes a repository away from
-/// every jj workspace and managed repository, as a test's temporary one is.
-/// Options this does not know may name another place to write, so they fail.
 fn creates_repo_outside(args: &GitArgs, start: &Path) -> bool {
     const REDIRECTS: &[&str] = &[
         "GIT_DIR",
@@ -809,18 +745,14 @@ fn creates_repo_outside(args: &GitArgs, start: &Path) -> bool {
         && resolve_new(&start.join(positional[dir_at])).is_some_and(|dir| !is_managed(&dir))
 }
 
-/// `path` without symlinks or `..`, though its last folders may not exist yet.
-/// `None` when that cannot be told.
 fn resolve_new(path: &Path) -> Option<PathBuf> {
     match path.canonicalize() {
         Ok(real) => Some(real),
-        // A dangling link: git would write to wherever it points.
         Err(_) if path.symlink_metadata().is_ok() => None,
         Err(_) => Some(resolve_new(path.parent()?)?.join(path.file_name()?)),
     }
 }
 
-/// In a jj workspace, or in the storage of a repository.
 fn is_managed(dir: &Path) -> bool {
     workspace_root(dir).is_some()
         || dir.ancestors().any(|d| {
@@ -830,16 +762,12 @@ fn is_managed(dir: &Path) -> bool {
         })
 }
 
-// ------------------------------------------------------------------ common
-
 fn lossy(args: &[OsString]) -> Vec<String> {
     args.iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect()
 }
 
-/// The real tool: `$env` from the daemon, else the first `name` on `PATH`
-/// that is not this binary.
 fn real_tool(name: &str, env: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(env).filter(|p| !p.is_empty()) {
         return Some(PathBuf::from(p));
@@ -852,7 +780,6 @@ fn real_tool(name: &str, env: &str) -> Option<PathBuf> {
     })
 }
 
-/// Become `cmd`, keeping `lock` held by it. Exit code on failure.
 #[cfg(unix)]
 fn exec_holding(mut cmd: Command, lock: Option<WcLock>) -> i32 {
     use std::os::unix::process::CommandExt;
@@ -867,7 +794,6 @@ fn exec_holding(mut cmd: Command, lock: Option<WcLock>) -> i32 {
     127
 }
 
-/// No `exec` on Windows: run it, holding the lock until it ends.
 #[cfg(not(unix))]
 fn exec_holding(mut cmd: Command, lock: Option<WcLock>) -> i32 {
     let status = cmd.status();
@@ -920,7 +846,6 @@ mod tests {
             "op log",
             "op revert abc",
             "workspace list",
-            // Runs Paseo's recovery instead (paseo_jj::stale).
             "workspace update-stale",
             "git fetch",
             "git push -b feat",

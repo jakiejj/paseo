@@ -1,33 +1,15 @@
-//! Port of `ClaudeMainSessionRuns` (main-session-runs.ts): which message each stretch of Claude's
-//! main-session output answers.
-//!
-//! Claude works in runs. A run opens when Claude starts a message we sent, or with a bare
-//! `system/init` when Claude wakes up on its own, and closes with exactly one result. Claude names
-//! the message it starts and finishes in `command_lifecycle` frames, so a prompt queued behind a
-//! wake-up, or behind a run we stopped, never claims their output.
-//!
-//! Claude Code before 2.1.207 sends no lifecycle frames. There the newest prompt owns whatever
-//! Claude does next, even when that is still a wake-up: Claude may have merged the prompt into it.
-
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-/// Whose work a frame on Claude's main stream belongs to.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Owner {
-    /// Nothing is running. The frame reports on the session, not on a turn.
     None,
-    /// One of our prompts.
     Prompt(String),
-    /// Claude itself: a wake-up after background work, a schedule, a steer read too late to merge.
     Autonomous,
-    /// Work we stopped. Claude is still winding it down.
     Stopped,
-    /// Claude dropped this prompt, and no result will follow.
     Dropped(String),
 }
 
-/// What a frame does to a turn Claude takes on its own. That turn's own result ends it too.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Autonomous {
     Starts,
@@ -35,12 +17,10 @@ pub(super) enum Autonomous {
     Unchanged,
 }
 
-/// What one frame says about the work in Claude's main session.
 #[derive(Debug, PartialEq)]
 pub(super) struct Step {
     pub(super) owner: Owner,
     pub(super) autonomous: Autonomous,
-    /// Claude started a message, so its next run is no answer to a background notification.
     pub(super) starts_message: bool,
 }
 
@@ -50,12 +30,10 @@ enum Kind {
     Steer,
 }
 
-/// A message Claude has not started.
 #[derive(Debug)]
 struct Waiting {
     id: String,
     kind: Kind,
-    /// False while Claude is still starting up and we hold the message back.
     sent: bool,
     stopped: bool,
 }
@@ -69,7 +47,6 @@ struct Run {
 
 #[derive(Default)]
 pub(super) struct Runs {
-    /// In the order they were added.
     waiting: Vec<Waiting>,
     run: Option<Run>,
     announces_messages: bool,
@@ -77,7 +54,6 @@ pub(super) struct Runs {
 }
 
 impl Runs {
-    /// Registers a prompt that is held back until [`Runs::mark_sent`].
     pub(super) fn hold_prompt(&mut self, id: &str) {
         self.add(id, Kind::Prompt, false);
     }
@@ -111,13 +87,11 @@ impl Runs {
         }
     }
 
-    /// Forgets a message Claude will never start.
     pub(super) fn remove(&mut self, id: &str) {
         self.take(id);
         self.notify_if_settled();
     }
 
-    /// The Claude process is gone. Only a message it was never sent can still run.
     pub(super) fn reset(&mut self) {
         self.waiting.retain(|m| !m.sent);
         self.run = None;
@@ -129,7 +103,6 @@ impl Runs {
         self.run.is_none() && self.waiting.is_empty()
     }
 
-    /// Whose work Claude's main session is doing now.
     pub(super) fn owner(&self) -> Owner {
         match &self.run {
             None => Owner::None,
@@ -138,13 +111,11 @@ impl Runs {
         }
     }
 
-    /// Follows the stream by one frame.
     pub(super) fn observe(&mut self, msg: &Value) -> Step {
         if let Some((id, state)) = command_lifecycle(msg) {
             self.announces_messages = true;
             let owner = self.observe_lifecycle(id, state);
             let starts_message = state == "started";
-            // Claude can read a prompt in the middle of a turn of its own, which is then over.
             let ends = starts_message && matches!(owner, Owner::Prompt(_));
             return Step {
                 owner,
@@ -178,8 +149,6 @@ impl Runs {
         self.observe_run(msg)
     }
 
-    /// Marks everything Claude was sent as stopped, and returns the messages it may still be
-    /// holding. Whatever they produce from here on is [`Owner::Stopped`].
     pub(super) fn stop(&mut self) -> Vec<String> {
         if let Some(run) = &mut self.run {
             run.stopped = true;
@@ -198,7 +167,6 @@ impl Runs {
         self.run.as_ref().is_some_and(|r| r.stopped) || self.waiting.iter().any(|m| m.stopped)
     }
 
-    /// Resolves once nothing that was stopped can run any more.
     pub(super) fn stopped_work_settled(&mut self) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
         self.settled.push(tx);
@@ -220,8 +188,6 @@ impl Runs {
             self.start_message(id, message);
             return self.owner();
         }
-        // A result closes its run before the message that opened it ends, so a run still open here
-        // gets none. A message Claude merged into the run ends first and leaves it open.
         let canceled = state == "cancelled";
         let never_started =
             canceled && message.is_some_and(|m| m.kind == Kind::Prompt && !m.stopped);
@@ -254,7 +220,6 @@ impl Runs {
                     stopped,
                 });
             }
-            // Claude merged the prompt into the run, and the rest of the run answers it.
             Some(run) if prompt.is_some() => {
                 run.prompt = prompt;
                 run.stopped = stopped;
@@ -277,9 +242,6 @@ impl Runs {
         if msg["type"] == "result" {
             self.close_run();
         }
-        // Only the main session's own init opens a turn. Everything a background subagent emits
-        // (its task frames, its own background jobs' notifications, rate limit events) arrives
-        // outside one, and no result would ever close a turn it opened.
         let starts = init && owner == Owner::Autonomous;
         Step {
             owner,
@@ -301,8 +263,6 @@ impl Runs {
         if !is_init(msg) && (!work || taken) {
             return false;
         }
-        // An error while a stopped prompt is still out is how that one ends, not the prompt
-        // behind it.
         let failed = msg["type"] == "result" && msg["subtype"] != "success";
         let mut prompts = self.waiting.iter().filter(|m| m.kind == Kind::Prompt);
         let stopped = failed
@@ -324,11 +284,6 @@ impl Runs {
         true
     }
 
-    /// Idle means nothing at all is running, but it can trail the previous turn and land just
-    /// after a new prompt, so it never ends a prompt's run. "running" says nothing about the main
-    /// session: Claude Code 2.1.280 stays "running" for as long as any background subagent is
-    /// alive. Without lifecycle frames it is the only sign that a stopped prompt is over, or that
-    /// Claude has read a steer.
     fn observe_idle(&mut self) {
         if !self.announces_messages {
             self.waiting.retain(|m| !m.stopped);
@@ -360,8 +315,6 @@ impl Runs {
     }
 }
 
-/// Port of `readClaudeCommandLifecycle`: the message's id and state. "cancelled" is terminal too:
-/// API errors, interrupts and "now" pre-emption end a message.
 fn command_lifecycle(msg: &Value) -> Option<(&str, &str)> {
     let state = msg["state"].as_str()?;
     (msg["type"] == "command_lifecycle"
@@ -369,14 +322,10 @@ fn command_lifecycle(msg: &Value) -> Option<(&str, &str)> {
     .then_some((msg["command_uuid"].as_str()?, state))
 }
 
-/// Port of `isClaudeTurnInit`. Claude opens every main-session turn with `system/init` and closes
-/// it with exactly one result: a prompt, a wake-up after background work, a slash command, an API
-/// error. Background subagents never emit either on the main stream.
 fn is_init(msg: &Value) -> bool {
     msg["type"] == "system" && msg["subtype"] == "init"
 }
 
-/// The main session's own words, tools and result, as opposed to a subagent's or a status frame.
 pub(super) fn is_turn_output(msg: &Value) -> bool {
     match msg["type"].as_str() {
         Some("result") => true,

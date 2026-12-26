@@ -1,5 +1,3 @@
-//! A turn from prompt to end: streaming, permissions, Stop and crashes.
-
 use super::*;
 
 #[tokio::test]
@@ -109,7 +107,6 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
     assert_eq!(agents_sub.snapshot, Some(json!([])));
 
     let a = e.create(Some("hello there\nsecond line")).await?;
-    // No adapter yet: Starting until it is up, then Running.
     assert_eq!(a.status, AgentStatus::Starting);
     assert_eq!(a.title, "hello there");
     let done = e.wait(&a.id).await?;
@@ -142,7 +139,6 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
     let indexes: Vec<_> = items.iter().map(|i| i.index).collect();
     assert_eq!(indexes, (0..7).collect::<Vec<u64>>());
 
-    // after/limit paging.
     let page: Vec<TimelineItem> = serde_json::from_value(
         e.call(
             "agent.timeline.get",
@@ -152,7 +148,6 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
     )?;
     assert_eq!(page.iter().map(|i| i.index).collect::<Vec<_>>(), vec![2, 3]);
 
-    // Nobody watched: finished attention + event.
     raised(&e.ctx, AttentionKind::AgentFinished, &a.id).await?;
     let ev = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -167,13 +162,11 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
     assert_eq!(ev.data["agent_id"], json!(a.id));
     assert_eq!(ev.data["workspace_id"], WS);
 
-    // `agents` topic carried upserts.
     let first = tokio::time::timeout(Duration::from_secs(5), agents_sub.events.next()).await?;
     assert!(
         matches!(first, Some(SubEvent::Delta { delta, .. }) if delta["item"]["id"] == json!(a.id))
     );
 
-    // The adapter got our MCP endpoint with the agent's own token.
     let log = e.log();
     let new = log
         .iter()
@@ -203,7 +196,6 @@ async fn full_turn_streams_into_timeline() -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("no initialize"))?;
     assert_eq!(init["params"]["clientCapabilities"]["terminal"], false);
 
-    // Next prompt reuses the process and clears the finished attention.
     let r = e
         .call("agent.prompt", json!({"id": a.id, "text": "again"}))
         .await?;
@@ -253,8 +245,6 @@ async fn disabling_host_mcp_injection_omits_only_the_paseo_server_from_new_sessi
 }
 
 #[tokio::test]
-/// A watched agent still raises `agent_finished`: an open subscription is
-/// no sign the user is looking (the app clears the item when they are).
 async fn watched_agent_streams_deltas_and_still_asks_for_attention() -> anyhow::Result<()> {
     let e = env().await?;
     let a = e.create(None).await?;
@@ -301,7 +291,6 @@ async fn permission_round_trip() -> anyhow::Result<()> {
     let perm = of_kind(&items, TimelineKind::Permission)[0].clone();
     assert!(!perm.done);
     assert_eq!(perm.data["title"], "Edit main.rs");
-    // From the earlier `tool_call` update and from the request itself.
     assert_eq!(perm.data["kind"], "edit");
     assert_eq!(perm.data["input"], json!({"path": "main.rs"}));
     assert_eq!(perm.data["content"][0]["type"], "diff");
@@ -322,7 +311,6 @@ async fn permission_round_trip() -> anyhow::Result<()> {
         .await;
     assert_eq!(bad.err().map(|e| e.code), Some("bad_request".into()));
 
-    // Agents cannot answer permissions.
     let agent_caller = Caller::Agent {
         name: "x".into(),
         agent_id: "agt_x".into(),
@@ -343,7 +331,6 @@ async fn permission_round_trip() -> anyhow::Result<()> {
         .await;
     assert_eq!(denied.err().map(|e| e.code), Some("forbidden".into()));
 
-    // The pending request is listed, for this agent and across agents.
     let one = e.call("agent.permissions", json!({"id": a.id})).await?;
     let all = e.call("agent.permissions", json!({})).await?;
     assert_eq!(one, all);
@@ -354,7 +341,6 @@ async fn permission_round_trip() -> anyhow::Result<()> {
     assert_eq!(one[0]["item_id"], json!(perm.id));
     assert_eq!(one[0]["options"][0]["id"], "allow");
     assert!(one[0]["options"][0]["kind"].is_string(), "{one}");
-    // Out-of-scope callers see none of it.
     let other_ws = Caller::Agent {
         name: "y".into(),
         agent_id: "agt_y".into(),
@@ -469,8 +455,6 @@ async fn reload_resumes_session_and_runs_queued_prompt_after_interrupted_turn() 
     Ok(())
 }
 
-/// Voice mode (TS `voice-config.ts`): while it talks to the agent, `speak` is approved unasked;
-/// when it stops, its instructions go ahead of the agent's next prompt, once.
 #[tokio::test]
 async fn voice_mode_approves_speak_and_tells_the_agent_when_it_ends() -> anyhow::Result<()> {
     let e = env().await?;
@@ -515,7 +499,6 @@ async fn voice_mode_approves_speak_and_tells_the_agent_when_it_ends() -> anyhow:
         prompts[2]
     );
 
-    // Off again, speak asks like any tool.
     e.call(
         "agent.prompt",
         json!({"id": a.id, "text": "speak permission"}),
@@ -530,8 +513,6 @@ async fn cancel_ends_the_turn() -> anyhow::Result<()> {
     cancel_ends_the_turn_for("hang").await
 }
 
-/// An adapter that fails the prompt in answer to `session/cancel` still ends
-/// the turn as cancelled, not as an agent error.
 #[tokio::test]
 async fn cancel_answered_with_an_error_ends_the_turn() -> anyhow::Result<()> {
     cancel_ends_the_turn_for("hang fail-on-cancel").await
@@ -562,8 +543,6 @@ async fn cancel_ends_the_turn_for(prompt: &str) -> anyhow::Result<()> {
         "phone"
     );
     assert!(e.log().iter().any(|m| m["method"] == "session/cancel"));
-    // A cancelled turn is not "finished" work: no badge, no agent.finished.
-    // It still ends a turn, so the `turn_finished` hook fires with `cancelled`.
     assert!(attention(&e.ctx).await?.is_empty());
     let mut turn_reasons = vec![];
     while let Ok(ev) = events.try_recv() {
@@ -605,7 +584,6 @@ async fn crash_becomes_an_error() -> anyhow::Result<()> {
     .await?;
     assert_eq!(ev.data["agent_id"], json!(a.id));
 
-    // The next prompt starts a fresh process and resumes the session.
     e.call("agent.prompt", json!({"id": a.id, "text": "hi"}))
         .await?;
     assert_eq!(e.wait(&a.id).await?.status, AgentStatus::Idle);

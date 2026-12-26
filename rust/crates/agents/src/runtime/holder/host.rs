@@ -1,5 +1,3 @@
-//! Reverse direction on a dedicated, lease-fenced call socket. Never retry:
-//! a lost response can mean the workspace files have already changed.
 use super::*;
 use crate::runtime::host::Host;
 use serde_json::Value;
@@ -55,8 +53,6 @@ pub(super) async fn serve(ctx: &Ctx, stream: &mut UnixStream, lease: u64) -> any
 }
 
 impl Controller {
-    /// Call once after the daemon installs its registry. Older holders have
-    /// no reverse channel and keep serving their existing methods.
     pub async fn serve_host(&mut self, ctx: &Ctx) -> anyhow::Result<()> {
         if !self.host_calls {
             return Ok(());
@@ -87,8 +83,6 @@ impl Controller {
                     }
                 };
                 let result = match op {
-                    // Naming is best effort. An LLM may take minutes, and
-                    // must not delay the next provider launch.
                     Host::Autoname { .. } => {
                         let ctx = ctx.clone();
                         tokio::spawn(async move {
@@ -223,8 +217,6 @@ mod tests {
         let mut second = Controller::connect(home.path()).await?;
         assert!(first.serve_host(&daemon).await.is_err());
         assert!(restore().await.is_err());
-        // A host that receives a restore but dies before the reply leaves an
-        // unknown outcome. Recovery does not issue that operation again.
         let mut socket = CallClient::new(&second.link)
             .open(&call::Call::Host)
             .await?;

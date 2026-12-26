@@ -1,15 +1,3 @@
-//! Directory autocomplete for adding a project (spec 3.10).
-//!
-//! A query with a `/` (or starting with `~`) browses: the part up to the last
-//! `/` is a directory, the rest filters its children. A bare word searches
-//! directory names under the home directory, breadth first and shallow, and
-//! does not descend into git repositories (their subfolders are rarely
-//! projects and would eat the scan budget).
-//!
-//! A folder on a dead mount never answers, so every filesystem call goes
-//! through [`search_fs::Guard`]: a stalled folder is skipped and a search
-//! answers with what it found by its deadline, as TS does.
-
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,7 +14,6 @@ const DEFAULT_LIMIT: usize = 30;
 const MAX_LIMIT: usize = 100;
 const WALK_DEPTH: usize = 4;
 const WALK_CAP: usize = 20_000;
-/// Never worth walking into when looking for projects.
 const SKIP: &[&str] = &[
     "node_modules",
     "target",
@@ -56,7 +43,6 @@ pub struct Suggestion {
     pub git: bool,
 }
 
-/// Rank: 0 name starts with the term, 1 contains it, 2 fuzzy subsequence.
 fn rank(term: &str, name: &str, fuzzy: bool) -> Option<(u8, i64)> {
     if term.is_empty() {
         return Some((0, 0));
@@ -74,7 +60,6 @@ fn rank(term: &str, name: &str, fuzzy: bool) -> Option<(u8, i64)> {
     }
 }
 
-/// Whether the entry is a directory, following symlinks. A stalled answer is no.
 fn is_dir(fs: &Guard, kind: Kind, path: &Path) -> bool {
     match kind {
         Kind::Dir => true,
@@ -167,9 +152,7 @@ fn search(fs: &Guard, home: &Path, term: &str, limit: usize) -> Vec<Suggestion> 
     let term = term.to_lowercase();
     let mut queue = VecDeque::from([(home.to_path_buf(), 0usize)]);
     let mut scanned = 0usize;
-    // (tier, depth, path length, path, git)
     let mut hits: Vec<(u8, usize, usize, PathBuf, bool)> = vec![];
-    // Past the deadline the walk stops and answers with what it found.
     while let Some((dir, depth)) = queue.pop_front().filter(|_| !fs.expired()) {
         let Some(entries) = fs.read_dir(&dir) else {
             continue;
@@ -186,7 +169,6 @@ fn search(fs: &Guard, home: &Path, term: &str, limit: usize) -> Vec<Suggestion> 
             if name.starts_with('.') || SKIP.contains(&name.as_str()) {
                 continue;
             }
-            // Symlinked directories are listed but not walked (no cycles).
             let path = dir.join(&name);
             let real_dir = e.kind == Kind::Dir;
             if !is_dir(fs, e.kind, &path) {
@@ -194,7 +176,6 @@ fn search(fs: &Guard, home: &Path, term: &str, limit: usize) -> Vec<Suggestion> 
             }
             let matched = rank(&term, &name, false);
             let descend = real_dir && depth + 1 < WALK_DEPTH;
-            // Unknown (stalled) counts as neither a repo nor walkable.
             let git = if matched.is_some() || descend {
                 fs.exists(&path.join(".git"))
             } else {
@@ -222,8 +203,6 @@ fn search(fs: &Guard, home: &Path, term: &str, limit: usize) -> Vec<Suggestion> 
 pub(crate) fn register(reg: &mut Registry) {
     reg.method(
         "fs.suggest",
-        // Browses the host outside workspaces: `workspace.write`, not TS's
-        // `workspace.read` (docs/rs-accounts.md, "Classification").
         MethodOpts::client("Directory autocomplete for adding a project")
             .permission(Permission::WorkspaceWrite),
         |_req, p: SuggestParams| async move {
@@ -261,40 +240,29 @@ mod tests {
         }
         std::fs::write(h.join("code/notes.txt"), "x")?;
 
-        // Browsing: `~/co` lists home children starting with "co".
         assert_eq!(names(&suggest(h, "~/co", 10)), ["code"]);
-        // Trailing slash lists every child directory, files excluded.
         let got = suggest(h, "~/code/", 10);
         assert_eq!(names(&got), ["node_modules", "other", "paseo"]);
         assert!(got.iter().any(|s| s.name == "paseo" && s.git));
-        // Home-relative and absolute queries browse the same way.
         assert_eq!(names(&suggest(h, "code/pa", 10)), ["paseo"]);
         let abs = format!("{}/code/oth", h.display());
         assert_eq!(names(&suggest(h, &abs, 10)), ["other"]);
-        // Hidden entries only when asked for.
         assert!(
             names(&suggest(h, "~/", 10))
                 .iter()
                 .all(|n| !n.starts_with('.'))
         );
         assert_eq!(names(&suggest(h, "~/.hid", 10)), [".hidden"]);
-        // Empty query lists home.
         assert_eq!(names(&suggest(h, "", 10)), ["code", "Documents"]);
 
-        // Bare word: finds the repo, skips node_modules, hidden dirs and repo insides.
         let got = suggest(h, "paseo", 10);
         assert_eq!(names(&got), ["paseo"]);
         assert_eq!(got[0].path, h.join("code/paseo").to_string_lossy());
         assert!(suggest(h, "inner", 10).is_empty());
-        // Missing directory: nothing, not an error.
         assert!(suggest(h, "/definitely/not/here/x", 10).is_empty());
         Ok(())
     }
 
-    /// A read on a dead network mount never returns. The folder is skipped
-    /// until the read settles, the reads behind it carry on, and a search
-    /// answers with what it found instead of hanging (TS
-    /// directory-suggestions.test.ts "stalled folder reads").
     mod stalled {
         use super::super::search_fs::{self, Entry, Guard, RealFs, SearchFs};
         use super::*;
@@ -305,8 +273,6 @@ mod tests {
         const READ_TIMEOUT: Duration = Duration::from_millis(150);
         const DEADLINE: Duration = Duration::from_secs(2);
 
-        /// The real filesystem, except that folders in `stalled` never answer
-        /// until the mount recovers. After that they answer like any other.
         struct StallingFs {
             stalled: HashSet<PathBuf>,
             recovered: Mutex<bool>,
@@ -342,7 +308,6 @@ mod tests {
             }
         }
 
-        // Each timing test needs both production slots to itself.
         static TEST_LOCK: Mutex<()> = Mutex::new(());
         struct Mount {
             _serial: std::sync::MutexGuard<'static, ()>,
@@ -391,7 +356,6 @@ mod tests {
                 started.iter().filter(|n| *n == name).count()
             }
 
-            /// Settles every stalled read and waits until no path is skipped.
             fn recover(&self) {
                 *self.fs.recovered.lock().expect("lock") = true;
                 self.fs.settle.notify_all();
@@ -405,7 +369,6 @@ mod tests {
 
         impl Drop for Mount {
             fn drop(&mut self) {
-                // Settle the stalled reads so no worker stays stuck after the test.
                 *self.fs.recovered.lock().unwrap_or_else(|e| e.into_inner()) = true;
                 self.fs.settle.notify_all();
             }

@@ -1,10 +1,3 @@
-//! `paseo daemon holder-cutover` on a home a legacy daemon used: refused
-//! while a daemon runs or an upgrade is unfinished, an interruption before
-//! the marker leaves the legacy daemon usable, a completed cutover keeps the
-//! legacy rows, fences the legacy start, and a fixture daemon then starts
-//! the holder on the copied store. A marked store that is missing fails
-//! closed.
-
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Stdio;
@@ -56,7 +49,6 @@ pub(super) fn refused(output: &std::process::Output, why: &str) -> anyhow::Resul
     Ok(())
 }
 
-/// The agent rows of the host database, as the legacy daemon left them.
 pub(super) fn legacy_rows(home: &Path) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
     let db = rusqlite::Connection::open_with_flags(
         home.join("paseo.db"),
@@ -69,8 +61,6 @@ pub(super) fn legacy_rows(home: &Path) -> anyhow::Result<Vec<(String, String, Op
     Ok(rows)
 }
 
-/// A live agent of a provider the holder has not qualified fences the
-/// cutover, even when its previous process is gone.
 async fn rejects_unqualified_provider(home: &Path, workspace: &str) -> anyhow::Result<()> {
     insert_stopped(home, workspace, "agt_opencode", "opencode")?;
     let before = legacy_rows(home)?;
@@ -93,7 +83,6 @@ pub(super) fn turns(home: &Path) -> usize {
     provider_requests(home).map_or(0, |calls| count(&calls, "turn/start"))
 }
 
-/// Prompt and wait until the provider ran the turn and the agent is idle again.
 pub(super) async fn run_turn(
     home: &Path,
     ws: &Client,
@@ -165,7 +154,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         .1;
     let ws_url = format!("ws://127.0.0.1:{port}/ws");
 
-    // A legacy daemon owns the agents: one agent with two finished turns.
     let mut legacy = daemon(home, "legacy-1", &[])?;
     let local = unix_client(home, &mut legacy).await?;
     let opened = local
@@ -185,7 +173,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     let legacy_op = json!({"id": id, "text": "second legacy turn", "op": "legacy-2"});
     let accepted = run_turn(home, &ws, &id, "second legacy turn", "legacy-2").await?;
 
-    // Not while the daemon runs.
     refused(
         &cutover(home, &[]).await?,
         "the cutover needs the daemon stopped",
@@ -195,7 +182,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     local.shutdown().await;
     stop(home, legacy).await?;
 
-    // Not while an upgrade attempt is unfinished.
     let attempt = UpgradeRecord {
         attempt: "upg_cutover_fixture".into(),
         outcome: UpgradeOutcome::Trial,
@@ -225,8 +211,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     refused(&cutover(home, &[]).await?, "finish it before the cutover")?;
     paseo_daemon::upgrade::append(home, &attempt.with(UpgradeOutcome::Aborted, None));
 
-    // Interrupted after the store is in place, before the marker: the legacy
-    // daemon starts and keeps serving and writing the same agent.
     refused(
         &cutover(home, &["--fail-before-marker"]).await?,
         "before publishing the marker",
@@ -254,12 +238,10 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     local.shutdown().await;
     stop(home, legacy).await?;
     rejects_unqualified_provider(home, workspace).await?;
-    // Claude Code is qualified: its stopped agent moves with the Codex one.
     insert_stopped(home, workspace, "agt_claude", "claude")?;
     let before_cutover = legacy_rows(home)?;
     ensure!(before_cutover.len() == 2);
 
-    // The cutover: store in place, marker last, legacy rows kept.
     let done = cutover(home, &[]).await?;
     ensure!(done.status.success(), "{done:?}");
     let report: Value = serde_json::from_str(
@@ -272,7 +254,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     assert_eq!(std::fs::read_link(home.join(MARKER))?, home.join(STORE));
     let store = std::fs::metadata(home.join(STORE))?;
     ensure!(store.nlink() == 1 && store.permissions().mode() & 0o077 == 0);
-    // Everything is in the main file; a read-only check may leave an empty WAL.
     let wal = std::fs::metadata(format!("{}-wal", home.join(STORE).display()));
     ensure!(wal.map_or(true, |m| m.len() == 0), "the store kept a WAL");
     ensure!(
@@ -285,7 +266,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     ensure!(!fenced.status.success());
     ensure!(std::fs::read_to_string(home.join("legacy-3.err"))?.contains(FENCED));
 
-    // A fixture daemon starts the holder on the copied store.
     let initialized = count(&provider_requests(home)?, "initialize");
     let resumed = count(&provider_requests(home)?, "thread/resume");
     let mut front = daemon(
@@ -338,7 +318,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
     signal(holder, "-TERM")?;
     until("the holder to stop", || !alive(holder)).await?;
 
-    // A marked store that is gone fails closed: no holder starts.
     let aside = home.join("agent-runtime/moved.db");
     std::fs::rename(home.join(STORE), &aside)?;
     let missing = daemon(

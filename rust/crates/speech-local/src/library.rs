@@ -1,12 +1,3 @@
-//! The models directory, a port of the TS `model-library.ts` and `sherpa/model-downloader.ts`:
-//! which catalog models are installed, which are downloading, and the last failure of each.
-//! Concurrent downloads of one model share a single transfer.
-//!
-//! An install downloads the release archive into `.downloads/`, checks its exact size and sha256,
-//! extracts it beside the archive, checks the files the engine names, then removes the archive and
-//! moves the model into place. A model whose archive is still in `.downloads/` did not finish
-//! installing, so it does not count as installed.
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -18,7 +9,6 @@ use tokio::io::AsyncWriteExt;
 
 use crate::catalog::{self, ModelSpec};
 
-/// Where a model stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallState {
     Installed,
@@ -55,7 +45,6 @@ struct InFlight {
 pub struct ModelLibrary {
     dir: PathBuf,
     http: reqwest::Client,
-    /// Archive downloads come from here instead of the GitHub release (tests).
     base_url: Option<String>,
     in_flight: Mutex<HashMap<&'static str, InFlight>>,
     failures: Mutex<HashMap<&'static str, String>>,
@@ -80,7 +69,6 @@ impl ModelLibrary {
         })
     }
 
-    /// A library that downloads `<base_url>/<archive name>` (tests).
     pub fn with_base_url(dir: PathBuf, http: reqwest::Client, base_url: String) -> Arc<Self> {
         Arc::new(Self {
             dir,
@@ -127,7 +115,6 @@ impl ModelLibrary {
         }
     }
 
-    /// Every catalog model and its state.
     pub async fn list(&self) -> Vec<(&'static ModelSpec, InstallState)> {
         let mut out = Vec::with_capacity(catalog::CATALOG.len());
         for spec in catalog::CATALOG {
@@ -136,7 +123,6 @@ impl ModelLibrary {
         out
     }
 
-    /// The ids in `ids` that are not installed.
     pub async fn missing(&self, ids: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         for id in ids {
@@ -148,12 +134,10 @@ impl ModelLibrary {
         out
     }
 
-    /// Whether a download of `id` is running.
     pub fn downloading(&self, id: &str) -> bool {
         catalog::get(id).is_some_and(|s| lock(&self.in_flight).contains_key(s.id))
     }
 
-    /// Download and install a model, or join its running download. Answers the model directory.
     pub async fn download(self: &Arc<Self>, id: &str) -> anyhow::Result<PathBuf> {
         let spec = catalog::get(id).ok_or_else(|| unknown(id))?;
         let transfer = {
@@ -200,7 +184,6 @@ impl ModelLibrary {
         transfer.await.map_err(|e| anyhow::anyhow!(e))
     }
 
-    /// Remove a model and any partial download. Refused while it downloads.
     pub async fn delete(&self, id: &str) -> anyhow::Result<()> {
         let spec = catalog::get(id).ok_or_else(|| unknown(id))?;
         if lock(&self.in_flight).contains_key(spec.id) {
@@ -257,8 +240,6 @@ impl ModelLibrary {
             anyhow::bail!("Model archive sha256 mismatch for {}", spec.archive_name());
         }
         *lock(state) = InstallState::Extracting;
-        // Extract beside the archive and move into place once complete, so an interrupted
-        // extraction never leaves partial files at the model directory.
         let extraction = self.extraction_dir(spec);
         remove_dir(&extraction).await?;
         let result = async {
@@ -273,8 +254,6 @@ impl ModelLibrary {
                     spec.archive_name()
                 );
             }
-            // A retained archive marks the model as not installed, so remove it before the
-            // model moves into place.
             remove_dir(&model_dir).await?;
             remove_file(&archive).await?;
             tokio::fs::rename(&extracted, &model_dir).await?;
@@ -319,7 +298,6 @@ impl ModelLibrary {
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk?;
                 received += chunk.len() as u64;
-                // Past the catalog size it cannot be the right archive.
                 if received > spec.download_size_bytes.max(total) {
                     anyhow::bail!(
                         "Model archive size mismatch: expected {}, got more",
@@ -383,7 +361,6 @@ fn sha256_file(path: &Path) -> anyhow::Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Unpack a `.tar.bz2` into `dest`. Entries that would land outside `dest` are refused.
 fn extract(archive: &Path, dest: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dest)?;
     let file = std::fs::File::open(archive)?;
@@ -391,7 +368,6 @@ fn extract(archive: &Path, dest: &Path) -> anyhow::Result<()> {
     tar.set_preserve_permissions(false);
     for entry in tar.entries()? {
         let mut entry = entry?;
-        // `unpack_in` skips entries with `..` or absolute paths.
         entry.unpack_in(dest)?;
     }
     Ok(())

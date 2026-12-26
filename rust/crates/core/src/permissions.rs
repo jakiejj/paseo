@@ -1,11 +1,3 @@
-//! Semantic daemon permissions (docs/permissions.md). Every method and topic a
-//! client or agent can reach declares one with [`crate::MethodOpts::permission`];
-//! [`crate::Ctx::call_local`] and [`crate::Ctx::subscribe_local`] check it
-//! against the caller's [`authority`] before dispatch.
-//!
-//! Accounts store grants as permission strings. Owner, operator and viewer are
-//! UI presets that expand into explicit permissions; never store them as roles.
-
 use std::fmt;
 use std::str::FromStr;
 
@@ -50,7 +42,6 @@ pub enum Permission {
 }
 
 impl Permission {
-    /// Every permission, in the TS daemon's order (`DAEMON_PERMISSIONS`).
     pub const ALL: [Permission; 9] = [
         Permission::DaemonRead,
         Permission::DaemonManage,
@@ -98,9 +89,6 @@ impl FromStr for Permission {
     }
 }
 
-/// A set of permissions. Serializes as a sorted array of permission strings;
-/// parsing skips names this build does not know, so a grant written by a newer
-/// build never widens into something else here.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct PermissionSet(u16);
 
@@ -148,7 +136,6 @@ impl PermissionSet {
             .filter(move |p| self.contains(*p))
     }
 
-    /// Parse a stored grant list (`accounts.permissions_json`).
     pub fn from_json(json: &str) -> serde_json::Result<Self> {
         serde_json::from_str(json)
     }
@@ -199,9 +186,6 @@ impl<'de> Deserialize<'de> for PermissionSet {
     }
 }
 
-/// The owner, operator and viewer UI presets, expanded into explicit
-/// permissions for an invitation or an account update. Operator is TS's
-/// `collaborator` preset: everything but daemon, tunnel and access management.
 pub fn preset(name: &str) -> Option<PermissionSet> {
     use Permission::*;
     match name {
@@ -219,9 +203,6 @@ pub fn preset(name: &str) -> Option<PermissionSet> {
     }
 }
 
-/// What an agent token may do, inside its workspace scope ([`Caller`]). TS
-/// agents reach the same through their tool catalog: workspace tools,
-/// schedules and heartbeats, and the read-only host and provider listings.
 pub const AGENT_PERMISSIONS: PermissionSet = PermissionSet::of(&[
     Permission::DaemonRead,
     Permission::WorkspaceRead,
@@ -230,12 +211,6 @@ pub const AGENT_PERMISSIONS: PermissionSet = PermissionSet::of(&[
     Permission::AutomationManage,
 ]);
 
-/// What a call may do on the host that runs it (docs/rs-accounts.md, "Routed
-/// authority"): the grants the caller arrived with (`None`: none were sent,
-/// so no narrowing), intersected with this host's copy of the caller's
-/// account (`None`: revoked or unknown here, which grants nothing) and the
-/// ceiling of the link it arrived on. The origin's copy of the account never
-/// widens what this host's copy allows.
 pub fn effective_grants(
     sent: Option<PermissionSet>,
     account: Option<PermissionSet>,
@@ -250,11 +225,6 @@ pub fn effective_grants(
     }
 }
 
-/// The permissions `caller` holds on this host, given its account's grants
-/// here (`None` for an unknown or revoked account). Peers and the daemon
-/// itself hold everything: a cluster is one trust domain. A client holds
-/// [`effective_grants`] of what it arrived with; an agent holds that within
-/// [`AGENT_PERMISSIONS`].
 pub fn authority(
     caller: &Caller,
     account: Option<PermissionSet>,
@@ -273,9 +243,6 @@ pub fn authority(
     Ok(effective_grants(sent, account, preset))
 }
 
-/// `Ok` when `held` covers `required`. An unclassified method (`None`) needs
-/// every permission, so an RPC nobody classified stays closed to everyone but
-/// the owner. The error names the missing permission in `data.permission`.
 pub fn check(
     caller: &Caller,
     held: PermissionSet,
@@ -335,15 +302,11 @@ mod tests {
         let read = PermissionSet::of(&[Permission::WorkspaceRead]);
         let write = PermissionSet::of(&[Permission::WorkspaceRead, Permission::WorkspaceWrite]);
         let all = PermissionSet::ALL;
-        // A missing or revoked account grants nothing, whatever was sent.
         assert_eq!(effective_grants(Some(all), None, all), PermissionSet::EMPTY);
         assert_eq!(effective_grants(None, None, all), PermissionSet::EMPTY);
-        // A sent set wider than the account here is narrowed to it.
         assert_eq!(effective_grants(Some(all), Some(read), all), read);
-        // A narrower sent set stays narrow; nothing sent means the account.
         assert_eq!(effective_grants(Some(read), Some(write), all), read);
         assert_eq!(effective_grants(None, Some(write), all), write);
-        // The link ceiling caps both.
         assert_eq!(effective_grants(Some(all), Some(all), read), read);
     }
 

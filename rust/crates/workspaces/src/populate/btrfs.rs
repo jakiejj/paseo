@@ -1,25 +1,3 @@
-//! Populate by btrfs subvolume snapshot (docs/jj.md, "Methods, best first").
-//!
-//! `FICLONE` per file costs an inode create plus an extent-ref update per
-//! file, and btrfs serialises them: a checkout with `node_modules` (~175k
-//! files) takes 15-20 s on an idle 4-core host and up to two minutes under
-//! build load, with or without threads. A snapshot copies a whole subvolume
-//! in one call.
-//!
-//! The Main checkout is a plain directory, so it is mirrored into a **base**
-//! subvolume beside the workspaces, `<parent>/.paseo-base-<hash>`. Each
-//! populate brings the base up to date with a sync (one stat walk of each
-//! side, a couple of seconds; only entries whose type, size, mtime or mode
-//! differ are re-cloned) and snapshots it into the new workspace. A source
-//! that already is a subvolume (a workspace made this way) is snapshotted
-//! directly. The first populate of a source builds its base, which costs
-//! what the per-file walk costs.
-//!
-//! Subvolumes are made with the `btrfs` CLI (btrfs-progs): the ioctls need
-//! `unsafe`, which the workspace denies. Unprivileged users may create and
-//! snapshot subvolumes they own, and since Linux 4.18 `rmdir` an empty one,
-//! so `remove_dir_all` still deletes a workspace.
-
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
@@ -34,15 +12,10 @@ use ignore::gitignore::Gitignore;
 use sha2::{Digest, Sha256};
 
 const BTRFS_SUPER_MAGIC: i64 = 0x9123_683E;
-/// `BTRFS_FIRST_FREE_OBJECTID`: the inode number of every subvolume's root.
 const SUBVOLUME_ROOT_INO: u64 = 256;
 const BASE_PREFIX: &str = ".paseo-base-";
 const BASE_LOCK_SUFFIX: &str = ".lock";
 
-/// Fill `dest`, a directory `jj workspace add` just made (holding only its
-/// `.jj` and `.git`), from `source` by snapshot. `Unsupported` when this
-/// pair can't (not btrfs, another filesystem, no `btrfs` CLI); `dest` is
-/// then as it was.
 pub(crate) fn populate(source: &Path, dest: &Path, exclude: &Gitignore) -> io::Result<()> {
     let parent = dest
         .parent()
@@ -51,7 +24,6 @@ pub(crate) fn populate(source: &Path, dest: &Path, exclude: &Gitignore) -> io::R
         return Err(unsupported("not btrfs"));
     }
     if is_subvolume(source) && exclude.is_empty() {
-        // Its `.jj` and `.git` are the source workspace's own.
         return swap_in(source, dest, true);
     }
     if device(source) != device(parent) {
@@ -71,7 +43,6 @@ fn unsupported(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, why.to_string())
 }
 
-// `f_type`'s width varies by target; it is `i64` on x86_64.
 #[allow(clippy::useless_conversion)]
 pub(crate) fn is_btrfs(p: &Path) -> bool {
     rustix::fs::statfs(p).is_ok_and(|s| i64::from(s.f_type) == BTRFS_SUPER_MAGIC)
@@ -107,10 +78,6 @@ fn btrfs(args: &[&std::ffi::OsStr]) -> io::Result<()> {
     )))
 }
 
-/// Replace `dest` with a snapshot of `origin`, keeping the `.jj` and `.git`
-/// that `jj workspace add` put in `dest`. A subvolume can't take a rename
-/// from outside it, so `dest` moves aside, the snapshot takes its place, and
-/// those few small files are copied back in. On error `dest` is put back.
 fn swap_in(origin: &Path, dest: &Path, strip: bool) -> io::Result<()> {
     let name = dest
         .file_name()
@@ -161,7 +128,6 @@ fn remove_if_present(p: &Path) -> io::Result<()> {
     }
 }
 
-/// Byte-copy `from`'s entries into `to` (a handful of jj and git files).
 fn copy_small_tree(from: &Path, to: &Path) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -180,11 +146,6 @@ fn copy_small_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- the base
-
-/// The base subvolume for `source` under `parent`, created if missing, and
-/// the lock that keeps other populates (this daemon's or another's) off it
-/// until dropped. Bases whose source is gone are removed on the way.
 fn base_for(source: &Path, parent: &Path) -> io::Result<(PathBuf, File)> {
     let source = fs::canonicalize(source)?;
     let hash = Sha256::digest(source.as_os_str().as_encoded_bytes());
@@ -207,8 +168,6 @@ fn base_for(source: &Path, parent: &Path) -> io::Result<(PathBuf, File)> {
     Ok((base, lock))
 }
 
-/// Remove bases (and their lock files) whose recorded source no longer
-/// exists. Best effort; a base in use holds its lock and is skipped.
 fn collect_orphans(parent: &Path, keep: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
@@ -256,13 +215,6 @@ pub(crate) struct SyncStats {
     pub removed: u64,
 }
 
-/// Make `base` match `source` (minus `.jj`, `.git` and `exclude`): files
-/// whose type, size, mtime or mode differ are re-cloned with their mtime,
-/// entries the source lacks are removed. Entries that vanish from the
-/// source mid-walk (an agent editing the Main checkout) are skipped.
-///
-/// With nothing to change this is two stat walks of ~200k entries, so
-/// directories are compared by a few threads at once.
 pub(crate) fn sync(source: &Path, base: &Path, exclude: &Gitignore) -> io::Result<SyncStats> {
     let walk = SyncWalk {
         exclude,
@@ -294,7 +246,6 @@ pub(crate) fn sync(source: &Path, base: &Path, exclude: &Gitignore) -> io::Resul
     if let Some(e) = state.error {
         return Err(e);
     }
-    // Deepest first: a parent's mode can take away the write bit.
     let mut modes = state.modes;
     modes.sort_by(|a, b| b.0.cmp(&a.0));
     for (dir, mode) in modes {
@@ -310,7 +261,6 @@ struct SyncWalk<'a> {
     exclude: &'a Gitignore,
     state: Mutex<SyncState>,
     wake: Condvar,
-    /// Set with `SyncState::error`; read without the lock between entries.
     failed: AtomicBool,
     cloned: AtomicU64,
     removed: AtomicU64,
@@ -318,12 +268,9 @@ struct SyncWalk<'a> {
 
 #[derive(Default)]
 struct SyncState {
-    /// Directories to compare, each already present in the base.
     queue: Vec<SyncJob>,
-    /// Threads comparing one now: the walk is over at 0 with an empty queue.
     busy: usize,
     error: Option<io::Error>,
-    /// Base directories whose mode is set once their entries are in.
     modes: Vec<(PathBuf, u32)>,
 }
 
@@ -370,7 +317,6 @@ impl SyncWalk<'_> {
         }
     }
 
-    /// Compare one directory; its subdirectories are queued.
     fn dir(&self, job: &SyncJob) -> io::Result<()> {
         let (src, dst, rel) = (&job.src, &job.dst, &job.rel);
         let Some(mut want) = gone(entries(src))? else {
@@ -405,7 +351,6 @@ impl SyncWalk<'_> {
                     if h.is_none() {
                         fs::create_dir(&d)?;
                     }
-                    // Writable while its entries change; the source's mode after.
                     let writable = mode(w) | 0o700;
                     if h.is_none_or(|h| mode(h) != writable) {
                         fs::set_permissions(&d, fs::Permissions::from_mode(writable))?;
@@ -429,8 +374,6 @@ impl SyncWalk<'_> {
                     if gone(crate::populate::reflink(&s, &d))?.is_none() {
                         continue;
                     }
-                    // `reflink` gave it the source's mode; the mtime is how the
-                    // next sync knows it is current.
                     let mtime = rustix::fs::Timespec {
                         tv_sec: w.mtime(),
                         tv_nsec: w.mtime_nsec(),
@@ -462,7 +405,7 @@ impl SyncWalk<'_> {
                     std::os::unix::fs::symlink(&target, &d)?;
                     self.cloned.fetch_add(1, Ordering::Relaxed);
                 }
-                Kind::Other => {} // sockets, fifos and devices aren't workspace content
+                Kind::Other => {}
             }
         }
         if !subdirs.is_empty() {

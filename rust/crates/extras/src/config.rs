@@ -1,5 +1,3 @@
-//! `[dictation]`, `[llm]` and `[notify]` sections of the daemon config.
-
 use std::fmt;
 
 use serde::Deserialize;
@@ -12,9 +10,7 @@ pub struct DictationConfig {
     pub url: String,
     pub model: String,
     pub api_key_env: String,
-    /// Inline key; wins over `api_key_env`. Mostly for tests and hosts without a service manager env.
     pub api_key: Option<Secret>,
-    /// Host to forward audio to when this host has no key.
     pub via_host: Option<String>,
 }
 
@@ -39,16 +35,9 @@ impl DictationConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LlmConfig {
-    /// Groq's chat completions URL; calls here use the Groq key.
     pub url: String,
-    /// Any other OpenAI-compatible API (`…/v1`; Ollama, OpenAI, OpenRouter).
-    /// Replaces `url`, and the Groq key is never sent to it: its key comes
-    /// from `api_key` / `api_key_env` only, and a local server needs none.
     pub base_url: Option<String>,
-    /// Must support `response_format: json_schema` (see console.groq.com/docs/structured-outputs).
-    /// Required with `base_url`.
     pub model: Option<String>,
-    /// Default `GROQ_API_KEY` without `base_url`, none with it.
     pub api_key_env: Option<String>,
     pub api_key: Option<Secret>,
 }
@@ -75,7 +64,6 @@ impl LlmConfig {
         resolve_key(&self.api_key, env)
     }
 
-    /// The chat completions URL, and whether it is Groq's (and so takes the Groq key).
     pub fn endpoint(&self) -> anyhow::Result<(String, bool)> {
         match &self.base_url {
             None => Ok((self.url.clone(), true)),
@@ -102,15 +90,8 @@ impl LlmConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct NotifyConfig {
     pub server: String,
-    /// `true` / `false` turns notifications on or off unless `notify.config.set`
-    /// stored a value. Unset: off until the user opts in by running
-    /// `notify.test` (on any host of the cluster).
     pub enabled: Option<bool>,
-    /// Used when the host is in no cluster; else a random topic is generated and kept.
     pub topic: Option<String>,
-    /// App URL scheme for the `Click` deep link. The default is the Paseo RS
-    /// app's (`packages/app/app.config.js`, variant `rust`): the Paseo app
-    /// registers `paseo`, but only Paseo RS can talk to this daemon.
     pub scheme: String,
 }
 
@@ -125,14 +106,11 @@ impl Default for NotifyConfig {
     }
 }
 
-/// An API key. `Debug` never prints it; read it with [`Secret::expose`] only
-/// where it goes on the wire.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct Secret(String);
 
 impl Secret {
-    /// Trimmed; `None` when empty.
     pub fn new(s: &str) -> Option<Self> {
         let s = s.trim();
         (!s.is_empty()).then(|| Self(s.to_string()))
@@ -160,7 +138,6 @@ fn resolve_key(inline: &Option<Secret>, env: &str) -> Option<Secret> {
 mod tests {
     use super::*;
 
-    /// The Groq key variable never reaches another endpoint.
     #[test]
     fn base_url_takes_no_groq_key() -> anyhow::Result<()> {
         let groq = LlmConfig::default();

@@ -1,5 +1,3 @@
-//! Ported from the directory, secret and removal parts of `provider-instances.test.ts`.
-
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 use serde_json::{Value, json};
@@ -23,7 +21,6 @@ impl Home {
         self.storage.for_instance(id, base).unwrap()
     }
 
-    /// As after a daemon restart: nothing in memory remembers an owner or a failure.
     fn restart(&mut self) {
         self.storage = InstanceStorage::new(self.dir.path());
     }
@@ -62,7 +59,6 @@ async fn retire(state: &InstanceState) -> InstanceResult<()> {
     state.retire()?.run(|_| async { Ok(()) }).await
 }
 
-/// Makes deleting `dir` fail until the returned folder is writable again.
 fn lock_directory(dir: &Path) -> PathBuf {
     let held = dir.join("held");
     std::fs::create_dir(&held).unwrap();
@@ -149,7 +145,6 @@ async fn managed_fields_refuse_a_linked_home() {
     let state = home.state("work", "claude");
     state.ensure_directory().await.unwrap_err();
 
-    // Nor one swapped in after Paseo created its own.
     std::fs::remove_file(home.managed("work")).unwrap();
     state.ensure_directory().await.unwrap();
     std::fs::remove_dir(home.managed("work")).unwrap();
@@ -224,7 +219,6 @@ async fn stores_secrets_in_a_private_versioned_file() {
     let other = home.state("other", "claude");
     assert!(other.read_secrets().await.unwrap().is_empty());
 
-    // Left-out keys stay, `None` clears, and an instance without keys leaves no entry.
     state
         .set_secrets(&set(&[("token", Some("t")), ("empty", Some(""))]))
         .await
@@ -309,7 +303,6 @@ async fn an_unreadable_file_is_kept_and_reported_without_its_content() {
 
 #[tokio::test]
 async fn a_locked_directory_loses_its_keys_and_is_removed_by_the_next_claim() {
-    // By the same process, and after a restart.
     for restart in [false, true] {
         let mut home = Home::new();
         let removed = home.state("work", "claude");

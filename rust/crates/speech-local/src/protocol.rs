@@ -1,7 +1,3 @@
-//! The speech worker's stdio protocol (the TS `worker-protocol.ts`, as JSON lines): one request
-//! per line on stdin, one response per line on stdout, matched by `id`. Audio is base64 PCM16LE
-//! mono.
-
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,18 +10,15 @@ pub struct Request {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Op {
-    /// Load a model ahead of its first use.
     Load {
         model: String,
         model_dir: String,
     },
-    /// Transcribe one utterance at the model's rate (16 kHz).
     Transcribe {
         model: String,
         model_dir: String,
         pcm: String,
     },
-    /// Synthesize text; answers PCM at the model's rate.
     Synthesize {
         model: String,
         model_dir: String,
@@ -33,12 +26,10 @@ pub enum Op {
         speaker_id: i32,
         speed: f32,
     },
-    /// Start a Silero VAD session.
     VadCreate {
         session: String,
         vad_model: String,
     },
-    /// Feed 16 kHz PCM; answers the turn boundaries it crossed.
     VadPush {
         session: String,
         pcm: String,

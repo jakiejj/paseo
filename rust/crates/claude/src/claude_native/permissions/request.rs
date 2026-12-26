@@ -1,10 +1,5 @@
-//! Port of `rs-worker-permissions.ts`: the ACP request a Claude permission request becomes
-//! (`permissionRequest`), and the CLI answer its reply turns into (the request's `answer`).
-//! The closure over the request is the data in `Request`. Pure.
-
 use serde_json::{Map, Value, json};
 
-/// What the worker shows for one permission request, and how its reply is answered.
 pub struct Request {
     pub method: &'static str,
     pub params: Value,
@@ -31,17 +26,14 @@ struct ParsedQuestion {
     options: Vec<(String, Option<String>)>,
 }
 
-/// `request.key` for an object; `undefined` (None) for anything else.
 fn get<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
     v.as_object().and_then(|m| m.get(key))
 }
 
-/// `v ?? fallback`: a missing or null value is nullish.
 fn nullish(v: Option<&Value>) -> Option<&Value> {
     v.filter(|v| !v.is_null())
 }
 
-/// JavaScript truthiness of an optional value.
 fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
@@ -52,27 +44,22 @@ fn truthy(v: Option<&Value>) -> bool {
     }
 }
 
-/// `request.title ?? request.name`.
 fn title(request: &Value) -> Option<Value> {
     nullish(get(request, "title"))
         .or_else(|| get(request, "name"))
         .cloned()
 }
 
-/// Adds `key` only when the TypeScript value is defined: JSON drops an `undefined` property.
 fn put(object: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     if let Some(value) = value {
         object.insert(key.into(), value);
     }
 }
 
-/// `permissionRequest(sessionId, request)`, or `None` when the worker cannot show it (a
-/// throw in TypeScript, which the worker answers with a plain denial).
 pub fn permission_request(session_id: &str, request: &Value) -> Option<Request> {
     if request.is_null() {
         return None;
     }
-    // `request.metadata?.toolUseId ?? request.id`
     let tool_call_id = nullish(get(request, "metadata").and_then(|m| get(m, "toolUseId")))
         .or_else(|| get(request, "id"))
         .cloned();
@@ -130,7 +117,6 @@ pub fn permission_request(session_id: &str, request: &Value) -> Option<Request> 
         });
     }
     let grant = session_grant(request);
-    // `request.actions?.length ? request.actions : [...]`
     let actions = match get(request, "actions") {
         Some(Value::Array(a)) if !a.is_empty() => a.clone(),
         _ => vec![
@@ -177,7 +163,6 @@ pub fn permission_request(session_id: &str, request: &Value) -> Option<Request> 
 }
 
 impl Request {
-    /// `answer(result)`: the CLI's answer for the user's ACP reply.
     pub fn answer(&self, result: &Value) -> Value {
         match &self.answer {
             Answer::Questions(questions) => answer_questions(questions, result),
@@ -186,7 +171,6 @@ impl Request {
     }
 }
 
-/// `sessionGrant`: an exact, literal Bash command the SDK suggested, scoped to the session.
 fn session_grant(request: &Value) -> Option<Value> {
     let command = get(request, "input")
         .and_then(|i| get(i, "command"))?
@@ -205,7 +189,6 @@ fn session_grant(request: &Value) -> Option<Value> {
     if suggestions.len() != 1 {
         return None;
     }
-    // `bashGrant`: a strict object with exactly these keys.
     let grant = suggestions[0].as_object()?;
     let keys = ["type", "behavior", "destination", "rules"];
     let rule = grant.get("rules")?.as_array().filter(|r| r.len() == 1)?[0].as_object()?;
@@ -228,7 +211,6 @@ fn session_grant(request: &Value) -> Option<Value> {
     Some(Value::Object(grant))
 }
 
-/// `request.actions?.length` is truthy.
 fn has_length(v: Option<&Value>) -> bool {
     match v {
         Some(Value::Array(a)) => !a.is_empty(),
@@ -237,7 +219,6 @@ fn has_length(v: Option<&Value>) -> bool {
     }
 }
 
-/// `/^[a-zA-Z0-9_./-]+(?: [a-zA-Z0-9_./-]+)*$/`.
 fn bash_command(command: &str) -> bool {
     let word = |w: &str| {
         !w.is_empty()
@@ -247,8 +228,6 @@ fn bash_command(command: &str) -> bool {
     command.split(' ').all(word)
 }
 
-/// `questionsSchema.parse`: at least one question, each with its text and options; optional
-/// fields must have their type when present.
 fn parse_questions(v: Option<&Value>) -> Option<Vec<ParsedQuestion>> {
     let optional_str = |v: Option<&Value>| -> Option<Option<String>> {
         match v {
@@ -289,8 +268,6 @@ fn parse_questions(v: Option<&Value>) -> Option<Vec<ParsedQuestion>> {
         .collect()
 }
 
-/// `refusal(result)`: the denial, with the message a tool policy gave in
-/// `_meta.paseo.denyMessage` when it is a non-empty string.
 fn refusal(result: &Value) -> Value {
     let message = get(result, "_meta")
         .filter(|m| m.is_object())
@@ -305,8 +282,6 @@ fn refusal(result: &Value) -> Value {
     }
 }
 
-/// The question prompt's answer: `{action: "accept", content}` with string or string-list
-/// values, joined per question from its choices and its free text.
 fn answer_questions(questions: &[Question], result: &Value) -> Value {
     if result["action"] != "accept" {
         return refusal(result);
@@ -337,7 +312,6 @@ fn answer_questions(questions: &[Question], result: &Value) -> Value {
             .filter(|p| !p.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
-        // Assigning a string to `__proto__` does nothing, so the key never lands.
         if !answer.is_empty() && q.question != "__proto__" {
             answers.insert(q.question.clone(), json!(answer));
         }
@@ -348,7 +322,6 @@ fn answer_questions(questions: &[Question], result: &Value) -> Value {
     json!({"behavior": "allow", "updatedInput": {"answers": answers}})
 }
 
-/// The tool prompt's answer: the chosen option, a session grant or an action that allows.
 fn answer_tool(actions: &[Value], grant: Option<&Value>, result: &Value) -> Value {
     let option = if result["outcome"]["outcome"] == "selected" {
         result["outcome"]["optionId"].as_str()
@@ -371,7 +344,6 @@ fn answer_tool(actions: &[Value], grant: Option<&Value>, result: &Value) -> Valu
     }
 }
 
-/// Port entry for the request adapter (`requestParams`): `{method, params}`.
 #[cfg(test)]
 pub fn request_params(session_id: String, request: Value) -> Result<Value, String> {
     let r =
@@ -379,7 +351,6 @@ pub fn request_params(session_id: String, request: Value) -> Result<Value, Strin
     Ok(json!({"method": r.method, "params": r.params}))
 }
 
-/// Port entry for the request adapter (`answerFor`): the answer for a reply.
 #[cfg(test)]
 pub fn answer_for(request: Value, result: Value) -> Result<Value, String> {
     let r = permission_request("session", &request).ok_or("permission request cannot be shown")?;

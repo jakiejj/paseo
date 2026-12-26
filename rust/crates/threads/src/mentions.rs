@@ -1,20 +1,13 @@
-//! Who a post mentions: `@user`, an agent id (`@agt_…`, `@<host>/agt_…`) or a
-//! member's name (`@Reviewer`, case-insensitive, may contain spaces).
-
 use crate::Member;
 
-/// The user, as a mention and as a post's `author_id`.
 pub const USER: &str = "user";
 
-/// One resolved mention.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mention {
     User,
-    /// Host-qualified agent ref (`<host>/<agent id>`).
     Agent(String),
 }
 
-/// Qualify a bare agent id with `host`; refs pass through.
 pub fn agent_ref(host: &str, id: &str) -> String {
     if id.contains('/') {
         id.to_string()
@@ -27,13 +20,10 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Looks like an agent id or ref rather than a name.
 fn looks_like_agent(token: &str) -> bool {
     token.contains('/') || token.starts_with("agt_")
 }
 
-/// Resolve one explicit mention (`user`, an agent id or ref, or a member's
-/// name). Bare agent ids name an agent on `host` unless a member has that id.
 pub fn resolve_one(s: &str, members: &[Member], host: &str) -> Option<Mention> {
     let s = s.trim().trim_start_matches('@');
     if s.eq_ignore_ascii_case(USER) {
@@ -51,9 +41,6 @@ pub fn resolve_one(s: &str, members: &[Member], host: &str) -> Option<Mention> {
     looks_like_agent(s).then(|| Mention::Agent(agent_ref(host, s)))
 }
 
-/// Mentions written in `text`, in order of first appearance, without
-/// duplicates. Member names win over the generic token reading, longest first,
-/// so `@Code Reviewer` beats a member named `Code`.
 pub fn parse(text: &str, members: &[Member], host: &str) -> Vec<Mention> {
     let mut out: Vec<Mention> = vec![];
     let mut names: Vec<&Member> = members.iter().filter(|m| !m.name.is_empty()).collect();

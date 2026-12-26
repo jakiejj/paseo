@@ -1,8 +1,3 @@
-//! Daemon config: `$PASEO_RS_HOME/config.toml` (default `~/.paseo-rs`).
-//!
-//! Core owns `[server]` and `host_name`. Every other top-level table belongs to
-//! a feature crate, which reads it with [`Config::section`].
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -11,15 +6,10 @@ use anyhow::Context as _;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// Overrides `[server] listen` (same forms); `daemon run --listen` beats it.
 pub const LISTEN_ENV: &str = "PASEO_LISTEN";
 
-/// Debug builds only: the version the daemon reports instead of its build
-/// version (tests of updates and mixed-version clusters).
 pub const REPORT_VERSION_ENV: &str = "PASEO_RS_REPORT_VERSION";
 
-/// Top-level tables the feature crates read with [`Config::section`]. Any other
-/// name is a typo, so [`Config::load`] refuses it.
 pub const SECTIONS: &[&str] = &[
     "agents",
     "cluster",
@@ -40,14 +30,10 @@ pub const SECTIONS: &[&str] = &[
     "workspaces",
 ];
 
-/// `[server] listen`: one `host:port`, a comma-separated list, or an array of
-/// them. The daemon binds each; clients on this machine (the CLI, `pair`, MCP
-/// URLs handed to agents) use the first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listen(Vec<String>);
 
 impl Listen {
-    /// Comma-separated addresses; empty entries are dropped, none at all is an error.
     pub fn parse(s: &str) -> anyhow::Result<Self> {
         Self::from_parts([s])
     }
@@ -68,7 +54,6 @@ impl Listen {
         &self.0
     }
 
-    /// The first address: the one local clients dial.
     pub fn primary(&self) -> &str {
         &self.0[0]
     }
@@ -116,28 +101,16 @@ impl<'de> Deserialize<'de> for Listen {
 pub struct ServerConfig {
     #[serde(default = "default_listen")]
     pub listen: Listen,
-    /// Directory with the built web app, served at `/`.
     #[serde(default)]
     pub web_root: Option<PathBuf>,
-    /// Extra allowed `Origin` values besides same-host ones.
     #[serde(default)]
     pub allowed_origins: Vec<String>,
-    /// Extra host names a browser may use to reach this daemon (DNS-rebinding
-    /// guard), e.g. a Tailscale MagicDNS name. Always allowed: IP literals,
-    /// `localhost`, the `listen` host, `host_name` and the hosts in
-    /// `allowed_origins`.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
-    /// Browsers reach this daemon over HTTPS (a TLS-terminating proxy in
-    /// front): the login cookie is `Secure` and named `__Host-paseo_token`.
-    /// Client-sent `X-Forwarded-Proto` is not trusted for this.
     #[serde(default)]
     pub https: bool,
-    /// How long a new connection has to send `hello` (default 15s; tests shorten it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hello_timeout_ms: Option<u64>,
-    /// Where the embedded Eternal Terminal server listens for `et://` links
-    /// (feature `et`), default `0.0.0.0:2022`; `off` turns it off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub et_listen: Option<String>,
 }
@@ -148,7 +121,6 @@ impl ServerConfig {
             .map_or(crate::server::HELLO_TIMEOUT, Duration::from_millis)
     }
 
-    /// The ET listen address, `None` when turned off.
     pub fn et_listen(&self) -> Option<&str> {
         match self.et_listen.as_deref().map(str::trim) {
             None => Some("0.0.0.0:2022"),
@@ -180,7 +152,6 @@ fn default_listen() -> Listen {
 pub struct Config {
     #[serde(default)]
     pub server: ServerConfig,
-    /// Display name for this host; defaults to the machine hostname.
     #[serde(default)]
     pub host_name: Option<String>,
     #[serde(flatten)]
@@ -189,7 +160,6 @@ pub struct Config {
     pub home: PathBuf,
 }
 
-/// Leaves out the raw `sections`: `[dictation]` / `[llm]` can hold an `api_key`.
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config")
@@ -202,8 +172,6 @@ impl std::fmt::Debug for Config {
 }
 
 impl Config {
-    /// `PASEO_RS_HOME`. A blank value counts as unset: as a path it is the
-    /// working directory, or a folder of spaces in it.
     pub fn home_env() -> Option<PathBuf> {
         let home = std::env::var("PASEO_RS_HOME").ok()?;
         (!home.trim().is_empty()).then(|| PathBuf::from(home))
@@ -218,9 +186,6 @@ impl Config {
             .join(".paseo-rs")
     }
 
-    /// Read `config.toml`, then apply [`LISTEN_ENV`]. An unknown top-level key
-    /// is an error here; unknown keys inside a section fail when its crate
-    /// reads it (`deny_unknown_fields`), so a typo stops the daemon.
     pub fn load(home: &Path) -> anyhow::Result<Self> {
         std::fs::create_dir_all(home)?;
         let path = home.join("config.toml");
@@ -247,7 +212,6 @@ impl Config {
         Ok(cfg)
     }
 
-    /// A feature crate's section, or its `Default` when absent.
     pub fn section<T: DeserializeOwned + Default>(&self, name: &str) -> anyhow::Result<T> {
         match self.sections.get(name) {
             Some(v) => v
@@ -258,10 +222,6 @@ impl Config {
         }
     }
 
-    /// The version this host reports (welcome, `host.info`, cluster links):
-    /// [`BUILD_VERSION`](crate::protocol::BUILD_VERSION). Debug builds take
-    /// [`REPORT_VERSION_ENV`], else `[update] report_version`, so tests can
-    /// run a cluster of mixed versions; release builds ignore both.
     pub fn reported_version(&self) -> String {
         let build = crate::protocol::BUILD_VERSION.to_string();
         if !cfg!(debug_assertions) {
@@ -290,10 +250,6 @@ impl Config {
     }
 }
 
-/// The machine's name when `host_name` is unset. The first non-empty source wins.
-/// macOS has no `/etc/hostname`, and a launchd job rarely has `HOSTNAME`, so the kernel's
-/// nodename is what names an M-series Mac. The literal `host` only remains when all three are
-/// empty. A joining host sends this name, and the creator stores it as the member name.
 fn machine_host_name(
     etc_hostname: Option<String>,
     env_hostname: Option<String>,
@@ -322,8 +278,6 @@ fn kernel_nodename() -> Option<String> {
     std::env::var("COMPUTERNAME").ok()
 }
 
-/// Persists `host_name` in `home/config.toml` and keeps the rest of the file. The file is
-/// replaced by rename, so a crash never leaves a half-written config.
 pub fn write_host_name(home: &Path, name: &str) -> anyhow::Result<()> {
     edit_config(home, |table| {
         table.insert("host_name".into(), toml::Value::String(name.into()));
@@ -331,8 +285,6 @@ pub fn write_host_name(home: &Path, name: &str) -> anyhow::Result<()> {
     })
 }
 
-/// Persists `key` in the `[section]` table of `home/config.toml`, keeping every
-/// other table and key. The rewrite drops comments, as [`write_host_name`] does.
 pub fn write_section_key(
     home: &Path,
     section: &str,
@@ -351,8 +303,6 @@ pub fn write_section_key(
     })
 }
 
-/// Read-modify-write of `home/config.toml`. The file is replaced by rename, so
-/// a crash never leaves a half-written config.
 fn edit_config(
     home: &Path,
     edit: impl FnOnce(&mut toml::Table) -> anyhow::Result<()>,
@@ -412,7 +362,6 @@ mod tests {
             relay.get("endpoint").and_then(toml::Value::as_str),
             Some("relay.example:443")
         );
-        // A missing file gets the section too.
         let fresh = tempfile::tempdir()?;
         write_section_key(
             fresh.path(),
@@ -466,7 +415,6 @@ mod tests {
         Ok(())
     }
 
-    /// Every table the README's `config.toml` reference shows has to load.
     #[test]
     fn every_section_the_readme_documents_is_known() -> anyhow::Result<()> {
         let readme = include_str!("../../../README.md");
@@ -500,7 +448,6 @@ mod tests {
             .err()
             .map(|e| format!("{e:#}"));
         assert!(e.as_deref().is_some_and(|e| e.contains("`agent`")), "{e:?}");
-        // Known sections load; their own keys are checked when read.
         let cfg = parse("host_name = \"h\"\n[projects.\"/x\"]\nscripts.dev = \"y\"\n[agents]\n")?;
         #[derive(Debug, Default, Deserialize)]
         #[serde(deny_unknown_fields)]

@@ -1,6 +1,3 @@
-//! After a deploy kept the holder because agents were busy, move it to this
-//! build once they go idle, and alert when that takes hours.
-
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -15,10 +12,7 @@ use super::holder_restart::{Stop, restart};
 use super::{UpgradeConfig, Upgrader, history};
 use crate::holder_fixture::Front;
 
-/// In `kv`, so the age of an old holder survives deploys.
 const KEY: &str = "upgrade.stale_holder";
-/// The alert when this daemon's own notifications are off: the next run of `scripts/rs-ci.sh`
-/// posts and deletes it.
 #[cfg(feature = "extras")]
 const CI_ALERT: &str = "old-holder-alert";
 const POLL: Duration = Duration::from_secs(1);
@@ -29,8 +23,6 @@ struct Stale {
     since: i64,
     #[serde(default)]
     alerted: bool,
-    /// The build a restart was already tried for. The binary on disk can differ from the running
-    /// daemon, and then every new holder is stale too: try once per build.
     #[serde(default)]
     tried: Option<String>,
 }
@@ -78,7 +70,6 @@ pub(super) fn watch(ctx: &Ctx, up: Arc<Upgrader>) {
 async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
     let home = &ctx.config.home;
     let own = paseo_agents::holder::build(Some(crate::HOLDER_CODE));
-    // Say what runs before the trial's verdict, which can take minutes.
     if let Ok(probe) = crate::holder_fixture::probe_holder(home).await {
         let state = if probe.build.as_deref() == Some(own.as_str()) {
             HolderUpdateState::Current
@@ -87,7 +78,6 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
         };
         report(up, state, None);
     }
-    // A trial can still end in a hand-back.
     while unfinished(ctx, up) {
         tokio::time::sleep(POLL).await;
     }
@@ -116,8 +106,6 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
     stale.tried = tried;
     save(ctx, &stale).await?;
 
-    // After a hand-back the holder can be newer than this daemon. An older build must not open a
-    // store it cannot read.
     let store = home.join(crate::holder_fixture::STORE);
     let path = store.clone();
     let readable =
@@ -157,7 +145,6 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
             idle_since = None;
             continue;
         }
-        // The holder may be reconnecting: look again.
         let Ok(busy) = Front::busy_agents(ctx, &Caller::Internal).await else {
             idle_since = None;
             continue;
@@ -207,7 +194,6 @@ async fn follow(ctx: &Ctx, up: &Arc<Upgrader>) -> anyhow::Result<()> {
             to = own,
             "agents are idle: replacing the agent holder"
         );
-        // Refused when a turn started since the last look; that agent is never interrupted.
         match restart(ctx, up, Stop::Idle(0), Some(pid)).await {
             Ok(_) => return Ok(()),
             Err(e) => {

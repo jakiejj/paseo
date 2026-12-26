@@ -1,27 +1,3 @@
-//! The usage engine: discovers accounts across scopes, fetches reports, caches them and streams
-//! each one on the `usage.report` topic. A port of
-//! `packages/server/src/server/plugins/usage-sources/index.ts`.
-//!
-//! - A report is one account of one source: id `<source id>:<account key>`. An account found in
-//!   several scopes is one report whose logins keep discovery order (global first).
-//! - Fetches are cached per (report id, login inputs) for the source's `cache_ttl_ms`, else 5
-//!   minutes. An error report is retried after 30 s, doubling per consecutive error up to the TTL,
-//!   and not before its `retry_at`. `force` skips the cache but joins a fetch already running.
-//! - When every login of an automatic source fails with a future `retry_at` (a vendor rate limit)
-//!   and the report has an earlier available reading, the report stays available with that reading
-//!   and `refresh_deferred` for up to 30 minutes from the first such failure. After that it becomes
-//!   the error without another fetch.
-//! - All logins of a report are fetched at once with a 20 s deadline each; the first available
-//!   report in login order wins. When every login fails, `login_errors` lists them all.
-//! - A report that is not available carries `last_successful`, the last available one.
-//! - A [`Refresh::Manual`] source is fetched only with `force`. Until then its report is
-//!   `not_fetched`; after that the last result stands, with no TTL or error retry, and its cache
-//!   belongs to the report id, not the login inputs.
-//! - A report lists the providers that run on its account. The list is kept beside the cached
-//!   reports, not inside them, so renaming a provider changes it without another fetch.
-//! - Sources run in parallel and each streams its reports as soon as they are fetched, so a slow
-//!   source never delays another.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,13 +23,11 @@ use crate::provider_env::{
     ProviderInstanceRef, ProviderSnapshot, UsageProviders, select_provider_usage_env,
 };
 
-/// Where the engine gets its sources: the plugin registry in the daemon, a fixed list in tests.
 #[async_trait::async_trait]
 pub trait SourceSet: Send + Sync {
     async fn usage_sources(&self) -> Vec<Arc<dyn UsageSource>>;
 }
 
-/// A fixed list of sources.
 pub struct StaticSources(pub Vec<Arc<dyn UsageSource>>);
 
 #[async_trait::async_trait]
@@ -137,17 +111,14 @@ pub struct ListOptions {
     pub force: bool,
     pub ids: Option<Vec<String>>,
     pub agent_id: Option<String>,
-    /// Gets each report as soon as it is ready. Dropped when `list` returns.
     pub reports: Option<mpsc::UnboundedSender<ReportEntry>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct Timing {
-    /// For sources without their own `cache_ttl_ms`.
     pub ttl: Duration,
     pub error_retry: Duration,
     pub login_deadline: Duration,
-    /// How long a vendor backoff with an earlier reading stays calm before it shows as an error.
     pub transient_grace: Duration,
 }
 
@@ -176,11 +147,9 @@ struct Known {
     meta: UsageSourceMeta,
     label: Option<String>,
     logins: Vec<Login>,
-    /// The providers running on this account, as the last host listing saw them.
     provider_instances: Vec<ProviderInstanceRef>,
 }
 
-/// Reports in discovery order.
 type Reports = Vec<(String, Known)>;
 
 fn merge_into(into: &mut Reports, reports: &Reports) {
@@ -204,9 +173,6 @@ fn merge_into(into: &mut Reports, reports: &Reports) {
     }
 }
 
-/// Names the providers behind one scope's reports: a configured scope's logins run its provider,
-/// the host's own logins run the unconfigured providers whose store holds them. Replaces what an
-/// earlier listing left on a reused report, so a rename takes effect.
 fn name_providers(
     reports: &mut Reports,
     configured: Option<&ProviderInstanceRef>,
@@ -230,7 +196,6 @@ fn name_providers(
 }
 
 struct Cached {
-    /// When a list fetches again; `None` for a manual source, which only a forced fetch replaces.
     stale_at: Option<Instant>,
     entry: ReportEntry,
 }
@@ -241,12 +206,9 @@ impl Cached {
     }
 }
 
-/// A vendor backoff: every login failed with a future `retry_at`.
 struct Backoff {
-    /// The first failure of this run of backoffs.
     started: Instant,
     retry: Instant,
-    /// The failure itself, shown once the grace runs out.
     report: UsageReport,
     login_errors: Vec<LoginError>,
 }
@@ -254,11 +216,9 @@ struct Backoff {
 struct Session {
     provider: String,
     model: Option<String>,
-    /// Per source id.
     reports: HashMap<String, Reports>,
 }
 
-/// Which scope a host listing discovered in, and where its result is kept.
 enum Slot {
     Global,
     Configured {
@@ -277,21 +237,14 @@ struct State {
     successful: HashMap<String, LastSuccessful>,
     pending: HashMap<String, (u64, Pending)>,
     backoff: HashMap<String, Backoff>,
-    /// Promotes a deferred report when its grace runs out, with no list or fetch needed.
     grace_timers: HashMap<String, tokio::task::AbortHandle>,
-    /// Last global discovery per source id, kept when a discovery fails.
     global: HashMap<String, Reports>,
-    /// Last discovery per configured-provider scope (`<source id>\n<scope key>`), kept when that
-    /// scope's discovery fails. Dropped once the provider's configuration changes or goes.
     configured: HashMap<String, Reports>,
-    /// Agents listed with `agent_id`; a full list rediscovers their session scopes.
     by_agent: BTreeMap<String, Session>,
-    /// Every report from the last discoveries, for `ids` and `observe`.
     known: BTreeMap<String, Known>,
 }
 
 impl State {
-    /// `entry` naming the providers now running on its account. Cached entries carry no names.
     fn attribute(&self, mut entry: ReportEntry) -> ReportEntry {
         entry.provider_instances = self
             .known
@@ -315,8 +268,6 @@ pub struct UsageEngine {
 }
 
 impl UsageEngine {
-    /// `home` and `env` make the global scope: the daemon's home directory and environment.
-    /// Configured providers come from the daemon's config ([`ConfiguredProviders`]).
     pub fn new(
         sources: Arc<dyn SourceSet>,
         home: PathBuf,
@@ -326,7 +277,6 @@ impl UsageEngine {
         Self::with_providers(sources, Arc::new(ConfiguredProviders), home, env, timing)
     }
 
-    /// [`UsageEngine::new`] with the configured providers from `providers`.
     pub fn with_providers(
         sources: Arc<dyn SourceSet>,
         providers: Arc<dyn ProviderEnvironments>,
@@ -347,7 +297,6 @@ impl UsageEngine {
         })
     }
 
-    /// The `usage.report` stream: `(seq, entry)` for every report `list` or `observe` produced.
     pub fn subscribe(
         &self,
     ) -> (
@@ -392,8 +341,6 @@ impl UsageEngine {
         }
     }
 
-    /// Where `meta`'s source looks up a session on `provider`: that provider's own login when it
-    /// has one, else the host's. `None` when the session is on a login the source cannot see.
     fn session_scope_for(
         &self,
         meta: &UsageSourceMeta,
@@ -420,7 +367,6 @@ impl UsageEngine {
             .configured_scopes(meta, std::slice::from_ref(account))
             .pop();
         let Some((_, _, mut scope)) = found else {
-            // Its settings do not move the login this source reads. An account's are its own.
             return (account.id == account.provider).then(|| self.session_scope(provider, model));
         };
         if let ScopeKind::Session { model: of, .. } = &mut scope.kind {
@@ -429,10 +375,6 @@ impl UsageEngine {
         Some(scope)
     }
 
-    /// The configured-provider scopes `meta`'s source discovers, as `(state key, provider, scope)`.
-    /// A scope goes only to a source that owns the provider or lists it in `providers`, and its
-    /// `env` holds only the base locator keys and the source's `locator_env_keys`. The owner also
-    /// gets the provider's launch with its whole environment (TypeScript's `resolveHostScopes`).
     fn configured_scopes(
         &self,
         meta: &UsageSourceMeta,
@@ -470,7 +412,6 @@ impl UsageEngine {
                     offline: false,
                 },
             };
-            // Two accounts with the same settings are still two providers.
             let key = format!(
                 "{}\n{}\n{}",
                 meta.id,
@@ -488,8 +429,6 @@ impl UsageEngine {
         out
     }
 
-    /// Discover and fetch. Every report goes to `opts.reports` and the `usage.report` topic as
-    /// soon as it is ready; the returned list holds them all in source, then discovery, order.
     pub async fn list(
         self: &Arc<Self>,
         ctx: &Ctx,
@@ -544,8 +483,6 @@ impl UsageEngine {
         self.list_all(ctx, opts.force, sink).await
     }
 
-    /// The reports of each profile target's session scope, in target order. Nothing is remembered:
-    /// a profile is not an agent, so its logins stay out of `known` and the agent scopes.
     pub async fn reports_for_targets(
         self: &Arc<Self>,
         ctx: &Ctx,
@@ -565,7 +502,6 @@ impl UsageEngine {
         out
     }
 
-    /// What each source finds for a session, in source order.
     async fn discover_session(
         &self,
         sources: &[Arc<dyn UsageSource>],
@@ -590,7 +526,6 @@ impl UsageEngine {
         sink: Option<&mpsc::UnboundedSender<ReportEntry>>,
     ) -> ApiResult<Vec<ReportEntry>> {
         let sources = self.sources.usage_sources().await;
-        // Agents listed before: drop the ones that are gone, refresh provider and model.
         let agents: Vec<String> = lock(&self.state).by_agent.keys().cloned().collect();
         let sessions =
             futures::future::join_all(agents.iter().map(|a| agent_session(ctx, a))).await;
@@ -621,7 +556,6 @@ impl UsageEngine {
         let providers = self.providers.usage_providers(&hints, &self.env).await;
         let mut active_configured = HashSet::new();
         let per_source = sources.iter().map(|source| {
-            // Global first, then the configured providers this source handles, then agents.
             let meta = source.meta();
             let mut slots: Vec<(Slot, UsageScope)> = vec![(Slot::Global, self.global_scope())];
             for (key, instance, scope) in self.configured_scopes(&meta, &providers.environments) {
@@ -682,7 +616,6 @@ impl UsageEngine {
                             }
                         }
                     }
-                    // The fetches below read their names from here.
                     st.known.extend(merged.iter().cloned());
                 }
                 let entries = self
@@ -726,8 +659,6 @@ impl UsageEngine {
         Ok(out)
     }
 
-    /// One source in one scope. On failure the previous accounts stand (global and
-    /// configured-provider scopes). `harness`, when given, names every login found.
     async fn discover(
         &self,
         source: Arc<dyn UsageSource>,
@@ -795,8 +726,6 @@ impl UsageEngine {
                 None => None,
             };
             let mut entry = self.fetch_id(id, &known, force).await;
-            // Polls belong to the ordered login inputs. Names belong to this discovery,
-            // including when another request started the fetch before a rename.
             entry.source_label = known.meta.label;
             entry.icon = known.meta.icon;
             entry.account.label = known.label;
@@ -872,11 +801,6 @@ impl UsageEngine {
             .map_or(self.timing.ttl, Duration::from_millis)
     }
 
-    /// When a cached entry goes stale: the source's TTL, or for an error a backoff from 30 s
-    /// doubling per consecutive error, and not before its `retry_at`. With several failed logins,
-    /// the first one that may succeed decides. A deferred report is looked at again at its
-    /// `retry_at` or when its grace runs out, whichever is first. A manual source's entry never
-    /// goes stale.
     fn stale_at(
         &self,
         st: &State,
@@ -953,7 +877,6 @@ impl UsageEngine {
             .map_or_else(Instant::now, |b| b.started);
         let failed = matches!(report, UsageReport::Error { .. });
         match (&scheduled, prior) {
-            // A vendor backoff with an earlier reading, within the grace: keep showing the reading.
             (Some((reason, retry_at)), Some(prior))
                 if started.elapsed() < self.timing.transient_grace =>
             {
@@ -1011,8 +934,6 @@ impl UsageEngine {
         entry
     }
 
-    /// Cache the entry until it goes stale; drop other entries that went stale, except those a
-    /// backoff still needs.
     fn write_cache(&self, st: &mut State, key: String, entry: &ReportEntry, ttl: Duration) {
         let stale_at = self.stale_at(st, &key, entry, ttl);
         let backoff = &st.backoff;
@@ -1026,8 +947,6 @@ impl UsageEngine {
         );
     }
 
-    /// Once a deferred report's grace runs out, show the backoff's error in its place, with no
-    /// fetch: the vendor still asks to wait until `retry_at`.
     fn promote_if_grace_elapsed(&self, st: &mut State, key: &str) -> Option<ReportEntry> {
         if st.pending.contains_key(key) {
             return None;
@@ -1063,8 +982,6 @@ impl UsageEngine {
         Some(entry)
     }
 
-    /// While a report is deferred, a timer promotes it when the grace runs out and streams the
-    /// error, so clients that do not poll see it too.
     fn sync_grace_timer(self: &Arc<Self>, st: &mut State, key: &str, entry: &ReportEntry) {
         if let Some(timer) = st.grace_timers.remove(key) {
             timer.abort();
@@ -1087,7 +1004,6 @@ impl UsageEngine {
                 let mut st = lock(&engine.state);
                 st.grace_timers.remove(&k);
                 let promoted = engine.promote_if_grace_elapsed(&mut st, &k);
-                // Another login set of the same account that is healthy speaks for it.
                 promoted
                     .filter(|entry| !healthy_elsewhere(&st, &entry.id, &k))
                     .map(|entry| st.attribute(entry))
@@ -1152,9 +1068,6 @@ impl UsageEngine {
         }
     }
 
-    /// Record a report that arrived some other way (an agent's own rate-limit event) for a known
-    /// account, cache it like a fetch and stream it. Returns the entry, or `None` when no listing
-    /// has found that account yet.
     pub fn observe(
         &self,
         source_id: &str,
@@ -1278,9 +1191,6 @@ fn merge_observation(
     prior.observed_at = None;
 }
 
-/// The earliest `retry_at` when every login failed with one still ahead (a vendor backoff), with
-/// its error. Mixed failures, such as one rate-limited login and one server error, are not a
-/// backoff.
 fn scheduled_backoff(
     report: &UsageReport,
     login_errors: &[LoginError],
@@ -1311,7 +1221,6 @@ fn scheduled_backoff(
     earliest.map(|(_, error, retry_at)| (error.clone(), retry_at.clone()))
 }
 
-/// Whether another cached login set of the same report is available and not deferred.
 fn healthy_elsewhere(st: &State, id: &str, except: &str) -> bool {
     st.cache.iter().any(|(k, c)| {
         k != except
@@ -1321,7 +1230,6 @@ fn healthy_elsewhere(st: &State, id: &str, except: &str) -> bool {
     })
 }
 
-/// The engine's instant for an ISO time: now plus how far ahead it is on the wall clock.
 fn instant_at(iso: &str) -> Option<Instant> {
     let ahead = ms_from_iso(iso)? - paseo_core::ids::now_ms();
     let now = Instant::now();
@@ -1331,7 +1239,6 @@ fn instant_at(iso: &str) -> Option<Instant> {
     })
 }
 
-/// Unix milliseconds from `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)`.
 pub fn ms_from_iso(iso: &str) -> Option<i64> {
     iso.parse::<jiff::Timestamp>()
         .ok()
@@ -1362,8 +1269,6 @@ fn base_entry(id: &str, known: &Known, fetched_at: String) -> ReportEntry {
     }
 }
 
-/// Cache identity: the report id and its ordered login inputs. A manual result belongs to the
-/// report: agents that join or leave the account change its logins without making it stale.
 fn identity(id: &str, known: &Known) -> String {
     if known.meta.refresh == Refresh::Manual {
         return id.into();
@@ -1372,7 +1277,6 @@ fn identity(id: &str, known: &Known) -> String {
     format!("{id}\n{}", inputs.join("\n"))
 }
 
-/// JSON with object keys sorted, whatever map order serde_json keeps.
 fn canonical(v: &Value) -> String {
     fn sorted(v: &Value) -> Value {
         match v {
@@ -1394,7 +1298,6 @@ fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// An agent's provider and model, through the agent interface.
 async fn agent_session(ctx: &Ctx, agent_id: &str) -> ApiResult<(String, Option<String>)> {
     use paseo_core::agent_api::AgentApi;
     let a = ctx.agent_get(&Caller::Internal, agent_id).await?;
@@ -1415,7 +1318,6 @@ impl ProviderSnapshot<'_> {
             return None;
         }
         let available = self.listed().await?;
-        // A provider the daemon does not know is not a reason to hide the report.
         let active = hinted.iter().any(|hint| {
             let mut known = available
                 .values()
@@ -1431,13 +1333,11 @@ fn iso_now() -> String {
     iso_from_ms(paseo_core::ids::now_ms())
 }
 
-/// `2026-12-03T10:15:30.123Z` from unix milliseconds.
 pub fn iso_from_ms(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let millis = ms.rem_euclid(1000);
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
-    // Howard Hinnant's civil_from_days.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -1492,9 +1392,6 @@ mod tests {
     }
 }
 
-/// The compact view of one report that profile listings carry (TypeScript's
-/// `projectCompactUsageReport`): the available reading, or the last successful one, with the
-/// window and balance fields clients do not show left out.
 pub fn compact_report(entry: &ReportEntry) -> Value {
     let available = match &entry.report {
         UsageReport::Available(a) => Some(a),
@@ -1558,7 +1455,6 @@ pub fn compact_report(entry: &ReportEntry) -> Value {
     Value::Object(out)
 }
 
-/// Report fields serialize in snake_case, so the keys dropped here are snake_case too.
 fn compact_windows(windows: &[UsageWindow]) -> Value {
     without_keys(
         json!(windows),
@@ -1577,7 +1473,6 @@ fn without_keys(mut value: Value, keys: &[&str]) -> Value {
     value
 }
 
-/// The engine as the profile usage resolver the agents service reads.
 pub struct EngineProfileUsage(pub Arc<UsageEngine>, pub Ctx);
 
 #[async_trait::async_trait]

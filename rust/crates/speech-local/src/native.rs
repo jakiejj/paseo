@@ -1,7 +1,3 @@
-//! The sherpa-onnx engines behind the worker: offline speech-to-text (the TS
-//! `sherpa-offline-recognizer.ts` and `sherpa-parakeet-stt.ts`), offline text-to-speech
-//! (`sherpa-tts.ts`) and Silero voice activity (`silero-vad-session.ts`).
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -17,15 +13,11 @@ use crate::catalog::{self, Engine, ModelKind, SttEngine, TtsEngine};
 use crate::protocol::{Op, SynthesizeResult, TranscribeResult, VadPushResult};
 use crate::turn::{Boundaries, SAMPLE_RATE, WINDOW};
 
-/// Below this PCM peak the utterance is silence (`silencePeakThreshold`).
 const SILENCE_PEAK: i16 = 300;
-/// Quiet speech is raised toward this peak, by at most `MAX_GAIN`.
 const TARGET_PEAK: f32 = 0.6;
 const MAX_GAIN: f32 = 50.0;
 const STT_THREADS: i32 = 1;
 const TTS_THREADS: i32 = 2;
-/// Silero's own durations stay short so `detected()` follows the sound; [`Boundaries`] decides
-/// where turns start and end.
 const SILERO_THRESHOLD: f32 = 0.5;
 const SILERO_MIN_SILENCE: f32 = 0.2;
 const SILERO_MIN_SPEECH: f32 = 0.1;
@@ -373,7 +365,6 @@ impl Engines {
                     s.vad.accept_waveform(&s.pending[start..start + WINDOW]);
                     start += WINDOW;
                     let detected = s.vad.detected();
-                    // Finished segments are not used; drop them so the buffer stays small.
                     while !s.vad.is_empty() {
                         s.vad.pop();
                     }

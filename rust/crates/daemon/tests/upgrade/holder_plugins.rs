@@ -1,9 +1,3 @@
-//! The plugin settings are the daemon's, and the agent runtime follows them
-//! wherever it runs: `plugin.disable`/`plugin.enable` of a built-in provider
-//! plugin on the daemon change the providers the runtime offers at once, in
-//! process and in the agent session holder alike, and a runtime that starts
-//! later (a restarted daemon, a new holder) starts with the saved setting.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -15,7 +9,6 @@ use super::holder_boot::unix_client;
 use super::holder_cutover::daemon as run_daemon;
 use super::holder_start::{alive, daemon, holder_pid, marked_home, signal, stop, until};
 
-/// A built-in plugin that contributes a provider of the same id.
 const PLUGIN: &str = "antigravity";
 
 pub async fn follows_plugin_settings() -> anyhow::Result<()> {
@@ -48,7 +41,6 @@ pub async fn follows_plugin_settings() -> anyhow::Result<()> {
     result
 }
 
-/// Whether the runtime offers the plugin's provider.
 async fn offered(client: &Client) -> anyhow::Result<bool> {
     let list = client
         .call("provider.list", json!({"probe": false}), None)
@@ -84,7 +76,6 @@ async fn switch(client: &Client, on: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Off, on and off again, each seen by the runtime at once.
 async fn follows(client: &Client, who: &str) -> anyhow::Result<()> {
     ensure!(offered(client).await?, "{who}: on by default");
     for on in [false, true, false] {
@@ -96,13 +87,11 @@ async fn follows(client: &Client, who: &str) -> anyhow::Result<()> {
             if on { "on" } else { "off" }
         );
     }
-    // The plugin's own state and `plugin.reload` agree with the settings.
     client.call("plugin.reload", json!({}), None).await?;
     ensure!(!offered(client).await?, "{who}: off after plugin.reload");
     Ok(())
 }
 
-/// A runtime started after the change has it off; turning it on reaches it.
 async fn starts_with_saved(client: &Client, who: &str) -> anyhow::Result<()> {
     ensure!(!offered(client).await?, "{who}: the saved setting");
     switch(client, true).await?;
@@ -111,7 +100,6 @@ async fn starts_with_saved(client: &Client, who: &str) -> anyhow::Result<()> {
 }
 
 async fn run(inproc: &Path, front: &Path) -> anyhow::Result<()> {
-    // The in-process daemon: an unmarked home with the same config.
     let (_, _) = marked_home(front, "").await?;
     let port = super::free_port()?;
     let config = std::fs::read_to_string(front.join("config.toml"))?;
@@ -135,7 +123,6 @@ async fn run(inproc: &Path, front: &Path) -> anyhow::Result<()> {
         stop(inproc, child).await?;
     }
 
-    // The holder front: the holder runs the agents.
     let mut child = daemon(front, 1)?;
     let client = unix_client(front, &mut child).await?;
     let first = holder_pid(front)?;
@@ -143,7 +130,6 @@ async fn run(inproc: &Path, front: &Path) -> anyhow::Result<()> {
     client.shutdown().await;
     stop(front, child).await?;
 
-    // A new holder reads the settings the daemon saved.
     signal(first, "-KILL")?;
     until("the first holder to exit", || !alive(first)).await?;
     let mut child = daemon(front, 2)?;

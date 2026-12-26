@@ -1,5 +1,3 @@
-//! Nested checkouts can be ignored by the parent and invisible to Git after
-//! worktree metadata is pruned. Never rely on Git's worktree list for deletion.
 use super::*;
 use paseo_protocol::types::PopulateMethod;
 use std::fs;
@@ -51,8 +49,6 @@ pub(super) fn scan(root: &Path, start: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-// Compare the complete tree, including ignored files, empty directories and VCS state.
-// A clean Git status or matching HEAD cannot establish that nothing would be lost.
 fn identical(a: &Path, b: &Path) -> io::Result<bool> {
     let left = a.symlink_metadata()?;
     let right = b.symlink_metadata()?;
@@ -104,7 +100,6 @@ fn same_contents(a: &Path, b: &Path) -> io::Result<bool> {
 
 fn inherited(root: &Path, main: &Path, rel: &Path, created_at: i64) -> io::Result<bool> {
     let copy = root.join(rel);
-    // A checkout created after population belongs to the user, even if it matches today.
     let born = copy.symlink_metadata()?.created()?;
     if born
         .duration_since(std::time::UNIX_EPOCH)
@@ -115,7 +110,6 @@ fn inherited(root: &Path, main: &Path, rel: &Path, created_at: i64) -> io::Resul
         return Ok(false);
     }
     let original = main.join(rel);
-    // A symlink in Main could point back into the directory about to be removed.
     if original.canonicalize()? != original || original.starts_with(root.canonicalize()?) {
         return Ok(false);
     }

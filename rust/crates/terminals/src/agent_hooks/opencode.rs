@@ -1,10 +1,3 @@
-//! The OpenCode plugin, byte for byte what the TS daemon writes
-//! (`packages/server/src/terminal/agent-hooks/opencode/opencode-plugin.ts`), so
-//! either daemon finds the file already current. Keep the two in step.
-
-/// Both OpenCode generations load this file: OpenCode 1 calls `server()`,
-/// OpenCode 2 calls `setup()`. It spawns `paseo hooks opencode <event>`;
-/// terminals put this daemon's directory first on `PATH`.
 pub const SOURCE: &str = r#"const V1_STATUS_EVENTS = {
   busy: "session.status.busy",
   retry: "session.status.retry",

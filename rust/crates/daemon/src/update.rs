@@ -1,28 +1,3 @@
-//! Self-update (V3 W3): `daemon.update.check`, `daemon.update.apply` and
-//! `cluster.update`.
-//!
-//! **Feed.** `[update] feed` names a JSON manifest ([`Manifest`]); unset (the
-//! default) means updates are off. Each release lists, per target
-//! ([`target`]), a binary URL (absolute, or relative to the feed), its sha256
-//! and an ed25519 signature over [`signed_message`]. The signature binds the
-//! version and target, so a valid binary cannot be replayed as another
-//! version or for another platform.
-//!
-//! **Key.** [`RELEASE_PUBLIC_KEY`] is compiled in. It is a placeholder until
-//! a real release key exists: with it, `apply` refuses. `[update]
-//! public_key` overrides it (tests, private builds). The private key never
-//! lives in this repository.
-//!
-//! **Apply.** Download next to the binary (same filesystem), check sha256
-//! and signature, then swap: hard-link the current binary to `<binary>.prev`
-//! and rename the new one over it, so the path always holds a whole binary.
-//! The reply goes out, then the daemon shuts down as on SIGTERM (agents stop,
-//! the pty-holder keeps terminals) and re-execs the new binary with the same
-//! arguments, keeping its pid: the desktop app (which launched it detached
-//! and watches the pid), systemd and launchd all see the same process. If
-//! the exec fails, it exits with [`RESTART_EXIT_CODE`], which systemd
-//! (`Restart=on-failure`) and launchd (`KeepAlive`) restart.
-
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,42 +10,24 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// The ed25519 public key (base64 of the 32 raw bytes) that signs releases.
-///
-/// The release workflow can set this at compile time with
-/// `PASEO_RS_UPDATE_PUBLIC_KEY`. While it is unset, `apply` refuses unless
-/// `[update] public_key` is configured.
 pub const RELEASE_PUBLIC_KEY: &str = match option_env!("PASEO_RS_UPDATE_PUBLIC_KEY") {
     None => "PLACEHOLDER",
     Some(key) => key,
 };
 
-/// Exit code when the re-exec after an update fails: non-zero, so systemd's
-/// `Restart=on-failure` and launchd's `KeepAlive` start the new binary.
-/// (`EX_TEMPFAIL`.)
 pub const RESTART_EXIT_CODE: i32 = 75;
 
-/// Delay between the `apply` reply and the shutdown, so the reply (and a
-/// forwarded one) leaves the socket first.
 const RESTART_DELAY: Duration = Duration::from_millis(500);
 
-/// How long `cluster.update` waits for each host to come back on the new
-/// version (`[update] rejoin_timeout_ms`).
 const REJOIN_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UpdateConfig {
-    /// URL of the release manifest. Unset: updates are off.
     feed: Option<String>,
-    /// Base64 ed25519 public key that overrides [`RELEASE_PUBLIC_KEY`].
     public_key: Option<String>,
-    /// The binary `apply` replaces and restarts into. Default: this
-    /// process's executable.
     binary: Option<PathBuf>,
     rejoin_timeout_ms: Option<u64>,
-    /// Debug builds: the version to report (read by core, see
-    /// `Config::reported_version`).
     #[allow(dead_code)]
     report_version: Option<String>,
 }
@@ -100,7 +57,6 @@ pub struct Artifact {
     pub signature: String,
 }
 
-/// This host's target key in the manifest: `<arch>-<os>` as Rust names them.
 pub fn target() -> String {
     let os = match std::env::consts::OS {
         "macos" => "apple-darwin",
@@ -109,21 +65,17 @@ pub fn target() -> String {
     format!("{}-{os}", std::env::consts::ARCH)
 }
 
-/// The bytes a release signature covers.
 pub fn signed_message(version: &str, target: &str, sha256_hex: &str) -> Vec<u8> {
     format!("paseo-release\n{version}\n{target}\n{sha256_hex}\n").into_bytes()
 }
 
-/// Per-daemon update state, a service on the [`Ctx`].
 #[derive(Default)]
 pub struct Updater {
     applying: AtomicBool,
-    /// Set by a finished `apply`: the binary to re-exec after shutdown.
     restart: Mutex<Option<PathBuf>>,
 }
 
 impl Updater {
-    /// The binary to restart into, once an update asked for it.
     pub fn take_restart(&self) -> Option<PathBuf> {
         lock(&self.restart).take()
     }
@@ -257,7 +209,6 @@ async fn fetch_manifest(feed: &str) -> ApiResult<Manifest> {
         .map_err(|e| ApiError::unavailable(format!("release feed {feed}: {e}")))
 }
 
-/// Releases with an artifact for `target`, newest first.
 fn for_target<'a>(m: &'a Manifest, target: &str) -> Vec<(&'a Release, &'a Artifact)> {
     let mut v: Vec<_> = m
         .releases
@@ -307,14 +258,12 @@ async fn check(ctx: &Ctx) -> ApiResult<CheckResult> {
     Ok(out)
 }
 
-/// `<path><suffix>` in the same directory.
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
 }
 
-/// Download `url` to `dest`, returning its sha256 (hex).
 async fn download(url: &str, dest: &Path) -> ApiResult<String> {
     use tokio::io::AsyncWriteExt;
     let mut res = http()?
@@ -337,7 +286,6 @@ async fn download(url: &str, dest: &Path) -> ApiResult<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-/// Check the download against the manifest and the release key.
 fn verify(
     key: &[u8],
     version: &str,
@@ -363,8 +311,6 @@ fn verify(
         })
 }
 
-/// Swap `new` in at `binary`, keeping the current one as `<binary>.prev`.
-/// The rename is atomic, so `binary` is always a whole file.
 fn install(binary: &Path, new: &Path) -> std::io::Result<PathBuf> {
     let prev = sibling(binary, ".prev");
     #[cfg(unix)]
@@ -398,8 +344,6 @@ fn binary_path(cfg: &UpdateConfig) -> ApiResult<PathBuf> {
 }
 
 async fn apply(ctx: &Ctx, upd: &Updater, version: &str) -> ApiResult<ApplyResult> {
-    // A restart in place cannot check that the new binary attaches to the
-    // agent session holder; `daemon.upgrade.start` probes it first.
     if crate::agent_store_marked(&ctx.config.home).map_err(internal)? {
         return Err(ApiError::conflict(
             "this home's agents run in the agent session holder; \
@@ -425,7 +369,6 @@ async fn apply(ctx: &Ctx, upd: &Updater, version: &str) -> ApiResult<ApplyResult
         upd.applying.store(false, Ordering::SeqCst);
         return res;
     }
-    // Stays `applying` until the restart: a second apply would race it.
     *lock(&upd.restart) = Some(binary);
     let cancel = ctx.cancel.clone();
     tokio::spawn(async move {
@@ -479,7 +422,6 @@ async fn apply_inner(
     })
 }
 
-/// One `host.list` entry, the fields `cluster.update` needs.
 #[derive(Debug, Clone, Deserialize)]
 struct Member {
     id: String,
@@ -504,7 +446,6 @@ async fn members(ctx: &Ctx) -> ApiResult<Vec<Member>> {
     serde_json::from_value(v).map_err(internal)
 }
 
-/// Wait until `id` is reachable again and reports `version`.
 async fn rejoined(ctx: &Ctx, id: &str, version: &str, limit: Duration) -> ApiResult<()> {
     let deadline = tokio::time::Instant::now() + limit;
     loop {
@@ -541,9 +482,6 @@ async fn cluster_update(
             m.name, m.id
         )));
     }
-    // Farthest first, this host last: a host is updated while the path to it
-    // still runs the version that reached it, and the coordinator restarts
-    // only after the reply.
     all.sort_by(|a, b| {
         let me = |m: &Member| m.id == ctx.host_id;
         me(a)
@@ -599,7 +537,6 @@ async fn cluster_update(
     })
 }
 
-/// Register the update methods and put the [`Updater`] service.
 pub fn init(ctx: &Ctx, reg: &mut Registry) {
     ctx.services.put(std::sync::Arc::new(Updater::default()));
     reg.method(
@@ -635,9 +572,6 @@ pub fn init(ctx: &Ctx, reg: &mut Registry) {
     );
 }
 
-/// After the shutdown an update asked for: become `binary` (same pid and
-/// arguments). Returns only when that failed, with the exit code that makes
-/// a supervisor start it instead.
 pub fn restart_into(binary: &Path) -> i32 {
     #[cfg(unix)]
     {
@@ -666,8 +600,6 @@ mod tests {
         key: String,
     }
 
-    /// Serve `/manifest.json` and `/bin/<name>` on an ephemeral port; each
-    /// artifact is signed with a fresh test key unless `tamper` changes it.
     async fn feed(
         bins: &[(&str, &[u8])],
         tamper: impl Fn(&str, &mut Artifact),
@@ -756,7 +688,6 @@ mod tests {
         assert_eq!(std::fs::read(&binary)?, b"new build");
         assert_eq!(std::fs::read(sibling(&binary, ".prev"))?, b"old build");
         assert!(!sibling(&binary, ".new").exists());
-        // A second apply while the first restarts is refused.
         let again = call(&ctx, "daemon.update.apply", json!({"version": "8.0.0"})).await;
         assert_eq!(again.err().map(|e| e.code), Some("conflict".into()));
         tokio::time::timeout(Duration::from_secs(5), ctx.cancel.cancelled()).await?;
@@ -780,9 +711,7 @@ mod tests {
                 ("4.0.0", b"wrong target"),
             ],
             |v, a| match v {
-                // Signed by the key, but for other bytes.
                 "2.0.0" => a.sha256 = hex::encode(Sha256::digest(b"something else")),
-                // Right checksum, signature for another version.
                 "3.0.0" => {
                     a.signature = base64::engine::general_purpose::STANDARD.encode([7u8; 64]);
                 }
@@ -790,7 +719,6 @@ mod tests {
             },
         )
         .await?;
-        // A key that did not sign anything.
         let other = feed(&[], |_, _| {}).await?;
         let ctx = daemon(
             dir.path(),
@@ -841,7 +769,6 @@ mod tests {
         let e = call(&ctx, "daemon.update.apply", json!({"version": "1.0.0"})).await;
         assert_eq!(e.err().map(|e| e.code), Some("unavailable".into()));
 
-        // The built-in key is a placeholder until a release key is set.
         let f = feed(&[("1.0.0", b"x")], |_, _| {}).await?;
         let ctx = daemon(dir.path(), json!({"feed": f.url})).await?;
         let e = call(&ctx, "daemon.update.apply", json!({"version": "1.0.0"}))

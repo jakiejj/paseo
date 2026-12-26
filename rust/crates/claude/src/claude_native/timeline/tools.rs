@@ -1,27 +1,18 @@
-//! Port of the tool-call half of `ClaudeAgentSession` (`providers/claude/agent.ts`): the
-//! tool-use cache, the running and settled tool calls it makes, the output each settled call
-//! carries, and the image blocks split out of a result.
-
 use serde_json::{Map, Value, json};
 
 use super::super::tool_detail::utils::js_trim;
 use super::super::tool_mapper::{self as mapper, Params, ToolCall};
 
-/// One tool use the stream announced and no result has settled yet (`ToolUseCacheEntry`).
 #[derive(Debug, Clone, Default)]
 pub(super) struct Entry {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) server: String,
     pub(super) started: bool,
-    /// The arguments the call has so far, as an object.
     pub(super) input: Option<Value>,
-    /// The files its arguments name (`entry.files`), for a result without a structured output.
     pub(super) files: Vec<(String, String)>,
 }
 
-/// Tool uses by id, in the order they were announced, plus the stream's index → id map and the
-/// partial JSON each tool's input has streamed so far.
 #[derive(Debug, Default)]
 pub(super) struct Cache {
     pub(super) entries: Vec<Entry>,
@@ -45,17 +36,14 @@ impl Cache {
     }
 }
 
-/// `isMetadata`: a non-null object, arrays included.
 fn is_metadata(value: &Value) -> bool {
     value.is_object()
 }
 
-/// `readTrimmedString`-free string check used by the tool fields: a string, non-empty.
 fn non_empty_str(value: &Value) -> Option<&str> {
     value.as_str().filter(|s| !s.is_empty())
 }
 
-/// Port of `createDefaultToolUseCacheEntry`.
 fn default_entry(id: &str, block: &Value) -> Entry {
     let name = non_empty_str(&block["name"]).unwrap_or("tool").to_string();
     let server = non_empty_str(&block["server"])
@@ -70,7 +58,6 @@ fn default_entry(id: &str, block: &Value) -> Entry {
     }
 }
 
-/// Port of `upsertToolUseEntry`: returns the cache index of the block's entry, if it has an id.
 fn upsert(cache: &mut Cache, block: &Value) -> Option<usize> {
     let id = non_empty_str(&block["id"])?.to_string();
     let index = match cache.position(&id) {
@@ -99,7 +86,6 @@ fn upsert(cache: &mut Cache, block: &Value) -> Option<usize> {
     Some(index)
 }
 
-/// Port of `applyToolInput`: the arguments, and the files they name.
 fn apply_tool_input(entry: &mut Entry, input: Value) {
     entry.files = if is_command_tool(&entry.name, &input) {
         vec![]
@@ -109,7 +95,6 @@ fn apply_tool_input(entry: &mut Entry, input: Value) {
     entry.input = Some(input);
 }
 
-/// Port of `isCommandTool`.
 fn is_command_tool(name: &str, input: &Value) -> bool {
     let lower = name.to_lowercase();
     ["bash", "shell", "terminal", "command"]
@@ -119,7 +104,6 @@ fn is_command_tool(name: &str, input: &Value) -> bool {
         || input["command"].is_array()
 }
 
-/// Port of `extractFileChanges`.
 fn extract_file_changes(input: &Value) -> Option<Vec<(String, String)>> {
     if let Some(file) = non_empty_str(&input["file_path"]) {
         return Some(vec![(relativize(file), detect_file_kind(file))]);
@@ -148,7 +132,6 @@ fn extract_file_changes(input: &Value) -> Option<Vec<(String, String)>> {
     None
 }
 
-/// Port of `detectFileKind` for a live session: an existing file was updated, else added.
 fn detect_file_kind(path: &str) -> String {
     if std::path::Path::new(path).exists() {
         "update".into()
@@ -157,12 +140,10 @@ fn detect_file_kind(path: &str) -> String {
     }
 }
 
-/// Port of `relativizePath` with no session cwd: paths are kept as given.
 fn relativize(target: &str) -> String {
     target.to_string()
 }
 
-/// Port of `parsePatchFileList`.
 fn parse_patch_file_list(patch: &str) -> Vec<(String, String)> {
     let mut files: Vec<(String, String)> = vec![];
     for line in patch.split('\n') {
@@ -189,7 +170,6 @@ fn parse_patch_file_list(patch: &str) -> Vec<(String, String)> {
     files
 }
 
-/// Port of `ClaudeAgentSession.handleToolUseStart`: the running call, once per tool use.
 pub(super) fn handle_tool_use_start(
     cache: &mut Cache,
     block: &Value,
@@ -216,8 +196,6 @@ pub(super) fn handle_tool_use_start(
     })
 }
 
-/// Port of `handleToolInputDelta` after the partial JSON is read: the running call as the
-/// arguments stream in. `None` when nothing changed.
 pub(super) fn handle_tool_input_delta(
     cache: &mut Cache,
     tool_id: &str,
@@ -244,8 +222,6 @@ pub(super) fn handle_tool_input_delta(
     })
 }
 
-/// Port of `areToolInputsEqual`: same keys, and each value `===` the other. Objects and arrays
-/// never compare equal (they are new values each time).
 fn are_tool_inputs_equal(left: Option<&Value>, right: &Value) -> bool {
     let (Some(left), Some(right)) = (left.and_then(Value::as_object), right.as_object()) else {
         return false;
@@ -259,7 +235,6 @@ fn are_tool_inputs_equal(left: Option<&Value>, right: &Value) -> bool {
     })
 }
 
-/// Port of `flushPendingToolCalls`: every started call is cancelled, in announcement order.
 pub(super) fn flush_pending(cache: &mut Cache, server_names: &[String]) -> Vec<ToolCall> {
     let calls = cache
         .entries
@@ -281,15 +256,12 @@ pub(super) fn flush_pending(cache: &mut Cache, server_names: &[String]) -> Vec<T
     calls
 }
 
-/// An image a tool result carried, as Claude sent it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ImageOut {
     pub(super) data: String,
     pub(super) mime_type: Option<String>,
 }
 
-/// Port of `handleToolResult`'s settled call. `tool_use_result` is the structured result the
-/// message carried, when this block is its only tool result.
 pub(super) fn handle_tool_result(
     cache: &mut Cache,
     block: &Value,
@@ -344,12 +316,10 @@ pub(super) fn handle_tool_result(
     (settled, images)
 }
 
-/// `name` or any non-empty string, as `blockToolName` reads it.
 fn non_empty_or_any_str(value: &Value) -> Option<String> {
     value.as_str().map(String::from)
 }
 
-/// JS truthiness of a JSON value.
 pub(super) fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -360,7 +330,6 @@ pub(super) fn truthy(value: &Value) -> bool {
     }
 }
 
-/// Port of `normalizeClaudeAdvisorToolResultBlock`.
 fn normalize_advisor_block(block: &Value) -> Value {
     if block["type"] != "advisor_tool_result" {
         return block.clone();
@@ -387,8 +356,6 @@ fn normalize_advisor_block(block: &Value) -> Value {
     Value::Object(out)
 }
 
-/// Port of `splitClaudeToolResultImages`: the image blocks, and the content with each replaced
-/// by a `[image]` text block.
 fn split_images(content: &Value) -> (Vec<(String, Option<String>)>, Value) {
     let Some(blocks) = content.as_array() else {
         return (vec![], content.clone());
@@ -408,7 +375,6 @@ fn split_images(content: &Value) -> (Vec<(String, Option<String>)>, Value) {
     (images, Value::Array(text))
 }
 
-/// Port of `toBase64ImageOutput`.
 fn base64_image(block: &Value) -> Option<(String, Option<String>)> {
     if block["type"] != "image" {
         return None;
@@ -425,7 +391,6 @@ fn base64_image(block: &Value) -> Option<(String, Option<String>)> {
     Some((data, mime))
 }
 
-/// Port of `coerceToolResultContentToString`.
 pub(super) fn coerce_to_string(content: &Value) -> String {
     if let Some(text) = content.as_str() {
         return text.to_string();
@@ -441,12 +406,10 @@ pub(super) fn coerce_to_string(content: &Value) -> String {
     deterministic_string(content)
 }
 
-/// `isToolResultTextBlock`.
 fn is_text_block(value: &Value) -> bool {
     value["type"] == "text" && value["text"].is_string()
 }
 
-/// Port of `deterministicStringify`: JSON with object keys in JS sort order.
 fn deterministic_string(value: &Value) -> String {
     let normalized = normalize_for_deterministic(value);
     match normalized {
@@ -455,7 +418,6 @@ fn deterministic_string(value: &Value) -> String {
     }
 }
 
-/// Port of `normalizeForDeterministicString`: sorted keys; `undefined` cannot occur in JSON.
 fn normalize_for_deterministic(value: &Value) -> Value {
     match value {
         Value::Array(items) => {
@@ -463,7 +425,6 @@ fn normalize_for_deterministic(value: &Value) -> Value {
         }
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
-            // JS sorts keys by UTF-16 code units, not by UTF-8 bytes.
             keys.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
             let mut out = Map::new();
             for key in keys {
@@ -475,7 +436,6 @@ fn normalize_for_deterministic(value: &Value) -> Value {
     }
 }
 
-/// Port of `buildToolOutput`: the structured output of a settled call, or the plain text.
 fn build_tool_output(content: &Value, block: &Value, entry: Option<&Entry>) -> Option<Value> {
     if truthy(&block["is_error"]) {
         return None;
@@ -511,7 +471,6 @@ fn build_tool_output(content: &Value, block: &Value, entry: Option<&Entry>) -> O
     (!result.is_empty()).then_some(Value::Object(result))
 }
 
-/// Port of `buildStructuredToolResult`.
 fn build_structured_tool_result(
     server: &str,
     tool: &str,
@@ -594,7 +553,6 @@ fn is_file_read_tool(tool: &str) -> bool {
     tool.contains("read") || tool == "read_file" || tool == "view_file"
 }
 
-/// Port of `extractCommandText`.
 fn extract_command_text(input: &Value) -> Option<String> {
     if let Some(command) = non_empty_str(&input["command"]) {
         return Some(command.to_string());

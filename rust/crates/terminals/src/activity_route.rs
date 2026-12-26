@@ -1,11 +1,3 @@
-//! `POST /api/terminal-activity`: where agent hooks report (see [`agent_hooks`]).
-//!
-//! The route sits outside the daemon's token auth, as the TS daemon's: a
-//! hook has no daemon token. What it has is the terminal's activity token,
-//! which only the terminal's processes see. Callers must be on loopback and
-//! must not be a browser (no `Origin`). Every refusal is the same 403, so
-//! the route does not tell which terminals exist.
-
 use std::sync::Arc;
 
 use axum::body::Bytes;

@@ -1,5 +1,3 @@
-//! Graceful stop of an authenticated local owner, including a drain with a durable queue.
-
 use std::path::Path;
 use std::process::{Output, Stdio};
 
@@ -69,7 +67,6 @@ async fn with_state(client: &Client, id: &str, status: AgentStatus) -> anyhow::R
     .with_context(|| format!("agent {id} did not reach {status:?}"))?
 }
 
-/// The stop failed, and its report names each of `facts`.
 fn refused(out: Output, facts: &[&str]) -> anyhow::Result<()> {
     let stderr = String::from_utf8(out.stderr)?;
     ensure!(
@@ -134,8 +131,6 @@ async fn refuse_unknown_secret(home: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A stop names the store it means. The holder drops a hello for another
-/// store, and the CLI refuses an endpoint that does not own the marked store.
 async fn refuse_wrong_store(home: &Path, owner: u32) -> anyhow::Result<()> {
     let endpoint = home.join("agent-holder");
     let record = endpoint.join("endpoint.json");
@@ -256,8 +251,6 @@ async fn run(home: &Path) -> anyhow::Result<()> {
         rejected.message.contains("draining for a stop"),
         "{rejected}"
     );
-    // Forwarded mutations close with prompt admission; ones that only
-    // reduce or relabel work stay open so the stop can finish.
     let steered = client
         .call(
             "agent.steer",

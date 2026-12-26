@@ -1,10 +1,3 @@
-//! Workspace caches (docs/workspace-caches.md): which build caches a new
-//! workspace clones from the main checkout, and the clone step itself.
-//!
-//! Rules come in layers (built-in, user config, project `paseo.json`),
-//! merged by name. The clone step runs after populate and reuses its
-//! copy-on-write cloner. A skipped cache never fails the create.
-
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
@@ -21,14 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::populate::{self, Cloner};
 
-/// The shipped rules, the first layer.
 const BUILTIN: &str = include_str!("caches/default-rules.toml");
-/// The table name in the user config (`[workspace_caches]`), and the key in `paseo.json`.
 pub const CONFIG_SECTION: &str = "workspace_caches";
-/// The `paseo.json` key for the project layer.
 pub const PROJECT_KEY: &str = "workspaceCaches";
 const DEFAULT_BUDGET_MS: u64 = 5_000;
-/// Detection stops at this depth and entry count. Deeper or bigger trees are not searched.
 const MAX_DEPTH: usize = 8;
 const MAX_ENTRIES: usize = 100_000;
 
@@ -41,7 +30,6 @@ pub enum Layer {
     Project,
 }
 
-/// `when` takes one glob or a list.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 #[serde(untagged)]
 pub enum OneOrMany {
@@ -58,8 +46,6 @@ impl OneOrMany {
     }
 }
 
-/// One `[workspace_caches]` table as written in a layer. Every field is
-/// optional so a later layer names only what it changes.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CachesFile {
@@ -70,7 +56,6 @@ pub struct CachesFile {
     pub rules: Vec<RuleFile>,
 }
 
-/// One `[[workspace_caches.rules]]` entry.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RuleFile {
@@ -121,13 +106,10 @@ struct Partial {
     source: Option<Layer>,
 }
 
-/// The built-in layer. The shipped file parses; a test keeps it that way.
 pub fn builtin() -> CachesFile {
     toml::from_str(BUILTIN).expect("built-in workspace cache rules parse")
 }
 
-/// The user layer, from `[workspace_caches]` in the daemon config. A bad
-/// table is logged and ignored, so it can't fail a create.
 pub fn user_layer(cfg: &Config) -> CachesFile {
     cfg.section::<CachesFile>(CONFIG_SECTION)
         .unwrap_or_else(|e| {
@@ -136,9 +118,6 @@ pub fn user_layer(cfg: &Config) -> CachesFile {
         })
 }
 
-/// The project layer: the `workspaceCaches` key of the repo's `paseo.json`.
-/// Not gated by `project.trust`: it runs no commands and only names folders.
-/// A missing file or key is no layer; an unreadable one is logged and ignored.
 pub fn project_layer(project: &Path) -> CachesFile {
     let path = project.join("paseo.json");
     let text = match fs::read_to_string(&path) {
@@ -152,7 +131,6 @@ pub fn project_layer(project: &Path) -> CachesFile {
             return CachesFile::default();
         }
     };
-    // Editors on Windows may start the file with a UTF-8 byte order mark.
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     let doc: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
@@ -176,8 +154,6 @@ pub fn project_layer(project: &Path) -> CachesFile {
     }
 }
 
-/// Merge the built-in, user and project layers for `project` (none for a
-/// create that has no project path).
 pub fn resolve(cfg: &Config, project: Option<&Path>) -> Effective {
     let project = project.map(project_layer).unwrap_or_default();
     merge(&[
@@ -187,9 +163,6 @@ pub fn resolve(cfg: &Config, project: Option<&Path>) -> Effective {
     ])
 }
 
-/// Merge layers in order; a later layer's set field wins. A rule new to the
-/// merge needs `when` and `path`. A rule that doesn't validate is logged and
-/// dropped.
 pub fn merge(layers: &[(Layer, CachesFile)]) -> Effective {
     let mut enabled = true;
     let mut budget_ms = DEFAULT_BUDGET_MS;
@@ -283,7 +256,6 @@ fn finish(name: &str, p: &Partial) -> Option<Rule> {
     })
 }
 
-/// A relative path with only normal components, trailing `/` trimmed.
 fn rel_path(s: &str) -> Option<String> {
     let s = s.trim().trim_end_matches('/');
     let p = Path::new(s);
@@ -291,7 +263,6 @@ fn rel_path(s: &str) -> Option<String> {
     ok.then(|| s.to_string())
 }
 
-/// A bare name matches at any depth; a pattern with `/` is used as written.
 fn glob_pattern(w: &str) -> String {
     if w.contains('/') {
         w.to_string()
@@ -300,18 +271,12 @@ fn glob_pattern(w: &str) -> String {
     }
 }
 
-// ---------------------------------------------------------------- detection
-
-/// One place a rule applies. `dir` is relative to the donor root.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Trigger {
     rule: usize,
     dir: PathBuf,
 }
 
-/// Walk the donor tree once and find each enabled rule's triggers. The walk
-/// skips `.jj`, `.git`, and any directory named as a rule's cache (a cache is
-/// never searched for triggers), and stops at [`MAX_DEPTH`] / [`MAX_ENTRIES`].
 fn detect(donor: &Path, rules: &[Rule]) -> Vec<Trigger> {
     let matchers: Vec<(usize, GlobSet)> = rules
         .iter()
@@ -369,15 +334,11 @@ fn detect(donor: &Path, rules: &[Rule]) -> Vec<Trigger> {
     }
     found.sort();
     found.dedup();
-    // One cache folder, one clone: the lowest rule index (the earlier layer's rule) wins.
     let mut seen = HashSet::new();
     found.retain(|t| seen.insert(t.dir.join(&rules[t.rule].path)));
     found
 }
 
-// ---------------------------------------------------------------- cloning
-
-/// What the clone step needs, shared by every cache of one create.
 struct Step<'a> {
     donor: &'a Path,
     dest: &'a Path,
@@ -387,9 +348,6 @@ struct Step<'a> {
     creating: bool,
 }
 
-/// Detect the caches for a new workspace at `dest` cloned from `donor`, and
-/// clone the ones that qualify. Returns one report per trigger, in detection
-/// order. Blocking: call from `spawn_blocking`.
 pub fn run(
     donor: &Path,
     dest: &Path,
@@ -461,7 +419,6 @@ struct NpmPackage {
 fn npm_stale(lock: &Path, modules: &Path) -> bool {
     let read =
         |path: &Path| -> Option<NpmLock> { serde_json::from_slice(&fs::read(path).ok()?).ok() };
-    // Legacy v1 lockfiles have no path-indexed package map.
     let Some(want) = read(lock) else { return false };
     let Some(have) = read(&modules.join(".package-lock.json")) else {
         return true;
@@ -477,7 +434,6 @@ fn npm_stale(lock: &Path, modules: &Path) -> bool {
                     && actual.integrity == pkg.integrity
                     && actual.link == pkg.link
                     && (pkg.link != Some(true) || actual.resolved == pkg.resolved) => {}
-            // npm omits unsupported native binaries and failed optional installs.
             None if pkg.optional == Some(true)
                 || pkg.os.is_some()
                 || pkg.cpu.is_some()
@@ -490,7 +446,6 @@ fn npm_stale(lock: &Path, modules: &Path) -> bool {
         .any(|path| installed(path) && !want.packages.contains_key(path))
 }
 
-/// One cache, in the order the safety checks run. `Err` is the skip reason.
 fn attempt(step: &Step, rule: &Rule, dir: &Path, cache: &Path) -> Result<(), String> {
     let dst = step.dest.join(cache);
     let present = fs::symlink_metadata(&dst).is_ok();
@@ -520,8 +475,6 @@ fn attempt(step: &Step, rule: &Rule, dir: &Path, cache: &Path) -> Result<(), Str
     if !present && !step.donor.join(cache).is_dir() {
         return Err("no source".into());
     }
-    // Populate can copy ignored files before jj restores a different tracked
-    // lockfile. Report that mismatch without replacing an existing install.
     let mut matched = rule.keys.is_empty();
     for raw in &rule.keys {
         let optional = raw.strip_suffix('?');
@@ -566,9 +519,6 @@ fn attempt(step: &Step, rule: &Rule, dir: &Path, cache: &Path) -> Result<(), Str
     }
 }
 
-/// A marker is busy while another process holds its lock. A marker that
-/// exists unlocked doesn't count: cargo leaves `.cargo-lock` behind after
-/// every build. An unreadable marker counts as busy.
 fn busy(marker: &Path) -> bool {
     let file = match File::open(marker) {
         Ok(f) => f,

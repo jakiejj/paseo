@@ -1,19 +1,9 @@
-//! Crash-safe registry of adapter processes (spec 5.4, for ACP adapters).
-//!
-//! Each adapter runs as the leader of its own process group. Its pid, group
-//! and identity (start time and command line) are recorded in SQLite while it
-//! runs. A daemon that crashed leaves the rows behind; the next start kills
-//! those groups, but only after checking the pid still belongs to the process
-//! we started (same start time and command line), so a reused pid is never
-//! signalled.
-
 use std::time::Duration;
 
 use paseo_core::Ctx;
 use paseo_core::ids::now_ms;
 use rusqlite::{Connection, params};
 
-/// How long a leftover group gets to exit after SIGTERM before SIGKILL.
 const TERM_GRACE: Duration = Duration::from_secs(5);
 
 pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
@@ -30,8 +20,6 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Record each process an in-process adapter starts for `agent_id` later on, and
-/// forget the one it replaces, until the adapter's connection is dropped.
 pub async fn follow(
     ctx: Ctx,
     mut pids: tokio::sync::watch::Receiver<Option<u32>>,
@@ -58,11 +46,6 @@ pub async fn follow(
     }
 }
 
-/// What a short command prints, or `None` when it fails.
-///
-/// It prints to a file. macOS cannot create a pipe that is close-on-exec from the start, so a
-/// process started on another thread at that moment keeps a copy of the pipe. `Command::output`
-/// would then wait for that process, often an agent that runs for hours, and block this thread.
 pub fn stdout_of(command: &mut std::process::Command) -> Option<String> {
     use std::io::{Read, Seek};
     let mut out = tempfile::tempfile().ok()?;
@@ -80,16 +63,12 @@ pub fn stdout_of(command: &mut std::process::Command) -> Option<String> {
         .then(|| String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
-/// `(start time, command line)` of a live process, `None` when it is gone
-/// (or a zombie).
 pub fn identity(pid: u32) -> Option<(String, String)> {
     #[cfg(target_os = "linux")]
     {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        // The command name may hold spaces and parens; fields follow the last ')'.
         let rest = &stat[stat.rfind(')')? + 1..];
         let fields: Vec<&str> = rest.split_whitespace().collect();
-        // fields[0] is field 3 (state); starttime is field 22.
         if fields.first() == Some(&"Z") {
             return None;
         }
@@ -124,7 +103,6 @@ pub fn identity(pid: u32) -> Option<(String, String)> {
     }
 }
 
-/// Record a freshly spawned adapter (leader of group `pid`).
 pub async fn record(ctx: &Ctx, pid: u32, agent_id: &str) {
     let Some((started, cmdline)) = identity(pid) else {
         return;
@@ -146,9 +124,6 @@ pub async fn record(ctx: &Ctx, pid: u32, agent_id: &str) {
     }
 }
 
-/// Re-read the command line of a recorded adapter. A leader can still change
-/// it after `spawn` returns (`#!/usr/bin/env node` execs node, npm sets its
-/// process title), so callers refresh it once the adapter answered.
 pub async fn refresh(ctx: &Ctx, pid: u32) {
     let Some((started, cmdline)) = identity(pid) else {
         return;
@@ -168,7 +143,6 @@ pub async fn refresh(ctx: &Ctx, pid: u32) {
     }
 }
 
-/// The adapter exited (or was killed).
 pub async fn forget(ctx: &Ctx, pid: u32) {
     let res = ctx
         .db
@@ -190,8 +164,6 @@ struct Row {
 }
 
 impl Row {
-    /// The group is still the one we started: its leader has the recorded
-    /// identity, or the leader is gone and the group lives on.
     fn ours(&self, live: &Option<(String, String)>) -> bool {
         match live {
             Some((started, cmdline)) => *started == self.started && *cmdline == self.cmdline,
@@ -213,8 +185,6 @@ fn recorded(c: &Connection) -> rusqlite::Result<Vec<Row>> {
     rows.collect()
 }
 
-/// The adapter process groups recorded in the database at `path` that
-/// [`reap`] would stop now, read without changing it.
 pub fn live_recorded(path: &std::path::Path) -> anyhow::Result<Vec<u32>> {
     let c = paseo_core::db::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let table: bool = c.query_row(
@@ -232,16 +202,10 @@ pub fn live_recorded(path: &std::path::Path) -> anyhow::Result<Vec<u32>> {
         .collect())
 }
 
-/// Kill adapter groups a previous daemon left running. Every row is removed;
-/// a group is signalled only when its leader is still the process we started
-/// (same start time and command line), or when the leader is gone but the group lives on (a
-/// pid that leads a live group is never handed out again). Returns how many
-/// groups were signalled.
 pub async fn reap(ctx: &Ctx) -> anyhow::Result<usize> {
     reap_with(ctx, TERM_GRACE).await
 }
 
-/// [`reap`], giving the groups `grace` between SIGTERM and SIGKILL.
 async fn reap_with(ctx: &Ctx, grace: Duration) -> anyhow::Result<usize> {
     let rows: Vec<Row> = ctx
         .db
@@ -285,8 +249,6 @@ async fn reap_with(ctx: &Ctx, grace: Duration) -> anyhow::Result<usize> {
     Ok(doomed.len())
 }
 
-/// Stop a process group we started: SIGTERM, then SIGKILL whatever is left
-/// after `grace`.
 pub async fn stop_group(pgid: u32, grace: Duration) {
     if !signal_group(pgid, "TERM") {
         return;
@@ -318,7 +280,6 @@ pub fn signal_group(_pgid: u32, _sig: &str) -> bool {
     false
 }
 
-/// Some process in the group still exists (zombies count; a reaped group does not).
 pub fn group_alive(pgid: u32) -> bool {
     signal_group(pgid, "0")
 }
@@ -362,7 +323,6 @@ mod tests {
         record(&ctx, ours.id(), "agt_1").await;
         record(&ctx, stranger.id(), "agt_2").await;
         record(&ctx, renamed.id(), "agt_3").await;
-        // Same start time, other command line: not the process we started.
         let pid = renamed.id();
         ctx.db
             .call(move |c| {
@@ -373,7 +333,6 @@ mod tests {
                 Ok(())
             })
             .await?;
-        // The stranger's pid "was reused": the recorded start time is not its own.
         let pid = stranger.id();
         ctx.db
             .call(move |c| {
@@ -384,7 +343,6 @@ mod tests {
         assert_eq!(count(&ctx).await?, 3);
 
         assert_eq!(reap(&ctx).await?, 1);
-        // `kill` returns once the signal is sent; give the process a moment.
         for _ in 0..100 {
             if !running(&mut ours) {
                 break;
@@ -405,8 +363,6 @@ mod tests {
         Ok(())
     }
 
-    /// `sh -c script` leading its own group, its stdout piped, once it
-    /// printed its first line.
     fn group_leader(script: &str) -> anyhow::Result<(std::process::Child, String)> {
         use std::io::BufRead;
         use std::os::unix::process::CommandExt;
@@ -435,8 +391,6 @@ mod tests {
     #[tokio::test]
     async fn reap_kills_a_group_that_ignores_term_after_the_grace() -> anyhow::Result<()> {
         let (_dir, ctx) = ctx().await?;
-        // Both the leader and its job ignore SIGTERM (an ignored signal stays
-        // ignored across fork and exec).
         let (mut leader, ready) = group_leader("trap '' TERM; sleep 30 & echo ready; wait")?;
         assert_eq!(ready, "ready");
         let pgid = leader.id();
@@ -458,7 +412,6 @@ mod tests {
     #[tokio::test]
     async fn reap_kills_a_group_whose_leader_is_gone() -> anyhow::Result<()> {
         let (_dir, ctx) = ctx().await?;
-        // The leader exits at once; its background job keeps the group alive.
         let (mut leader, job) = group_leader("sleep 30 & echo $!")?;
         let pgid = leader.id();
         leader.wait()?;
@@ -508,7 +461,6 @@ mod tests {
             })
             .await?;
         assert_eq!(cmdline, "sleep 30");
-        // Refreshed, it is reaped as ours.
         assert_eq!(reap(&ctx).await?, 1);
         for _ in 0..100 {
             if !running(&mut p) {
@@ -540,8 +492,6 @@ mod tests {
 mod lookup_tests {
     use super::*;
 
-    /// Agents start on other threads while a process is looked up. Reading `ps` through a pipe
-    /// hung here on macOS until one of them exited.
     #[test]
     fn a_lookup_does_not_wait_for_a_process_started_beside_it() -> anyhow::Result<()> {
         use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,13 +1,9 @@
-//! The update lines a watch sends for a change between two reads (TS
-//! `change-request-watches/index.ts` `describeUpdate`).
-
 use std::collections::HashSet;
 
 use super::source::{
     Activity, ChangeRequestSnapshot, ChangeRequestState, ChangeRequestStatus, CheckState, Revisions,
 };
 
-/// What a read changed: the lines to send and the activity seen since.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Update {
     pub changes: Vec<String>,
@@ -49,8 +45,6 @@ fn check_updates(previous: &ChangeRequestStatus, next: &ChangeRequestStatus) -> 
         && has_pending_checks(previous)
         && !has_pending_checks(next)
     {
-        // The last pending check finished without failing, after an earlier
-        // failure was reported: the run is over.
         changes.push(format!(
             "Checks settled with failures on {}.",
             next.head_sha
@@ -81,9 +75,6 @@ fn activity_updates(
             continue;
         }
         if is_known && previous.is_none() {
-            // An ID-only baseline cannot tell which edits happened before it
-            // recorded revisions: reconcile once per watch rather than replay
-            // every historical comment.
             reconciled_legacy = true;
         } else {
             let verb = if is_known { "Updated" } else { "New" };
@@ -108,7 +99,6 @@ fn activity_updates(
     (changes, order, revisions)
 }
 
-/// The revisions of the activity in a first read.
 pub fn collect_revisions(activity: &[Activity]) -> Revisions {
     activity
         .iter()
@@ -116,7 +106,6 @@ pub fn collect_revisions(activity: &[Activity]) -> Revisions {
         .collect()
 }
 
-/// The lines for `next` against the baseline `status` and `seen` activity.
 pub fn describe(
     url: &str,
     status: &ChangeRequestStatus,
@@ -193,9 +182,7 @@ pub(crate) mod tests {
             u.changes,
             ["Check failed on aaa: \"build\" (https://github.com/o/r/actions/runs/1)"]
         );
-        // The same failure on the same head is not news.
         assert!(compare(&next, &[], &snap(next.clone())).changes.is_empty());
-        // On a new head it is.
         let mut moved = next.clone();
         moved.head_sha = "bbb".into();
         assert_eq!(compare(&next, &[], &snap(moved)).changes.len(), 1);
@@ -225,12 +212,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// TS: "wakes once when remaining pending checks settle with prior
-    /// failures and suppresses duplicates".
     #[test]
     fn settling_with_earlier_failures_wakes_once() {
         use CheckState::*;
-        // GitHub-shaped: the rollup is failed while build is still pending.
         let partial = with(Failed, &[("1", "lint", Failed), ("2", "build", Pending)]);
         let u = compare(&initial(), &[], &snap(partial.clone()));
         assert_eq!(u.changes, ["Check failed on aaa: \"lint\""]);
@@ -242,7 +226,6 @@ pub(crate) mod tests {
                 .changes
                 .is_empty()
         );
-        // GitLab-shaped: the pipeline stays pending until its last job ends.
         let running = with(Pending, &[("j1", "unit", Failed), ("j2", "e2e", Pending)]);
         let done = with(Failed, &[("j1", "unit", Failed), ("j2", "e2e", Passed)]);
         assert_eq!(
@@ -251,7 +234,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// TS: "ignores mid-run passing checks while another check remains pending".
     #[test]
     fn passing_checks_mid_run_stay_quiet() {
         use CheckState::*;
@@ -289,8 +271,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// TS: "does not add a redundant settled-with-failures line when the last
-    /// pending check itself fails", nor on a new head.
     #[test]
     fn a_failing_last_check_is_reported_alone() {
         use CheckState::*;
@@ -363,8 +343,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// TS: "wakes the owner once for an edited summary and preserves
-    /// revisions" (the watch keeps the revisions across restarts).
     #[test]
     fn an_edited_comment_is_reported_once_per_revision() {
         let first = comment("summary", "2026-11-27T10:00:00Z");
@@ -395,7 +373,6 @@ pub(crate) mod tests {
             u2.changes,
             [format!("Updated comment: {URL}#issuecomment-summary")]
         );
-        // The same revision again, or an older one, is not news.
         for again in [edited, first] {
             let u3 = describe(
                 URL,
@@ -417,8 +394,6 @@ pub(crate) mod tests {
         assert_eq!(u4.seen_activity, ["summary"]);
     }
 
-    /// TS: "reconciles legacy ID-only baselines once without replaying every
-    /// old comment".
     #[test]
     fn an_id_only_baseline_reconciles_once() {
         let seen = vec!["first".to_string(), "second".to_string()];

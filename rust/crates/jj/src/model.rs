@@ -1,8 +1,3 @@
-//! What the daemon reads out of jj: changes, bookmarks, operations and diff
-//! files. Shapes follow docs/jj.md, "API changes / Types". Workspace fields
-//! hold jj workspace names (`default`, `paseo-<slug>`); the workspaces crate
-//! maps them to Paseo workspace ids.
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

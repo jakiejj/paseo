@@ -1,20 +1,3 @@
-//! The process side of an upgrade: the standby (the old daemon after its
-//! run ended), the candidate's link to it, and the anchor.
-//!
-//! **Control socket.** The standby starts the candidate with one end of a
-//! socket pair as its stdin. The first message carries the listening sockets
-//! (`SCM_RIGHTS`) and the trial's parameters; after that both sides write
-//! one JSON [`Msg`] per line.
-//!
-//! **Anchor.** systemd and launchd watch the pid they started. On a pass that
-//! process (the standby, when the service started it) cannot just exit: the
-//! service would count the daemon as stopped (systemd) or start a second one
-//! (launchd). It execs `paseo daemon anchor` from the newly installed binary
-//! instead, keeping its pid: the anchor follows whichever process holds the
-//! pid file, forwards SIGTERM to it, and exits when it does, with status 0
-//! after a clean stop (it wrote [`EXIT_FILE`]) and 1 otherwise, so
-//! `Restart=on-failure` and `KeepAlive` behave as before.
-
 use std::io::{IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
@@ -31,19 +14,14 @@ use super::{Plan, SkippedPeer, UpgradeOutcome, UpgradeRecord, append, dir};
 use crate::listeners::{Listeners, Received};
 pub use crate::pidfile::{EXIT_FILE, record_clean_exit};
 
-/// Extra time after the trial for the canary's last answer and the verdict.
 const VERDICT_SLACK: Duration = Duration::from_secs(180);
-/// How long a failed candidate may take to drain and exit, past the drain cap.
 const EXIT_SLACK: Duration = Duration::from_secs(60);
-/// How long the anchor waits for a new pid file owner before it exits.
 const ANCHOR_GRACE: Duration = Duration::from_secs(60);
 const MAX_FDS: usize = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Msg {
-    /// Standby to candidate, first, with the sockets attached: the TCP
-    /// listeners in `tcp` order, then the local socket when `unix`.
     Hello {
         attempt: String,
         trial_secs: u64,
@@ -54,32 +32,23 @@ pub enum Msg {
         #[serde(default)]
         skipped_peers: Vec<SkippedPeer>,
     },
-    /// Candidate: it owns the home and serves.
     Ready,
-    /// Candidate: the trial passed.
     Pass,
-    /// Candidate: the trial failed; it has drained and is exiting.
-    /// `inconclusive`: the canary found no provider that could run a turn,
-    /// which says nothing about the build ([`super::UpgradeRecord::inconclusive`]).
     Fail {
         reason: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         inconclusive: bool,
     },
-    /// Candidate: stopped (SIGTERM) during the trial; the standby stops too.
     Stop,
-    /// Standby: the candidate is installed at the stable path.
     Installed,
-    /// Standby: installing failed; the candidate hands back.
-    InstallFailed { reason: String },
+    InstallFailed {
+        reason: String,
+    },
 }
 
 pub enum Verdict {
-    /// Installed; the standby goes away.
     Pass,
-    /// Serve again.
     Fail,
-    /// Stopped during the trial; exit.
     Stop,
 }
 
@@ -89,7 +58,6 @@ fn encode(m: &Msg) -> Vec<u8> {
     v
 }
 
-/// Snapshot `paseo.db` before the candidate opens it.
 fn snapshot(home: &Path, attempt: &str) -> anyhow::Result<PathBuf> {
     let dest = dir(home).join(format!("{attempt}.db"));
     let _ = std::fs::remove_file(&dest);
@@ -102,8 +70,6 @@ fn snapshot(home: &Path, attempt: &str) -> anyhow::Result<PathBuf> {
     Ok(dest)
 }
 
-/// After a fail: keep the database when this build still reads it, else
-/// set it aside and restore the snapshot. Returns whether it restored.
 fn hand_back_db(home: &Path, attempt: &str, snap: &Path) -> anyhow::Result<bool> {
     let db = home.join("paseo.db");
     let readable = paseo_core::db::Db::check_readable(&db, &crate::migrations());
@@ -131,10 +97,7 @@ fn hand_back_db(home: &Path, attempt: &str, snap: &Path) -> anyhow::Result<bool>
     Ok(restored)
 }
 
-/// Run the trial from the standby's side; see the module docs. `args` are
-/// the `daemon run` arguments the candidate gets besides the handover ones.
 pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[String]) -> Verdict {
-    // First, so a stop that comes during the snapshot is not lost.
     let mut term = signal(tokio::signal::unix::SignalKind::terminate());
     let mut int = signal(tokio::signal::unix::SignalKind::interrupt());
     let mut rec = plan.record.clone();
@@ -146,17 +109,12 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
             Err(e) => return fail_early(home, &plan, format!("database snapshot: {e}")),
         }
     };
-    // While this standby holds them: a holder it starts hands its agents
-    // this MCP address (`holder-run` reads it from the pidfile).
     let listen = listeners.listen();
     let mut cut_over = None;
     if plan.cutover {
         match cutover(home, &rec.attempt, &plan.exe).await {
             Ok(note) => cut_over = Some(note),
             Err(e) => {
-                // Before the marker nothing changed and this daemon serves
-                // the home as before. After it, serving again attaches to the
-                // holder or fails closed with its diagnosis.
                 let _ = hand_back_db(home, &rec.attempt, &snap);
                 return finish_fail(
                     home,
@@ -193,7 +151,6 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                 cut_over = Some(note);
             }
             Ok(HandOver::Kept(note)) => {
-                // The candidate attaches to the running holder, as without a refresh.
                 tracing::info!("upgrade: {note}");
                 rec.holder_refresh = None;
                 rec.holder_replaced = Some(false);
@@ -253,7 +210,6 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
                     Ok(other) => tracing::warn!("upgrade: unexpected {other:?} from the candidate"),
                     Err(e) => tracing::warn!("upgrade: bad control message {l:?}: {e}"),
                 },
-                // The candidate closed its end: it died or exited.
                 Ok(None) | Err(_) => {
                     let status = wait_exit(&mut child, Duration::from_secs(10)).await;
                     let why = exit_reason(home, log_from).map(|e| format!(": {e}")).unwrap_or_default();
@@ -334,11 +290,6 @@ pub async fn standby(home: &Path, plan: Plan, listeners: &Listeners, args: &[Str
     }
 }
 
-/// The upgrade's cutover, with this daemon stopped and the candidate not
-/// started: move the agent store to the holder ([`crate::holder_cutover`]),
-/// then start the holder from this binary, the build that serves again on a
-/// fail. The candidate attaches to it like any holder-attached candidate.
-/// Returns the note for the trial record.
 async fn cutover(home: &Path, attempt: &str, exe: &Path) -> anyhow::Result<String> {
     let (h, a) = (home.to_path_buf(), attempt.to_string());
     let report =
@@ -354,8 +305,6 @@ async fn cutover(home: &Path, attempt: &str, exe: &Path) -> anyhow::Result<Strin
     ))
 }
 
-/// Hand back the holder before discarding the candidate. Only a protocol
-/// bump needs to wait for active turns. A refresh can retain a busy owner.
 async fn holder_back(
     home: &Path,
     plan: &Plan,
@@ -402,16 +351,12 @@ fn finish_fail(
     Verdict::Fail
 }
 
-/// What a daemon that fails logs before it exits, followed by the error.
 pub const EXITED: &str = "daemon exited: ";
 
 fn log_len(home: &Path) -> u64 {
     std::fs::metadata(home.join(crate::logfile::LOG_FILE)).map_or(0, |m| m.len())
 }
 
-/// The error the candidate logged as it exited ([`EXITED`]): the last such
-/// line written to the daemon log, which the candidate shares with the
-/// standby, after byte `from` (the whole file once it rotated).
 fn exit_reason(home: &Path, from: u64) -> Option<String> {
     let log = std::fs::read(home.join(crate::logfile::LOG_FILE)).ok()?;
     let from = usize::try_from(from)
@@ -472,7 +417,6 @@ fn send_with_fds(
     }
     let sent = sendmsg(sock, &[IoSlice::new(data)], &mut anc, SendFlags::empty())?;
     if sent < data.len() {
-        // The descriptors went with the first byte; the rest is plain.
         use std::io::Write as _;
         (&*sock).write_all(&data[sent..])?;
     }
@@ -533,25 +477,19 @@ async fn recv(s: &mut Option<tokio::signal::unix::Signal>) {
     }
 }
 
-/// The candidate's end of the control socket.
 pub struct Link {
     write: tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>,
     read: tokio::sync::Mutex<tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>>,
-    /// The trial's parameters from [`Msg::Hello`].
     pub attempt: String,
     pub trial_secs: u64,
     pub drain_secs: u64,
     pub peers: Vec<String>,
     pub skipped_peers: Vec<SkippedPeer>,
-    /// A verdict (or stop) went out; later signals are ordinary stops.
     decided: AtomicBool,
-    /// The trial failed and the run ended to hand back.
     handed_back: AtomicBool,
 }
 
 impl Link {
-    /// Take the control socket from stdin (stdin becomes `/dev/null`, so no
-    /// child process inherits it) and read the hello with the sockets.
     pub fn connect() -> anyhow::Result<(Arc<Self>, Received)> {
         let fd = std::io::stdin().as_fd().try_clone_to_owned()?;
         rustix::stdio::dup2_stdin(std::fs::File::open("/dev/null")?)?;
@@ -609,7 +547,6 @@ impl Link {
         self.write.lock().await.write_all(&encode(m)).await
     }
 
-    /// The standby's next message; `None` when it is gone.
     pub async fn recv(&self) -> Option<Msg> {
         let line = self.read.lock().await.next_line().await.ok()??;
         serde_json::from_str(&line).ok()
@@ -624,12 +561,10 @@ impl Link {
     }
 }
 
-/// Read up to the hello's newline; the descriptors come with its first byte.
 fn recv_hello(sock: &std::os::unix::net::UnixStream) -> anyhow::Result<(Vec<u8>, Vec<OwnedFd>)> {
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
     let mut line = Vec::new();
     let mut fds = Vec::new();
-    // One byte at a time, so nothing after the newline is consumed here.
     loop {
         let mut byte = [0u8; 1];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
@@ -658,9 +593,6 @@ fn recv_hello(sock: &std::os::unix::net::UnixStream) -> anyhow::Result<(Vec<u8>,
     }
 }
 
-/// A normal start recovers an interrupted upgrade before opening the database.
-/// If the candidate recorded an abort after losing the standby, the snapshot
-/// can still be needed by the binary launched from the stable path.
 pub fn recover_interrupted(home: &Path) {
     let Some(last) = super::history(home).pop() else {
         return;
@@ -678,8 +610,6 @@ pub fn recover_interrupted(home: &Path) {
     } else {
         false
     };
-    // A standby that died in a holder protocol bump or refresh may have left
-    // the candidate's holder running.
     let agents_restored = (last.holder_bump.is_some() || last.holder_refresh.is_some())
         && matches!(
             last.outcome,
@@ -702,7 +632,6 @@ pub fn recover_interrupted(home: &Path) {
     let _ = std::fs::remove_file(super::sibling(Path::new(&last.install), ".candidate"));
 }
 
-/// `paseo daemon anchor`: see the module docs. Returns the exit code.
 pub async fn anchor(home: &Path) -> i32 {
     let mut term = signal(tokio::signal::unix::SignalKind::terminate());
     let mut int = signal(tokio::signal::unix::SignalKind::interrupt());
@@ -720,7 +649,6 @@ pub async fn anchor(home: &Path) -> i32 {
             _ = recv(&mut term) => stopping = true,
             _ = recv(&mut int) => stopping = true,
         }
-        // Reap handed-over children that exited.
         while let Ok(Some(_)) = rustix::process::waitpid(None, rustix::process::WaitOptions::NOHANG)
         {
         }
@@ -740,8 +668,6 @@ pub async fn anchor(home: &Path) -> i32 {
                 }
             }
             None => {
-                // The last owner can serve and stop between polls, such as
-                // a standby that stops immediately after a handback.
                 let clean = crate::pidfile::stopped_cleanly(home);
                 let since = *gone_since.get_or_insert_with(tokio::time::Instant::now);
                 let grace = if stopping {
@@ -762,8 +688,6 @@ pub async fn anchor(home: &Path) -> i32 {
 mod tests {
     use super::*;
 
-    /// The standby reports the error the candidate logged as it exited, and
-    /// not one an earlier run logged before the candidate started.
     #[test]
     fn reads_the_candidates_exit_error() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
@@ -792,7 +716,6 @@ mod tests {
         record_clean_exit(home);
         drop(owner);
 
-        // The owner finished before the anchor could observe its PID live.
         let status = tokio::time::timeout(Duration::from_secs(2), anchor(home))
             .await
             .context("the anchor waited after the owner's clean stop")?;
@@ -815,7 +738,6 @@ mod tests {
             skipped_peers: vec![],
         };
         send_with_fds(&a, &encode(&hello), &[l1.as_fd()])?;
-        // Something after the hello stays unread by it.
         use std::io::Write as _;
         (&a).write_all(&encode(&Msg::Installed))?;
         let (line, fds) = recv_hello(&b)?;
@@ -824,7 +746,6 @@ mod tests {
             Msg::Hello { trial_secs: 5, .. }
         ));
         assert_eq!(fds.len(), 1);
-        // The received descriptor is the same listening socket.
         drop(l1);
         let l2 = std::net::TcpListener::from(fds.into_iter().next().context("fd")?);
         assert_eq!(l2.local_addr()?, addr);
@@ -881,7 +802,6 @@ mod tests {
         };
         snapshot(home, "upg_c")?;
         append(home, &rec);
-        // The candidate migrated, then the machine rebooted.
         let c = rusqlite::Connection::open(home.join("paseo.db"))?;
         c.execute(
             "UPDATE schema_migrations SET version = version + 1 WHERE owner='core'",
@@ -893,7 +813,6 @@ mod tests {
         let last = super::super::history(home).pop().context("no record")?;
         assert_eq!(last.outcome, UpgradeOutcome::Aborted);
         assert!(last.db_restored);
-        // Idempotent.
         recover_interrupted(home);
         assert_eq!(super::super::history(home).len(), 2);
         Ok(())
@@ -911,7 +830,6 @@ mod tests {
         assert!(snap.exists());
         assert!(!hand_back_db(home, "upg_a", &snap)?);
         assert!(!snap.exists());
-        // A newer build added a step.
         let snap = snapshot(home, "upg_b")?;
         let c = rusqlite::Connection::open(home.join("paseo.db"))?;
         c.execute(
@@ -962,7 +880,6 @@ mod tests {
         holder.migrate(&[&paseo_agents::MIGRATIONS])?;
         seed_handback_agent(&holder, LEGACY_QUEUE)?;
         let marker = home.join(crate::AGENT_STORE_OWNER_FILE);
-        // Removing the fixture store leaves its ownership marker dangling.
         std::os::unix::fs::symlink(&holder_path, &marker)?;
         let snap = snapshot(home, "upg_cutover")?;
         let expected = std::fs::read(&snap)?;

@@ -1,11 +1,3 @@
-//! Rust client for the protocol. Used by the CLI and by cluster links.
-//!
-//! The reader task never waits on a consumer: if a subscription's buffer is
-//! full, the subscription is dropped locally (its receiver gets a synthetic
-//! `resync`, then ends) and unsubscribed upstream, so one slow consumer cannot
-//! stall the calls and subscriptions sharing the connection. The client pings
-//! every 20s and treats 45s without any frame as a dead connection.
-
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,35 +19,25 @@ use tokio_util::sync::CancellationToken;
 use crate::ApiResult;
 use crate::progress::Tracked;
 
-/// What this process's clients say about themselves in every hello ([`set_identity`]).
 static IDENTITY: std::sync::OnceLock<(Option<String>, paseo_protocol::ClientInfo)> =
     std::sync::OnceLock::new();
 
-/// Describe this process's device in the hello of every connection it opens from now on: the
-/// app version and device that prompts sent through it record as their origin. The CLI sets
-/// it once at start; the first call wins.
 pub fn set_identity(app_version: Option<String>, info: paseo_protocol::ClientInfo) {
     let _ = IDENTITY.set((app_version, info));
 }
 use crate::server::{IDLE_TIMEOUT, PING_INTERVAL};
 
-/// Events buffered per subscription before it is dropped with a resync.
 const SUB_BUFFER: usize = 1024;
 
 #[derive(Debug)]
 pub enum ClientEvent {
-    /// Delta, resync or closed for this subscription.
     Msg(Box<ServerMsg>),
-    /// Bytes on the subscription's binary channel.
     Bytes(Bytes),
 }
 
 pub struct SubHandle {
     pub id: u64,
-    /// The subscribe answer: snapshot, seq and maybe a channel.
     pub first: ServerMsg,
-    /// Ends after a `resync` or `closed` message, or when the connection drops.
-    /// A consumer that falls 1024 events behind gets a `resync` and the end.
     pub events: mpsc::Receiver<ClientEvent>,
 }
 
@@ -67,18 +49,13 @@ enum Cmd {
 #[derive(Default)]
 struct Pending {
     calls: HashMap<u64, oneshot::Sender<ServerMsg>>,
-    /// Calls that want their `{id, event, data}` frames.
     call_events: HashMap<u64, mpsc::UnboundedSender<CallEvent>>,
     subs: HashMap<u64, mpsc::Sender<ClientEvent>>,
     channels: HashMap<u16, u64>,
-    /// Channels unmapped since the reader last looked. The reader owns the
-    /// decoders, so it frees these on its next message.
     dead_channels: Vec<u16>,
 }
 
 impl Pending {
-    /// Remove subscription `sid` and its channel, queueing the channel's
-    /// decoder to be freed.
     fn drop_sub(&mut self, sid: u64) -> Option<mpsc::Sender<ClientEvent>> {
         let dead = &mut self.dead_channels;
         self.channels.retain(|ch, s| {
@@ -92,32 +69,25 @@ impl Pending {
     }
 }
 
-/// An event the daemon sent on a running call, ahead of its reply.
 #[derive(Debug, Clone)]
 pub struct CallEvent {
     pub event: String,
     pub data: Value,
 }
 
-/// The reader's view of one binary frame.
 enum Inbound {
     Control(Bytes),
-    /// Bytes for a subscription's channel.
     Sub(u64, mpsc::Sender<ClientEvent>, Bytes),
-    /// Stale or unknown: nobody maps this channel.
     Skip,
-    /// Undecodable: the connection is unusable.
     Fail,
 }
 
-/// Decoder state owned by the reader task.
 struct Reader {
     dec: ChannelCodecs,
     pending: Arc<Mutex<Pending>>,
 }
 
 impl Reader {
-    /// Free the decoders of channels unmapped elsewhere.
     fn reap(&mut self) {
         let dead = std::mem::take(&mut crate::lock(&self.pending).dead_channels);
         for ch in dead {
@@ -125,9 +95,6 @@ impl Reader {
         }
     }
 
-    /// Decode a binary frame. Frames on a channel no subscription maps are
-    /// stale (sent before an unsubscribe landed): they are dropped undecoded,
-    /// so they cannot desync the decoder a later subscription will use.
     fn binary(&mut self, f: &Frame) -> Inbound {
         if f.channel == CONTROL_CHANNEL {
             return match self.dec.decode_payload(f) {
@@ -152,8 +119,6 @@ impl Reader {
         }
     }
 
-    /// A subscribe answer gave `id` channel `ch`. The server starts a fresh
-    /// stream on a newly opened channel, so any old decoder for it goes.
     fn map_channel(&mut self, ch: u16, id: u64) {
         self.dec.close(ch);
         crate::lock(&self.pending).channels.insert(ch, id);
@@ -180,7 +145,6 @@ impl Latency {
         }
         if let Some(sent) = self.sent.take() {
             let sample = sent.elapsed().as_millis().clamp(1, u32::MAX as u128) as u32;
-            // Give the newest observation a quarter of the weight.
             self.smoothed_ms = Some(self.smoothed_ms.map_or(sample, |old| {
                 ((3 * u64::from(old) + u64::from(sample) + 2) / 4) as u32
             }));
@@ -195,19 +159,12 @@ pub struct Client {
     next: Arc<AtomicU64>,
     tx: mpsc::Sender<Cmd>,
     pending: Arc<Mutex<Pending>>,
-    /// Fires when the connection is gone (socket closed or [`Client::close`]).
-    /// Every waiting call fails with `unavailable` then, so nothing hangs on a dead link.
     closed: CancellationToken,
-    /// The server's close frame (code, reason), once one arrived.
     close_reason: Arc<Mutex<Option<(u16, String)>>>,
-    /// Cancelled once the writer sent its close frame (or gave up).
     sent_close: CancellationToken,
-    /// Closes the connection when the last clone is dropped.
     _drop: Arc<tokio_util::sync::DropGuard>,
 }
 
-/// The daemon refused the token: a 401 handshake (no token sent) or a 4003
-/// close before the welcome (a wrong or revoked token).
 #[derive(Debug)]
 pub struct Unauthorized(pub String);
 
@@ -219,7 +176,6 @@ impl std::fmt::Display for Unauthorized {
 
 impl std::error::Error for Unauthorized {}
 
-/// Whether a [`Client::connect`] error means the token was refused.
 pub fn is_unauthorized(e: &anyhow::Error) -> bool {
     e.downcast_ref::<Unauthorized>().is_some()
         || matches!(
@@ -229,15 +185,10 @@ pub fn is_unauthorized(e: &anyhow::Error) -> bool {
 }
 
 impl Client {
-    /// Connect to `ws://host:port/ws` with a bearer token.
     pub async fn connect(url: &str, token: &str) -> anyhow::Result<Self> {
         Self::connect_with_keepalive(url, token, PING_INTERVAL, IDLE_TIMEOUT).await
     }
 
-    /// [`Client::connect`], pinging every `ping` and closing after `idle`
-    /// without traffic (cluster links use a short one). Traffic is bytes
-    /// read or written on the socket, not whole messages: a 20 MB reply on a
-    /// slow link, or a big upload that holds back the pings, keeps it alive.
     pub async fn connect_with_keepalive(
         url: &str,
         token: &str,
@@ -247,9 +198,6 @@ impl Client {
         Self::dial(url, token, ping, idle, None).await
     }
 
-    /// Redeem invitation `invite` for `token`, a client token this client
-    /// chose ([`crate::auth::is_standard_token`]), and stay connected as it.
-    /// Retrying with the same pair after a lost welcome connects as the token.
     pub async fn redeem(url: &str, invite: &str, token: &str) -> anyhow::Result<Self> {
         Self::dial(url, token, PING_INTERVAL, IDLE_TIMEOUT, Some(invite)).await
     }
@@ -271,15 +219,11 @@ impl Client {
             .to_string();
         let port = req.uri().port_u16().unwrap_or(80);
         let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
-        // TCP_NODELAY, so small messages are not held back by Nagle.
         tcp.set_nodelay(true)?;
         let redeem = invite.map(|i| (i, token));
         Self::over(req, Tracked::new(tcp), ping, idle, redeem).await
     }
 
-    /// [`Client::connect_with_keepalive`] over a byte stream the caller
-    /// already opened (an ET tunnel to the daemon's port, say). `url` only
-    /// fills the request line and `Host` header.
     pub async fn connect_stream<S>(
         url: &str,
         token: &str,
@@ -296,9 +240,6 @@ impl Client {
         Self::over(req, Tracked::new(io), ping, idle, None).await
     }
 
-    /// Connect over the daemon's local Unix socket (`$PASEO_RS_HOME/paseo.sock`).
-    /// No token: the socket's file mode (0600) is the authority, and the
-    /// daemon treats the caller as a client.
     #[cfg(unix)]
     pub async fn connect_unix(path: &std::path::Path) -> anyhow::Result<Self> {
         let stream = tokio::net::UnixStream::connect(path).await?;
@@ -306,8 +247,6 @@ impl Client {
         Self::over(req, Tracked::new(stream), PING_INTERVAL, IDLE_TIMEOUT, None).await
     }
 
-    /// Speak the protocol over an open byte stream. `redeem` is an
-    /// `(invitation, token)` pair the hello redeems.
     async fn over<S>(
         req: tokio_tungstenite::tungstenite::handshake::client::Request,
         io: Tracked<S>,
@@ -341,7 +280,6 @@ impl Client {
                 Some(Ok(Message::Text(t))) => {
                     let m: ServerMsg = serde_json::from_str(&t)?;
                     if let Some(e) = m.err {
-                        // A refused invitation names the TS reason (`invite_used`, ...).
                         if e.code == paseo_protocol::code::UNAUTHORIZED {
                             let reason = e.data.as_ref().and_then(|d| d["reason"].as_str());
                             return Err(Unauthorized(match reason {
@@ -482,7 +420,6 @@ impl Client {
                     };
                     if let Some(tx) = tx {
                         if ends {
-                            // Final message: wait for room off the reader task.
                             tokio::spawn(async move {
                                 let _ = tx.send(ClientEvent::Msg(Box::new(m))).await;
                             });
@@ -491,7 +428,6 @@ impl Client {
                         }
                     }
                 } else if let (Some(id), Some(event)) = (m.id, m.event.clone()) {
-                    // A call event is not the reply: hand it on, or drop it.
                     let tx = crate::lock(&p).call_events.get(&id).cloned();
                     if let Some(tx) = tx {
                         let _ = tx.send(CallEvent {
@@ -513,8 +449,6 @@ impl Client {
                     }
                 }
             }
-            // Connection gone: fail everything outstanding. Cancel first, so
-            // `register` (which checks under the lock) cannot add after this.
             rclosed.cancel();
             *crate::lock(&p) = Pending::default();
         });
@@ -532,39 +466,27 @@ impl Client {
         })
     }
 
-    /// Smoothed round-trip time of this connection's WebSocket keepalives.
     pub fn rtt_ms(&self) -> Option<u32> {
         crate::lock(&self.latency).smoothed_ms
     }
 
-    /// Drop the connection. Pending calls fail and subscriptions end. Dropping
-    /// the last clone of a client does the same.
     pub fn close(&self) {
         self.closed.cancel();
     }
 
-    /// [`Client::close`], then wait (up to a second) until the close frame is
-    /// on the wire. Call it before the process exits, which would otherwise
-    /// drop the socket without one.
     pub async fn shutdown(&self) {
         self.close();
         let _ = tokio::time::timeout(Duration::from_secs(1), self.sent_close.cancelled()).await;
     }
 
-    /// Resolves once the connection is gone.
     pub async fn closed(&self) {
         self.closed.cancelled().await
     }
 
-    /// The server's close code and reason, when it closed the connection
-    /// with one (e.g. 4003 `token revoked`).
     pub fn close_reason(&self) -> Option<(u16, String)> {
         crate::lock(&self.close_reason).clone()
     }
 
-    /// Forget `id` if the request future is dropped before its reply (the
-    /// caller timed out or was cancelled). A subscription is also
-    /// unsubscribed upstream, or the server would keep it running.
     fn in_flight(&self, id: u64, sub: bool) -> InFlight<'_> {
         InFlight {
             client: self,
@@ -574,11 +496,8 @@ impl Client {
         }
     }
 
-    /// Wait for a reply unless the connection dies first.
     async fn wait(&self, id: u64, rx: oneshot::Receiver<ServerMsg>) -> ApiResult<ServerMsg> {
         let lost = || ApiError::unavailable("connection closed");
-        // Biased: a reply that arrived before the close frame (a call that
-        // revokes its own token) is the answer, not a lost connection.
         let r = tokio::select! {
             biased;
             r = rx => r.map_err(|_| lost()),
@@ -594,7 +513,6 @@ impl Client {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Add waiters for `id`, unless the connection is already gone.
     fn register(
         &self,
         id: u64,
@@ -638,8 +556,6 @@ impl Client {
         self.call_inner(method, params, host, None).await
     }
 
-    /// Like [`Client::call`], also passing the call's events (`{id, event, data}` frames) to
-    /// `events` as they arrive. They all arrive before this returns.
     pub async fn call_with_events(
         &self,
         method: &str,
@@ -717,7 +633,6 @@ impl Client {
         self.send(ClientMsg::unsub(sub)).await
     }
 
-    /// Send bytes on an upload channel the daemon allocated; `end` closes it.
     pub async fn upload(&self, channel: u16, data: Bytes, end: bool) -> ApiResult<()> {
         self.tx
             .send(Cmd::Upload(channel, data, end))
@@ -726,7 +641,6 @@ impl Client {
     }
 }
 
-/// See [`Client::in_flight`].
 struct InFlight<'a> {
     client: &'a Client,
     id: u64,
@@ -752,9 +666,6 @@ impl Drop for InFlight<'_> {
     }
 }
 
-/// Hand an event to a subscription without waiting. A full buffer drops the
-/// subscription: it gets a synthetic `resync` once there is room, and the
-/// server is told to unsubscribe.
 fn deliver(
     pending: &Mutex<Pending>,
     cmds: &mpsc::Sender<Cmd>,
@@ -796,7 +707,6 @@ mod tests {
         }
     }
 
-    /// Map `ch` to a new subscription `sid` and return its event receiver.
     fn subscribe(rd: &mut Reader, sid: u64, ch: u16) -> mpsc::Receiver<ClientEvent> {
         let (tx, rx) = mpsc::channel(1);
         crate::lock(&rd.pending).subs.insert(sid, tx);
@@ -823,13 +733,11 @@ mod tests {
         }
         assert_eq!(rd.dec.decoder_count(), 3);
 
-        // Unsubscribe / forget, and a resync or closed message.
         crate::lock(&rd.pending).drop_sub(1);
         crate::lock(&rd.pending).drop_sub(2);
         rd.reap();
         assert_eq!(rd.dec.decoder_count(), 1);
 
-        // A slow subscriber dropped by `deliver`.
         let (cmds, _cmd_rx) = mpsc::channel(4);
         let full = crate::lock(&rd.pending).subs.get(&3).cloned();
         let full = full.ok_or_else(|| anyhow::anyhow!("sub 3"))?;
@@ -847,15 +755,11 @@ mod tests {
         rd.reap();
         assert_eq!(rd.dec.decoder_count(), 0);
 
-        // Stale frames on an unmapped channel never open a decoder.
         assert!(decode(&mut rd, &frame(&mut enc, 3, b"late")?).is_none());
         assert_eq!(rd.dec.decoder_count(), 0);
         Ok(())
     }
 
-    /// The server closes a channel's encoder when its subscription ends and
-    /// starts a fresh zstd frame when it reuses the id. A decoder left
-    /// mid-frame would fail with "Data corruption detected".
     #[test]
     fn a_reused_channel_decodes_with_a_fresh_decoder() -> anyhow::Result<()> {
         let mut enc = ChannelCodecs::default();
@@ -864,12 +768,10 @@ mod tests {
         assert!(decode(&mut rd, &frame(&mut enc, 7, b"first stream")?).is_some());
         enc.close(7);
 
-        // The old mapping is overwritten, with no unsubscribe in between.
         let _b = subscribe(&mut rd, 2, 7);
         let p = decode(&mut rd, &frame(&mut enc, 7, b"second stream")?);
         assert_eq!(p.as_deref(), Some(&b"second stream"[..]));
 
-        // And after an unsubscribe that the reader has not reaped yet.
         crate::lock(&rd.pending).drop_sub(2);
         enc.close(7);
         let _c = subscribe(&mut rd, 3, 7);

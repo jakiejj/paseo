@@ -1,4 +1,3 @@
-//! Local-only build orchestration. No daemon RPC can execute project recipes.
 #![cfg(unix)]
 mod builds;
 mod cache;
@@ -50,7 +49,6 @@ enum Action {
         revision: Option<String>,
         /// Build a trunk revision into an empty target and publish it as the
         /// snapshot new checkouts start from.
-        // A flag, not a recipe field: installed binaries reject unknown fields.
         #[arg(long)]
         seed: bool,
     },
@@ -120,8 +118,6 @@ fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
     ensure!(p.starts_with(root), "path outside build root: {relative}");
     Ok(p)
 }
-/// The remote this checkout's work lands on, and its URL. In a fork's checkout `origin` can be
-/// the upstream repository, so a remote named `fork` wins.
 fn home_remote(repo: &Path) -> Result<Option<(&'static str, String)>> {
     for remote in ["fork", "origin"] {
         if let Ok(url) = output(git(repo)?.args(["remote", "get-url", remote])) {
@@ -136,14 +132,12 @@ fn project_url(repo: &Path) -> Result<String> {
 fn project_key(repo: &Path) -> Result<String> {
     Ok(digest([project_url(repo)?.as_bytes()]))
 }
-/// The repository's name for people. A URL can hold credentials, so never show all of it.
 fn project_name(repo: &Path) -> Result<String> {
     let url = project_url(repo)?;
     let name = url.trim_end_matches('/').rsplit(['/', ':']).next();
     Ok(name.unwrap_or_default().trim_end_matches(".git").to_owned())
 }
 
-// Only look up repository metadata on hosts with local toolchain overrides.
 fn local_project(pool: &Pool) -> Option<String> {
     if !pool.root.join("toolchains").is_dir() {
         return None;
@@ -193,8 +187,6 @@ async fn run_child(mut cmd: Command, leases: &[Lease]) -> Result<i32> {
             .env("PASEO_BUILD_PERMIT", &heavy.path)
             .env("PASEO_BUILD_OWNER", &heavy.nonce);
     }
-    // A process may only start writing after the supervisor has recorded its
-    // group under every lease. EOF on the pipe aborts an orphaned launcher.
     let mut launch = Command::new("/bin/sh");
     launch
         .args(["-c", r#"read -r go && exec "$@""#, "build"])
@@ -232,7 +224,6 @@ async fn run_child(mut cmd: Command, leases: &[Lease]) -> Result<i32> {
     _=interrupt.recv()=>None,
     _=hup.recv()=>None,
     };
-    // Detached helpers must never outlive a writable slot. Only signal this job's group.
     if kill_process_group(pid, Signal::TERM).is_ok() {
         tokio::time::sleep(Duration::from_millis(450)).await;
         let _ = kill_process_group(pid, Signal::KILL);
@@ -267,15 +258,12 @@ fn root() -> Result<PathBuf> {
     }
     anyhow::bail!("run inside a jj or Git checkout")
 }
-/// The project and checkout a command runs in, as far as they are known.
 fn caller() -> (String, Option<PathBuf>) {
     let repo = root().ok();
     let project = repo.as_deref().and_then(|r| project_key(r).ok());
     (project.unwrap_or_default(), repo)
 }
 fn git(repo: &Path) -> Result<Command> {
-    // Git archive is not in the interactive jj shim's allowlist. All
-    // internal calls use fixed read-only verbs and a resolved revision.
     let mut cmd = Command::new(std::env::var_os("PASEO_GIT_REAL").unwrap_or_else(|| "git".into()));
     cmd.current_dir(repo);
     if repo.join(".jj").exists() && !repo.join(".git").exists() {
@@ -317,7 +305,6 @@ fn archive(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
         .stdout(Stdio::piped())
         .spawn()?;
     let mut tar = tar::Archive::new(child.stdout.take().context("archive pipe")?);
-    // A slot may next build an older revision. Cargo relies on source mtimes.
     tar.set_preserve_mtime(false);
     let unpack = tar.unpack(dest);
     let status = child.wait()?;
@@ -326,7 +313,6 @@ fn archive(repo: &Path, rev: &str, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The ref of the branch this checkout's work lands on, as last fetched.
 fn trunk(repo: &Path) -> Result<Option<String>> {
     let Some((remote, _)) = home_remote(repo)? else {
         return Ok(None);
@@ -338,7 +324,6 @@ fn trunk(repo: &Path) -> Result<Option<String>> {
     ))
 }
 
-/// Only what is on the trunk may seed other checkouts.
 fn on_trunk(repo: &Path, rev: &str) -> Result<bool> {
     let Some(trunk) = trunk(repo)? else {
         return Ok(false);
@@ -350,7 +335,6 @@ fn on_trunk(repo: &Path, rev: &str) -> Result<bool> {
         .success())
 }
 
-/// The compiler this Cargo command will use, `+toolchain` and overrides included.
 fn rustc(cmd: &Command) -> Result<String> {
     let mut rustc = Command::new("rustc");
     if let Some(toolchain) = cmd
@@ -372,7 +356,6 @@ fn rustc(cmd: &Command) -> Result<String> {
     output(rustc.arg("-vV"))
 }
 
-/// Deploys and labelled builds never read a snapshot.
 fn may_adopt() -> bool {
     let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     std::env::var_os("PASEO_BUILD_SEED").is_none_or(|v| v != "0")
@@ -403,8 +386,6 @@ async fn adopt(
     }
 }
 
-/// Run one command under its leases and log it. `checkout` is the project of a command in the
-/// caller's own checkout, whose missing target can start from a snapshot.
 async fn run_job(
     pool: &Pool,
     project: &str,
@@ -437,7 +418,6 @@ async fn run_job(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    // A command without its own directory runs in the caller's, which is this process's.
     let cwd = cmd
         .get_current_dir()
         .map(Path::to_path_buf)
@@ -474,18 +454,12 @@ async fn run_job(
     Ok(code)
 }
 
-/// `npm ci`, whose result the checkouts share. These flags change what npm prints or when it
-/// rechecks its download cache, while the lockfile fixes the packages. Any other flag can change
-/// what it installs.
 fn shared_install(cmd: &Command) -> bool {
     let mut args = cmd.get_args();
     args.next().is_some_and(|a| a == "ci")
         && args.all(|a| a == "--no-audit" || a == "--no-fund" || a == "--prefer-offline")
 }
 
-/// What `builds.jsonl` says a job ran. Arguments can hold secrets (`sh -c 'TOKEN=… cmd'`,
-/// `--token …`), so only Cargo's are logged, up to `--` and without `--config`. For any other
-/// program the log has its name and a plain first word such as `run` or `install`.
 fn describe(cmd: &Command) -> String {
     let program = Path::new(cmd.get_program())
         .file_name()
@@ -551,9 +525,6 @@ fn inherited(pool: &Pool) -> Result<bool> {
     Ok(named_permit(pool)? || inside_permit(pool)?)
 }
 
-/// Whether an ancestor of this process is the job of a held heavy permit. Turbo's strict mode
-/// drops the variables [`named_permit`] reads. Without this, its tasks queued for a second permit
-/// while their own job held one, until every permit was held by a job waiting for another.
 #[cfg(unix)]
 fn inside_permit(pool: &Pool) -> Result<bool> {
     let mut jobs = Vec::new();
@@ -579,7 +550,6 @@ fn inside_permit(pool: &Pool) -> Result<bool> {
         .collect();
     let own = std::process::id().to_string();
     let mut pid = own.as_str();
-    // Bounded: the table is not one instant, so reused ids could form a loop.
     for _ in 0..parents.len() {
         if jobs.iter().any(|job| job == pid) {
             return Ok(true);
@@ -597,7 +567,6 @@ fn inside_permit(_: &Pool) -> Result<bool> {
     Ok(false)
 }
 
-/// Whether the environment names a heavy permit that is still held by the same owner.
 fn named_permit(pool: &Pool) -> Result<bool> {
     let Some(path) = std::env::var_os("PASEO_BUILD_PERMIT").map(PathBuf::from) else {
         return Ok(false);
@@ -616,7 +585,6 @@ fn named_permit(pool: &Pool) -> Result<bool> {
     Ok(false)
 }
 fn recipe_section(text: &str) -> Result<Option<serde_json::Value>> {
-    // Editors on Windows may start the file with a UTF-8 byte order mark.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut json: serde_json::Value = serde_json::from_str(text)?;
     Ok(json
@@ -745,7 +713,6 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
     } else {
         None
     };
-    // The archive and Cargo metadata checks below still determine what can be reused.
     let preference = if !seed
         && recipe.installs.is_empty()
         && recipe
@@ -774,7 +741,6 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
     fs::create_dir(&root)?;
     fs::create_dir(&tmp)?;
     eprintln!("build pool: {name} {rev} in {}", slot.display());
-    // A slot target holds units from older trees, so a snapshot comes from an empty one.
     let target = if seed {
         job.0.join("target")
     } else {
@@ -788,7 +754,6 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
             return Ok(code);
         }
     }
-    // Built as each step starts: an earlier step may create a later one's folder.
     let prepare = |step: &Step| -> Result<Command> {
         let mut cmd = project_command(pool, &project, step.cmd.first().context("empty command")?)?;
         cmd.args(&step.cmd[1..]);
@@ -802,7 +767,6 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
                     .join(digest([&step.dir])),
             )
             .env("CARGO_TARGET_DIR", &target);
-        // Only a published binary shows the label, and a new one recompiles every crate.
         if recipe.outputs.is_empty() {
             cmd.env_remove("PASEO_BUILD_REVISION")
                 .env_remove("PASEO_BUILD_STAMP");
@@ -815,8 +779,6 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
         }
         Ok(cmd)
     };
-    // The one Cargo workspace every step builds. Another one can hold packages with equal names, and
-    // a script or an install can read files nobody records, so those get no reuse.
     let mut cargo = None;
     if installs.is_empty() {
         for step in &recipe.steps {
@@ -842,7 +804,6 @@ async fn recipe(pool: &Pool, name: &str, requested: Option<&str>, seed: bool) ->
         !seed || workspace.is_some(),
         "--seed needs a recipe whose steps all build one Cargo workspace"
     );
-    // Beside the targets it describes, so clearing them clears it too.
     let list = slot.join("targets").join(format!("{project}.sources"));
     let mut tree = None;
     if seed {

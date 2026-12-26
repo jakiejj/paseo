@@ -1,10 +1,3 @@
-//! The `local` engine (the TS `providers/local/`): Silero turn detection, and offline
-//! speech-to-text and text-to-speech from the sherpa-onnx models in the models directory. The
-//! models run in the speech worker process (`paseo-speech-local`); nothing here needs a key.
-//!
-//! Site fields, as in TS: `model` picks the catalog model (default Parakeet v2 for speech-to-text,
-//! Kokoro for text-to-speech), and text-to-speech reads `speakerId` and `speed`.
-
 use std::sync::Arc;
 
 use paseo_plugin::{
@@ -33,7 +26,6 @@ fn kind(part: SpeechPart) -> Option<ModelKind> {
     }
 }
 
-/// The catalog model a site names, or the default for its kind.
 fn site_model(site: &SpeechSite, kind: ModelKind) -> anyhow::Result<&'static str> {
     match site.str("model") {
         None => Ok(catalog::default_model(kind).id),

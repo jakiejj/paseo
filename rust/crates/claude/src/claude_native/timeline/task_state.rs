@@ -1,7 +1,4 @@
-#![allow(dead_code)] // The live timeline and the history replay call it as their turns land.
-
-//! Port of `task-state.ts`: Claude's todo list, kept from its `TodoWrite` snapshots and its
-//! `TaskCreate`, `TaskUpdate` and `TaskList` results, as the `plan` the timeline shows.
+#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +6,6 @@ use serde_json::{Map, Value, json};
 
 use super::super::js::{trim, trimmed};
 
-/// A task's status: what `taskStatus` keeps (`deleted` is never stored).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Status {
     Pending,
@@ -19,7 +15,6 @@ enum Status {
 }
 
 impl Status {
-    /// `taskStatus`: the three names Claude uses, `deleted` included; anything else is pending.
     fn of(value: Option<&Value>) -> Status {
         match value.and_then(Value::as_str) {
             Some("completed") => Status::Completed,
@@ -44,8 +39,6 @@ struct Task {
     text: String,
     status: Status,
     active_form: Option<String>,
-    /// A legacy task without an id takes one after its other fields (`{...item, id}`), which
-    /// shows in the order the task's fields are written.
     id_last: bool,
 }
 
@@ -55,14 +48,12 @@ impl Task {
     }
 }
 
-/// A task call the state is waiting for the result of (`PendingTaskTool`).
 #[derive(Debug, Clone)]
 struct PendingCall {
     name: &'static str,
     input: Map<String, Value>,
 }
 
-/// The tasks by id, in the order they were first set.
 #[derive(Debug, Default)]
 pub struct TaskState {
     tasks: Vec<Task>,
@@ -74,7 +65,6 @@ fn record(value: &Value) -> Option<&Map<String, Value>> {
     value.as_object()
 }
 
-/// `toolUses`: the message's `tool_use` blocks.
 fn tool_uses(message: &Value) -> Vec<&Value> {
     message["message"]["content"]
         .as_array()
@@ -84,14 +74,12 @@ fn tool_uses(message: &Value) -> Vec<&Value> {
         .collect()
 }
 
-/// `toolResultId`: the id of the message's first `tool_result` block.
 fn tool_result_id(message: &Value) -> Option<String> {
     let blocks = message["message"]["content"].as_array()?;
     let first = blocks.iter().find(|b| b["type"] == "tool_result")?;
     trimmed(&first["tool_use_id"])
 }
 
-/// `structuredResult`: the message's structured tool result.
 fn structured_result(message: &Value) -> Option<&Map<String, Value>> {
     record(&message["toolUseResult"]).or_else(|| record(&message["tool_use_result"]))
 }
@@ -107,7 +95,6 @@ fn task_tool_name(name: &str) -> Option<&'static str> {
 }
 
 impl TaskState {
-    /// Port of `observe`: the todo snapshot this message changes, if any.
     pub fn observe(&mut self, message: &Value) -> Option<Value> {
         record(message)?;
         let mut snapshot = None;
@@ -139,8 +126,6 @@ impl TaskState {
             .or(snapshot)
     }
 
-    /// Port of `reset`.
-    /// The state a new session or a replayed transcript starts from.
     #[allow(dead_code)]
     pub fn reset(&mut self) {
         self.tasks.clear();
@@ -148,7 +133,6 @@ impl TaskState {
         self.applied.clear();
     }
 
-    /// Port of `replaceLegacyTodos`: a `TodoWrite` snapshot replaces the list.
     fn replace_legacy_todos(&mut self, value: &Value) -> Value {
         self.tasks.clear();
         if let Some(items) = value.as_array() {
@@ -156,7 +140,6 @@ impl TaskState {
                 let Some(item) = to_task(task_value) else {
                     continue;
                 };
-                // A task without an id takes its position in the list (`legacy:<index>`).
                 let id_last = item.id.is_empty();
                 let id = if id_last {
                     format!("legacy:{index}")
@@ -176,7 +159,6 @@ impl TaskState {
         self.snapshot()
     }
 
-    /// Port of `applyResult`.
     fn apply_result(
         &mut self,
         call: &PendingCall,
@@ -193,7 +175,6 @@ impl TaskState {
         }
     }
 
-    /// Port of `applyCreate`.
     fn apply_create(
         &mut self,
         input: &Map<String, Value>,
@@ -220,7 +201,6 @@ impl TaskState {
         Some(self.snapshot())
     }
 
-    /// Port of `applyUpdate`.
     fn apply_update(
         &mut self,
         input: &Map<String, Value>,
@@ -229,7 +209,6 @@ impl TaskState {
         let id = trimmed(field(input, "taskId"))
             .or_else(|| result.and_then(|r| trimmed(field(r, "taskId"))))?;
         let index = self.tasks.iter().position(|t| t.id == id)?;
-        // `input.status ?? result.statusChange.to`, and retained when both are absent.
         let status_value = non_null(input.get("status")).or_else(|| {
             result
                 .and_then(|r| r.get("statusChange"))
@@ -255,7 +234,6 @@ impl TaskState {
         Some(self.snapshot())
     }
 
-    /// Port of `applyList`.
     fn apply_list(&mut self, result: Option<&Map<String, Value>>) -> Option<Value> {
         let tasks = result?.get("tasks")?.as_array()?;
         self.tasks.clear();
@@ -277,14 +255,12 @@ impl TaskState {
         Some(self.snapshot())
     }
 
-    /// Port of `snapshot`: the `todo` timeline item.
     fn snapshot(&self) -> Value {
         let items: Vec<Value> = self.tasks.iter().map(task_json).collect();
         json!({"type": "todo", "items": items})
     }
 }
 
-/// A field of an object read as JS does: a missing key is `undefined`, read here as null.
 fn field<'a>(map: &'a Map<String, Value>, key: &str) -> &'a Value {
     map.get(key).unwrap_or(&Value::Null)
 }
@@ -293,7 +269,6 @@ fn non_null(value: Option<&Value>) -> Option<&Value> {
     value.filter(|v| !v.is_null())
 }
 
-/// Port of `toTaskItem`. Tasks without an id keep an empty one here; the caller decides.
 fn to_task(value: &Value) -> Option<Task> {
     let task = record(value)?;
     let text = trimmed(&task.get("subject").cloned().unwrap_or(Value::Null))
@@ -317,7 +292,6 @@ fn to_task(value: &Value) -> Option<Task> {
     })
 }
 
-/// `tasks.set(id, item)`: a task keeps its place when its id is set again.
 fn set_task(tasks: &mut Vec<Task>, task: Task) {
     match tasks.iter_mut().find(|t| t.id == task.id) {
         Some(existing) => *existing = task,

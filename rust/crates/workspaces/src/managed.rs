@@ -1,5 +1,3 @@
-//! A managed directory has no owning project. The RS protocol and SQLite both
-//! require a string, so reserve the empty id (real project ids start with prj_).
 use super::*;
 
 pub(super) async fn contains(ctx: &Ctx, path: &Path) -> bool {
@@ -101,7 +99,6 @@ pub(super) async fn create(ctx: &Ctx, caller: &Caller, input: Directory) -> ApiR
             .map(|agent| MessageOrigin::source("agent", agent))
             .or_else(paseo_core::origin::current),
     };
-    // Finish a disconnected request so a retry can recover it by op.
     let ctx = ctx.clone();
     tokio::spawn(async move {
         let _guard = guard;
@@ -112,7 +109,6 @@ pub(super) async fn create(ctx: &Ctx, caller: &Caller, input: Directory) -> ApiR
         }
         if let Err(error) = store::insert_workspace(&ctx, &workspace, insert).await {
             if owned {
-                // Never remove files that arrived between allocation and rollback.
                 let _ = tokio::fs::remove_dir(path).await;
             }
             return Err(error);
@@ -124,12 +120,9 @@ pub(super) async fn create(ctx: &Ctx, caller: &Caller, input: Directory) -> ApiR
 }
 
 pub(super) fn owned(w: &Workspace) -> bool {
-    // Initializing jj inside the directory changes checkout metadata, not ownership.
     w.created_by_daemon && w.project_id.is_empty() && w.kind == WorkspaceKind::Main
 }
 
-// Match resolveOwnedManagedWorkspaceRoot in the TS daemon. Never follow a
-// replacement symlink, even when the caller confirmed deletion.
 pub(super) async fn root(ctx: &Ctx, w: &Workspace) -> ApiResult<Option<PathBuf>> {
     if !owned(w) || !valid_id(&w.id) {
         return Ok(None);
@@ -189,7 +182,6 @@ pub(super) async fn dispose(ctx: &Ctx, w: &Workspace, force: bool) -> ApiResult<
     let Some(path) = disposable(ctx, w).await? else {
         return Ok(());
     };
-    // rmdir atomically preserves anything written since inspection.
     let result = if force {
         tokio::fs::remove_dir_all(&path).await
     } else {

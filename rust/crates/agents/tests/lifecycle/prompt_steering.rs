@@ -1,17 +1,11 @@
-//! Steering agy, which takes a `session/prompt` sent during a turn into that turn
-//! (`runtime/prompt_lane.rs`). TS: `packages/plugin/src/server/acp.test.ts`,
-//! "deferTurnOnRunningTools with steerPendingPrompt".
-
 use super::*;
 
-/// An Antigravity turn whose fake agy answers only what the test tells it to.
 struct Turn {
     e: Env,
     id: String,
 }
 
 impl Turn {
-    /// A turn running on the prompt "initial", which agy has received.
     async fn open() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
         std::fs::create_dir(dir.path().join("repo"))?;
@@ -38,7 +32,6 @@ impl Turn {
         Ok(t)
     }
 
-    /// The prompts agy received, by their last text block (the daemon's own come first).
     fn prompts(&self) -> Vec<String> {
         self.e
             .log()
@@ -81,7 +74,6 @@ impl Turn {
             "content": {"type": "text", "text": text}}}))
     }
 
-    /// agy's sign that a reply is complete.
     fn usage(&self) -> anyhow::Result<()> {
         self.step(json!({"update": {"sessionUpdate": "usage_update", "used": 150, "size": 1000}}))
     }
@@ -95,7 +87,6 @@ impl Turn {
         Ok(())
     }
 
-    /// Wait until the timeline shows `text` in a reply.
     async fn shows(&self, text: &str) -> anyhow::Result<()> {
         for _ in 0..400 {
             if self.replies().await?.iter().any(|r| r.contains(text)) {
@@ -122,7 +113,6 @@ impl Turn {
             .collect())
     }
 
-    /// The turn goes on: it did not end while the daemon handled everything sent so far.
     async fn still_running(&self) -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_millis(500)).await;
         let items = self.e.items(&self.id).await?;
@@ -133,7 +123,6 @@ impl Turn {
         Ok(())
     }
 
-    /// Wait for the end of the turn: the only one, for `reason`.
     async fn ends(&self, reason: &str) -> anyhow::Result<()> {
         let agent = self.e.wait(&self.id).await?;
         anyhow::ensure!(agent.status == AgentStatus::Idle, "{:?}", agent.status);
@@ -157,7 +146,6 @@ impl Turn {
 const UNSENT: &str = "Follow-up prompt failed: The turn ended before this follow-up was sent.";
 const REJECTED: &str = "Follow-up prompt failed: model overloaded";
 
-/// TS: "keeps both workers running across an acknowledged steer and two more follow-ups".
 #[tokio::test]
 async fn steers_join_the_turn_two_prompts_at_a_time() -> anyhow::Result<()> {
     let t = Turn::open().await?;
@@ -211,8 +199,6 @@ async fn steers_join_the_turn_two_prompts_at_a_time() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS: "finishes immediately after the last reply when no tool is open" and "keeps the running
-/// tool on a single steer even if that steer answers first".
 #[tokio::test]
 async fn the_last_answer_ends_a_turn_with_no_open_tool() -> anyhow::Result<()> {
     for steer_first in [false, true] {
@@ -231,8 +217,6 @@ async fn the_last_answer_ends_a_turn_with_no_open_tool() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS: "waits for the background reply when a later steer overlaps tool completion" and
-/// "separates an unlabelled background reply sent immediately after a steer response".
 #[tokio::test]
 async fn a_background_reply_after_a_steer_is_waited_for_and_kept_apart() -> anyhow::Result<()> {
     let t = Turn::open().await?;
@@ -257,7 +241,6 @@ async fn a_background_reply_after_a_steer_is_waited_for_and_kept_apart() -> anyh
     Ok(())
 }
 
-/// TS: "drains Stop without sending queued steers".
 #[tokio::test]
 async fn stop_reports_the_steers_it_did_not_send() -> anyhow::Result<()> {
     for handoff in [false, true] {
@@ -286,7 +269,6 @@ async fn stop_reports_the_steers_it_did_not_send() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS: "initial $initial, steer $steer" (without its refusals, which TS's transformer fails).
 #[tokio::test]
 async fn both_answers_decide_how_the_turn_ends() -> anyhow::Result<()> {
     let case = |initial: &'static str, steer: &'static str, first: usize| async move {
@@ -296,8 +278,6 @@ async fn both_answers_decide_how_the_turn_ends() -> anyhow::Result<()> {
         t.received(&["initial", "A"]).await?;
         let reasons = [initial, steer];
         t.respond(first, reasons[first])?;
-        // B goes out in the place of the answered prompt, unless that answer ends the turn: a
-        // token limit does for the turn's own prompt, not for a steer.
         let ending = reasons[first] == "cancelled" || (first == 0 && initial == "max_tokens");
         if !ending {
             t.received(&["initial", "A", "B"]).await?;
@@ -329,8 +309,6 @@ async fn both_answers_decide_how_the_turn_ends() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS: "ignores a superseded token limit" and "keeps a token limit if the newer steer is
-/// rejected".
 #[tokio::test]
 async fn the_newest_answered_steer_decides_on_a_token_limit() -> anyhow::Result<()> {
     for first in [1, 2] {
@@ -357,7 +335,6 @@ async fn the_newest_answered_steer_decides_on_a_token_limit() -> anyhow::Result<
     Ok(())
 }
 
-/// TS: "releases the right steer after a RPC error".
 #[tokio::test]
 async fn a_rejected_steer_lets_the_next_one_go() -> anyhow::Result<()> {
     let t = Turn::open().await?;
@@ -376,9 +353,6 @@ async fn a_rejected_steer_lets_the_next_one_go() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// TS: "reports an unsent steer after error and drains the sent one", "retains a transformer
-/// failure from the steer when the original finishes normally" and "reports accepted unsent
-/// steers ... on unexpected transport close".
 #[tokio::test]
 async fn a_failed_prompt_fails_the_turn_and_reports_unsent_steers() -> anyhow::Result<()> {
     for how in ["reject", "error reply", "exit"] {
@@ -416,7 +390,6 @@ async fn a_failed_prompt_fails_the_turn_and_reports_unsent_steers() -> anyhow::R
     Ok(())
 }
 
-/// With no turn left to join, a steer is the next prompt.
 #[tokio::test]
 async fn a_steer_after_the_turn_is_a_prompt() -> anyhow::Result<()> {
     let t = Turn::open().await?;

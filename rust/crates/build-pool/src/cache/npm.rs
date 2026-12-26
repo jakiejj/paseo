@@ -1,4 +1,3 @@
-//! Reuse a recipe's root npm install in a checkout. Never infer lifecycle inputs.
 use super::*;
 use std::{collections::BTreeSet, os::unix::ffi::OsStrExt};
 
@@ -27,8 +26,6 @@ impl Checkout {
             !install.private && installs.all(|i| !i.private && i.inputs == install.inputs),
             "private or conflicting npm recipes"
         );
-        // Use source paths like the recipe archive. Generated dist/package.json
-        // files would otherwise give a different key after the first build.
         let list = crate::git(root)?
             .arg("--work-tree")
             .arg(root)
@@ -38,7 +35,6 @@ impl Checkout {
                 "core.fsmonitor=false",
                 "ls-files",
                 "--cached",
-                // Unmerged stages share one working file, even before git add.
                 "--deduplicate",
                 "--others",
                 "--exclude-standard",
@@ -116,8 +112,6 @@ impl Checkout {
         Ok(dirs)
     }
 
-    // Stage every clone before moving even one populated directory. Keep the
-    // backups on the same volume until all renames have succeeded.
     fn restore(&self, root: &Path) -> Result<()> {
         let manifest = self.entry.join("paths.json");
         let paths: BTreeSet<PathBuf> = serde_json::from_slice(&fs::read(&manifest)?)?;
@@ -172,8 +166,6 @@ impl Checkout {
     }
 }
 
-/// Called only during creation, before the new checkout is handed to its user.
-/// Never run installs or wait for a writer from the daemon.
 pub fn restore_new_workspace(root: &Path) -> Result<()> {
     let root = root.canonicalize()?;
     let pool = Pool::open()?;
@@ -212,7 +204,6 @@ pub(crate) async fn interactive(
     }
     let (checkout, _writer) = match prepare(pool, project, &root).await {
         Ok(None) => {
-            // The recipe suppresses Git hook setup in its private archive.
             let mut hooks = crate::project_command(
                 pool,
                 project,
@@ -239,8 +230,6 @@ pub(crate) async fn interactive(
         );
         let mut dirs = Vec::new();
         for dir in checkout.installed(&root)? {
-            // npm ci leaves empty directories where a previous install had
-            // nested dependencies. An archive install would omit these.
             if fs::read_dir(&dir)?.next().transpose()?.is_some() {
                 dirs.push(dir);
             }

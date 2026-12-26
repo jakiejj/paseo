@@ -1,19 +1,3 @@
-//! Sessions continued outside Paseo (V12). Claude Code (`claude --resume`)
-//! and Codex (`codex resume`) append a resumed session's turns to the same
-//! transcript `agent.sessions.list` and `agent.import` read. For every live
-//! Claude or Codex agent with a session id, the transcript's directory is
-//! watched (inotify / FSEvents through `notify`, no polling); after a quiet
-//! [`DEBOUNCE`] the lines appended since the last look become timeline items
-//! marked `external: true`, followed by a `turn_end`.
-//!
-//! The adapter Paseo runs writes the same file. Writes seen while Paseo
-//! drives the session (a turn in flight, or the adapter active within
-//! `OWN_WRITE_GRACE`; an imported or finished agent's adapter may sit idle)
-//! are its own: they only move the read offset
-//! (kept per agent in `external_sessions`, so turns made while the daemon was
-//! down are imported at the next start). A transcript first seen is taken as
-//! read up to its end: its history came in through `session/load`.
-
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -35,13 +19,8 @@ use crate::runtime::{AGENTS_TOPIC, Agents};
 use crate::sessions;
 use crate::timeline::tool_detail;
 
-/// Quiet time after the last write before new lines are read: a turn's
-/// records arrive in a burst.
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
-/// An agent whose transcript was not found is looked up again at most this
-/// often (agents upsert on every status change).
 const RETRY_MISSING: Duration = Duration::from_secs(60);
-/// Most bytes read per look; a longer backlog is read over several looks.
 const MAX_READ: u64 = 32 << 20;
 
 pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
@@ -55,7 +34,6 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Start following transcripts; ends with `ctx.cancel`.
 pub fn spawn(ctx: Ctx, agents: Arc<Agents>) {
     tokio::spawn(async move {
         if let Err(e) = run(ctx, agents).await {
@@ -65,8 +43,6 @@ pub fn spawn(ctx: Ctx, agents: Arc<Agents>) {
 }
 
 struct Tracked {
-    /// The provider and session followed: another (`agent.provider.switch`)
-    /// means another transcript.
     session: (String, String),
     path: PathBuf,
     dir: PathBuf,
@@ -78,7 +54,6 @@ struct State {
     ctx: Ctx,
     agents: Arc<Agents>,
     watcher: notify::RecommendedWatcher,
-    /// Watched directories and how many tracked transcripts are in each.
     dirs: HashMap<PathBuf, usize>,
     tracked: HashMap<String, Tracked>,
     missing: HashMap<String, Instant>,
@@ -91,7 +66,6 @@ async fn run(ctx: Ctx, agents: Arc<Agents>) -> anyhow::Result<()> {
             let _ = fs_tx.send(ev);
         }
     })?;
-    // Listen before the first reconcile, so no agent change is missed.
     let mut changes = ctx.changes.listen();
     let mut st = State {
         ctx: ctx.clone(),
@@ -197,8 +171,6 @@ impl State {
             self.missing.insert(a.id.clone(), Instant::now());
             return;
         };
-        // File events carry the canonical path (macOS reports /private/var for /var, the temp
-        // dir's form), and changes are matched by equality, so track the canonical path too.
         let path = path.canonicalize().unwrap_or(path);
         let Some(dir) = path.parent().map(Path::to_path_buf) else {
             return;
@@ -251,8 +223,6 @@ impl State {
     }
 }
 
-/// Whether the agent's own adapter is what writes the transcript now.
-/// One agent's transcript: catch up, then read after each burst of writes.
 async fn follow(
     ctx: Ctx,
     agents: Arc<Agents>,
@@ -269,8 +239,6 @@ async fn follow(
             () = cancel.cancelled() => return,
             ev = rx.recv() => if ev.is_none() { return },
         }
-        // Checked at each write, not only after the quiet time: the adapter
-        // may have exited by then.
         let mut own = agents.driving(&id).await;
         loop {
             tokio::select! {
@@ -298,8 +266,6 @@ async fn sync_logged(ctx: &Ctx, agents: &Agents, id: &str, provider: &str, path:
     }
 }
 
-/// Read what was appended since the last look; import it unless `own`.
-/// Returns how many items were added.
 async fn sync(
     ctx: &Ctx,
     agents: &Agents,
@@ -342,7 +308,6 @@ async fn sync(
                 json!({"reason": "end_turn", "external": true}),
             ));
             let n = items.len();
-            // Refused while Paseo drives the session: the lines are its own.
             if agents.append_external(id, items).await? {
                 added = n;
             }
@@ -364,8 +329,6 @@ async fn sync(
     Ok(added)
 }
 
-/// `(new offset, complete lines after from)`. Without `from` (first sight):
-/// the end, nothing read. A file shorter than `from` was rewritten: its end.
 fn read_new(path: &Path, from: Option<u64>) -> std::io::Result<(u64, Vec<u8>)> {
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -379,13 +342,11 @@ fn read_new(path: &Path, from: Option<u64>) -> std::io::Result<(u64, Vec<u8>)> {
     f.seek(SeekFrom::Start(from))?;
     let mut buf = vec![];
     f.take(MAX_READ).read_to_end(&mut buf)?;
-    // A line still being written waits for the next look.
     let keep = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     buf.truncate(keep);
     Ok((from + keep as u64, buf))
 }
 
-/// The items `record` makes of each JSON line in `bytes`.
 pub(crate) fn items(
     bytes: &[u8],
     record: impl Fn(&Value, &mut Vec<(TimelineKind, Value)>),
@@ -401,7 +362,6 @@ pub(crate) fn items(
         .collect()
 }
 
-/// A timeline item as a transcript reads it: its kind as the snake_case name.
 pub(crate) fn transcript_item(kind: TimelineKind, data: Value) -> TranscriptItem {
     TranscriptItem {
         kind: serde_json::to_value(kind)
@@ -412,8 +372,6 @@ pub(crate) fn transcript_item(kind: TimelineKind, data: Value) -> TranscriptItem
     }
 }
 
-/// Timeline items for the transcript lines in `bytes`, read by
-/// `transcripts`; items of a kind the timeline does not know are dropped.
 pub fn parse(transcripts: &dyn Transcripts, bytes: &[u8]) -> Vec<(TimelineKind, Value)> {
     transcripts
         .items(bytes)
@@ -446,7 +404,6 @@ pub(crate) fn message(text: &str) -> Value {
     json!({"text": text, "external": true})
 }
 
-/// One Claude Code record's items.
 pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
     let content = &v["message"]["content"];
     match v["type"].as_str() {
@@ -517,10 +474,6 @@ pub(crate) fn claude_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
     }
 }
 
-/// `isSyntheticHistoryUserEntry`: a user record Claude Code wrote itself
-/// (`isMeta`, `isSynthetic`, tool output, or the `/model` command row with
-/// `noCommandRan` that a model switch through the SDK leaves) and that
-/// carries no `tool_result` block, which still settles a tool call.
 fn is_synthetic_user(v: &Value) -> bool {
     let truthy = |v: &Value| match v {
         Value::Null => false,
@@ -539,8 +492,6 @@ fn is_synthetic_user(v: &Value) -> bool {
     synthetic && !tool_result
 }
 
-/// A background task's `<task-notification>` as a compact tool call row:
-/// the summary as its label, never the raw XML.
 fn task_notification(text: &str, uuid: Option<&str>) -> Value {
     let tag = |name: &str| {
         paseo_claude::sessions::tag_body(text, name)
@@ -637,7 +588,6 @@ pub(crate) fn codex_record(v: &Value, out: &mut Vec<(TimelineKind, Value)>) {
         (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
             let name = p["name"].as_str().unwrap_or("tool");
             let id = str_at(p, &["call_id", "id"]).unwrap_or_default();
-            // `arguments` is a JSON string; a custom tool's `input` is text.
             let input = match p.get("arguments").and_then(Value::as_str) {
                 Some(args) => serde_json::from_str(args).unwrap_or_else(|_| json!(args)),
                 None => json!({"input": p["input"]}),
@@ -783,9 +733,6 @@ mod tests {
         assert!(d["detail"].get("text").is_none());
     }
 
-    /// Upstream `claude/agent.model-switch-history.test.ts`: a model switch
-    /// through the SDK journals a `/model` command row with `noCommandRan`
-    /// (as Claude Code 2.1.337 writes it). It is not a prompt anyone sent.
     #[test]
     fn a_model_switch_is_not_a_prompt() {
         let switched = include_str!("../tests/fixtures/claude_model_switch.jsonl");
@@ -795,7 +742,6 @@ mod tests {
             .map(|(_, d)| d["text"].clone())
             .collect();
         assert_eq!(prompts, ["first", "second", "third"]);
-        // A synthetic record's tool result still settles its tool call.
         let failed = [
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"false"}}]}}"#,
             r#"{"type":"user","isMeta":true,"toolUseResult":"error","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]}}"#,
@@ -847,7 +793,6 @@ mod tests {
         ctx.services.put(ws);
         let agents = Arc::new(Agents::new(ctx.clone())?);
 
-        // The transcript as adopted: history already in the timeline.
         let path = paseo_claude::sessions::claude_transcript(&claude_dir, &repo, "sess-1");
         std::fs::create_dir_all(path.parent().unwrap_or(&repo))?;
         std::fs::write(
@@ -883,7 +828,6 @@ mod tests {
         ctx.db.with(|c| store::save_agent(c, &agent, false))?;
 
         spawn(ctx.clone(), agents.clone());
-        // First sight: offset at the end, nothing imported.
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let seen: Option<i64> = ctx.db.with(|c| {
@@ -902,7 +846,6 @@ mod tests {
         }
         assert!(timeline(&ctx, "agt_1").await.is_empty());
 
-        // `claude --resume sess-1` appends a turn.
         let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
         std::io::Write::write_all(&mut f, APPENDED.as_bytes())?;
         drop(f);
@@ -930,7 +873,6 @@ mod tests {
         assert_eq!(items[0].data["text"], "also handle the empty case");
         assert!(items.iter().all(|i| i.done && i.rev.is_some()));
 
-        // A partial line waits; finishing it imports only the new turn.
         let mut f = std::fs::OpenOptions::new().append(true).open(&path)?;
         std::io::Write::write_all(
             &mut f,

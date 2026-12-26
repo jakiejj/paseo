@@ -1,6 +1,3 @@
-//! `paseo`: the daemon and its CLI. Generic `call`/`sub` reach every registered
-//! method (D2); feature commands are thin aliases over them.
-
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -13,20 +10,10 @@ use paseo_daemon::attach::{End, write_out};
 use paseo_daemon::render::{View, render};
 use serde_json::{Value, json};
 
-/// glibc malloc keeps freed memory in per-thread arenas, so RSS stays at its
-/// peak; mimalloc returns it to the OS.
-///
-/// Not on macOS. There mimalloc is the one that keeps it: an agent streaming a
-/// long message reallocates its text on one tokio worker and frees it on
-/// another, and after `paseo-bench agent-stream` the daemon's physical
-/// footprint was 105 MB with mimalloc and 33 MB with the system allocator
-/// (idle 27 and 21 MB, `fanout` 79 and 46 MB; only `throughput`, 60 MB of
-/// terminal output, was lower with mimalloc, 53 against 82 MB).
 #[cfg(not(target_os = "macos"))]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// `--version` text: the same label the daemon reports over the wire.
 fn cli_version() -> &'static str {
     static LABEL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     LABEL
@@ -199,8 +186,6 @@ enum Cmd {
     },
 }
 
-/// `paseo hooks <agent> <event>`: silent, and before any config or
-/// argument parsing that could fail, so a hook never breaks the agent.
 fn run_hooks(args: &[String]) {
     if let [agent, event, ..] = args {
         let mut stdin = paseo_terminals::agent_hooks::Stdin {
@@ -507,8 +492,6 @@ enum TokenCmd {
     },
     /// Revoke a token by id or name; its open connections close.
     Revoke {
-        // Not `token`: that id is taken by the global `--token` flag, and clap
-        // would read this positional as the CLI's own credential.
         #[arg(value_name = "TOKEN")]
         target: String,
     },
@@ -738,7 +721,6 @@ enum ClusterCmd {
     Link { address: String },
     /// Remove the link between `host` and `--peer` (default: this host).
     Unlink {
-        // Positional names must not reuse the global flags' ids (url, token, host).
         #[arg(value_name = "HOST")]
         member: String,
         #[arg(long)]
@@ -766,11 +748,9 @@ fn main() {
             1
         }));
     }
-    // Invoked as an agent's `jj` or `git` shim (docs/jj.md): no runtime, no CLI.
     if let Some(code) = paseo_daemon::shim::dispatch() {
         std::process::exit(code);
     }
-    // The speech worker (`paseo speech-worker`): stdio only, no runtime, no config.
     if std::env::args().nth(1).as_deref() == Some("speech-worker") {
         if let Err(e) = paseo_speech_local::worker::run() {
             eprintln!("speech worker: {e:#}");
@@ -793,8 +773,6 @@ fn main() {
         }
     };
     let code = rt.block_on(async_main());
-    // Exit here: `terminal attach` leaves a blocking stdin read the runtime
-    // would otherwise wait for.
     std::process::exit(code);
 }
 
@@ -816,20 +794,13 @@ fn is_broken_pipe(e: &anyhow::Error) -> bool {
     })
 }
 
-/// Print a line to stdout. `println!` panics when the reader went away
-/// (`paseo methods | head`); this returns the error, which `main` treats as a
-/// quiet exit.
 fn out(s: &str) -> std::io::Result<()> {
     write_out(format!("{s}\n").as_bytes())
 }
 
-/// What a command printed, and how.
 enum Output {
-    /// A call result shown with this view (or as JSON with `--json`).
     Show(View, Value),
-    /// Plain text; `--json` prints the value instead.
     Text(String, Value),
-    /// Already printed.
     Done,
 }
 
@@ -844,7 +815,6 @@ fn print_output(o: Output, as_json: bool) -> std::io::Result<()> {
     }
 }
 
-/// A connected client plus the `--host` every call targets.
 struct Api {
     client: Client,
     host: Option<String>,
@@ -859,10 +829,6 @@ impl Api {
         Ok(Output::Show(view, self.call(method, params).await?))
     }
 
-    /// `dir` (default: the current directory) made absolute: the daemon
-    /// resolves paths itself, not against the CLI's directory. With `--host`
-    /// the path is on that host, so it must be given and absolute: the local
-    /// directory means nothing there and is not sent.
     fn dir(&self, dir: Option<PathBuf>) -> anyhow::Result<PathBuf> {
         if let Some(host) = &self.host {
             return match dir {
@@ -950,8 +916,6 @@ async fn restart_holder_cli(
     ))
 }
 
-/// Take the pid file lock, waiting up to `wait` for another daemon (one
-/// handing over) to let go of it.
 async fn acquire_lock(
     config: &Config,
     wait: Duration,
@@ -966,9 +930,6 @@ async fn acquire_lock(
     }
 }
 
-/// `paseo daemon run`: serve until stopped, and across upgrades stand by,
-/// serve again after a failed one, or hand the pid to the anchor after a
-/// passed one (`paseo_daemon::upgrade`).
 async fn daemon_run(
     config: Config,
     process: paseo_daemon::upgrade::Process,
@@ -992,7 +953,6 @@ async fn daemon_run(
         let _ = handover;
         paseo_daemon::listeners::Received::default()
     };
-    // Lock before logging, so a second daemon never touches the log.
     let wait = if handover {
         Duration::from_secs(60)
     } else {
@@ -1027,13 +987,9 @@ async fn daemon_run(
         {
             paseo_daemon::upgrade::note_serve_again_failed(&config.home, e);
         }
-        // The error also goes to the log: an upgrade candidate's stderr is the
-        // standby's, which a service manager may not keep, and the standby
-        // reads the reason from here (`upgrade::handover::exit_reason`).
         let end = end.inspect_err(|e| {
             tracing::error!("{}{e:#}", paseo_daemon::upgrade::handover::EXITED);
         })?;
-        // Serving again after a handback attaches to the holder or fails closed.
         #[cfg(unix)]
         {
             process.holder_start = false;
@@ -1048,7 +1004,6 @@ async fn daemon_run(
             }
             RunEnd::Restart(binary) => {
                 tracing::info!("stopped");
-                // The new binary takes the lock again under the same pid.
                 drop(lock);
                 return Ok(paseo_daemon::update::restart_into(&binary));
             }
@@ -1087,8 +1042,6 @@ async fn daemon_run(
     }
 }
 
-/// Become the anchor (see `paseo_daemon::upgrade::handover`), keeping this
-/// pid: exec the installed binary, or run it here when that fails.
 #[cfg(unix)]
 async fn exec_anchor(config: &Config, installed: &std::path::Path) -> i32 {
     use std::os::unix::process::CommandExt as _;
@@ -1103,7 +1056,6 @@ async fn exec_anchor(config: &Config, installed: &std::path::Path) -> i32 {
     paseo_daemon::upgrade::handover::anchor(&config.home).await
 }
 
-/// One line for an upgrade attempt.
 fn describe(r: &paseo_daemon::upgrade::UpgradeRecord) -> String {
     let b = |b: &paseo_daemon::upgrade::DaemonBuild| {
         let sha: String = b.sha256.chars().take(12).collect();
@@ -1129,12 +1081,6 @@ fn describe(r: &paseo_daemon::upgrade::UpgradeRecord) -> String {
     )
 }
 
-/// `daemon upgrade --wait`: follow the attempt in the local history.
-/// After `daemon.upgrade.start` lost its connection: the record of attempt
-/// `attempt` once the daemon appends it, waiting while the daemon runs and
-/// makes progress (staging a large binary on a loaded host takes minutes).
-/// Fails when the daemon exits, stalls, or never records it, as an older
-/// daemon that ignores the chosen id does not.
 async fn follow_started(
     home: &std::path::Path,
     attempt: &str,
@@ -1193,8 +1139,6 @@ async fn real_main() -> anyhow::Result<i32> {
         run_hooks(&argv[1..]);
         return Ok(0);
     }
-    // Prevent accidental device access before reading configuration or tokens.
-    // Older jj provider sessions carry only the shim identity.
     if !matches!(argv.as_slice(), [flag] if matches!(flag.as_str(), "--version" | "--help" | "-V" | "-h"))
         && ["PASEO_AGENT_ID", paseo_jj::agents::ENV_AGENT]
             .iter()
@@ -1207,8 +1151,6 @@ async fn real_main() -> anyhow::Result<i32> {
     let cli = Cli::parse();
     let home = Config::home_dir();
     let mut config = Config::load(&home)?;
-    // Talk to the running daemon where it actually listens (`--listen` may
-    // differ from the config).
     if !matches!(
         &cli.cmd,
         Cmd::Daemon {
@@ -1218,7 +1160,6 @@ async fn real_main() -> anyhow::Result<i32> {
     {
         config.server.listen = paseo_core::config::Listen::parse(&listen)?;
     }
-    // Commands that work without a running daemon.
     let local = match &cli.cmd {
         #[cfg(unix)]
         Cmd::Build(args) => return paseo_build::run(args).await,
@@ -1337,7 +1278,6 @@ async fn real_main() -> anyhow::Result<i32> {
                     config.server.allowed_origins.push(origin.clone());
                 }
             }
-            // What a handover candidate gets besides the handover flags.
             let mut args = Vec::new();
             for l in listen {
                 args.extend(["--listen".to_string(), l.clone()]);
@@ -1345,14 +1285,12 @@ async fn real_main() -> anyhow::Result<i32> {
             for o in allow_origin {
                 args.extend(["--allow-origin".to_string(), o.clone()]);
             }
-            // The candidate attaches to the same holder; the upgrade probed it.
             #[cfg(all(unix, feature = "holder-fixture"))]
             if *holder_fixture {
                 args.push("--holder-fixture".to_string());
             }
             #[cfg(all(unix, not(feature = "holder-fixture")))]
             let (holder_fixture, holder_fixture_start) = (&false, &false);
-            // `[holder] enabled`, read from disk like the daemon reads it.
             #[cfg(unix)]
             let holder_enabled = paseo_daemon::HolderConfig::load(&config.home)?.enabled;
             let process = paseo_daemon::upgrade::Process {
@@ -1361,8 +1299,6 @@ async fn real_main() -> anyhow::Result<i32> {
                 sandbox: *sandbox,
                 #[cfg(unix)]
                 holder_fixture: *holder_fixture,
-                // A handover candidate attaches to the running holder; only
-                // the service's own start may start one.
                 #[cfg(unix)]
                 holder_start: (*holder_fixture_start || holder_enabled) && !*handover && !*sandbox,
                 #[cfg(unix)]
@@ -1386,7 +1322,6 @@ async fn real_main() -> anyhow::Result<i32> {
                 return Ok(if pass { 0 } else { 1 });
             }
             let mut all = paseo_daemon::upgrade::history(&config.home);
-            // The newest state of each attempt.
             let mut seen = std::collections::HashSet::new();
             all.reverse();
             all.retain(|r| seen.insert(r.attempt.clone()));
@@ -1409,8 +1344,6 @@ async fn real_main() -> anyhow::Result<i32> {
                 None => format!("no daemon is running for {}", config.home.display()),
             };
             let mut out = json!({ "stopped": stopped });
-            // After the daemon is gone, so it does not record the exits; its
-            // next start forgets the rows whose terminals are gone.
             if *kill_terminals {
                 let ended = paseo_terminals::end_all_held(
                     &config.home,
@@ -1457,7 +1390,6 @@ async fn real_main() -> anyhow::Result<i32> {
             cmd: HostCmd::Add { link },
         } => Some(host_add(&config, link).await?),
         Cmd::PtyHolder { socket, linger_ms } => {
-            // stderr is `pty-holder.log` (the daemon opens it for us).
             let _ = tracing_subscriber::fmt()
                 .with_writer(std::io::stderr)
                 .with_ansi(false)
@@ -1514,14 +1446,11 @@ async fn real_main() -> anyhow::Result<i32> {
         host: cli.host.clone(),
     };
     let r = dispatch(cli.cmd, cli.json, &api, &base).await;
-    // `main` exits the process next; close the socket properly first.
     api.client.shutdown().await;
     r
 }
 
-/// Run a command that needs the daemon.
 async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Result<i32> {
-    // The top-level shortcuts are the `agent` commands.
     let cmd = match cmd {
         Cmd::Ls { all } => Cmd::Agent {
             cmd: AgentCmd::Ls {
@@ -1558,8 +1487,6 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             if candidate.is_none() && !rollback {
                 anyhow::bail!("give a candidate, or --rollback");
             }
-            // Ours, so the attempt can be followed in this host's history
-            // when the reply is lost.
             let chosen = paseo_core::ids::new_id("upg");
             let started = api
                 .call(
@@ -1578,9 +1505,6 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 .await;
             let r = match started {
                 Ok(r) => r,
-                // The connection dropped while the daemon staged the
-                // candidate (a loaded host can stall it past the idle
-                // timeout); the upgrade goes on without us.
                 Err(e)
                     if api.host.is_none()
                         && e.downcast_ref::<paseo_core::ApiError>().is_some_and(|e| {
@@ -1642,7 +1566,6 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
             let r = api.call("token.web_code", json!({ "name": name })).await?;
             let url = format!("{base}{}", r["path"].as_str().unwrap_or_default());
             if !as_json {
-                // The login cookie belongs to this host only.
                 eprintln!(
                     "Open this in the browser that runs the app. Its host must match the one \
                      the app connects to, or the login won't carry over."
@@ -1778,8 +1701,6 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
                 cwd,
                 workspace,
             } => {
-                // An explicit `--cwd` may be a folder inside the workspace
-                // the session ran in; the daemon checks it is.
                 let folder = cwd.clone();
                 let ws = workspace_for(api, workspace, cwd).await?;
                 let mut p =
@@ -1966,7 +1887,7 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         },
         Cmd::Host { cmd } => {
             let HostCmd::Rename { name } = cmd else {
-                return Ok(code); // `host add` is handled before connecting.
+                return Ok(code);
             };
             api.show(View::Json, "cluster.rename", json!({ "name": name }))
                 .await?
@@ -2030,7 +1951,6 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
         }
         #[cfg(unix)]
         Cmd::Build(_) => Output::Done,
-        // Handled before connecting, or rewritten to `agent` commands.
         Cmd::Daemon { .. }
         | Cmd::Token {
             cmd: TokenCmd::Redeem { .. },
@@ -2047,8 +1967,6 @@ async fn dispatch(cmd: Cmd, as_json: bool, api: &Api, base: &str) -> anyhow::Res
     Ok(code)
 }
 
-/// The workspace id given, or the Main workspace of the project at `cwd`
-/// (default: the current directory), opening the project if needed.
 async fn workspace_for(
     api: &Api,
     workspace: Option<String>,
@@ -2062,8 +1980,6 @@ async fn workspace_for(
     Ok(opened["workspace"]["id"].clone())
 }
 
-/// `project trust`: read the status, then trust the hash it returned, so
-/// what gets trusted is what was printed.
 async fn project_trust(
     api: &Api,
     path: PathBuf,
@@ -2104,7 +2020,6 @@ async fn project_trust(
     Ok(Output::Text(format!("trusted {shown}: {sections}"), r))
 }
 
-/// `terminal attach`: returns the exit code.
 async fn attach(api: &Api, id: &str, as_json: bool) -> anyhow::Result<i32> {
     match paseo_daemon::attach::attach(&api.client, api.host.clone(), id).await? {
         End::Detached => {
@@ -2136,10 +2051,7 @@ async fn attach(api: &Api, id: &str, as_json: bool) -> anyhow::Result<i32> {
     }
 }
 
-/// Issue a client token through the running daemon (so the cluster hears
-/// about it), or straight into the database when none answers.
 async fn issue_token(cli: &Cli, config: &Config, name: &str) -> anyhow::Result<String> {
-    // `--url et://…`: run `paseo token issue` on that host over SSH.
     if let Some(url) = cli.url.as_deref().filter(|u| paseo_daemon::et::is_et(u))
         && cli.host.is_none()
     {
@@ -2163,8 +2075,6 @@ async fn issue_token(cli: &Cli, config: &Config, name: &str) -> anyhow::Result<S
     }
 }
 
-/// `pair --et`: a `paseo-et` QR and link for `et://<user>@<address>`, carrying
-/// the host's SSH Ed25519 public key. Nothing secret goes in the payload.
 fn pair_et(address: Option<&str>, user: Option<&str>) -> anyhow::Result<Output> {
     use paseo_daemon::pair;
     let address = address.ok_or_else(|| {
@@ -2234,8 +2144,6 @@ async fn pair(
     Ok(Output::Text(text, json))
 }
 
-/// `pair --invite <preset>`: an invitation on this daemon and the app's
-/// direct link carrying it (`?invite=`). No token exists until it is redeemed.
 async fn pair_invite(
     cli: &Cli,
     config: &Config,
@@ -2295,7 +2203,6 @@ async fn pair_invite(
     Ok(Output::Text(text, json))
 }
 
-/// `relay status|enable|disable`: the route's state in one line (`--json` prints the result).
 fn relay_state(v: Value) -> Output {
     let enabled = v["enabled"].as_bool().unwrap_or(false);
     let mut text = format!(
@@ -2310,13 +2217,11 @@ fn relay_state(v: Value) -> Output {
     Output::Text(text, v)
 }
 
-/// A question needs a person on both ends, and `--json` output has to stay JSON.
 fn can_ask(as_json: bool) -> bool {
     use std::io::IsTerminal;
     !as_json && std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
 }
 
-/// TS `confirmRelayPairing`: off unless the user says yes.
 fn confirm_relay_pairing() -> std::io::Result<bool> {
     use std::io::Write;
     let mut err = std::io::stderr();
@@ -2335,8 +2240,6 @@ fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// `relay pair`: a single-use offer for this host over the relay, as the link
-/// the app opens and a QR code of it. No token is issued here.
 async fn relay_pair(api: &Api, enable: bool, as_json: bool) -> anyhow::Result<Output> {
     use paseo_daemon::pair;
     let status = api.call("relay.status.get", json!({})).await?;
@@ -2362,8 +2265,6 @@ async fn relay_pair(api: &Api, enable: bool, as_json: bool) -> anyhow::Result<Ou
     Ok(Output::Text(text, offer))
 }
 
-/// `token redeem`: choose a token and redeem `invite` for it, the hello
-/// naming the device `name`.
 async fn token_redeem(
     cli: &Cli,
     config: &Config,
@@ -2389,15 +2290,10 @@ async fn token_redeem(
     ))
 }
 
-/// `host add <link>`: choose a token, redeem the link's invitation for it,
-/// and save it for the link's address.
 async fn host_add(config: &Config, link: &str) -> anyhow::Result<Output> {
     let (address, invite) = paseo_daemon::pair::parse_invite_link(link)?;
     let url = format!("ws://{address}/ws");
     let token = format!("psk_{}", paseo_core::ids::secret(24));
-    // Saved first: if the welcome is lost after the daemon redeemed the
-    // invitation, the saved token already works. A refusal puts back what
-    // was saved before.
     let before = paseo_daemon::remotes::token(config, &url)?;
     paseo_daemon::remotes::save(config, &url, &token)?;
     let client = match Client::redeem(&url, &invite, &token).await {
@@ -2463,7 +2359,6 @@ fn install(config: &Config, print: bool) -> anyhow::Result<Output> {
     ))
 }
 
-/// `holder-stop --wait`: seconds, with an optional `s` or `m` suffix.
 #[cfg(unix)]
 fn parse_stop_wait(text: &str) -> Result<u64, String> {
     let (number, scale) = match text.strip_suffix('m') {
@@ -2492,10 +2387,6 @@ fn ws_url(cli: &Cli, config: &Config) -> String {
         .unwrap_or_else(|| format!("ws://{}/ws", config.server.listen.primary()))
 }
 
-/// The daemon's address for a browser login: `--url` or the listen address,
-/// with `localhost` for a loopback or unspecified IP. The login cookie is per
-/// host and the app rewrites loopback IPs to `localhost`, so a `127.0.0.1`
-/// link would set a cookie the app never sends.
 fn web_base(cli: &Cli, config: &Config) -> String {
     let (scheme, authority) = match &cli.url {
         Some(url) => {
@@ -2521,7 +2412,6 @@ fn web_base(cli: &Cli, config: &Config) -> String {
 }
 
 async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
-    // Prompts sent from here record this machine as a `cli` device (`agent origin`).
     paseo_core::client::set_identity(
         Some(config.reported_version()),
         paseo_protocol::ClientInfo {
@@ -2531,12 +2421,9 @@ async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
             ..Default::default()
         },
     );
-    // `et://`: over an ET tunnel, token issued over SSH unless given.
     if let Some(url) = cli.url.as_deref().filter(|u| paseo_daemon::et::is_et(u)) {
         return paseo_daemon::et::connect(config, url, cli.token.as_deref()).await;
     }
-    // This home's daemon over its local socket: no token. An explicit
-    // `--url` or `--token` means TCP.
     if cli.url.is_none()
         && cli.token.is_none()
         && let Some(c) = paseo_daemon::local_connect(config).await
@@ -2547,7 +2434,6 @@ async fn connect(cli: &Cli, config: &Config) -> anyhow::Result<Client> {
     match &cli.token {
         Some(t) => Client::connect(&url, t).await,
         None => match paseo_daemon::remotes::token(config, &url)? {
-            // A host this machine joined with `host add`.
             Some(t) => Client::connect(&url, &t).await,
             None => paseo_daemon::cli_connect(config, &url).await,
         },
@@ -2596,7 +2482,6 @@ mod tests {
         Ok(())
     }
 
-    /// Positional args named like a global flag would be read as that flag.
     #[test]
     fn positionals_do_not_shadow_global_flags() -> anyhow::Result<()> {
         let cli = Cli::try_parse_from(["paseo", "token", "revoke", "smoke"])?;
@@ -2615,7 +2500,6 @@ mod tests {
         Ok(())
     }
 
-    /// The login cookie is per host: loopback listens print `localhost`.
     #[test]
     fn web_login_uses_the_listen_host() -> anyhow::Result<()> {
         let mut config = Config::default();

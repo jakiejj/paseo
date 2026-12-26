@@ -1,10 +1,3 @@
-//! Provider accounts: `[agents.providers.<id>]` entries that extend another provider, and the
-//! accounts and edits made in the app, which live in the database. The folders, secrets and
-//! provider hooks are `paseo_provider::instances`.
-//!
-//! App edits are not written to `config.toml`: an older daemon refuses to start on a key it does
-//! not know, so a rollback would not come back up, and a rewrite would drop the user's comments.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -48,7 +41,6 @@ pub(crate) fn load(ctx: &Ctx) -> anyhow::Result<Saved> {
     })
 }
 
-/// `[agents.providers]` with what the app saved on top.
 pub(crate) fn merge(
     configured: &BTreeMap<String, ProviderConfig>,
     saved: &Saved,
@@ -66,7 +58,6 @@ pub(crate) fn merge(
     out
 }
 
-/// What a base provider's accounts do on this host, by its id.
 pub(crate) type HookSource = fn(&str) -> Option<Arc<dyn InstanceHooks>>;
 
 pub(crate) fn system_hooks(base: &str) -> Option<Arc<dyn InstanceHooks>> {
@@ -77,7 +68,6 @@ pub(crate) fn system_hooks(base: &str) -> Option<Arc<dyn InstanceHooks>> {
     }
 }
 
-/// The folder an account selects, by its CLI's variable.
 pub(crate) fn home(port: &InstancePort) -> Option<(String, String)> {
     let (variable, key) = match port.base() {
         "claude" => (claude::HOME_VARIABLE, claude::DIRECTORY_KEY),
@@ -88,8 +78,6 @@ pub(crate) fn home(port: &InstancePort) -> Option<(String, String)> {
     Some((variable.to_owned(), home))
 }
 
-/// Make `launch`, which has the configured environment, start provider `id` as its account
-/// (TS `applyInstanceRuntime`).
 pub(crate) async fn apply(
     id: &str,
     provider: &Provider,
@@ -186,15 +174,12 @@ pub(crate) struct AccountSecretsResult {
 }
 
 impl Providers {
-    /// The list for `saved`. A provider whose account did not change keeps its port, and with it
-    /// what that already resolved.
     pub(crate) fn build_with(&self, saved: &Saved) -> anyhow::Result<BTreeMap<String, Provider>> {
         let mut list = build(&self.configured, saved, &lock(&self.plugins))?;
         let settings = merge(&self.configured, saved);
         let previous = self.current();
         for (id, provider) in &mut list {
             let base = provider.extends.as_deref().unwrap_or(id);
-            // A plugin that replaces a built-in provider has accounts of its own.
             let Some(hooks) = provider.is_builtin().then(|| (self.hooks)(base)).flatten() else {
                 continue;
             };
@@ -252,7 +237,6 @@ impl Providers {
         }
     }
 
-    /// How each enabled account launches. A provider without settings of its own is left out.
     pub(crate) async fn account_launches(&self) -> Vec<AccountLaunch> {
         let list = self.current();
         let accounts = list.iter().filter_map(|(id, provider)| {
@@ -304,8 +288,6 @@ impl Providers {
             tracing::warn!(provider = id, "reading the account settings: {error}");
             None
         });
-        // A disabled provider prepares nothing. What keeps an enabled one from signing in is its
-        // `config_error` in `provider.list`.
         let sign_in = match self.enabled(id) {
             true => port.sign_in_command().await.ok().flatten(),
             false => None,
@@ -367,9 +349,6 @@ impl Providers {
         Ok(())
     }
 
-    /// Add, edit and remove accounts. Returns the providers whose running agents must stop (the
-    /// removed ones, and those that became an account of something else), then the
-    /// [`run_removals`] that follows.
     pub(crate) async fn patch_accounts(
         self: &Arc<Self>,
         ctx: &Ctx,
@@ -382,7 +361,6 @@ impl Providers {
             .map_err(internal)?
     }
 
-    /// Runs on the database's own thread, so concurrent patches apply one after the other.
     fn patch_accounts_in(
         &self,
         c: &mut rusqlite::Connection,
@@ -404,7 +382,6 @@ impl Providers {
                     .or_else(|| Some(id.clone())),
             ) && let Some(hooks) = (self.hooks)(&extends)
             {
-                // Secrets have a store of their own and are never saved with the settings.
                 for field in hooks.fields() {
                     if field.kind == paseo_provider::instances::fields::FieldKind::Secret {
                         settings.remove(&field.key);
@@ -442,10 +419,8 @@ impl Providers {
         persist(c, &saved, &gone, &next_off, &next_on).map_err(internal)?;
         let mut removals = vec![];
         for id in &gone {
-            // Before the replacement can be used, so that it waits for the removal.
             let port = match previous.get(id).and_then(|p| p.instance.clone()) {
                 Some(port) => Ok(port),
-                // Nothing runs its hooks, as when a plugin took its base over.
                 None => self.saved_state(id, &previous),
             };
             match port.and_then(|port| port.retire()) {
@@ -505,7 +480,6 @@ impl Providers {
 
 type Removals = Vec<(String, paseo_provider::instances::port::Removal)>;
 
-/// Delete what Paseo keeps for removed accounts, once their agents have stopped.
 pub(crate) async fn run_removals(removals: Removals) {
     futures::future::join_all(removals.into_iter().map(|(id, removal)| async move {
         if let Err(error) = removal.run().await {

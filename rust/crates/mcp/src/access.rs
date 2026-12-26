@@ -1,5 +1,3 @@
-//! External credentials are valid only on MCP HTTP routes. Management RPCs
-//! stay on the authenticated client connection and never become tools.
 use super::{oauth, store};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -62,7 +60,6 @@ async fn dispatch(name: &str, req: Req, p: Value) -> ApiResult<Value> {
     if name == "mcp_server.get_status" {
         return Ok(json!({"status":store::status(ctx).await?}));
     }
-    // A workspace/path restriction cannot be encoded in a bearer grant.
     if ctx.has_session_scope() {
         return Err(ApiError::forbidden(
             "MCP access needs an unrestricted session",
@@ -103,7 +100,6 @@ impl Identity {
         let Some(permission) = m.opts.permission else {
             return false;
         };
-        // Expose only top-level tools. A new agent-only tool must opt in here.
         let public = matches!(
             m.name.as_str(),
             "host.list"
@@ -172,8 +168,6 @@ pub async fn authenticate(
         .and_then(|h| h.to_str().ok())
         .and_then(|h| h.split_once(' '))
         .and_then(|(scheme, t)| scheme.eq_ignore_ascii_case("Bearer").then_some(t.trim()));
-    // Keep the existing RS agent and device route. A browser cookie must
-    // never authenticate an MCP app, even when its own token is invalid.
     if !external_only && bearer.is_some_and(|t| !t.starts_with("pmcp_")) {
         let mut explicit = headers.clone();
         explicit.remove(header::COOKIE);
@@ -193,8 +187,6 @@ pub async fn authenticate(
             external: true,
         });
     }
-    // Anonymous access is possible only if explicitly enabled with both
-    // authentication switches off. In that mode TS ignores supplied tokens.
     if let Ok(caller) = store::anonymous(ctx).await {
         return Ok(Identity {
             caller,

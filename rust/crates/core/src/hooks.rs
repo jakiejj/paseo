@@ -1,30 +1,3 @@
-//! Lifecycle hooks (V11): `[hooks]` in the project config, gated by project
-//! trust like `worktree.setup`. The runner follows agent events through the
-//! agent interface ([`crate::agent_api::follow`]) and the rest on the event
-//! bus, so the crates that emit the events know nothing about hooks:
-//!
-//! | Event                 | Hook                             | `PASEO_STATUS`        |
-//! | --------------------- | -------------------------------- | --------------------- |
-//! | `agent.finished`      | `agent_finished`                 | `idle`                |
-//! | `agent.turn_finished` | `turn_finished`                  | the stop reason       |
-//! | `agent.error`         | `turn_finished`, `agent_finished` | `error`              |
-//! | `workspace.archived`  | `workspace_archived`             | `archived`            |
-//! | `agent.started`       | `agent_started`                  | `started`             |
-//! | `agent.permission`    | `permission_requested`           | `pending`             |
-//! | `jj.working_copy_changed` | `working_copy_changed`   | `changed`             |
-//!
-//! Each command runs through the shell in the workspace directory (the
-//! project directory once an archived worktree is gone), with `PASEO_HOOK`,
-//! `PASEO_AGENT`, `PASEO_WORKSPACE` and `PASEO_STATUS` set, plus
-//! `PASEO_PERMISSION` (the request's title) for `permission_requested` and
-//! `PASEO_CHANGE` (the new working copy's change id) for `working_copy_changed`. A hook gets
-//! [`HOOK_TIMEOUT`], after which its whole process group is killed. Its
-//! output goes to the daemon log. Hooks run after the event, on their own
-//! task: a slow or failing hook never holds up or fails the event. An agent
-//! event's hooks run once, also when the daemon restarts or is replaced
-//! between the event and its hooks; a restart in the middle of a hook runs
-//! it again.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -38,9 +11,7 @@ use crate::agent_api::{self, Listener};
 use crate::events::Event;
 use crate::project_config::{self, LifecycleHooks};
 
-/// How long one hook command may run.
 pub const HOOK_TIMEOUT: Duration = Duration::from_secs(60);
-/// Output kept per stream for the log.
 const LOG_MAX: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +25,6 @@ pub enum Hook {
 }
 
 impl Hook {
-    /// The key under `[hooks]`, also passed as `PASEO_HOOK`.
     pub fn name(self) -> &'static str {
         match self {
             Hook::AgentFinished => "agent_finished",
@@ -78,18 +48,15 @@ impl Hook {
     }
 }
 
-/// One hook to run for one event.
 #[derive(Debug, Clone, PartialEq)]
 struct Firing {
     hook: Hook,
     workspace_id: String,
     agent_id: Option<String>,
     status: String,
-    /// Event-specific variables (`PASEO_PERMISSION`, `PASEO_CHANGE`).
     extra: Vec<(&'static str, String)>,
 }
 
-/// The hooks an event fires. Events without a workspace fire none.
 fn firings(ev: &Event) -> Vec<Firing> {
     let s = |k: &str| ev.data.get(k).and_then(Value::as_str).unwrap_or_default();
     let ws = s("workspace_id");
@@ -139,7 +106,6 @@ fn firings(ev: &Event) -> Vec<Firing> {
     }
 }
 
-/// The agent events that fire hooks.
 const AGENT_KINDS: &[&str] = &[
     "agent.finished",
     "agent.turn_finished",
@@ -148,7 +114,6 @@ const AGENT_KINDS: &[&str] = &[
     "agent.permission",
 ];
 
-/// Start the hook runner. Call once, after the registry is installed.
 pub fn start(ctx: &Ctx) {
     let c = ctx.clone();
     agent_api::follow(ctx, Listener::durable("hooks", AGENT_KINDS), move |ev| {
@@ -179,7 +144,6 @@ pub fn start(ctx: &Ctx) {
                     Err(RecvError::Closed) => return,
                 },
             };
-            // Agent events come from `follow` above, wherever the runtime runs.
             if ev.kind.starts_with("agent.") {
                 continue;
             }
@@ -236,9 +200,6 @@ async fn fire(ctx: Ctx, f: Firing) {
     }
 }
 
-/// The workspace's project directory (where `.paseo/config.toml` and host
-/// overrides are keyed). Without `project.list` (crate tests), the workspace
-/// directory stands in.
 async fn project_dir(ctx: &Ctx, ws: &Workspace) -> PathBuf {
     match ctx
         .call_internal::<Vec<Project>>("project.list", json!({}))
@@ -277,19 +238,14 @@ fn log_run(hook: Hook, workspace_id: &str, r: std::io::Result<HookRun>) {
     }
 }
 
-/// How one hook command ended.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HookRun {
-    /// Exit code; `None` when killed by a signal or timed out.
     pub code: Option<i32>,
     pub timed_out: bool,
-    /// Up to 4 KiB of each stream.
     pub stdout: String,
     pub stderr: String,
 }
 
-/// Run `cmd` through the shell in `cwd` with `env` added, in its own process
-/// group, for at most `timeout` (then the group is killed).
 pub async fn run(
     cmd: &str,
     cwd: &Path,
@@ -327,7 +283,6 @@ pub async fn run(
             })
         }
         Err(_) => {
-            // Dropping the child killed the shell; take its children too.
             #[cfg(unix)]
             if let Some(pgid) = pid
                 .and_then(|p| i32::try_from(p).ok())
@@ -418,7 +373,6 @@ mod tests {
             .put::<dyn WorkspaceService>(Arc::new(OneWorkspace(ws)));
         start(&ctx);
 
-        // Untrusted: nothing runs.
         rec(
             "agent.finished",
             json!({"agent_id": "agt_1", "workspace_id": "wks_1"}),
@@ -438,7 +392,6 @@ mod tests {
             format!("agent_finished agt_1 wks_1 idle {}\n", path.display())
         );
 
-        // A failing command does not stop the next one.
         rec(
             "agent.turn_finished",
             json!({"agent_id": "agt_1", "workspace_id": "wks_1", "reason": "cancelled"}),
@@ -495,7 +448,6 @@ mod tests {
                 (Hook::AgentFinished, "error")
             ]
         );
-        // No workspace (older emitters, tests): nothing to run.
         assert!(firings(&ev("agent.finished", json!({"agent_id": "a"}))).is_empty());
         assert!(firings(&ev("terminal.exited", json!({"workspace_id": "w"}))).is_empty());
     }
@@ -505,7 +457,6 @@ mod tests {
     async fn timeout_kills_the_process_group() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let started = std::time::Instant::now();
-        // The background child would outlive a kill of the shell alone.
         let r = run(
             "sleep 30 & echo $! > child.pid; wait",
             dir.path(),
@@ -521,7 +472,6 @@ mod tests {
         let pid = rustix::process::Pid::from_raw(pid).ok_or_else(|| anyhow::anyhow!("pid"))?;
         let mut gone = false;
         for _ in 0..100 {
-            // Killed and reaped (by init), or a zombie until then.
             let alive = rustix::process::test_kill_process(pid).is_ok()
                 && !std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero()))
                     .is_ok_and(|s| s.contains(") Z "));

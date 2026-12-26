@@ -1,95 +1,3 @@
-//! A scripted ACP agent for the integration tests. What a prompt does depends
-//! on its text:
-//! - contains "permission": a tool call that asks for permission first; with
-//!   "withdraw" the agent withdraws the request with `$/cancel_request` after
-//!   300ms and echoes the reply as `answer: <json>`; with "withdraw late"
-//!   it waits for the reply, then withdraws the answered request and echoes
-//!   the reply. "parallel permission" asks twice before waiting for either
-//!   response; "session permission" offers an allow_always option; "speak
-//!   permission" is for `mcp__paseo__speak`, named only in its `tool_call`.
-//! - contains "question": an AskUserQuestion tool call asked as a form
-//!   elicitation (as claude-agent-acp does); with "withdraw" the agent
-//!   withdraws it with `$/cancel_request` after 300ms. The reply is echoed
-//!   as `answer: <json>`
-//! - contains "number form": a form elicitation with a number field
-//! - contains "hang": waits for `session/cancel`; with "fail-on-cancel" it
-//!   then fails the prompt with an error, as some adapters do. With
-//!   `$FAKE_ACP_STEERING` a `_session/steering` message containing "finish"
-//!   ends it instead
-//! - contains "slow": streams for ~0.5s
-//! - contains "run dry": fails after 0.5s as Claude does at its usage limit
-//! - contains "long": streams 300 chunks of 1000 bytes, one every 10ms (~3s)
-//! - contains "crash": exits with an error on stderr
-//! - contains "relay": as agy 1.5.21 does, a subagent's `run_command` relayed
-//!   onto this session as `<child-session-uuid>:<call-id>`, asking permission
-//!   with only its id, between chunks of the parent's reply
-//! - contains "background": as agy does, an in-progress `run_command` tool
-//!   call (agy's own `name`), then `end_turn`; 300ms later the call
-//!   completes, "Build finished." and a `usage_update` follow. With "daemon"
-//!   the call has `IsDaemon: true` and nothing follows
-//! - contains "quota": as agy does out of quota, replies "Checking files." with
-//!   the error as its last line, then `end_turn`
-//! - contains "stray text": after the prompt reply, streams `bg ` and
-//!   `done` as out-of-turn assistant text (200ms and 250ms later), as
-//!   adapters do for background work that finishes between turns
-//! - contains "wake later": after the prompt reply, as Claude Code does when
-//!   a background task it ran finishes: a `shell` async task ends, then a turn
-//!   of its own streams `woke ` and, 700ms later, `up`. To a client with the
-//!   AIR async tasks (`_meta.jetbrains.air`) the turn is an async task of
-//!   type `turn`, spawned 200ms after the reply and completed 200ms after
-//!   `up`, as claude-agent-acp reports it
-//! - contains "Reply with only a JSON object" (checked first): a thought,
-//!   then `{"summary", "title", "branch"}` in a Markdown fence
-//! - contains "Run this shell command and reply with only its output" (the
-//!   daemon upgrade canary): runs the command in the ```sh fence and replies
-//!   with its output; with `$FAKE_ACP_LIE` it replies with something else
-//! - anything else: thought, streamed echo, a tool call, a plan
-//!
-//! Every message received is appended to `$FAKE_ACP_LOG` when set; the
-//! first line is `{method: "_env", params: {paseo: [names]}}`, the `PASEO*`
-//! variables it was started with.
-//! `$FAKE_ACP_INIT_DELAY_MS` delays the `initialize` reply.
-//! `$FAKE_ACP_INIT_GATE` holds the `initialize` reply until that file exists.
-//! `$FAKE_ACP_ERROR_KIND` fails every `session/prompt` with an internal
-//! error whose `data.errorKind` is its value, as claude-agent-acp reports a
-//! rate limit or a signed-out account.
-//! `$FAKE_ACP_COMMANDS` sends an `available_commands_update` (a command and
-//! a skill, as claude-agent-acp marks them) after `session/new` and
-//! `session/load`.
-//! `$FAKE_ACP_REPLAY_AFTER_LOAD` streams the loaded history after the
-//! `session/load` reply, 50ms apart, as agy does, instead of before it; set to
-//! `pause`, the second item comes 500ms after the first.
-//! `$FAKE_ACP_SESSION_TITLE` sends a `session_info_update` with that title
-//! on `session/load`, before the history.
-//! `$FAKE_ACP_STATUS_AFTER_LOAD` sends a `session_info_update` every 50ms after
-//! the `session/load` reply until the client sends anything.
-//! `$FAKE_ACP_NO_HTTP_MCP` leaves `mcpCapabilities.http` out of `initialize`.
-//! `$FAKE_ACP_CWD_MODELS` names the second model `model-for-<folder>`, after
-//! the last component of the `session/new` cwd.
-//! `$FAKE_ACP_CONFIG_MODELS` reports models only as a `configOptions` select
-//! (like claude-agent-acp), adds a `thought_level` select `effort`, and
-//! handles `session/set_config_option` for both. `$FAKE_ACP_MODE_OPTION`
-//! adds the mode as a `mode` select too (like claude-agent-acp); set to `only`,
-//! the session has no other mode list, as the native Codex adapter reports it.
-//! `$FAKE_ACP_M2_EFFORT` gives model `m2` the efforts `medium` and `max`.
-//! `session/set_model` fails for the model `$FAKE_ACP_REJECT_MODEL`.
-//! `session/set_mode` fails while the file `$FAKE_ACP_FAIL_SET_MODE` exists.
-//! `$FAKE_ACP_PERMISSION_ON_SET_MODE` makes `session/set_mode` send a
-//! `session/request_permission` 300ms before its reply, without awaiting it.
-//! `--version` prints `$FAKE_ACP_VERSION` (default 1.5.18) and exits, as
-//! `agy --version` does.
-//! `$FAKE_ACP_STEERING` advertises the steering extension (`_meta.steering`)
-//! as claude-agent-acp and codex-acp do: `_session/steering` during a turn
-//! answers `injected` and streams `steered: <text>`; between turns it
-//! answers `promptRequired`.
-//! `$FAKE_ACP_SCRIPT` holds every `session/prompt` unanswered and does what the
-//! lines a test appends to that file say, in order: `{"reply": n, "reason": r}`
-//! answers the nth prompt (from 0), `{"reject": n}` fails it, `{"update": u}`
-//! sends a session update and `{"exit": true}` ends the process.
-//!
-//! `crates/daemon/tests/e2e.rs` includes this file as a module and runs
-//! `main` when its own binary is launched as the agent, hence `pub`.
-
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -104,29 +12,19 @@ struct Fake {
     next_id: u64,
     sessions: u64,
     cancelled: bool,
-    /// A steer asked the running turn to finish.
     finish: bool,
-    /// Current model when models are a config option.
     model: String,
-    /// Current `effort` (thought level) config option.
     effort: String,
     speed: String,
-    /// Current mode.
     mode: String,
-    /// The client advertised the AIR async tasks.
     async_tasks: bool,
     lifecycle: bool,
-    /// The client advertised AIR `backgroundSubagents`: a turn ends at its
-    /// result while background subagents it spawned still run.
     background_subagents: bool,
-    /// The prompts `$FAKE_ACP_SCRIPT` answers: session and request id.
     held: Option<Held>,
 }
 
-/// Unanswered prompts: session and request id.
 type Held = Arc<Mutex<Vec<(String, Value)>>>;
 
-/// Follow the script file; see `$FAKE_ACP_SCRIPT` above.
 fn play(path: std::ffi::OsString, held: Held) {
     let mut done = 0;
     loop {
@@ -135,7 +33,6 @@ fn play(path: std::ffi::OsString, held: Held) {
         for line in whole.lines().skip(done) {
             done += 1;
             let step: Value = serde_json::from_str(line).expect("script line");
-            // The test sees a prompt in the log before the main loop has it here.
             let prompt = |n: &Value| {
                 let n = n.as_u64().unwrap_or(0) as usize;
                 loop {
@@ -174,8 +71,6 @@ fn log(msg: &Value) {
             .append(true)
             .open(path)
     {
-        // Discovery and the live session append to the same log. Formatting
-        // directly into the file interleaves their JSON tokens.
         let _ = f.write_all(format!("{msg}\n").as_bytes());
     }
 }
@@ -225,9 +120,7 @@ impl Fake {
         self.rx.recv().ok()
     }
 
-    /// Wait for the response to our request `id`, noting cancels meanwhile.
     fn wait_response(&mut self, id: u64) -> Option<Value> {
-        // A provider may have more than one request in flight.
         if let Some(index) = self
             .backlog
             .iter()
@@ -247,8 +140,6 @@ impl Fake {
         }
     }
 
-    /// A `session_info_update` (status, not history) every 50ms until the
-    /// client sends anything, which is kept for the main loop.
     fn tick_status(&mut self, sid: &str) {
         loop {
             match self.rx.recv_timeout(Duration::from_millis(50)) {
@@ -265,19 +156,16 @@ impl Fake {
         }
     }
 
-    /// Sleep, but notice a cancel.
     fn pause(&mut self, ms: u64) {
         match self.rx.recv_timeout(Duration::from_millis(ms)) {
             Ok(m) if m["method"] == "session/cancel" => self.cancelled = true,
             Ok(m) if m["method"] == "_session/steering" => self.steered(&m),
             Ok(m) => self.backlog.push_back(m),
             Err(RecvTimeoutError::Timeout) => {}
-            // The client went away.
             Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
         }
     }
 
-    /// A `_session/steering` request during a turn.
     fn steered(&mut self, m: &Value) {
         let p = &m["params"];
         let sid = p["sessionId"].as_str().unwrap_or_default();
@@ -357,8 +245,6 @@ impl Fake {
     fn prompt(&mut self, sid: &str, text: &str) -> &'static str {
         self.cancelled = false;
         self.finish = false;
-        // Structured generation (V3 W7): a fenced JSON reply after a thought.
-        // First, since the input it quotes can hold any of the words below.
         if text.contains("Reply with only a JSON object") {
             chunk(sid, "agent_thought_chunk", "thinking about JSON");
             chunk(
@@ -373,8 +259,6 @@ impl Fake {
             );
             return "end_turn";
         }
-        // The daemon upgrade canary: run the fenced command, reply with its
-        // output (with `$FAKE_ACP_LIE`, reply with something else).
         if text.contains("Run this shell command and reply with only its output") {
             let cmd = text
                 .split("```sh\n")
@@ -398,10 +282,6 @@ impl Fake {
             eprintln!("boom: simulated crash");
             std::process::exit(3);
         }
-        // claude-agent-acp without the subagents capability: a subagent's
-        // updates reach the root session, each stamped with the Agent call it
-        // runs under (`_meta.claudeCode.parentToolUseId`), between the
-        // parent's own message chunks. A late update can lose the stamp.
         if text.contains("subagent") {
             let sub = json!({"claudeCode": {"parentToolUseId": "agent-1"}});
             update(
@@ -440,10 +320,6 @@ impl Fake {
             );
             return "end_turn";
         }
-        // agy 1.5.21: a subagent's approval-gated `run_command` is relayed onto
-        // the parent session as `<child-session-uuid>:<call-id>` while the
-        // parent streams Markdown, splitting a link and a code span
-        // (`plugins/antigravity-provider/server/provider.test.ts`).
         if text.contains("relay") {
             let parent = "call_14389259621460517779";
             let child = "277a0473-70f4-44e7-8ba7-2c24228b71df:call_8302772568382536906";
@@ -672,7 +548,6 @@ impl Fake {
         "end_turn"
     }
 
-    /// Send `elicitation/create` and wait for the reply message.
     fn elicit(&mut self, params: &Value) -> Option<Value> {
         let id = self.next_id;
         self.next_id += 1;
@@ -682,7 +557,6 @@ impl Fake {
         self.wait_response(id)
     }
 
-    /// claude-agent-acp's AskUserQuestion: the tool call, then its form.
     fn ask_questions(&mut self, sid: &str, withdraw: bool) -> Option<Value> {
         let opts = |labels: &[&str]| -> Vec<Value> {
             labels
@@ -825,8 +699,6 @@ impl Fake {
                         continue;
                     }
                     let sid = p["sessionId"].as_str().unwrap_or_default().to_string();
-                    // A prompt the provider marks hidden (`_meta.hideFromScrollback`) sits
-                    // between the question and the answer; replay must not show it.
                     let msg = |kind: &str, text: &str| json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}});
                     let mut hidden = msg("user_message_chunk", "hidden reminder");
                     hidden["_meta"] = json!({"hideFromScrollback": true});
@@ -835,7 +707,6 @@ impl Fake {
                         hidden,
                         msg("agent_message_chunk", "earlier answer"),
                     ];
-                    // The session's native title, as ACP agents announce it on load.
                     if let Ok(title) = std::env::var("FAKE_ACP_SESSION_TITLE") {
                         update(
                             &sid,
@@ -854,7 +725,6 @@ impl Fake {
                         let pause =
                             std::env::var("FAKE_ACP_REPLAY_AFTER_LOAD").is_ok_and(|v| v == "pause");
                         for (i, u) in history.into_iter().enumerate() {
-                            // `pause` holds back everything after the first item.
                             let ms = if pause && i == 1 { 500 } else { 50 };
                             std::thread::sleep(Duration::from_millis(ms));
                             update(&sid, u);
@@ -870,16 +740,12 @@ impl Fake {
                         held.lock().expect("held prompts").push((sid, id));
                         continue;
                     }
-                    // Fail every turn as claude-agent-acp does when the
-                    // account cannot run one (`data.errorKind`).
                     if let Ok(kind) = std::env::var("FAKE_ACP_ERROR_KIND") {
                         send(&json!({"jsonrpc": "2.0", "id": id, "error": {
                             "code": -32603, "message": "Internal error",
                             "data": {"errorKind": kind}}}));
                         continue;
                     }
-                    // Instruction blocks are the daemon's text, not the
-                    // test's: their words must not trigger the cues above.
                     let text: String = p["prompt"]
                         .as_array()
                         .into_iter()
@@ -937,9 +803,6 @@ impl Fake {
                         );
                     }
                     if text.contains("spawn subagent") {
-                        // claude-agent-acp holds the reply of a turn whose
-                        // background subagent still runs, unless the client
-                        // advertised `backgroundSubagents`.
                         chunk(&sid, "agent_message_chunk", "Subagent launched.");
                         if !self.background_subagents {
                             std::thread::sleep(Duration::from_secs(30));
@@ -995,8 +858,6 @@ impl Fake {
                         chunk(&sid, "agent_message_chunk", "done");
                     }
                     if text.contains("late form") {
-                        // A form after the turn ended (as codex-acp's async
-                        // questions can come); its reply is not awaited.
                         std::thread::sleep(Duration::from_millis(300));
                         let n = self.next_id;
                         self.next_id += 1;
@@ -1020,8 +881,6 @@ impl Fake {
                     self.mode = p["modeId"].as_str().unwrap_or_default().to_string();
                     let sid = p["sessionId"].as_str().unwrap_or_default();
                     if std::env::var_os("FAKE_ACP_PERMISSION_ON_SET_MODE").is_some() {
-                        // Already in the new mode, before the reply: ask, and
-                        // don't wait for the answer.
                         let n = self.next_id;
                         self.next_id += 1;
                         send(
@@ -1101,7 +960,6 @@ pub fn main() {
         .map(|(k, _)| k)
         .filter(|k| k.starts_with("PASEO"))
         .collect();
-    // The jj shim env (docs/jj.md) with values, for the jj tests.
     let jj: serde_json::Map<String, Value> = std::env::vars()
         .filter(|(k, _)| k.starts_with("PASEO_JJ") || k.starts_with("PASEO_GIT") || k == "PATH")
         .map(|(k, v)| (k, Value::String(v)))

@@ -1,15 +1,8 @@
-//! Timeline search (V12): an FTS5 index over the text of user and assistant
-//! messages and tool call titles, kept in sync with `timeline_items` by
-//! triggers, so every write path (streaming checkpoints, imports, deletes)
-//! updates it without knowing it exists. The bundled SQLite that rusqlite
-//! builds (`features = ["bundled"]`) is compiled with `SQLITE_ENABLE_FTS5`.
-
 use paseo_core::{ApiError, ApiResult, Ctx, internal};
 use rusqlite::{Connection, params};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-/// The text an item is found by: `NULL` (not indexed) for other kinds.
 const ITEM_TEXT: &str = "CASE {r}.kind
         WHEN 'user_message' THEN json_extract({r}.data, '$.text')
         WHEN 'assistant_message' THEN json_extract({r}.data, '$.text')
@@ -20,20 +13,15 @@ fn item_text(row: &str) -> String {
     ITEM_TEXT.replace("{r}", row)
 }
 
-/// Default and largest `limit` of `agent.search`.
 pub const DEFAULT_LIMIT: usize = 20;
 pub const MAX_LIMIT: usize = 200;
 
-/// Creates the index and its triggers; fills it from the existing rows the
-/// first time (databases from builds before search).
 pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
     let existed: bool = c.query_row(
         "SELECT COUNT(*) > 0 FROM sqlite_master WHERE name='timeline_fts'",
         [],
         |r| r.get(0),
     )?;
-    // `rowid` is the `timeline_items` rowid; the text is a copy (snippets
-    // need it), the rest is looked up through the rowid.
     c.execute_batch(&format!(
         "CREATE VIRTUAL TABLE IF NOT EXISTS timeline_fts USING fts5(
             text, tokenize = 'unicode61 remove_diacritics 2');
@@ -86,9 +74,6 @@ pub struct SearchHit {
     pub created_at: i64,
 }
 
-/// A user's query as an FTS5 expression: each whitespace-separated word is
-/// a quoted term (so `-`, `:` and quotes are text, not syntax), all must
-/// match, and the last one also matches as a prefix (search as you type).
 pub fn fts_query(query: &str) -> Option<String> {
     let words: Vec<String> = query
         .split_whitespace()
@@ -104,7 +89,6 @@ pub fn fts_query(query: &str) -> Option<String> {
     Some(q)
 }
 
-/// Hits for `query` on this host, best first.
 pub async fn search(
     ctx: &Ctx,
     query: &str,
@@ -217,7 +201,6 @@ mod tests {
         let ctx = Ctx::with_db(Config::load(dir.path())?, Db::open_in_memory()?)?;
         store::init_schema(&ctx)?;
         ctx.db.with(|c| {
-            // Rows written before the index existed are backfilled.
             store::save_agent(c, &agent("agt_a", "wks_1"), false)?;
             store::save_items(
                 c,
@@ -245,7 +228,6 @@ mod tests {
                         TimelineKind::ToolCall,
                         json!({"title": "Read reconnect.rs", "kind": "read", "status": "completed"}),
                     ),
-                    // Not indexed: thoughts and tool output.
                     item(
                         "agt_b",
                         1,
@@ -278,7 +260,6 @@ mod tests {
         assert_eq!(ws2.len(), 1);
         assert_eq!(ws2[0].title, "agent agt_b");
 
-        // An upsert (a streaming checkpoint) replaces the indexed text.
         ctx.db.with(|c| {
             store::save_items(
                 c,
@@ -293,7 +274,6 @@ mod tests {
         assert_eq!(search(&ctx, "reconnect", None, None, 10).await?.len(), 2);
         assert_eq!(search(&ctx, "backoff", None, None, 10).await?.len(), 1);
 
-        // Deleting an agent's timeline (`agent.delete`) drops it from the index.
         ctx.db.with(|c| {
             c.execute("DELETE FROM timeline_items WHERE agent_id='agt_a'", [])?;
             Ok(())

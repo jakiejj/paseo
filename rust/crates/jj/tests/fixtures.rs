@@ -1,8 +1,3 @@
-//! The parsers against output captured from a real jj 0.48. Regenerate with
-//! `cargo run -p paseo-jj --example capture_fixtures -- crates/jj/tests/fixtures`
-//! (from `rust/`) after changing a template; ids and times change, the
-//! assertions below don't.
-
 use anyhow::Result;
 use paseo_jj::FileStatus;
 use paseo_jj::diff::PatchSplitter;
@@ -33,7 +28,6 @@ fn changes() -> Result<()> {
     );
     let (merge, right, edits, second, base, root) = (&c[0], &c[1], &c[3], &c[4], &c[5], &c[6]);
 
-    // Two workspaces: jj names them, nothing is added.
     assert_eq!(merge.working_copies, ["default"]);
     assert_eq!(second.working_copies, ["paseo-second"]);
     assert!(right.working_copies.is_empty());
@@ -49,7 +43,6 @@ fn changes() -> Result<()> {
     assert_eq!(edits.author.email, "fixture@example.com");
     assert!(edits.author.at > 1_700_000_000_000, "{}", edits.author.at);
 
-    // Pushed to origin, so immutable.
     assert!(base.immutable && !edits.immutable);
     assert!(root.parents.is_empty());
 
@@ -69,7 +62,6 @@ fn bookmarks() -> Result<()> {
     let b = parse_bookmarks(BOOKMARKS)?;
     let names: Vec<&str> = b.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, ["edits", "main"]);
-    // jj's `git` pseudo-remote is dropped.
     assert!(b[0].remotes.is_empty());
     assert!(b[0].change_id.is_some() && b[0].commit_id.is_some());
     let main = &b[1];
@@ -104,7 +96,6 @@ fn operations() -> Result<()> {
             .as_deref()
             .is_some_and(|a| a.contains("bookmark set main"))
     );
-    // The op log is a chain: each op's parent is the next one down.
     for w in ops.windows(2) {
         assert_eq!(w[0].parents, [w[1].id.clone()]);
     }

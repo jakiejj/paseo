@@ -1,15 +1,3 @@
-//! `agent.provider.switch_many`: move a provider's agents to another provider
-//! by a map of models, efforts and modes, each through the in-place
-//! `agent.provider.switch`. The user starts it; nothing here watches quota.
-//!
-//! Without a map the call only previews, on a map it suggests: what the user
-//! applied last time, else a model of the same class, the nearest effort and a
-//! mode that allows no more. The user edits that map and applies it.
-//!
-//! An agent that works switches when its work ends, or at once with `force`.
-//! An agent may call this for the user, for every agent of the host. Applying
-//! then needs a message the user sent it after it previewed: its go-ahead.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,12 +19,9 @@ pub(crate) const CAPABILITY: &str = "provider_switch_many";
 pub(crate) const METHOD: &str = "agent.provider.switch_many";
 
 const EFFORT: &str = "thought_level";
-/// Agents without a turn for this long stay, unless named.
 const INACTIVE_AFTER_DAYS: u32 = 3;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-/// How often a waiting switch checks whether the agent's work has ended.
 const SETTLE_POLL: Duration = Duration::from_secs(1);
-/// How many of an agent's latest timeline items hold the user's go-ahead.
 const REPLY_ITEMS: u64 = 200;
 
 #[derive(Deserialize, JsonSchema)]
@@ -149,8 +134,6 @@ impl Rule {
     }
 }
 
-/// What `from` becomes on `target`, or why it cannot move. A model list the
-/// host has not loaded yet checks nothing: the switch itself still reports.
 fn plan(from: &Setup, map: &SwitchMap, target: &ProviderInfo) -> Result<Setup, String> {
     let rule = map
         .rules
@@ -165,8 +148,6 @@ fn plan(from: &Setup, map: &SwitchMap, target: &ProviderInfo) -> Result<Setup, S
             .find(|m| m.id == rule.to_model)
             .ok_or_else(|| format!("{} has no model {}", target.name, rule.to_model))?;
         if model.thinking_options.is_empty() {
-            // Unknown levels (Antigravity lists the selected model's only):
-            // an effort the user chose goes through, a carried one does not.
             effort = rule.to_effort.clone();
         } else if let Some(effort) = &effort
             && !model.thinking_options.iter().any(|o| o.id == *effort)
@@ -196,8 +177,6 @@ fn plan(from: &Setup, map: &SwitchMap, target: &ProviderInfo) -> Result<Setup, S
     })
 }
 
-/// A model's class, from the names vendors give their sizes. Only a suggestion
-/// rests on it; an unknown name gets the target's default model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Class {
     Deep,
@@ -205,7 +184,6 @@ enum Class {
     Fast,
 }
 
-/// The word of `model` that names its line, and the line's class.
 fn line(model: &str) -> Option<(String, Class)> {
     model
         .to_lowercase()
@@ -221,10 +199,6 @@ fn line(model: &str) -> Option<(String, Class)> {
         })
 }
 
-/// The same line first: Antigravity also sells Claude and GPT models, from a
-/// quota of its own. Then the same class, then the target's default. Within a
-/// line or class the first model listed wins: providers list their newest first,
-/// while the default can be an old one the user's config still names.
 fn suggest_model<'a>(from: Option<&str>, target: &'a ProviderInfo) -> Option<&'a Choice> {
     let default = target.models.iter().find(|m| m.is_default);
     let of = |m: &Choice| line(&m.id).or_else(|| line(&m.name));
@@ -240,7 +214,6 @@ fn suggest_model<'a>(from: Option<&str>, target: &'a ProviderInfo) -> Option<&'a
 
 const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/// `want`, else the nearest level offered; the lower of two as near.
 fn suggest_effort(want: &str, offered: &[Choice]) -> Option<String> {
     if offered.iter().any(|o| o.id == want) {
         return Some(want.to_string());
@@ -254,8 +227,6 @@ fn suggest_effort(want: &str, offered: &[Choice]) -> Option<String> {
         .map(|(_, _, id)| id.clone())
 }
 
-/// What a mode lets the agent do unasked, least first (the `colorTier` of
-/// `packages/protocol/src/provider-manifest.ts`).
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 enum Access {
     Plan,
@@ -285,9 +256,6 @@ fn access(provider: &str, mode: &str) -> Option<Access> {
     })
 }
 
-/// The target's mode with the same access, else the most it has below that.
-/// Never more access, and never plan mode for an agent that was working: the
-/// user picks then.
 fn suggest_mode(from: &str, mode: &str, target: &ProviderInfo) -> Option<String> {
     let want = access(from, mode)?;
     let base = target.extends.as_deref().unwrap_or(&target.id);
@@ -304,8 +272,6 @@ fn suggest_mode(from: &str, mode: &str, target: &ProviderInfo) -> Option<String>
     best.map(|(_, id)| id.to_string())
 }
 
-/// A rule for each model and effort in use, and a mode for each mode in use.
-/// What the user applied before wins while the target still offers it.
 fn suggest(from: &str, target: &ProviderInfo, used: &[Setup], saved: &SwitchMap) -> SwitchMap {
     let mut map = SwitchMap::default();
     for setup in used {
@@ -353,7 +319,6 @@ fn suggest(from: &str, target: &ProviderInfo, used: &[Setup], saved: &SwitchMap)
             }
         }
     }
-    // A rule for any effort must not hide one for a certain effort.
     map.rules.sort_by_key(|r| r.effort.is_none());
     map
 }
@@ -382,7 +347,6 @@ async fn load_map(ctx: &Ctx, from: &str, to: &str) -> ApiResult<SwitchMap> {
     )
 }
 
-/// Remember an applied map. Rules for models not in it stay from before.
 async fn save_map(ctx: &Ctx, from: &str, to: &str, map: &SwitchMap) -> ApiResult<()> {
     let old = load_map(ctx, from, to).await?;
     let mut merged = map.clone();
@@ -411,8 +375,6 @@ async fn save_map(ctx: &Ctx, from: &str, to: &str, map: &SwitchMap) -> ApiResult
         .map_err(internal)
 }
 
-/// Work a switch would interrupt or be refused for. A provider's own
-/// subagents run in its process and end with it.
 async fn busy(agents: &Agents, agent: &Agent) -> Option<String> {
     match agent.status {
         AgentStatus::Starting | AgentStatus::Running => return Some("a turn is running".into()),
@@ -437,8 +399,6 @@ async fn busy(agents: &Agents, agent: &Agent) -> Option<String> {
     (!running.is_empty()).then(|| format!("subagents are running: {}", running.join(", ")))
 }
 
-/// Run the agent's waiting switch once its work has ended. Ends when the
-/// switch ran or was cancelled; `Agents::recover` starts it again after a restart.
 pub(crate) fn watch(ctx: &Ctx, id: &str) {
     let (ctx, id) = (ctx.clone(), id.to_string());
     tokio::spawn(async move {
@@ -463,14 +423,11 @@ pub(crate) fn watch(ctx: &Ctx, id: &str) {
     });
 }
 
-/// What an agent previewed for the user: when, and which agents.
 struct Shown {
     at: i64,
     ids: HashSet<String>,
 }
 
-/// The previews agents made, by agent and direction. Lost on a restart: the
-/// agent then previews again.
 type Previews = Mutex<HashMap<String, Shown>>;
 
 fn from_user(item: &TimelineItem) -> bool {
@@ -487,7 +444,6 @@ fn from_user(item: &TimelineItem) -> bool {
         && !automatic.iter().any(|a| sender.starts_with(a))
 }
 
-/// An agent applies only what it previewed, after the user wrote to it since.
 async fn check_go_ahead(
     ctx: &Ctx,
     caller: &Caller,
@@ -508,7 +464,6 @@ async fn check_go_ahead(
         ));
     }
     let params = json!({"id": agent_id, "limit": REPLY_ITEMS});
-    // Only the daemon has a cluster router. Keep local checks inside the holder.
     let mut page = if ctx.is_local_host(Some(host)) {
         ctx.call(&Caller::Internal, None, "agent.timeline.page", params)
             .await?
@@ -531,8 +486,6 @@ async fn check_go_ahead(
     ))
 }
 
-/// Whether `caller` may move every agent of this host: a client, or an agent
-/// of the owner. Others keep to the workspaces they may use.
 fn whole_host(ctx: &Ctx, caller: &Caller) -> bool {
     let owner = match caller {
         Caller::Agent { account_id, .. } => account_id
@@ -543,7 +496,6 @@ fn whole_host(ctx: &Ctx, caller: &Caller) -> bool {
     owner && !ctx.has_session_scope()
 }
 
-/// Whether an agent in `mode` runs without asking for permission.
 fn never_asks(agents: &Agents, provider: &str, mode: Option<&String>) -> bool {
     mode.is_some_and(|m| {
         access(provider, m) == Some(Access::Full)
@@ -563,7 +515,6 @@ async fn setup(agents: &Agents, agent: &Agent) -> ApiResult<Setup> {
         .and_then(|o| o.current);
     let effort = match live {
         Some(effort) => Some(effort),
-        // Its adapter has not started yet: what it was created with.
         None => agents.launch_options(&agent.id).await?.remove(EFFORT),
     };
     Ok(Setup {
@@ -659,8 +610,6 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
                     save_map(&req.ctx, &p.from, &p.to, &map).await?;
                 }
 
-                // The user's go-ahead covers the agents, not the map, which may change after the
-                // preview. So an agent that asks cannot stop another, or itself, from asking.
                 let may_free = match &req.caller {
                     Caller::Agent { .. } => {
                         let (provider, mode) = caller_mode(&req.ctx, &a, &req.caller).await?;
@@ -670,7 +619,6 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
                 };
 
                 let mut entries = Vec::with_capacity(found.len());
-                // One at a time: a switch builds the agent's whole transcript.
                 for (agent, from) in found {
                     let (to, mut state, mut reason) =
                         match plan(&from, &map, &target).and_then(|to| {
@@ -711,7 +659,6 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
                         if reason.is_none() {
                             match a.switch_provider(&agent.id, switch.clone(), None).await {
                                 Ok(_) => {}
-                                // A turn began since the check.
                                 Err(e) if e.code == "conflict" => reason = Some(e.message),
                                 Err(e) => done = Err(e),
                             }
@@ -824,7 +771,6 @@ mod tests {
             |m: &str, e: &str, mode: &str| Ok((Some(m.into()), Some(e.into()), Some(mode.into())));
         assert_eq!(to(&used[0]), want("gpt-6.2-sol", "high", "full-access"));
         assert_eq!(to(&used[1]), want("gpt-6-luna", "low", "auto"));
-        // Codex has no mode that always asks: the user has to choose.
         assert_eq!(to(&used[2]), Err("no mapping for mode default".into()));
     }
 
@@ -837,7 +783,6 @@ mod tests {
         target.models[2].is_default = true;
         let to = |from: &str| suggest_model(Some(from), &target).map(|m| m.id.as_str());
         assert_eq!(to("opus"), Some("gpt-6.3-astra"));
-        // No model of its class: the default.
         assert_eq!(to("haiku"), Some("gpt-6-sol"));
     }
 
@@ -872,7 +817,6 @@ mod tests {
             mode("antigravity", "full-access", &codex()).as_deref(),
             Some("full-access")
         );
-        // agy's own `auto` has no rank here: the user picks.
         assert_eq!(mode("antigravity", "auto", &codex()), None);
     }
 

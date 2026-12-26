@@ -1,12 +1,3 @@
-//! The speech worker process (the TS `worker-runtime.ts`): runs the sherpa-onnx engines outside
-//! the daemon, so a native crash or a slow model never stalls it. Reads [`Request`] lines on
-//! stdin and writes [`Response`] lines on stdout.
-//!
-//! Voice activity runs on the reading thread, since each window takes well under a millisecond.
-//! Transcription and synthesis each get a thread, so a long synthesis never holds up turn
-//! detection. The worker keeps one speech-to-text and one text-to-speech model loaded and swaps
-//! them when a request names another.
-
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -57,7 +48,6 @@ pub(crate) fn encode_pcm16(samples: &[i16]) -> String {
     B64.encode(bytes)
 }
 
-/// A queue served by one thread.
 fn lane<F>(out: Out, mut handle: F) -> mpsc::Sender<(u64, Op)>
 where
     F: FnMut(Op) -> anyhow::Result<serde_json::Value> + Send + 'static,
@@ -72,7 +62,6 @@ where
     tx
 }
 
-/// Run the worker until stdin closes.
 pub fn run() -> anyhow::Result<()> {
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
     let mut engines = engine::Engines::default();
@@ -127,7 +116,6 @@ mod engine {
 
     const MISSING: &str = "local speech is not built into this daemon";
 
-    // Not unit structs, so `default()` builds them the same way as the native ones.
     #[derive(Default)]
     pub struct Engines {
         _none: (),

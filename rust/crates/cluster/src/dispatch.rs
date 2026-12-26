@@ -1,7 +1,3 @@
-//! A peer cannot originate a call as this host's agent. While an agent waits
-//! for a remote seed or handoff, its own host can perform the specific nested
-//! operation on its behalf. Keep the caller and destination here, off the wire.
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 
@@ -178,7 +174,6 @@ impl Pending {
             return Err(refused());
         }
         let identity = (grant.caller.clone(), grant.origin.clone());
-        // Seed reads paginate. A handoff can start exactly one agent.
         if matches!(grant.operation, Operation::Handoff { .. }) {
             pending.remove(&callback.id);
         }

@@ -1,6 +1,3 @@
-//! The saved model catalog and its fingerprint. The path and format are those of the
-//! TypeScript worker this transport replaced, so a catalog that it saved still loads.
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -11,11 +8,8 @@ use sha2::{Digest, Sha256};
 use super::discovery::{DiscoveredModel, DiscoveryResult, parse_initialization_result};
 use super::js;
 
-/// `SAVED_CATALOG_MAX_AGE_MS`: the account's models change without the binary changing.
 pub(crate) const SAVED_CATALOG_MAX_AGE_MS: f64 = 24.0 * 60.0 * 60_000.0;
 
-/// `claudeConfigDir(env)`: `CLAUDE_CONFIG_DIR` when it is set (even empty, as `??` keeps it),
-/// else `~/.claude`.
 pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> String {
     match env.get("CLAUDE_CONFIG_DIR") {
         Some(dir) => dir.clone(),
@@ -29,8 +23,6 @@ pub(crate) fn config_dir(env: &BTreeMap<String, String>) -> String {
     }
 }
 
-/// `defaultClaudeCatalogFile`: one file for each Claude configuration, since each can offer
-/// other models. The key hashes the config dir and the model settings in the environment.
 pub(crate) fn default_catalog_file(env: &BTreeMap<String, String>) -> PathBuf {
     let pattern = regex::Regex::new(r"^(ANTHROPIC_(BASE_URL|.*MODEL.*)|CLAUDE_CODE_USE_.*)$")
         .expect("settings env pattern");
@@ -59,11 +51,9 @@ pub(crate) fn default_catalog_file(env: &BTreeMap<String, String>) -> PathBuf {
         .join(format!("claude-models-{key}.json"))
 }
 
-/// `readFileStamp`: `${mtimeMs}:${size}`, or nothing when the file cannot be read.
 pub(crate) fn file_stamp(path: &Path) -> Option<String> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    // Node computes mtimeMs as seconds * 1e3 + nanoseconds / 1e6.
     let mtime_ms = modified.as_secs() as f64 * 1e3 + f64::from(modified.subsec_nanos()) / 1e6;
     Some(format!(
         "{}:{}",
@@ -72,8 +62,6 @@ pub(crate) fn file_stamp(path: &Path) -> Option<String> {
     ))
 }
 
-/// `getCatalogBinaryFingerprint`: `JSON.stringify([stamp(binary), stamp(settings.json)])`.
-/// Changes with the executable or settings.json, and starts no process.
 pub(crate) fn binary_fingerprint(binary: Option<&Path>, config_dir: &str) -> String {
     let stamps = [
         binary.and_then(file_stamp),
@@ -82,7 +70,6 @@ pub(crate) fn binary_fingerprint(binary: Option<&Path>, config_dir: &str) -> Str
     json!(stamps).to_string()
 }
 
-/// What the file holds: `{savedAt, fingerprint, initialization}`.
 #[derive(Debug, Clone)]
 pub(crate) struct Saved {
     pub saved_at: f64,
@@ -90,8 +77,6 @@ pub(crate) struct Saved {
     pub discovery: DiscoveryResult,
 }
 
-/// `readSaved` in `ClaudeWorkerCatalog`: `None` when the file is missing, unreadable, or not in
-/// the saved shape. A file without models is `None` too: the caller keeps its fallback.
 pub(crate) fn read_saved(file: &Path) -> Option<Saved> {
     let parsed: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
     let object = parsed.as_object()?;
@@ -105,8 +90,6 @@ pub(crate) fn read_saved(file: &Path) -> Option<Saved> {
     })
 }
 
-/// `save` in `ClaudeWorkerCatalog`: the discovery in Claude Code's own shape, so reading it back
-/// goes through the same parser.
 pub(crate) fn write_saved(
     file: &Path,
     saved_at: f64,
@@ -137,13 +120,11 @@ pub(crate) fn write_saved(
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // Written beside the file and renamed, so a reader never sees a half-written catalog.
     let temp = file.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&temp, serde_json::to_string_pretty(&value)?)?;
     std::fs::rename(&temp, file)
 }
 
-/// `JSON.stringify` of a `DiscoveredClaudeModel`: unset optional fields are left out.
 fn discovered_json(model: &DiscoveredModel) -> Value {
     let mut out = Map::new();
     out.insert("value".into(), json!(model.value));

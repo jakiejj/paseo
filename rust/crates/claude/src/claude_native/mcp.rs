@@ -1,10 +1,3 @@
-//! The daemon's Paseo MCP server, served to the CLI in process (`mcp_message`).
-//!
-//! Port of rs-worker-mcp.ts (`createWorkerPaseoServer`): the CLI sees the server as an
-//! in-process `sdk` server named `paseo`, and its `tools/list` and `tools/call` go to the
-//! daemon's `/mcp` endpoint. The bearer token stays in this process, out of argv and the
-//! CLI's environment (the SDK sends an argv server's headers on the command line).
-
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,12 +13,8 @@ use paseo_provider::acp::Conn;
 
 mod sse;
 
-/// The server's name, as the CLI addresses it (`PASEO_MCP_SERVER_NAME`).
 pub(super) const SERVER_NAME: &str = "paseo";
-/// `serverInfo.version` in rs-worker-mcp.ts.
 const SERVER_VERSION: &str = "2.0.0";
-/// The legacy protocol revisions the MCP server library answers `initialize` with, the
-/// latest first (`SUPPORTED_PROTOCOL_VERSIONS` in @modelcontextprotocol/core).
 const PROTOCOL_VERSIONS: [&str; 5] = [
     "2025-11-25",
     "2025-06-18",
@@ -33,25 +22,20 @@ const PROTOCOL_VERSIONS: [&str; 5] = [
     "2024-11-05",
     "2024-10-07",
 ];
-/// The SDK version the worker's bundled SDK reports, in the manifest capture's clientInfo.
 const SDK_VERSION: &str = "0.3.354";
 
-/// How long the SDK waits for the manifest capture (sdk.mjs `captureSdkMcpServerManifests`, `xce`).
 const MANIFEST_DEADLINE_MS: u64 = 250;
 
-/// The response to a notification in the SDK's `mcp_message` branch (sdk.mjs).
 fn notification_reply() -> Value {
     json!({"jsonrpc": "2.0", "result": {}, "id": 0})
 }
 
-/// Why a call produced no reply: a JSON-RPC error, or the CLI cancelled it (no reply is sent).
 #[derive(Debug)]
 pub(super) enum Failed {
     Rpc(RpcFailure),
     Cancelled,
 }
 
-/// A JSON-RPC error: the McpServer library's code and message.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct RpcFailure {
     pub code: i64,
@@ -66,7 +50,6 @@ impl RpcFailure {
         }
     }
 
-    /// A thrown error inside a handler (the library's InternalError).
     pub(super) fn internal(message: impl Into<String>) -> Self {
         Self {
             code: -32603,
@@ -75,7 +58,6 @@ impl RpcFailure {
     }
 }
 
-/// `pairs` in rs-worker.ts: `[{name, value}]` to a header map, a later name overrides an earlier.
 fn header_pairs(pairs: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = vec![];
     for p in pairs.as_array().into_iter().flatten() {
@@ -90,14 +72,11 @@ fn header_pairs(pairs: &Value) -> Vec<(String, String)> {
     out
 }
 
-/// The daemon endpoint of a `paseoBuiltin` server in `session/new`.
 pub(super) struct Endpoint {
     pub url: String,
     pub headers: Vec<(String, String)>,
 }
 
-/// The endpoint of the builtin Paseo server, when the session gets one. rs-worker.ts uses it
-/// only when no external server is named `paseo`.
 pub(super) fn builtin_endpoint(servers: &Value) -> Option<Endpoint> {
     let external_paseo = servers
         .as_array()
@@ -119,23 +98,15 @@ pub(super) fn builtin_endpoint(servers: &Value) -> Option<Endpoint> {
     builtin
 }
 
-/// The server one CLI process talks to. Calls are answered as they finish, so a
-/// long call never holds the CLI's message pump.
 pub(super) struct PaseoServer {
     endpoint: Endpoint,
     client: reqwest::Client,
-    /// The JSON-RPC id of the next call to the daemon (`++id` in rs-worker-mcp.ts).
     next_id: AtomicU64,
-    /// One cancellation scope per CLI process: its calls end with it (`end_generation`).
     scopes: Mutex<HashMap<u64, CancellationToken>>,
-    /// Calls awaiting a reply, by CLI process and the CLI's request id (JSON text, so `1` and
-    /// `"1"` differ), with the registration number that identifies the call's own entry.
     calls: Mutex<HashMap<(u64, String), (u64, CancellationToken)>>,
     registrations: AtomicU64,
 }
 
-/// A call's entry in `calls`. Dropping it removes the entry unless a later call has taken the
-/// same key, so a call that ends late never removes a newer call's token.
 struct Registration<'a> {
     server: &'a PaseoServer,
     entry: Option<((u64, String), u64)>,
@@ -154,8 +125,6 @@ impl Drop for Registration<'_> {
 
 impl PaseoServer {
     pub(super) fn new(endpoint: Endpoint) -> anyhow::Result<Self> {
-        // rs-worker-mcp.ts sends `redirect: "error"`: a redirect never reaches the daemon.
-        // The bearer token goes only to the daemon: no system proxy may see the request.
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
@@ -170,8 +139,6 @@ impl PaseoServer {
         })
     }
 
-    /// Starts a call of the CLI process `generation`. `None` is the manifest capture, which
-    /// ends at its own deadline and is not tied to a process.
     fn register(
         &self,
         generation: Option<u64>,
@@ -208,7 +175,6 @@ impl PaseoServer {
         )
     }
 
-    /// `notifications/cancelled`: stops the call the CLI names, which sends no reply.
     fn cancel(&self, generation: u64, params: &Value) {
         let key = (generation, params["requestId"].to_string());
         if let Some((_, token)) = self
@@ -221,7 +187,6 @@ impl PaseoServer {
         }
     }
 
-    /// The CLI process `generation` ended: its calls end with it, without a reply.
     pub(super) fn end_generation(&self, generation: u64) {
         let scope = self
             .scopes
@@ -233,7 +198,6 @@ impl PaseoServer {
         }
     }
 
-    /// `tools/list` and `tools/call`: the daemon's reply, or the error it maps to.
     async fn forward(
         &self,
         method: &str,
@@ -278,7 +242,6 @@ impl PaseoServer {
         }
         .map_err(|_| Failed::Rpc(RpcFailure::internal("fetch failed")))?;
         let status = response.status();
-        // A redirect is an error for fetch with `redirect: "error"`.
         if status.is_redirection() {
             return Err(Failed::Rpc(RpcFailure::internal("fetch failed")));
         }
@@ -294,8 +257,6 @@ impl PaseoServer {
         }
     }
 
-    /// One request from the CLI, answered as the McpServer library answers it. `generation` is
-    /// the CLI process that sent it; `None` is a call the SDK makes itself.
     pub(super) async fn request(
         &self,
         generation: Option<u64>,
@@ -326,11 +287,6 @@ impl PaseoServer {
         }
     }
 
-    /// The manifest of this server, as the SDK captures it before `initialize`
-    /// (sdk.mjs `captureSdkMcpServerManifests`): the server's own `initialize` answer and,
-    /// when it advertises tools, its `tools/list`. None when either answers with an error, or
-    /// when the capture is not done within 250 ms: the SDK races it against that deadline and
-    /// then launches without a manifest.
     pub(super) async fn capture_manifest(&self) -> Option<Value> {
         tokio::time::timeout(
             Duration::from_millis(MANIFEST_DEADLINE_MS),
@@ -361,7 +317,6 @@ impl PaseoServer {
             .await
             .ok()?;
         let mut manifest = json!({"initializeResult": init.clone()});
-        // `"tools" in capabilities`, not null (sdk.mjs captureSdkMcpServerManifests).
         if !init["capabilities"]["tools"].is_null() {
             let list = self
                 .request(
@@ -373,7 +328,6 @@ impl PaseoServer {
                 )
                 .await
                 .ok()?;
-            // A paginated list is left to the CLI.
             if list.get("nextCursor").is_none() {
                 manifest["toolsListResult"] = list;
             }
@@ -381,7 +335,6 @@ impl PaseoServer {
         Some(manifest)
     }
 
-    /// A notification from the CLI: only cancellation has an effect.
     pub(super) fn notify(&self, generation: u64, method: &str, params: &Value) {
         if method == "notifications/cancelled" {
             self.cancel(generation, params);
@@ -389,8 +342,6 @@ impl PaseoServer {
     }
 }
 
-/// The keys of a tool that the spec's Tool schema keeps; zod strips the rest (probe 23 of the
-/// worker capture: `madeUp` is dropped, `annotations`, `title`, `_meta` and `outputSchema` stay).
 const TOOL_KEYS: [&str; 9] = [
     "name",
     "title",
@@ -403,9 +354,6 @@ const TOOL_KEYS: [&str; 9] = [
     "execution",
 ];
 
-/// `specTypeSchemas.ListToolsResult` (rs-worker-mcp.ts), approximated: an object whose `tools`
-/// entries each name a tool with an object input schema. Each tool keeps the spec's keys. The
-/// zod shape of the schemas below the tool level is not reproduced.
 fn tool_list(result: &Value) -> Option<Value> {
     let tools = result["tools"].as_array()?;
     if !result.is_object() {
@@ -429,8 +377,6 @@ fn tool_list(result: &Value) -> Option<Value> {
     Some(out)
 }
 
-/// `specTypeSchemas.CallToolResult` (rs-worker-mcp.ts), approximated: an object with a
-/// `content` array, optional `structuredContent` object and `isError` boolean.
 fn valid_call_result(result: &Value) -> bool {
     result.is_object()
         && result["content"].is_array()
@@ -438,8 +384,6 @@ fn valid_call_result(result: &Value) -> bool {
         && (result.get("isError").is_none_or(Value::is_boolean))
 }
 
-/// `_oninitialize` of the MCP server library: echo a supported legacy revision, else the
-/// latest, with the server identity and the `tools` capability (`registerCapabilities`).
 fn initialize_result(params: &Value) -> Value {
     let requested = params["protocolVersion"].as_str().unwrap_or_default();
     let version = PROTOCOL_VERSIONS
@@ -454,14 +398,11 @@ fn initialize_result(params: &Value) -> Value {
     })
 }
 
-/// The wire message the CLI gets for a server message, a JSON-RPC envelope around `method`.
 fn server_notification(method: &str, params: &Value) -> Value {
     json!({"jsonrpc": "2.0", "method": method, "params": params})
 }
 
 impl Inner {
-    /// The CLI process `generation` ended (exited, was replaced, or the session closed): its
-    /// Paseo MCP calls end with it.
     pub(super) fn end_mcp_calls(&self, generation: u64) {
         let server = self.st().session.as_ref().and_then(|s| s.paseo.clone());
         if let Some(server) = server {
@@ -469,7 +410,6 @@ impl Inner {
         }
     }
 
-    /// An `mcp_message` control request from the CLI (the SDK's `mcp_message` branch).
     pub(super) async fn mcp_message(
         self: &Arc<Self>,
         cli: &Arc<Conn>,
@@ -480,7 +420,6 @@ impl Inner {
         let server = self.st().session.as_ref().and_then(|s| s.paseo.clone());
         let name = request["server_name"].as_str().unwrap_or_default();
         let Some(server) = server.filter(|_| name == SERVER_NAME) else {
-            // `U7` in sdk.mjs, with the name the CLI asked for.
             let error = json!({"type": "control_response", "response": {
                 "subtype": "error", "request_id": request_id,
                 "error": format!("SDK MCP server not found: {name}"),
@@ -492,7 +431,6 @@ impl Inner {
         let is_request =
             message.get("method").is_some() && message.get("id").is_some_and(|id| !id.is_null());
         if !is_request {
-            // A notification gets the SDK's fixed reply; cancellation is its only effect here.
             if let Some(method) = message["method"].as_str() {
                 server.notify(generation, method, &message["params"]);
             }
@@ -504,13 +442,11 @@ impl Inner {
                 .await;
             return;
         }
-        // Answered on its own task, so the CLI's message pump keeps reading.
         let cli = cli.clone();
         tokio::spawn(async move {
             let id = message["id"].clone();
             let method = message["method"].as_str().unwrap_or_default().to_string();
             let params = message["params"].clone();
-            // Each progress note goes to the CLI before the reply, as readReply awaits them.
             let mut progress = |note: Value| {
                 let cli = cli.clone();
                 Box::pin(async move {
@@ -528,7 +464,6 @@ impl Inner {
                 }) as futures::future::BoxFuture<'static, ()>
             };
             let response = match server
-                // Keyed as `notifications/cancelled` names it: the JSON-RPC id, as JSON text.
                 .request(
                     Some(generation),
                     id.to_string(),
@@ -541,7 +476,6 @@ impl Inner {
                 Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                 Err(Failed::Rpc(e)) => json!({"jsonrpc": "2.0", "id": id,
                     "error": {"code": e.code, "message": e.message}}),
-                // A cancelled call gets no reply.
                 Err(Failed::Cancelled) => return,
             };
             let _ = cli
@@ -609,8 +543,6 @@ mod http_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
-    /// A daemon that answers `tools/call` by the scenario named in the call's arguments, and
-    /// records each request's Authorization header.
     async fn daemon() -> (String, StdArc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -735,10 +667,6 @@ mod http_tests {
         PaseoServer::new(endpoint(url)).unwrap()
     }
 
-    /// A client reads the system proxy from the environment when it is built. The crate forbids
-    /// unsafe code, which setting a variable in this process would need, so the proxy is named
-    /// in a child process: it builds the server and calls the daemon, and the parent checks the
-    /// call reached the daemon and nothing reached the proxy.
     #[tokio::test]
     async fn the_daemon_is_reached_directly_even_with_a_system_proxy() {
         const CHILD: &str = "PASEO_MCP_PROXY_CHILD";
@@ -772,7 +700,6 @@ mod http_tests {
             ])
             .env(CHILD, &url)
             .env("HTTP_PROXY", format!("http://{proxy_addr}"))
-            // A NO_PROXY that covers loopback would send the call direct without the proxy.
             .env_remove("http_proxy")
             .env_remove("HTTPS_PROXY")
             .env_remove("https_proxy")
@@ -911,7 +838,6 @@ mod http_tests {
 
     #[tokio::test]
     async fn a_stuck_manifest_capture_gives_up_at_its_deadline() {
-        // A daemon that accepts and never answers.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         tokio::spawn(async move {
@@ -946,8 +872,6 @@ mod http_tests {
     async fn a_finished_call_leaves_a_newer_call_with_the_same_id_cancellable() {
         let (url, _) = daemon().await;
         let s = server(url);
-        // The old call's entry is replaced by a newer call with the same key, then the old
-        // call finishes: it must not remove the newer call's token.
         let (old, _) = s.register(Some(1), "1");
         let (_newer, token) = s.register(Some(1), "1");
         drop(old);

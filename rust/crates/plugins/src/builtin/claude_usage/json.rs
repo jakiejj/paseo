@@ -1,16 +1,10 @@
-//! Small zod-equivalent readers over `serde_json::Value`, so a field of the wrong type fails the
-//! same way it does in the TS schemas (`optional` rejects `null`, `nullish` accepts it,
-//! `z.coerce.number()` follows JS `Number()`).
-
 use serde_json::{Map, Value};
 
 pub type Obj = Map<String, Value>;
 
-/// Shape mismatch; the TS plugin throws its zod error here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mismatch(pub String);
 
-/// `z.string().optional()`.
 pub fn opt_str(obj: &Obj, key: &str) -> Result<Option<String>, Mismatch> {
     match obj.get(key) {
         None => Ok(None),
@@ -19,7 +13,6 @@ pub fn opt_str(obj: &Obj, key: &str) -> Result<Option<String>, Mismatch> {
     }
 }
 
-/// `z.string().nullish()`.
 pub fn nullish_str(obj: &Obj, key: &str) -> Result<Option<String>, Mismatch> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -28,7 +21,6 @@ pub fn nullish_str(obj: &Obj, key: &str) -> Result<Option<String>, Mismatch> {
     }
 }
 
-/// `z.number().optional()`.
 pub fn opt_num(obj: &Obj, key: &str) -> Result<Option<f64>, Mismatch> {
     match obj.get(key) {
         None => Ok(None),
@@ -37,7 +29,6 @@ pub fn opt_num(obj: &Obj, key: &str) -> Result<Option<f64>, Mismatch> {
     }
 }
 
-/// `z.boolean().optional()`.
 pub fn opt_bool(obj: &Obj, key: &str) -> Result<Option<bool>, Mismatch> {
     match obj.get(key) {
         None => Ok(None),
@@ -46,7 +37,6 @@ pub fn opt_bool(obj: &Obj, key: &str) -> Result<Option<bool>, Mismatch> {
     }
 }
 
-/// `z.coerce.number().finite()` on a present value.
 pub fn coerce_finite(key: &str, value: Option<&Value>) -> Result<f64, Mismatch> {
     let n = value.map_or(f64::NAN, js_number);
     if n.is_finite() {
@@ -56,7 +46,6 @@ pub fn coerce_finite(key: &str, value: Option<&Value>) -> Result<f64, Mismatch> 
     }
 }
 
-/// `z.coerce.number().finite().nullish()`.
 pub fn nullish_coerce(obj: &Obj, key: &str) -> Result<Option<f64>, Mismatch> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -64,7 +53,6 @@ pub fn nullish_coerce(obj: &Obj, key: &str) -> Result<Option<f64>, Mismatch> {
     }
 }
 
-/// `.nullish()` object: `None` for missing or null, an error for any other non-object.
 pub fn nullish_obj<'a>(obj: &'a Obj, key: &str) -> Result<Option<&'a Obj>, Mismatch> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -73,7 +61,6 @@ pub fn nullish_obj<'a>(obj: &'a Obj, key: &str) -> Result<Option<&'a Obj>, Misma
     }
 }
 
-/// JS `Number(value)` for JSON values.
 pub fn js_number(value: &Value) -> f64 {
     match value {
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
@@ -95,7 +82,6 @@ fn is_js_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
 
-/// JS `StringToNumber`.
 pub fn js_string_to_number(s: &str) -> f64 {
     let t = s.trim_matches(is_js_space);
     if t.is_empty() {

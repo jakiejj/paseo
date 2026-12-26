@@ -1,14 +1,3 @@
-//! An upgrade from the previous build to this one on a holder home, as CI
-//! deploys it: the previous build (`$PASEO_UPGRADE_FROM`, a `paseo` binary)
-//! runs the home in process with `[holder] enabled = true`, an ordinary
-//! deploy of itself cuts it over, and the deploy of this build then passes,
-//! attached to the running holder or replacing it (a protocol bump, or a
-//! refresh of the idle holder of another build).
-//! The agent keeps its provider session and runs its next turn.
-//!
-//! Without `$PASEO_UPGRADE_FROM` the test reports itself skipped: build the
-//! previous release (or take the installed binary) and point it there.
-
 use std::path::Path;
 
 use anyhow::{Context, ensure};
@@ -68,7 +57,6 @@ async fn run(home: &Path, previous: &Path) -> anyhow::Result<()> {
         .context("no provider session")?;
     client.shutdown().await;
 
-    // The previous build cuts the home over to its holder.
     let (attempt, passed) = deploy(&bin, home, previous, "cutover", &[]).await?;
     let records: Vec<_> = history(home)
         .into_iter()
@@ -77,7 +65,6 @@ async fn run(home: &Path, previous: &Path) -> anyhow::Result<()> {
     ensure!(passed, "the previous build did not cut over: {records:?}");
     let old_holder = holder_pid(home)?;
 
-    // This build's deploy: the CI's upgrade from the running build.
     let (attempt, passed) = deploy(
         &bin,
         home,
@@ -94,7 +81,6 @@ async fn run(home: &Path, previous: &Path) -> anyhow::Result<()> {
         passed,
         "the upgrade to this build did not pass: {records:?}"
     );
-    // A bump, or a refresh of the idle holder of another build.
     let replaced = records
         .iter()
         .any(|r| r.holder_bump.is_some() || r.holder_refresh.is_some());

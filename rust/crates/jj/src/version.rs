@@ -1,10 +1,3 @@
-//! Finding jj and git, and the jj version gate.
-//!
-//! The daemon resolves both at start from `PATH` (minus every Paseo shim
-//! directory, [`is_shim_dir`]) and checks jj against [`MIN_JJ`]. A missing or too-old jj
-//! leaves the daemon running; anything that needs jj gets
-//! `failed_precondition` with the install hint, and `jj.doctor` reports it.
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -15,7 +8,6 @@ use serde_json::json;
 
 use crate::runner::{ApiResult, Jj};
 
-/// A `major.minor.patch` tool version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Version {
     pub major: u32,
@@ -32,8 +24,6 @@ impl Version {
         }
     }
 
-    /// The first `x.y[.z]` in `s`, ignoring anything after it
-    /// (`0.48.0-7c41378f`, `2.39.5.windows.1`).
     pub fn find(s: &str) -> Option<Version> {
         s.split(|c: char| c.is_whitespace())
             .find_map(|word| Self::parse_leading(word.trim_start_matches('v')))
@@ -57,25 +47,18 @@ impl fmt::Display for Version {
     }
 }
 
-/// The oldest jj Paseo runs on: 0.48 has the operation's `workspace_name`,
-/// recorded workspace roots and colocated secondary workspaces.
 pub const MIN_JJ: Version = Version::new(0, 48, 0);
 
-/// Colocated secondary workspaces (`jj workspace add --colocate`) need
-/// `git worktree add --orphan`, new in git 2.42.
 pub const MIN_GIT_COLOCATED_WORKSPACES: Version = Version::new(2, 42, 0);
 
 pub const JJ_INSTALL_HINT: &str = "Install jj 0.48 or later and make sure it is on the daemon's PATH: https://jj-vcs.github.io/jj/latest/install-and-setup/";
 
-/// One tool as found on this host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub path: PathBuf,
-    /// `None` when `--version` failed or printed no version.
     pub version: Option<Version>,
 }
 
-/// jj and git as the daemon found them at start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tools {
     pub jj: Option<Found>,
@@ -83,8 +66,6 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Look up `jj` and `git` on `path_var` (the daemon's `PATH`), skipping
-    /// `exclude` (the agent shim directory), and ask each for its version.
     pub async fn detect(path_var: Option<&std::ffi::OsStr>, exclude: Option<&Path>) -> Tools {
         let (jj, git) = tokio::join!(
             found("jj", path_var, exclude),
@@ -93,7 +74,6 @@ impl Tools {
         Tools { jj, git }
     }
 
-    /// The daemon's own `PATH`.
     pub async fn detect_from_env(exclude: Option<&Path>) -> Tools {
         let path = std::env::var_os("PATH");
         Self::detect(path.as_deref(), exclude).await
@@ -113,8 +93,6 @@ impl Tools {
             .is_some_and(|v| v >= MIN_GIT_COLOCATED_WORKSPACES)
     }
 
-    /// The version gate: a [`Jj`] to run commands with, or
-    /// `failed_precondition` naming what was found and the install hint.
     pub fn jj(&self) -> ApiResult<Jj> {
         let git = self.git.as_ref().map(|g| g.path.clone());
         match &self.jj {
@@ -156,7 +134,6 @@ async fn found(
     Some(Found { path, version })
 }
 
-/// `<bin> --version`, parsed; `None` if it fails or prints no version.
 pub async fn version_of(bin: &Path) -> Option<Version> {
     let out = tokio::time::timeout(
         Duration::from_secs(10),
@@ -175,8 +152,6 @@ pub async fn version_of(bin: &Path) -> Option<Version> {
     Version::find(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// The first executable `name` in the `PATH`-style list `path_var`, skipping
-/// the directory `exclude` and every Paseo shim directory ([`is_shim_dir`]).
 pub fn which(name: &str, path_var: &std::ffi::OsStr, exclude: Option<&Path>) -> Option<PathBuf> {
     let exclude = exclude.map(|e| e.canonicalize().unwrap_or_else(|_| e.to_path_buf()));
     std::env::split_paths(path_var)
@@ -191,13 +166,6 @@ pub fn which(name: &str, path_var: &std::ffi::OsStr, exclude: Option<&Path>) -> 
         .find(|p| is_executable(p))
 }
 
-/// A Paseo shim directory, this home's or any other's: its `jj` and `git`
-/// are links to one binary, which real jj and git never are. The daemon must
-/// not run jj through a shim: the shim waits for the working-copy lock the
-/// daemon holds while it runs jj, and the git shim refuses writes. A shim
-/// directory reaches the daemon's `PATH` when it starts from an agent's
-/// shell (`daemon run`, a preflight or dev daemon, or `daemon install`,
-/// which writes that `PATH` into the service).
 pub fn is_shim_dir(dir: &Path) -> bool {
     let target = |name: &str| {
         candidates(name)
@@ -259,8 +227,6 @@ mod tests {
         assert_eq!(v(""), None);
     }
 
-    /// Another home's shims ahead of the real jj and git on `PATH` are
-    /// skipped; a tool that is merely a link (Homebrew's) is not.
     #[cfg(unix)]
     #[test]
     fn which_skips_any_paseo_shim_directory() -> std::io::Result<()> {
@@ -291,7 +257,6 @@ mod tests {
         assert!(!is_shim_dir(&bin));
         assert_eq!(which("jj", &path, None), Some(bin.join("jj")));
         assert_eq!(which("git", &path, None), Some(bin.join("git")));
-        // Only shims: nothing.
         assert_eq!(which("jj", shims.as_os_str(), None), None);
         Ok(())
     }

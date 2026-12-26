@@ -1,10 +1,3 @@
-//! Replication of the cluster record behind [`ClusterLog`] (D11).
-//!
-//! v1 is [`LwwLog`]: last-write-wins entries flooded over links. Raft
-//! (`openraft`) can replace it later: callers only hold an
-//! `Arc<dyn ClusterLog>` and already handle [`ProposeError::Unavailable`]
-//! when a local commit fails.
-
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -18,7 +11,6 @@ use crate::state::{ClusterCmd, ClusterState, Entry};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProposeError {
-    /// The log could not commit the change, for example after a storage failure.
     #[error("cluster unavailable: {0}")]
     Unavailable(String),
     #[error("{0}")]
@@ -36,7 +28,6 @@ impl From<ProposeError> for ApiError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Committed {
-    /// False when the command was already reflected (or lost to a tombstone).
     pub changed: bool,
 }
 
@@ -45,32 +36,22 @@ pub trait ClusterLog: Send + Sync {
     async fn propose(&self, cmd: ClusterCmd) -> Result<Committed, ProposeError> {
         self.propose_all(vec![cmd]).await
     }
-    /// Commit several commands at once: watchers and neighbours see all of
-    /// them or none. Rejects the whole batch when one command is rejected.
     async fn propose_all(&self, cmds: Vec<ClusterCmd>) -> Result<Committed, ProposeError>;
-    /// Merge entries received from neighbour `from` (`None`: not over a
-    /// link). Returns those that changed.
     async fn merge_remote(
         &self,
         entries: Vec<Entry>,
         from: Option<String>,
     ) -> anyhow::Result<Vec<Entry>>;
-    /// Forget the whole record (this host left its cluster).
     async fn reset(&self) -> anyhow::Result<()>;
-    /// Committed view only.
     fn state(&self) -> ClusterState;
     fn watch(&self) -> watch::Receiver<ClusterState>;
 }
 
-/// Entries that changed locally and must be flooded to neighbours.
-/// `from` is the neighbour they came from (no need to send them back).
 pub struct Flood {
     pub entries: Vec<Entry>,
     pub from: Option<String>,
 }
 
-// Keep the address in the same SQLite row as the link. Older builds read
-// the flattened Entry and ignore the extra field. Only Entry goes on the wire.
 #[derive(serde::Deserialize, serde::Serialize)]
 struct StoredEntry {
     #[serde(flatten)]
@@ -92,8 +73,6 @@ pub struct LwwLog {
     flood: mpsc::UnboundedSender<Flood>,
 }
 
-/// Table `cluster_entries`: part of the crate's baseline step
-/// ([`crate::runtime::MIGRATIONS`]).
 pub(crate) fn init_schema(c: &rusqlite::Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS cluster_entries (key TEXT PRIMARY KEY, entry TEXT NOT NULL);",
@@ -172,12 +151,8 @@ impl ClusterLog for LwwLog {
             self.flood.clone(),
             self.host_id.clone(),
         );
-        // The blocking operation owns commit and publication together. Cancelling
-        // its caller cannot leave a durable commit invisible or unflooded.
         self.db
             .call(move |c| {
-                // The DB connection serializes writers. Readers can keep using
-                // the committed view while SQLite writes the next one.
                 let (mut next, mut last_at) = {
                     let g = lock(&inner);
                     (g.state.clone(), g.last_at)
@@ -247,7 +222,6 @@ impl ClusterLog for LwwLog {
             .await
     }
 
-    /// Serialize reset with commits, keeping the host's logical clock.
     async fn reset(&self) -> anyhow::Result<()> {
         let (inner, updates) = (self.inner.clone(), self.tx.clone());
         self.db
@@ -373,8 +347,6 @@ mod tests {
         Ok(())
     }
 
-    /// A merge while `reset` waits for the database must not leave rows on
-    /// disk that memory no longer holds (review: reset raced persist).
     #[tokio::test]
     async fn reset_and_a_concurrent_merge_agree_on_disk() -> anyhow::Result<()> {
         let db = Db::open_in_memory()?;
@@ -386,7 +358,6 @@ mod tests {
             address: None,
         };
         log.propose(member("h1")).await?;
-        // Hold the connection so reset's database step waits.
         let (release, held) = std::sync::mpsc::channel::<()>();
         let (locked_tx, locked) = std::sync::mpsc::channel::<()>();
         let holder = {
@@ -404,8 +375,6 @@ mod tests {
             let log = log.clone();
             async move { log.reset().await }
         });
-        // Let reset queue its database step, then let it run to the end
-        // without letting the reset task resume (this runtime has one thread).
         tokio::time::sleep(Duration::from_millis(20)).await;
         release.send(())?;
         holder
@@ -415,8 +384,6 @@ mod tests {
         let late = member("h2")
             .into_entry(&ClusterState::default(), now_ms(), "h2")
             .map_err(|e| anyhow::anyhow!(e))?;
-        // Start the merge (memory, then its write is queued), and block this
-        // thread so the write runs before the reset task can resume.
         let mut merging = Box::pin(log.merge_remote(vec![late], Some("h2".into())));
         assert!(futures::poll!(&mut merging).is_pending());
         std::thread::sleep(Duration::from_millis(100));

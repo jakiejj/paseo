@@ -1,14 +1,3 @@
-//! `paseo daemon holder-status`: the state of a marked home's agent holder,
-//! and whether starting the daemon again is safe.
-//!
-//! It reads; it never removes an endpoint, starts or signals a holder,
-//! touches the marker, or takes the controller lease. Lock owners come from
-//! `/proc/locks` on Linux, so a starting holder or daemon never finds the
-//! lock taken by this check. The endpoint gets a passive probe hello.
-//!
-//! Every fail-closed holder start in the daemon carries the same diagnosis
-//! ([`unavailable`]).
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,28 +6,17 @@ use serde::Serialize;
 use crate::holder_owner::OWNER_LOCK;
 use crate::upgrade::UpgradeOutcome;
 
-/// What owns the marked store, as far as the home shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// No ownership marker: the legacy daemon owns the agents.
     NotMarked,
-    /// The marker does not name the private store.
     MarkerInvalid,
-    /// The marked store fails its checks.
     StoreUnusable,
-    /// A holder owns the store and answers on its endpoint.
     Serving,
-    /// A holder owns the store and has not published its endpoint yet.
     Starting,
-    /// A holder owns the store and does not answer.
     Unreachable,
-    /// No holder owns the store, and the last one left its endpoint: it
-    /// exited without a clean stop.
     Died,
-    /// No holder owns the store and no endpoint is left.
     Stopped,
-    /// The lock owner, the recorded holder and the endpoint disagree.
     Conflict,
 }
 
@@ -58,20 +36,14 @@ impl State {
     }
 }
 
-/// Whether starting the daemon (`paseo daemon run` with `[holder] enabled`)
-/// can be tried again now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Retry {
-    /// It attaches to the serving holder, or starts one on the same store.
     Safe,
-    /// Something is in progress; check again shortly.
     Wait,
-    /// No start succeeds until an operator acts; `next` says what.
     Manual,
 }
 
-/// What the home shows, gathered read-only.
 #[derive(Debug, Default, Serialize)]
 pub struct Facts {
     pub marked: bool,
@@ -81,33 +53,23 @@ pub struct Facts {
     pub store: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store_error: Option<String>,
-    /// The process holding the store's owner lock exclusively.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_pid: Option<u32>,
-    /// The pid the owner lock file records.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recorded_pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lock_process: Option<ProcessFacts>,
-    /// The `agent-holder` endpoint directory exists.
     pub endpoint: bool,
-    /// It has its private record.
     pub endpoint_record: bool,
-    /// The protocol of the holder that answered the passive probe.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol: Option<u32>,
-    /// The process that answered it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_pid: Option<u32>,
-    /// The holder's last granted controller lease; a probe never takes one,
-    /// and each controller attach or reattach adds one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probe_error: Option<String>,
-    /// Adapter process groups the store records that still run.
     pub live_adapters: Vec<u32>,
-    /// The daemon holding the home's pid lock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub daemon_pid: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,9 +78,7 @@ pub struct Facts {
 
 #[derive(Debug, Serialize)]
 pub struct ProcessFacts {
-    /// Runs `paseo daemon holder-run`.
     pub holder_run: bool,
-    /// Stopped by a signal or a debugger.
     pub stopped: bool,
 }
 
@@ -140,12 +100,9 @@ pub struct Status {
     pub facts: Facts,
 }
 
-/// Every marked state names the authority: the holder may have written
-/// agent state that the legacy rows never saw.
 const KEEP_MARKER: &str = "Keep the marker: the marked store is the only current copy of the \
      agents, and the legacy rows in paseo.db may be stale.";
 
-/// How long the passive probe may take, on top of its own I/O timeout.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn status(home: &Path) -> anyhow::Result<Status> {
@@ -162,7 +119,6 @@ pub async fn status(home: &Path) -> anyhow::Result<Status> {
     })
 }
 
-/// `error` from a fail-closed holder start or attach, with the diagnosis.
 pub(crate) async fn unavailable(home: &Path, error: anyhow::Error) -> anyhow::Error {
     let error = match status(home).await {
         Ok(s) => error.context(format!(
@@ -238,7 +194,6 @@ async fn gather(home: &Path) -> anyhow::Result<Facts> {
     Ok(f)
 }
 
-/// The state, retry verdict, what it means and what to do, from the facts.
 pub fn classify(f: &Facts) -> (State, Retry, String, String) {
     use Retry::{Manual, Safe, Wait};
     if !f.marked {
@@ -412,10 +367,6 @@ pub fn classify(f: &Facts) -> (State, Retry, String, String) {
     )
 }
 
-/// The process holding `path`'s exclusive flock, read from `/proc/locks`:
-/// a `FLOCK WRITE` entry on the file's inode whose process has the file
-/// open. (`/proc/locks` names the superblock's device, which on btrfs is not
-/// the one `stat` reports, so the open file decides.)
 #[cfg(target_os = "linux")]
 pub(crate) fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
     use std::os::unix::fs::MetadataExt;
@@ -434,8 +385,6 @@ pub(crate) fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
     }))
 }
 
-/// Without `/proc/locks`: a shared try-lock, released at once, and the pid
-/// the file records.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
     let file = match std::fs::File::open(path) {
@@ -453,9 +402,6 @@ pub(crate) fn lock_owner(path: &Path) -> anyhow::Result<Option<u32>> {
     }
 }
 
-/// Pids with an exclusive flock on `inode`, from `/proc/locks` text such as
-/// `3: FLOCK  ADVISORY  WRITE 1234 00:18:5678 0 EOF`. Blocked waiters
-/// (`3: -> FLOCK …`) hold nothing.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn flock_writers(locks: &str, inode: u64) -> Vec<u32> {
     locks
@@ -481,7 +427,6 @@ fn process_facts(pid: u32) -> ProcessFacts {
     }
 }
 
-/// State letter and arguments of a live process.
 #[cfg(target_os = "linux")]
 fn process(pid: u32) -> Option<(char, Vec<String>)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -606,7 +551,6 @@ mod tests {
             }),
             (State::Stopped, Retry::Wait)
         );
-        // Lock owner, recorded holder and endpoint must agree.
         assert_eq!(
             state(&Facts {
                 recorded_pid: Some(8),
@@ -664,7 +608,6 @@ mod tests {
         ];
         for facts in cases {
             let (state, retry, summary, next) = classify(&facts);
-            // A died holder is the one a start recovers on its own.
             let expected = if state == State::Died {
                 Retry::Safe
             } else {

@@ -18,8 +18,6 @@ fn layer(src: &str) -> CachesFile {
     toml::from_str(src).unwrap()
 }
 
-/// A copy-on-write stand-in: a plain copy, which is what a clonefile would
-/// produce here. A file named `poison` fails, to exercise the failure path.
 fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
     if src.file_name() == Some(OsStr::new("poison")) {
         return Err(io::Error::other("poisoned"));
@@ -36,7 +34,6 @@ fn cow() -> Option<Cloner> {
     })
 }
 
-/// Rules as the built-in layer alone, or with one extra layer merged on top.
 fn merged(extra: Option<(Layer, CachesFile)>) -> Effective {
     let mut layers = vec![(Layer::Builtin, builtin())];
     layers.extend(extra);

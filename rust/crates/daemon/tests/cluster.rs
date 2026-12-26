@@ -1,9 +1,3 @@
-//! A cluster of three real `paseo daemon run` processes driven through the
-//! CLI: B joins through A and C through B (A and C are not linked), so calls
-//! from A to C hop through B. Covers forwarding of calls and terminals,
-//! replicated tokens, a middle host dying and returning, a direct link
-//! keeping C reachable without B, and removing B.
-
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -17,8 +11,6 @@ use tokio::process::{Child, Command};
 
 const WAIT: Duration = Duration::from_secs(30);
 
-/// One daemon process with its own home and a fixed port, so a restart keeps
-/// the address the cluster record holds.
 struct Proc {
     name: &'static str,
     home: PathBuf,
@@ -34,7 +26,6 @@ impl Proc {
             .local_addr()?
             .port();
         write_config(&home, &format!("127.0.0.1:{port}"), "")?;
-        // `host_name` is a top-level key, so it goes before `[server]`.
         let cfg = std::fs::read_to_string(home.join("config.toml"))?;
         std::fs::write(
             home.join("config.toml"),
@@ -75,7 +66,6 @@ impl Proc {
         Ok(())
     }
 
-    /// SIGKILL: no farewell, the links just drop.
     async fn kill(&mut self) -> anyhow::Result<()> {
         if let Some(mut c) = self.child.take() {
             c.kill().await?;
@@ -87,7 +77,6 @@ impl Proc {
         format!("ws://127.0.0.1:{}/ws", self.port)
     }
 
-    /// `paseo --json <args>` against this daemon (its cached CLI token).
     async fn cli(&self, args: &[&str]) -> anyhow::Result<Value> {
         let mut c = paseo(&self.home);
         c.arg("--json").args(args);
@@ -103,7 +92,6 @@ impl Proc {
         Ok(info["id"].as_str().context("host id")?.to_string())
     }
 
-    /// `host.list` entry for `id`, as this host sees it.
     async fn host(&self, id: &str) -> anyhow::Result<Value> {
         let hosts = self.cli(&["hosts"]).await?;
         hosts
@@ -135,7 +123,6 @@ async fn output(mut c: Command) -> anyhow::Result<(i32, String, String)> {
     ))
 }
 
-/// `host.info` on the daemon at `url` with a token it did not issue itself.
 async fn info_with(home: &Path, url: &str, token: &str) -> anyhow::Result<Value> {
     let mut c = paseo(home);
     c.args([
@@ -174,7 +161,6 @@ where
     }
 }
 
-/// Is `id` reachable from `from` at `hops` (`None`: unreachable)?
 async fn route_is(from: &Proc, id: &str, hops: Option<u64>) -> anyhow::Result<bool> {
     let h = from.host(id).await?;
     Ok(match hops {
@@ -191,7 +177,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
     let mut b = Proc::start(root, "b").await?;
     let c = Proc::start(root, "c").await?;
 
-    // Join: B through A, C through B.
     a.cli(&["cluster", "create", "demo"]).await?;
     let code = a.cli(&["cluster", "invite"]).await?;
     b.cli(&["cluster", "join", code["code"].as_str().context("code")?])
@@ -209,7 +194,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
     .await?;
     eventually("C sees A at 2 hops", || route_is(&c, &a_id, Some(2))).await?;
 
-    // A project, a workspace and a terminal on C, made through A (via B).
     let repo = common::init_repo(&root.join("c-src"))?;
     let repo = repo.to_str().context("repo path")?;
     let opened = a.cli(&["--host", "c", "project", "open", repo]).await?;
@@ -255,7 +239,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
     })
     .await?;
 
-    // A token issued on A works on B and C directly once replicated.
     let tok = a.cli(&["token", "issue", "--name", "phone-a"]).await?;
     let tok = tok["token"].as_str().context("token")?.to_string();
     for p in [&b, &c] {
@@ -265,7 +248,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
         .await?;
     }
 
-    // B dies: C drops out of A's routing. B returns: so does C.
     b.kill().await?;
     eventually("C unreachable from A without B", || {
         route_is(&a, &c_id, None)
@@ -287,7 +269,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
         .await?;
     assert!(screen.to_string().contains("forwarded-42"), "{screen}");
 
-    // A direct A–C link: B dying no longer matters.
     a.cli(&["cluster", "link", &c.url()]).await?;
     eventually("C one hop from A", || route_is(&a, &c_id, Some(1))).await?;
     b.kill().await?;
@@ -301,9 +282,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
     a.cli(&["--host", "c", "terminal", "capture", &term])
         .await?;
 
-    // Remove B (B is back up, then removed): tokens B issued stop working on
-    // A and C, B forgets the cluster, and A–C stays linked even though B
-    // minted C's link token when C joined through it.
     b.run().await?;
     eventually("B back", || route_is(&a, &b_id, Some(1))).await?;
     let tok_b = b.cli(&["token", "issue", "--name", "phone-b"]).await?;
@@ -314,7 +292,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
         })
         .await?;
     }
-    // By name, like `--host`.
     let rec = a.cli(&["cluster", "remove", "b"]).await?;
     assert!(
         rec["members"].as_array().is_some_and(|m| m
@@ -332,7 +309,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
         Ok(b.cli(&["cluster", "get"]).await.is_err())
     })
     .await?;
-    // The removed host keeps its own tokens valid on itself.
     info_with(&a.home, &b.url(), &tok_b).await?;
     for (from, to) in [(&a, &c_id), (&c, &a_id)] {
         eventually("A and C reach each other after B's removal", || {
@@ -342,7 +318,6 @@ async fn three_daemon_processes_form_a_cluster() -> anyhow::Result<()> {
     }
     let info = c.cli(&["--host", "a", "call", "host.info"]).await?;
     assert_eq!(info["id"], json!(a_id));
-    // A's token still works everywhere that is left.
     info_with(&a.home, &c.url(), &tok).await?;
     Ok(())
 }

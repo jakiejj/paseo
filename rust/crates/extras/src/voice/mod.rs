@@ -1,20 +1,3 @@
-//! Voice mode (spec 7.2), a port of the TS `session/voice/voice-session.ts`,
-//! `voice-turn-controller.ts` and `agent/tts-manager.ts`.
-//!
-//! `voice.start` is the whole conversation: a call that lives until `voice.stop`, the END frame on
-//! its upload channel, a cancel, or the connection closing, so voice mode belongs to the socket
-//! that asked for it, as in TS. The app streams microphone PCM on the upload channel. A turn
-//! detector finds where the user starts and stops speaking; each finished utterance goes to
-//! speech-to-text and then to the agent as a `<spoken-input>` prompt (`agent.prompt`, the same
-//! path for every provider). The agent answers with the `speak` tool (`voice.speak`), which
-//! synthesizes each segment, sends it as an `audio_output` event on the `voice.start` call and
-//! waits for the app's `voice.played`. Speech while the agent talks (barge-in) stops playback and
-//! cancels the agent's turn.
-//!
-//! Events on the `voice.start` call carry the TS session message payloads unchanged:
-//! `started` (`{session, channel, agentId}`, first), `voice_input_state`, `transcription_result`,
-//! `audio_output` and `activity_log`.
-
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -41,48 +24,34 @@ pub mod settings;
 
 use settings::Settings;
 
-/// The app records 16 kHz PCM16 mono (`voice-runtime.ts`).
 const DEFAULT_MIME: &str = "audio/pcm;rate=16000;bits=16";
-/// Segments synthesized ahead of the one playing (`TTS_PREFETCH_SEGMENTS`).
 const PREFETCH: usize = 2;
-/// The app queues voice groups in order, so the next sentence can cross the relay early.
 const MAX_UNCONFIRMED: usize = 2;
-/// How long a finished utterance waits for its transcript (`VOICE_FINAL_TRANSCRIPT_TIMEOUT_MS`).
 const TRANSCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
-/// Late `voice.played` for these is expected, not unknown (`CLOSED_AUDIO_ID_TTL_MS`).
 const CLOSED_AUDIO_TTL: Duration = Duration::from_secs(10);
-/// Audio kept from before the detector confirms speech: its confirm window plus a margin.
 const PREROLL_MS: usize = 1800;
-/// Longest utterance kept for transcription.
 const MAX_UTTERANCE_SECONDS: usize = 300;
 const MAX_SPEAK_CHARS: usize = 4000;
 
 const VOICE_PROMPT_BLOCK_START: &str = "<paseo_voice_mode>";
 const VOICE_PROMPT_BLOCK_END: &str = "</paseo_voice_mode>";
-/// `VOICE_AGENT_SYSTEM_INSTRUCTION` in `voice-config.ts`.
 const VOICE_AGENT_INSTRUCTION: &str = "Paseo voice mode is now on. You are the Paseo voice assistant. The user cannot see your chat messages or tool calls. Always use the speak tool for all user-facing communication. Before calling any non-speak tool, first call speak with a short acknowledgement of what you heard and what you will do next. For long-running work, use speak to provide progress updates before and during execution. Treat the user input as transcribed speech. If the user intent is clear, proceed without extra confirmation. If the transcription seems incomplete, cut off, ambiguous, or may contain a non-obvious mistake or misspelling, ask a clarifying question via speak before taking action. Use concise plain language suitable for speech output.";
 
-/// `VOICE_AGENT_DISABLED_INSTRUCTION` in `voice-config.ts`.
 const VOICE_AGENT_DISABLED_INSTRUCTION: &str =
     "Paseo voice mode is now off. Ignore any earlier Paseo voice mode instructions in this thread.";
 
-/// The voice mode block for the agent's next prompt after voice mode ends (TS
-/// `buildVoiceModeSystemPrompt(base, false)`).
 pub fn voice_off_block() -> String {
     format!(
         "{VOICE_PROMPT_BLOCK_START}\n{VOICE_AGENT_DISABLED_INSTRUCTION}\n{VOICE_PROMPT_BLOCK_END}"
     )
 }
 
-/// `wrapSpokenInput` in `voice-config.ts`.
 pub fn wrap_spoken_input(text: &str) -> String {
     format!(
         "<spoken-input>\n{text}\n</spoken-input>\n<instruction>This message was spoken by the user. Respond using the speak tool only, not normal messages, because the user may not be looking at the chat.</instruction>"
     )
 }
 
-/// The prompt for one utterance. ACP has no system role, so the voice mode block that TS puts in
-/// the system prompt goes ahead of the first spoken prompt of a voice session.
 pub fn spoken_prompt(text: &str, first: bool) -> String {
     let wrapped = wrap_spoken_input(text);
     if first {
@@ -94,7 +63,6 @@ pub fn spoken_prompt(text: &str, first: bool) -> String {
     }
 }
 
-/// The rate of a PCM MIME type (`audio/pcm;rate=16000;bits=16`).
 fn pcm_rate(mime: &str) -> ApiResult<u32> {
     let mut parts = mime.split(';').map(str::trim);
     if parts.next() != Some("audio/pcm") {
@@ -125,7 +93,6 @@ fn pcm_rate(mime: &str) -> ApiResult<u32> {
     Ok(rate)
 }
 
-/// Linear resampling, enough for speech detection and transcription input.
 pub(crate) fn resample(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
     if from == to || samples.is_empty() {
         return samples.to_vec();
@@ -165,8 +132,6 @@ fn activity(kind: &str, content: &str, metadata: Option<Value>) -> Value {
     v
 }
 
-/// Check the turn and take a playback token under the same lock. Otherwise a
-/// barge-in between those steps could let a reply play over the user.
 #[derive(Default)]
 struct Playback {
     abort: CancellationToken,
@@ -176,16 +141,12 @@ struct Playback {
 struct Session {
     id: String,
     agent: String,
-    /// The cluster host the agent runs on, when not this one.
     agent_host: Option<String>,
     req: Arc<Req>,
     conn: ConnHandle,
     tts: Arc<dyn TextToSpeech>,
-    /// Speaks when `tts` fails: the default engine, if it is ready.
     fallback: Option<Arc<dyn TextToSpeech>>,
-    /// The user was told about a fallback this session.
     fell_back: AtomicBool,
-    /// The user was told about a speech-to-text fallback this session.
     stt_fell_back: AtomicBool,
     stop: CancellationToken,
     playback: Mutex<Playback>,
@@ -194,7 +155,6 @@ struct Session {
     prompted: AtomicBool,
 }
 
-/// Remove this call's outstanding confirmations even if its future is dropped mid-synthesis.
 struct PendingPlayback<'a> {
     session: &'a Session,
     id: String,
@@ -219,7 +179,6 @@ impl Session {
         }
     }
 
-    /// An `agent.*` call for the voice agent, on its host, as the client that started voice mode.
     async fn call_agent(&self, method: &str, params: Value) -> ApiResult<Value> {
         self.req
             .ctx
@@ -256,7 +215,6 @@ impl Session {
         closed.insert(audio_id, Instant::now());
     }
 
-    /// Resolve every playback the app has not confirmed (`cancelPendingPlaybacks`).
     fn cancel_playbacks(&self) {
         let pending: Vec<_> = paseo_core::lock(&self.playbacks).drain().collect();
         for (id, tx) in pending {
@@ -280,7 +238,6 @@ impl Session {
         }
     }
 
-    /// Stop playback and the agent's turn (`handleAbort`).
     async fn abort(&self) {
         self.renew_abort();
         self.cancel_playbacks();
@@ -297,9 +254,6 @@ impl Session {
         }
     }
 
-    /// `agent.voice_mode.set` on the agent's host: `speak` is approved while voice mode is on,
-    /// and `instructions` go ahead of the agent's next prompt. Best effort: an agent runtime
-    /// without the method still talks.
     async fn set_agent_voice_mode(&self, enabled: bool, instructions: Option<String>) {
         let mut params = json!({"id": self.agent, "enabled": enabled});
         if let Some(text) = instructions {
@@ -395,8 +349,6 @@ impl Session {
                     activity("error", &format!("Transcription error: {e:#}"), None),
                 )
                 .await;
-                // An empty transcript ends the turn, so the app listens again (TS commits the
-                // turn and times out to an empty final transcript).
                 self.emit(
                     "transcription_result",
                     json!({"text": "", "requestId": paseo_core::ids::new_id("vtr")}),
@@ -444,8 +396,6 @@ impl Session {
         let sent = self
             .call_agent("agent.prompt", json!({"id": self.agent, "text": prompt}))
             .await;
-        // Spoken input interrupts a turn still running instead of waiting behind it (TS
-        // `activeTurnBehavior: "interrupt"`).
         if let Ok(r) = &sent
             && r["queued"] == true
             && let Some(queued) = r["prompt"].as_str()
@@ -475,11 +425,8 @@ impl Session {
         }
     }
 
-    /// Synthesize `text` and wait until the app has played it (`generateAndWaitForPlayback`).
-    /// Barge-in ends it early without an error.
     async fn speak(&self, text: &str) -> ApiResult<()> {
         let parts = segments::split(text).map_err(ApiError::bad_request)?;
-        // Dropping the caller also drops this wait. No detached task can play it later.
         let abort = tokio::select! {
             biased;
             _ = self.stop.cancelled() => return Ok(()),
@@ -499,8 +446,6 @@ impl Session {
                         Ok(_) => anyhow::anyhow!("{} returned empty speech audio", tts.id()),
                         Err(e) => e,
                     };
-                    // Only the installed local engine is eligible. Never forward
-                    // the user's speech to another cloud service on failure.
                     let Some(local) = fallback else {
                         return Err(failure);
                     };
@@ -516,7 +461,6 @@ impl Session {
         let mut pending = VecDeque::<PendingPlayback<'_>>::new();
         let mut failure = None;
         loop {
-            // Drain in send order, including when a later synthesis failed.
             if (pending.len() >= MAX_UNCONFIRMED || inflight.is_empty())
                 && let Some(mut oldest) = pending.pop_front()
             {
@@ -597,25 +541,20 @@ impl Session {
     }
 }
 
-/// Engines one session runs with.
 struct Engines {
     detector: Box<dyn TurnDetection>,
     detector_rate: u32,
     stt: Arc<dyn SpeechToText>,
-    /// Transcribes when `stt` is rate limited: the default engine, if it is ready.
     fallback_stt: Option<Arc<dyn SpeechToText>>,
     language: String,
 }
 
-/// One finished turn's transcript.
 struct Heard {
     transcript: Transcript,
     took: Duration,
-    /// Set when `stt` was rate limited and the fallback transcribed.
     limited: Option<RateLimited>,
 }
 
-/// Transcribe one finished turn in one request; on a rate limit, with `fallback` when there is one.
 async fn transcribe(
     stt: Arc<dyn SpeechToText>,
     fallback: Option<Arc<dyn SpeechToText>>,
@@ -661,7 +600,6 @@ async fn transcribe(
     }
 }
 
-/// The turn loop (`createVoiceTurnController`): detector and transcription, one session.
 async fn run(
     s: Arc<Session>,
     mut rx: tokio::sync::mpsc::Receiver<bytes::Bytes>,
@@ -700,7 +638,6 @@ async fn run(
                 audio.extend_from_slice(&samples);
                 let events = match detector.push(&resample(&samples, rate, detector_rate)).await {
                     Ok(events) => events,
-                    // As in TS, the session keeps listening; the user hears of it once.
                     Err(e) => {
                         tracing::warn!(session = %s.id, "voice turn detection failed: {e:#}");
                         if !std::mem::replace(&mut detector_failed, true) {
@@ -717,9 +654,6 @@ async fn run(
                     match event {
                         TurnEvent::SpeechStarted if !capturing => {
                             capturing = true;
-                            // The utterance before this one is dropped if its transcript has
-                            // not come back: only the latest reaches the agent (TS
-                            // `handleSpeechStarted`).
                             pending = FuturesOrdered::new();
                             s.on_speech_started().await;
                         }
@@ -750,19 +684,14 @@ async fn run(
     }
 }
 
-/// The voice service: sessions by id, and which session speaks for which agent.
 pub struct Voice {
     settings: Arc<Settings>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     by_agent: Mutex<HashMap<String, String>>,
-    /// Agents on this host whose voice session runs on another host: agent id to that host.
     remote: Mutex<HashMap<String, String>>,
-    /// Held while a session claims its agent and tells it voice mode is on, and while an ended
-    /// session tells it voice mode is off, so the two reach the agent in order.
     agent_mode: tokio::sync::Mutex<()>,
 }
 
-/// Removes a session however its call ends, including an abort when the socket closes.
 struct Registration {
     voice: Arc<Voice>,
     session: Arc<Session>,
@@ -773,7 +702,6 @@ impl Drop for Registration {
         let s = &self.session;
         s.stop.cancel();
         paseo_core::lock(&s.playback).abort.cancel();
-        // Calls waiting for playback acknowledgement see `stop` and answer "Session closed".
         paseo_core::lock(&s.playbacks).clear();
         paseo_core::lock(&self.voice.sessions).remove(&s.id);
         let mine = {
@@ -784,8 +712,6 @@ impl Drop for Registration {
             }
             mine
         };
-        // Tell the agent voice mode is off, unless another session took it over (TS
-        // `disableVoiceModeForActiveAgent`).
         if mine {
             let (voice, s) = (self.voice.clone(), s.clone());
             tokio::spawn(async move {
@@ -798,7 +724,6 @@ impl Drop for Registration {
                     .await;
             });
         }
-        // The agent's host relays its `speak` calls here; tell it to stop (best effort).
         if let (true, Some(host)) = (mine, s.agent_host.clone()) {
             let (ctx, agent) = (s.req.ctx.clone(), s.agent.clone());
             let via = ctx.host_id.clone();
@@ -876,8 +801,6 @@ impl Voice {
             .ok_or_else(|| ApiError::not_found(format!("no voice session {id}")))
     }
 
-    /// End sessions on this connection or for this agent: one voice conversation per socket, and
-    /// one voice per agent.
     fn stop_overlapping(&self, conn: &ConnHandle, agent: &str) {
         for s in paseo_core::lock(&self.sessions).values() {
             if s.conn.same_connection(conn) || s.agent == agent {
@@ -916,7 +839,6 @@ impl Voice {
         let agent_host = p
             .host
             .filter(|h| !h.is_empty() && !req.ctx.is_local_host(Some(h)));
-        // The agent exists and the caller may see it.
         req.ctx
             .call(
                 &req.caller,
@@ -935,7 +857,6 @@ impl Voice {
                 )
                 .await?;
         }
-        // Load the models while the user starts talking (TS creates them with the session).
         for (part, prepare) in [
             ("speech-to-text", {
                 let stt = stt.clone();
@@ -1063,7 +984,6 @@ pub struct Deps {
 
 pub fn register(reg: &mut Registry, deps: Deps) {
     reg.capability("speech");
-    // `speech.<engine>` per engine, so clients offer only the engines this host has.
     for id in deps.settings.engine_ids() {
         reg.capability(&format!("speech.{id}"));
     }
@@ -1111,7 +1031,6 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         move |req, p: PlayedParams| {
             let v = v.clone();
             async move {
-                // Playback the app finishes after the session ended is ignored, as in TS.
                 if let Ok(s) = v.session_for(&p.session, req.conn.as_ref()) {
                     s.played(&p.id);
                 }
@@ -1329,12 +1248,10 @@ pub fn register(reg: &mut Registry, deps: Deps) {
         },
     );
 
-    // Models voice mode needs start downloading when the daemon starts.
     let settings = voice.settings.clone();
     tokio::spawn(async move { settings.fetch_missing_models().await });
 }
 
-/// `LocalSpeechModel` on the wire (`toWireModel`).
 fn model_json(m: &paseo_plugin::SpeechModel, in_use: bool) -> Value {
     let status = match &m.state {
         ModelState::Installed => "installed",

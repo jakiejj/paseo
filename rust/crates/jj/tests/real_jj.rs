@@ -1,12 +1,9 @@
-//! paseo-jj against a real `jj` (0.48+ on PATH) in temp repos.
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use paseo_jj::{DiffRange, FileStatus, Jj, Tools, Workspace};
 
-/// A temp dir holding a colocated repo `repo/` (the `default` workspace).
 struct Repo {
     _dir: tempfile::TempDir,
     jj: Jj,
@@ -35,7 +32,6 @@ impl Repo {
             &r.root,
             &["config", "set", "--repo", "user.email", "test@example.com"],
         )?;
-        // `git init` already gave `@` the author from the user's own config.
         r.cli(&r.root, &["metaedit", "--update-author"])?;
         Ok(r)
     }
@@ -44,7 +40,6 @@ impl Repo {
         Workspace::new(self.jj.clone(), &self.root, "default")
     }
 
-    /// Plain jj, as a user in a terminal would run it (it snapshots).
     fn cli(&self, cwd: &Path, args: &[&str]) -> Result<String> {
         let out = Command::new(self.jj.bin())
             .args(["--no-pager", "--color", "never"])
@@ -89,7 +84,6 @@ async fn reads_never_snapshot_or_create_an_operation() -> Result<()> {
     assert_eq!(op_head(&ws).await?, before, "reads made an operation");
     assert!(diff.is_empty(), "a read snapshotted new.txt: {diff:?}");
 
-    // A snapshot records it, as the daemon.
     ws.snapshot().await?;
     let op = ws.op_log(1).await?.remove(0);
     assert_ne!(op.id, before);
@@ -100,15 +94,11 @@ async fn reads_never_snapshot_or_create_an_operation() -> Result<()> {
     let paths: Vec<&str> = diff.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(paths, ["new.txt"]);
 
-    // Nothing changed: no new operation.
     ws.snapshot().await?;
     assert_eq!(op_head(&ws).await?, op.id);
     Ok(())
 }
 
-/// docs/jj.md, "Reads, writes and the working-copy lock": two loops of
-/// `jj commit -m ... <own file>` in one workspace. Unlocked, this diverged
-/// 24 changes in 30; under the lock it must make clean commits only.
 #[tokio::test]
 async fn locked_writers_in_one_workspace_never_diverge() -> Result<()> {
     const EACH: usize = 10;
@@ -150,7 +140,6 @@ async fn locked_writers_in_one_workspace_never_diverge() -> Result<()> {
             .context("description")?;
         assert_eq!(paths, [format!("{who}{i}.txt")], "{}", c.description);
     }
-    // Every file is in some commit; nothing was left in @.
     assert!(ws.log("@", 1, false).await?[0].empty);
     Ok(())
 }
@@ -163,7 +152,6 @@ async fn log_reads_changes_bookmarks_working_copies_and_conflicts() -> Result<()
     r.cli(&r.root, &["bookmark", "create", "main", "-r", "@-"])?;
     let ws = r.ws();
 
-    // One workspace: jj lists no working copies, the current one is added.
     let at = ws.log("@", 1, false).await?.remove(0);
     assert_eq!(at.working_copies, ["default"]);
     assert!(at.empty && at.description.is_empty());
@@ -179,7 +167,6 @@ async fn log_reads_changes_bookmarks_working_copies_and_conflicts() -> Result<()
     assert_eq!((stats.files, stats.additions, stats.deletions), (1, 3, 0));
     assert!(at.stats.is_none());
 
-    // A second workspace shows up by name on its own @.
     let second = r.root.parent().context("parent")?.join("second");
     r.cli(
         &r.root,
@@ -199,7 +186,6 @@ async fn log_reads_changes_bookmarks_working_copies_and_conflicts() -> Result<()
     let ours = ws.log("@", 1, false).await?.remove(0);
     assert_eq!(ours.working_copies, ["default"]);
 
-    // Two sides edit one line: the merge is conflicted.
     r.cli(&r.root, &["new", "main", "-m", "left"])?;
     r.write("a.txt", b"l1\nLEFT\nl3\n")?;
     r.cli(&r.root, &["new", "main", "-m", "right"])?;
@@ -213,7 +199,6 @@ async fn log_reads_changes_bookmarks_working_copies_and_conflicts() -> Result<()
     assert_eq!(merge.conflicted_paths, ["a.txt"]);
     assert_eq!(merge.parents.len(), 2);
 
-    // jj's revset errors are the caller's mistake.
     let err = ws
         .log("nope(", 1, false)
         .await
@@ -270,7 +255,6 @@ async fn bookmarks_list_remotes_without_the_git_pseudo_remote() -> Result<()> {
     assert!(origin.tracked && origin.synced);
     assert_eq!(origin.change_id.as_deref(), Some(base.change_id.as_str()));
 
-    // Moved locally: no longer synced with origin.
     r.cli(&r.root, &["bookmark", "set", "main", "-r", "@"])?;
     let b = ws.bookmarks().await?;
     let main = b.iter().find(|b| b.name == "main").context("main")?;
@@ -328,7 +312,6 @@ async fn diff_lists_files_with_counts_patches_renames_and_conflicts() -> Result<
     assert!(files[0].patch.contains("\n-l2\n+L2\n"));
     assert!(files.iter().all(|f| !f.truncated && !f.conflicted));
 
-    // Paths are literal, spaces and all.
     let only = ws
         .diff(DiffRange::Revisions("@"), &["dir/sp ace.txt"])
         .await?;
@@ -337,7 +320,6 @@ async fn diff_lists_files_with_counts_patches_renames_and_conflicts() -> Result<
     let dir = ws.diff(DiffRange::Revisions("@"), &["dir"]).await?;
     assert_eq!(dir.len(), 1);
 
-    // A conflicted file is marked, and its patch carries jj's markers.
     r.cli(&r.root, &["bookmark", "create", "main", "-r", "@-"])?;
     r.cli(&r.root, &["new", "main", "-m", "left"])?;
     r.write("a.txt", b"l1\nLEFT\nl3\n")?;
@@ -389,7 +371,6 @@ async fn the_version_gate_refuses_a_missing_or_old_jj() -> Result<()> {
             .contains("install")
     );
 
-    // The shim directory is skipped: what's behind it is found instead.
     let real = Tools::detect_from_env(None).await;
     let real_jj = real.jj.clone().context("jj on PATH")?;
     let real_dir = real_jj.path.parent().context("dir")?.to_path_buf();

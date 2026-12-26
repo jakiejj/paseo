@@ -1,12 +1,3 @@
-//! Explorer edits and file watching (spec 3.9): `fs.entry.create`,
-//! `fs.entry.rename`, `fs.entry.duplicate`, `fs.entry.delete` and the
-//! `fs.file` topic.
-//!
-//! An existing entry is addressed by its canonical parent plus its own name, so
-//! a symlink is renamed, copied or deleted as a link and never followed out of
-//! the workspace. New paths go through [`fileops::resolve_target`]. The root
-//! itself and anything under `.git` are refused.
-
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -81,9 +72,6 @@ pub struct PathParams {
     pub path: String,
 }
 
-// ---------------------------------------------------------------- paths
-
-/// An entry that exists: (canonical root, canonical parent + own name).
 pub(crate) fn existing(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> {
     let (root, lexical) = fileops::lexical_entry(root, rel)?;
     let (Some(parent), Some(name)) = (lexical.parent(), lexical.file_name()) else {
@@ -95,7 +83,6 @@ pub(crate) fn existing(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> 
         return Err(ApiError::forbidden("path is outside the workspace"));
     }
     let path = parent.join(name);
-    // The parent may reach `.git` through a symlink (`gitlink/hooks`).
     if fileops::under_git(&root, &path) {
         return Err(ApiError::forbidden(".git is not editable"));
     }
@@ -103,7 +90,6 @@ pub(crate) fn existing(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> 
     Ok((root, path))
 }
 
-/// A path that must not exist yet: `conflict` when it does.
 fn fresh(root: &Path, rel: &str) -> ApiResult<(PathBuf, PathBuf)> {
     match existing(root, rel) {
         Ok(_) => return Err(ApiError::conflict(format!("{rel} already exists"))),
@@ -120,8 +106,6 @@ fn exists_err(e: std::io::Error, root: &Path, p: &Path) -> ApiError {
     }
     err
 }
-
-// ---------------------------------------------------------------- operations
 
 pub fn create(root: &Path, rel: &str, kind: &str) -> ApiResult<Entry> {
     if kind != "file" && kind != "dir" {
@@ -144,7 +128,6 @@ pub fn create(root: &Path, rel: &str, kind: &str) -> ApiResult<Entry> {
     files::entry_of(&root, &target)
 }
 
-/// A directory cannot go inside itself.
 fn check_not_inside(src: &Path, dst: &Path) -> ApiResult<()> {
     if dst.starts_with(src) && std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir()) {
         return Err(ApiError::bad_request("a directory cannot go inside itself"));
@@ -164,7 +147,6 @@ pub fn rename(root: &Path, rel: &str, to: &str) -> ApiResult<Entry> {
     files::entry_of(&root, &dst)
 }
 
-/// `a.txt` → `a copy.txt`, then `a copy 2.txt`, … next to the original.
 fn copy_name(src: &Path, n: u32) -> String {
     let is_dir = std::fs::symlink_metadata(src).is_ok_and(|m| m.is_dir());
     let name = src
@@ -183,7 +165,6 @@ fn copy_name(src: &Path, n: u32) -> String {
     format!("{stem}{suffix}{ext}")
 }
 
-/// Copy files, directories and symlinks (as links) from `src` to `dst`.
 fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(src)?;
     if meta.is_symlink() {
@@ -221,7 +202,6 @@ pub fn duplicate(root: &Path, rel: &str, to: Option<&str>) -> ApiResult<Entry> {
     let copied = copy_tree(&src, &dst);
     drop(held);
     if let Err(e) = copied {
-        // Leave nothing half-copied behind.
         if std::fs::symlink_metadata(&dst).is_ok_and(|m| m.is_dir()) {
             let _ = std::fs::remove_dir_all(&dst);
         } else {
@@ -242,12 +222,6 @@ pub fn delete(root: &Path, rel: &str) -> ApiResult<()> {
     }
 }
 
-// ---------------------------------------------------------------- fs.file topic
-
-/// What tells one version of a file from the next. mtime is coarse (Linux
-/// stamps it at timer-tick granularity), so a same-size rewrite within a tick
-/// would look unchanged; an atomic write (temp file + rename) still shows up
-/// as a new inode.
 type Stamp = Option<(i64, u64, u64)>;
 
 fn stamp(p: &Path) -> Stamp {
@@ -259,17 +233,12 @@ fn stamp(p: &Path) -> Stamp {
     Some((files::mtime_ms(&m), m.len(), ino))
 }
 
-/// A file's watch, armed: its parent directory is watched, and `last` was
-/// stamped after that and before the snapshot was read. A change after the
-/// snapshot therefore always produces an event and differs from `last`.
 struct ArmedWatch {
     _watcher: notify::RecommendedWatcher,
     events: mpsc::UnboundedReceiver<()>,
     last: Stamp,
 }
 
-/// Watch `path`'s parent directory. Must happen before the snapshot is read:
-/// a write landing before the watch exists produces no event at all.
 fn arm(path: &Path) -> ApiResult<ArmedWatch> {
     let (etx, events) = mpsc::unbounded_channel::<()>();
     let target = path.to_path_buf();
@@ -295,8 +264,6 @@ fn arm(path: &Path) -> ApiResult<ArmedWatch> {
     })
 }
 
-/// Send the file's new content after each change (debounced). Deleted or
-/// unreadable: `closed` and done.
 async fn watch_file(
     path: PathBuf,
     root: PathBuf,
@@ -348,8 +315,6 @@ async fn watch_file(
     }
 }
 
-// ---------------------------------------------------------------- registration
-
 fn child_path(parent: &Path, name: &str) -> ApiResult<String> {
     if name.is_empty()
         || matches!(name, "." | "..")
@@ -364,19 +329,16 @@ fn child_path(parent: &Path, name: &str) -> ApiResult<String> {
     Ok(parent.join(name).to_string_lossy().into_owned())
 }
 
-/// `name` in directory `dir` under `root`, refused when it is daemon state.
 async fn named_target(req: &Req, root: &FileRoot, dir: &Path, name: &str) -> ApiResult<String> {
     let path = child_path(dir, name)?;
     check_daemon_state(&req.ctx, &req.caller, Path::new(&root.path), &path).await?;
     Ok(path)
 }
 
-// A recursive operation on a parent would also move, copy or erase daemon state.
 async fn check_tree(req: &Req, root: &FileRoot, path: &str) -> ApiResult<()> {
     let state = daemon_state(&req.ctx, &req.caller).await?;
     let entry = files::normalize(&Path::new(&root.path).join(path));
     let refused = tokio::task::spawn_blocking(move || {
-        // A symlink is moved, copied or deleted as a link, even a broken one.
         !entry.is_symlink() && state.refuses_tree(&daemon_state::identity(&entry))
     });
     if refused.await.map_err(internal)? {
@@ -525,8 +487,6 @@ pub(crate) fn register(reg: &mut Registry) {
                 let (root, rel) = (root.clone(), rel.clone());
                 tokio::task::spawn_blocking(move || {
                     let path = files::resolve(&root, Some(&rel))?;
-                    // Armed before the snapshot is read and before the
-                    // subscription is returned, so no write is missed.
                     let armed = arm(&path)?;
                     let snap = files::read(&root, &rel)?;
                     ApiResult::Ok((path, armed, snap))

@@ -16,21 +16,13 @@ use super::super::launch;
 use paseo_provider::acp::{Launch, which_in};
 use paseo_provider::procs;
 
-/// `CLAUDE_DISCOVERY_WAIT_MS`: long enough for Bedrock and Vertex initialize handshakes.
 const DISCOVERY_WAIT: Duration = Duration::from_secs(10);
-/// `DISCOVERY_EXIT_GRACE_MS`: long enough for the CLI to finish an OAuth token refresh.
 const DISCOVERY_EXIT_GRACE: Duration = Duration::from_secs(60);
-/// `DISCOVERY_CWD_PREFIX`.
 const DISCOVERY_CWD_PREFIX: &str = "paseo-claude-model-discovery-";
-/// `ABANDONED_DISCOVERY_CWD_AGE_MS`: past the wait and the exit grace together.
 const ABANDONED_DISCOVERY_CWD_AGE: Duration = Duration::from_secs(10 * 60);
-/// `execCommand`'s timeout for `claude --version`.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long a killed discovery gets after SIGTERM before SIGKILL (`terminateWithTreeKill`).
 const KILL_GRACE: Duration = Duration::from_millis(200);
 
-/// The arguments of a discovery run, as the SDK builds them for `query.initializationResult()`
-/// with no tools, no MCP servers, user settings only and no hooks (`discoverClaudeModels`).
 const DISCOVERY_ARGS: [&str; 9] = [
     "--output-format",
     "stream-json",
@@ -43,21 +35,15 @@ const DISCOVERY_ARGS: [&str; 9] = [
     "--no-session-persistence",
 ];
 
-/// `resolveClaudeBinary`: the launch's command found on `PATH` under the process environment.
-/// `None` when Claude Code is not installed.
 pub(crate) fn resolve_binary(launch: &Launch, env: &BTreeMap<String, String>) -> Option<PathBuf> {
     let path = env.get("PATH").map_or("", String::as_str);
     which_in(Path::new(&launch.command), OsStr::new(path))
 }
 
-/// The environment a `claude` process of this catalog runs in, and the one its settings are read
-/// from: what any Claude Code child gets.
 pub(crate) fn process_env(launch: &Launch) -> BTreeMap<String, String> {
     launch::launch_env(launch, false)
 }
 
-/// `discoverClaudeModels`: runs `claude` in a private directory and returns the result of its
-/// `initialize`, or why it did not answer. Either way the process is left to exit on its own.
 pub(crate) async fn discover(
     binary: &Path,
     launch_args: &[String],
@@ -87,7 +73,6 @@ pub(crate) async fn discover(
     answer
 }
 
-/// A discovery process and its I/O.
 struct Session {
     child: Child,
     lines: Lines<BufReader<ChildStdout>>,
@@ -95,8 +80,6 @@ struct Session {
     stderr_drain: tokio::task::JoinHandle<()>,
 }
 
-/// Starts the launch's command with its own arguments first: a launch may be a wrapper such as
-/// `node <script>`, and the discovery arguments follow them.
 fn spawn(
     binary: &Path,
     launch_args: &[String],
@@ -123,7 +106,6 @@ fn spawn(
     let stdin = child.stdin.take();
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let mut stderr = child.stderr.take().ok_or("no stderr")?;
-    // Drained, so a full stderr pipe cannot stop the CLI.
     let stderr_drain = tokio::spawn(async move {
         let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
     });
@@ -136,7 +118,6 @@ fn spawn(
 }
 
 impl Session {
-    /// The `initialize` control request. Its response's `response` is the initialization result.
     async fn initialize(&mut self) -> Result<Value, String> {
         const REQUEST_ID: &str = "paseo_discovery_1";
         let request = json!({
@@ -180,13 +161,6 @@ impl Session {
     }
 }
 
-/// `letDiscoveryExit`: ends the CLI's input, lets the process exit on its own, kills it after
-/// [`DISCOVERY_EXIT_GRACE`], then removes its directory. The CLI may be refreshing a login, and
-/// killing it then logs the user out.
-///
-/// Nobody waits for this, and closing the transport does not end it. The worker does both
-/// (`waitForExitingClaudeModelDiscoveries`, `killExitingClaudeModelDiscoveries`) because RS kills
-/// its process group after a probe. Here the daemon outlives the probe.
 async fn let_exit(session: Session, cwd: PathBuf) {
     let Session {
         mut child,
@@ -211,10 +185,6 @@ async fn let_exit(session: Session, cwd: PathBuf) {
     let _ = std::fs::remove_dir_all(&cwd);
 }
 
-/// `removeAbandonedClaudeDiscoveryDirs`: directories left by processes that died before they
-/// could clean up. Nothing waits for it, as in TypeScript: reading a temporary directory with
-/// many entries takes seconds. It has its own thread because the runtime's shutdown waits for
-/// blocking tasks. One runs at a time.
 pub(crate) fn remove_abandoned_dirs() {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     if RUNNING.swap(true, Ordering::AcqRel) {
@@ -256,9 +226,6 @@ fn scan_abandoned_dirs() {
     }
 }
 
-/// `readClaudeCodeVersion` and `parseReportedClaudeVersion`: `claude --version` must print a
-/// `x.y.z (Claude Code)` line. `Err` is a missing binary or a failed run; `Ok(None)` is output
-/// that does not name Claude Code, which the TypeScript side ignores too.
 pub(crate) async fn read_version(
     launch: &Launch,
     env: &BTreeMap<String, String>,
@@ -293,8 +260,6 @@ pub(crate) async fn read_version(
     Ok(version_label(&raw))
 }
 
-/// `parseReportedClaudeVersion`: only output that names Claude Code is trusted, so a wrapper's
-/// own version cannot gate models.
 fn version_label(raw: &str) -> Option<String> {
     if !names_claude_code(raw) {
         return None;
@@ -313,8 +278,6 @@ fn version_label(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// The reply comes at once from a CLI that is still busy after it answered, and closing the
-    /// transport leaves that CLI running.
     #[tokio::test]
     async fn a_discovery_neither_waits_for_the_cli_to_exit_nor_kills_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -349,7 +312,6 @@ touch '{}'"#,
         }
     }
 
-    /// Cargo sets CARGO_PKG_NAME for this test, and the given environment does not have it.
     #[tokio::test]
     async fn catalog_processes_get_only_the_given_environment() {
         assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
@@ -370,7 +332,6 @@ echo "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"req
         );
     }
 
-    /// Runs itself again with a value that is not UTF-8, which a host's environment can hold.
     #[test]
     fn an_environment_value_that_is_not_utf8_is_read() {
         use std::os::unix::ffi::OsStrExt;

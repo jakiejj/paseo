@@ -1,7 +1,3 @@
-//! agy's tool calls as timeline details: `run_command` is a shell, `write_file` a write,
-//! `search_web` a web search, reads keep their line range, and `mcp_<server>_<tool>` or a
-//! `call_mcp_tool` wrapper names the MCP server and tool.
-
 use paseo_plugin::{
     McpToolIdentity, ToolCall, ToolCallContext, ToolCallPatch, parse_mcp_tool_name,
 };
@@ -24,7 +20,6 @@ pub fn map(call: &ToolCall<'_>, cx: &ToolCallContext<'_>) -> Option<ToolCallPatc
     })
 }
 
-/// agy 1.5.16 wraps an MCP call as `call_mcp_tool {ServerName, ToolName, Arguments?}`.
 fn wrapped_mcp(call: &ToolCall<'_>) -> Option<ToolCallPatch> {
     let named = |k: &str| call.input[k].as_str().filter(|v| !v.is_empty());
     let (server, tool) = (named("ServerName")?, named("ToolName")?);
@@ -46,8 +41,6 @@ fn object(v: &Value) -> Option<&Map<String, Value>> {
     v.as_object()
 }
 
-/// An optional field that, when present, must pass `check` (zod's `.optional()` on an object
-/// field: a wrong type fails the whole object).
 fn optional<'a, T>(
     o: &'a Map<String, Value>,
     key: &str,
@@ -138,7 +131,6 @@ fn native_detail(call: &ToolCall<'_>) -> Option<Value> {
 }
 
 fn mcp(call: &ToolCall<'_>, wire: &str, servers: &[String]) -> ToolCallPatch {
-    // Paseo's own server can also appear when replaying with MCP disabled.
     let mut names = servers.to_vec();
     names.push("paseo".into());
     let mcp = parse_mcp_tool_name(wire, &names);

@@ -1,5 +1,3 @@
-//! Settings follow the runtime into the session holder. Persist only explicit
-//! overrides so a patch to one field leaves the others under TOML control.
 use paseo_core::Permission;
 use paseo_core::{ApiResult, Ctx, Empty, MethodOpts, Registry, internal};
 use rusqlite::OptionalExtension;
@@ -18,7 +16,6 @@ pub struct IdleCleanup {
     pub enabled: bool,
     pub force: bool,
     pub hook: String,
-    // Detect disable/re-enable during a provider probe, even if values match.
     #[serde(skip)]
     pub generation: u64,
 }
@@ -78,7 +75,6 @@ async fn patch(ctx: &Ctx, p: IdleCleanupPatch) -> ApiResult<IdleCleanup> {
     let cfg = ctx.config.section("agents").map_err(internal)?;
     ctx.db
         .call(move |c| {
-            // Serialize concurrent partial writes from different devices.
             let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             let mut stored: Overrides = tx
                 .query_row("SELECT v FROM kv WHERE k=?1", [KEY], |r| {

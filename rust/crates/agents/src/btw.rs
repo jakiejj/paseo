@@ -1,11 +1,3 @@
-//! `/btw` side chats: questions about an agent's session, answered by a fork of it that reuses
-//! its prompt cache and never reaches its history. Each provider's own mechanism runs behind
-//! [`paseo_plugin::SideConversations`] ([`claude`], [`codex`], or a plugin's); the agent lists
-//! the `btw` capability when its provider has one.
-//!
-//! A side chat stays open for follow-ups until it is closed (`agent.btw.close`), idle for
-//! [`IDLE`], or its agent is archived or deleted. It works while the agent's turn runs.
-
 pub mod claude;
 pub mod codex;
 
@@ -26,7 +18,6 @@ use crate::api::scoped;
 use crate::runtime::Agents;
 
 pub const TOPIC: &str = "agent.btw";
-/// A side chat nobody wrote to for this long is closed.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -53,10 +44,8 @@ pub struct SideChat {
 struct Entry {
     agent_id: String,
     tx: watch::Sender<SideChat>,
-    /// Set once the fork is open; unset while opening, or after opening failed.
     conv: OnceLock<Arc<dyn SideConversation>>,
     used: Mutex<Instant>,
-    /// Opening order, for `agent.btw.list`.
     seq: u64,
 }
 
@@ -77,7 +66,6 @@ impl Entry {
     }
 }
 
-/// The open side chats of `agent_id`, oldest first.
 fn open_of(chats: &HashMap<String, Arc<Entry>>, agent_id: &str) -> Vec<SideChat> {
     let mut open: Vec<&Arc<Entry>> = chats.values().filter(|e| e.agent_id == agent_id).collect();
     open.sort_by_key(|e| e.seq);
@@ -149,7 +137,6 @@ impl Btw {
                 }
             };
             let _ = entry.conv.set(conv.clone());
-            // Closed while opening: close found no conversation to stop.
             if entry.tx.borrow().closed {
                 conv.close().await;
                 return;
@@ -162,8 +149,6 @@ impl Btw {
         Ok(snapshot)
     }
 
-    /// Close the side chat `id` once its agent is archived, or deleted (its runtime gone), so
-    /// the fork stops then rather than after [`IDLE`].
     fn close_with_agent(
         self: &Arc<Self>,
         entry: &Entry,
@@ -221,7 +206,6 @@ impl Btw {
             c.closed = true;
             c.busy = false;
         });
-        // Still opening: the opener closes it.
         if let Some(c) = entry.conv.get() {
             c.close().await;
         }
@@ -238,7 +222,6 @@ fn push_question(entry: &Entry, text: &str) {
     });
 }
 
-/// Ask `text` and stream the answer into the side chat.
 async fn answer(entry: &Arc<Entry>, conv: Arc<dyn SideConversation>, text: &str) {
     entry.tx.send_modify(|c| {
         c.messages.push(SideMessage {

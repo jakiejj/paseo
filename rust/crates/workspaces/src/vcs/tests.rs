@@ -1,8 +1,3 @@
-//! `jj.*` against a real jj in temp repositories. Each test colocates a git
-//! checkout with `jj git init --colocate`, the way Paseo does, and drives the
-//! registered methods through the same `Ctx` the daemon uses. Nothing here
-//! mocks jj.
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,7 +7,6 @@ use crate::store;
 
 use crate::tests::common::{Env, Setup, client, next_delta, write};
 
-/// Run `jj` in `dir` and return its stdout; panics on failure.
 fn jj(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("jj")
         .args(["--no-pager", "--color", "never"])
@@ -28,7 +22,6 @@ fn jj(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// The repo's current operation, read without creating one.
 fn op_id(dir: &Path) -> String {
     jj(
         dir,
@@ -46,8 +39,6 @@ fn op_id(dir: &Path) -> String {
     .to_string()
 }
 
-/// A git repository with one commit, colocated with jj, opened as a project.
-/// Returns the env, the project id and the Main workspace id.
 async fn colocated() -> anyhow::Result<(Env, String, String)> {
     let e = Setup {
         name: "myrepo",
@@ -60,7 +51,6 @@ async fn colocated() -> anyhow::Result<(Env, String, String)> {
     Ok((e, pid, wid))
 }
 
-/// The jj change id of the change `revset` names in `dir`.
 fn change_id(dir: &Path, revset: &str) -> String {
     jj(
         dir,
@@ -78,14 +68,12 @@ fn change_id(dir: &Path, revset: &str) -> String {
     .to_string()
 }
 
-/// Make a secondary jj workspace at `dir` for a daemon-made worktree row.
 async fn add_workspace(
     e: &Env,
     project_id: &str,
     name: &str,
     dir: &Path,
 ) -> anyhow::Result<String> {
-    // Colocated secondary workspaces need git 2.42; this host's git is 2.39.
     jj(
         &e.repo,
         &[
@@ -126,7 +114,6 @@ async fn add_workspace(
     Ok(w.id)
 }
 
-/// Commit `text` to `a.txt` as a described change, leaving `@` empty on top.
 fn commit_file(dir: &Path, path: &str, text: &str, message: &str) {
     write(&dir.join(path), text);
     jj(dir, &["commit", "-m", message]);
@@ -138,7 +125,6 @@ async fn status_reads_without_snapshotting_or_an_operation() -> anyhow::Result<(
     let before = op_id(&e.repo);
     write(&e.repo.join("b.txt"), "new\n");
     let st = e.call("jj.status", json!({"workspace_id": wid})).await?;
-    // Nothing subscribed, so jj has not seen b.txt yet and no operation was made.
     assert_eq!(st["files"], json!([]), "{st}");
     assert_eq!(st["op_id"], json!(before), "{st}");
     assert_eq!(st["stale"], json!(false), "{st}");
@@ -165,8 +151,6 @@ async fn status_of_a_workspace_jj_forgot_is_a_failed_precondition() -> anyhow::R
     let (e, pid, _) = colocated().await?;
     let side = e.repo.with_file_name("myrepo-side");
     let side_id = add_workspace(&e, &pid, "paseo-side", &side).await?;
-    // Forgotten outside Paseo: the directory and its `.jj` stay, but the repo
-    // has no working-copy commit for it any more.
     jj(&e.repo, &["workspace", "forget", "paseo-side"]);
 
     let code = e.code("jj.status", json!({"workspace_id": side_id})).await;
@@ -247,7 +231,6 @@ async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Resul
 
     assert_eq!(snap["action_remotes"], json!({"fetch":false,"push":[]}));
     assert_eq!(snap["push_bookmark"], json!("main"));
-    // Claims can change without changing files or advancing the operation log.
     paseo_jj::agents::write_agents(&e.repo, &["agt_a".into()])?;
     let team = e.repo.join(".jj/paseo-team.json");
     write(&team, r#"{"claims":{"b.txt":"agt_a"}}"#);
@@ -269,7 +252,6 @@ async fn status_topic_snapshots_first_then_follows_operations() -> anyhow::Resul
     }
     paseo_jj::agents::write_agents(&e.repo, &[])?;
 
-    // An operation made outside Paseo reaches the topic as a delta.
     jj(&e.repo, &["describe", "-m", "hello from outside"]);
     let delta = loop {
         let d = next_delta(&mut sub).await?;
@@ -289,8 +271,6 @@ async fn files_are_snapshotted_only_while_someone_subscribes() -> anyhow::Result
     let (e, _, wid) = colocated().await?;
     let before = op_id(&e.repo);
     write(&e.repo.join("b.txt"), "new\n");
-    // No watcher exists, so no snapshot can run; the wait only gives a
-    // watcher that wrongly exists time to act.
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert_eq!(op_id(&e.repo), before, "nothing subscribed: no operation");
 
@@ -314,7 +294,6 @@ async fn stale_workspace_after_a_rebase_from_main() -> anyhow::Result<()> {
     jj(&side, &["util", "snapshot"]);
     let side_change = change_id(&side, "@");
 
-    // Main moves the side's working copy out from under it.
     jj(&e.repo, &["new"]);
     jj(&e.repo, &["rebase", "-r", &side_change, "-o", "@-"]);
 
@@ -323,7 +302,6 @@ async fn stale_workspace_after_a_rebase_from_main() -> anyhow::Result<()> {
         .await?;
     assert_eq!(st["stale"], json!(true), "{st}");
 
-    // Subscribing snapshots, which updates the stale working copy first.
     let sub = e
         .ctx
         .subscribe_local(
@@ -340,8 +318,6 @@ async fn stale_workspace_after_a_rebase_from_main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The daemon's recovery of a stale working copy keeps edits jj had not recorded before
-/// another workspace rewrote its change; plain update-stale reverts them on disk.
 #[tokio::test]
 async fn recovering_a_stale_workspace_keeps_unrecorded_edits() -> anyhow::Result<()> {
     let (e, pid, _) = colocated().await?;
@@ -394,7 +370,6 @@ async fn rebase_reports_a_conflicted_ancestor_even_when_the_tip_is_clean() -> an
     jj(&e.repo, &["new", "@--"]);
     commit_file(&e.repo, "a.txt", "local\n", "local");
     let local = change_id(&e.repo, "@-");
-    // The second patch agrees with upstream, so only the first patch conflicts.
     commit_file(&e.repo, "a.txt", "upstream\n", "converge");
     let main = change_id(&e.repo, "main");
     let result = e
@@ -442,7 +417,6 @@ async fn conflicted_change_shows_in_status_and_its_diff_has_two_sides() -> anyho
     assert!(err.message.contains(&right[..8]), "{err:?}");
 
     let st = e.call("jj.status", json!({"workspace_id": wid})).await?;
-    // The empty `@` on top of `right` inherits its conflict: `@` first, then the stack.
     let at = st["working_copy"]["change_id"].clone();
     assert_eq!(
         st["conflicts"],
@@ -540,7 +514,6 @@ async fn push_a_bookmark_to_a_local_bare_remote() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The bookmark calls take names, whatever characters they hold.
 #[tokio::test]
 async fn bookmark_calls_take_any_branch_name() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
@@ -570,8 +543,6 @@ async fn bookmark_calls_take_any_branch_name() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The shim's push guard holds for `jj.git.push` too: a sideways move of the trunk bookmark
-/// is refused unless the caller asks for the rewrite.
 #[tokio::test]
 async fn push_refuses_moving_the_trunk_sideways_unless_asked() -> anyhow::Result<()> {
     let (e, _, wid) = colocated().await?;
@@ -602,7 +573,6 @@ async fn push_refuses_moving_the_trunk_sideways_unless_asked() -> anyhow::Result
     let push = json!({"workspace_id": wid, "bookmark": "main"});
     e.call("jj.git.push", push.clone()).await?;
 
-    // A sibling of the pushed commit.
     jj(&e.repo, &["new", "main-"]);
     commit_file(&e.repo, "b.txt", "b\n", "b");
     jj(&e.repo, &["bookmark", "set", "main", "-r", "@-"]);
@@ -634,8 +604,6 @@ async fn log_defaults_to_the_stack_and_its_trunk() -> anyhow::Result<()> {
                 .collect()
         })
         .unwrap_or_default();
-    // @ (empty), the commit made here, the git commit it was colocated on,
-    // then trunk(), which is the root when there is no remote.
     assert_eq!(descriptions, vec!["", "first\n", "init\n", ""], "{log}");
     Ok(())
 }
@@ -647,8 +615,6 @@ async fn a_directory_made_after_subscribing_is_watched_with_its_children() -> an
         .ctx
         .subscribe_local(client(), "jj.status", json!({"workspace_id": wid}), None)
         .await?;
-    // `mkdir -p` then a write deep inside: the nested dirs' own create
-    // events happened before any watch on them existed.
     std::fs::create_dir_all(e.repo.join("src/deep/er"))?;
     write(&e.repo.join("src/deep/er/f.rs"), "fn f() {}\n");
     let delta = loop {
@@ -662,7 +628,6 @@ async fn a_directory_made_after_subscribing_is_watched_with_its_children() -> an
         json!([{"path": "src/deep/er/f.rs", "status": "added", "conflict": false}]),
         "{delta}"
     );
-    // A later edit inside the new tree is seen too.
     write(&e.repo.join("src/deep/er/g.rs"), "fn g() {}\n");
     loop {
         let d = next_delta(&mut sub).await?;
@@ -673,7 +638,6 @@ async fn a_directory_made_after_subscribing_is_watched_with_its_children() -> an
     Ok(())
 }
 
-/// Descriptions of `trunk()..@`, newest first.
 fn stack(dir: &Path) -> Vec<String> {
     jj(
         dir,
@@ -705,8 +669,6 @@ async fn change_methods_rewrite_the_stack() -> anyhow::Result<()> {
         }
     };
 
-    // commit with paths: only b.txt goes into the committed change, and the
-    // new working copy keeps c.txt with no description.
     write(&e.repo.join("b.txt"), "b\n");
     write(&e.repo.join("c.txt"), "c\n");
     let c = call(
@@ -722,7 +684,6 @@ async fn change_methods_rewrite_the_stack() -> anyhow::Result<()> {
     assert_eq!(d["description"], json!("wip\n"));
     assert_eq!(stack(&e.repo), ["wip", "add b", "init"]);
 
-    // split: c.txt into the first change, the rest stays in a second one.
     write(&e.repo.join("d.txt"), "d\n");
     let parts = call(
         "jj.change.split",
@@ -740,15 +701,11 @@ async fn change_methods_rewrite_the_stack() -> anyhow::Result<()> {
     assert_eq!(descriptions, ["wip\n", "add c\n"], "{parts}");
     assert_eq!(stack(&e.repo), ["wip", "add c", "add b", "init"]);
 
-    // squash the working copy's d.txt into "add c", keeping its description.
     call("jj.change.squash", json!({"paths": ["d.txt"]})).await?;
     let st = call("jj.status", json!({})).await?;
     assert_eq!(st["files"], json!([]), "{st}");
-    // The emptied working copy is abandoned for a fresh, undescribed one.
     assert_eq!(stack(&e.repo), ["", "add c", "add b", "init"]);
 
-    // new with insert_after: the inserted change becomes the working copy
-    // (and jj drops the empty, undescribed one it leaves).
     let add_c = change_id(&e.repo, "description(exact:\"add c\n\")");
     let inserted = call(
         "jj.change.new",
@@ -756,7 +713,6 @@ async fn change_methods_rewrite_the_stack() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(stack(&e.repo), ["between", "add b", "init"]);
-    // Edit "add c", then abandon the inserted change under it.
     let back = call("jj.change.edit", json!({"change_id": add_c})).await?;
     assert_eq!(back["change_id"], json!(add_c));
     assert_eq!(stack(&e.repo), ["add c", "between", "add b", "init"]);
@@ -767,13 +723,11 @@ async fn change_methods_rewrite_the_stack() -> anyhow::Result<()> {
     .await?;
     assert_eq!(stack(&e.repo), ["add c", "add b", "init"]);
 
-    // restore: discard an edit in the working copy.
     write(&e.repo.join("b.txt"), "changed\n");
     jj(&e.repo, &["util", "snapshot"]);
     call("jj.change.restore", json!({"paths": ["b.txt"]})).await?;
     assert_eq!(std::fs::read_to_string(e.repo.join("b.txt"))?, "b\n");
 
-    // rebase -r: move "add c" (the working copy) onto "init".
     call(
         "jj.change.rebase",
         json!({"revision": "description(exact:\"add c\\n\")", "onto": "description(exact:\"init\\n\")"}),
@@ -789,7 +743,6 @@ async fn change_methods_rewrite_the_stack() -> anyhow::Result<()> {
         Some("bad_request")
     );
 
-    // A bad revset is the caller's mistake.
     assert_eq!(
         call("jj.log", json!({"revset": "nonsense(("}))
             .await
@@ -981,14 +934,9 @@ async fn default_push_sets_the_workspace_bookmark_on_the_top_change() -> anyhow:
     };
     assert_eq!(ev.data["workspace_id"], json!(wid));
     assert_eq!(ev.data["bookmark"], json!("main"));
-    // `jj.git.fetch` is not exercised: jj's fetch needs git >= 2.42
-    // (docs/jj.md decision 8), and the test hosts don't all have it yet.
     Ok(())
 }
 
-// ---------------------------------------------------------------- operations
-
-/// Poll `jj.op.log` until `pred` holds for some entry; returns that entry.
 async fn wait_for_op(
     e: &Env,
     wid: &str,
@@ -1024,7 +972,6 @@ async fn turn_end_labels_the_operation_with_the_workspace_files() -> anyhow::Res
     .await;
     let op = wait_for_op(&e, &wid, |o| o["kind"] == "turn").await?;
     assert_eq!(op["agent_id"], "agt_1", "{op}");
-    // The turn's edit was snapshotted into the labelled operation.
     let at = jj(
         &e.repo,
         &[
@@ -1040,7 +987,6 @@ async fn turn_end_labels_the_operation_with_the_workspace_files() -> anyhow::Res
     );
     assert_eq!(at, "turn one\n");
 
-    // agent.rewind {files} finds the last checkpoint at or before a rev.
     let found = e
         .call_as(
             paseo_core::Caller::Internal,
@@ -1097,9 +1043,7 @@ async fn workspace_restore_leaves_other_workspaces_alone_and_before_undoes_it() 
         )
         .await?;
     assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "two\n");
-    // The work after the checkpoint is kept as a change under the restore.
     assert_eq!(file_at(&e.repo, "@-", "a.txt"), "three\n");
-    // The other workspace didn't move.
     assert_eq!(change_id(&side, "paseo-side@-"), side_before);
     assert_eq!(
         jj(
@@ -1119,7 +1063,6 @@ async fn workspace_restore_leaves_other_workspaces_alone_and_before_undoes_it() 
     assert_eq!(std::fs::read_to_string(side.join("b.txt"))?, "side work\n");
     assert_ne!(r["op"]["id"], r["before"]["id"]);
 
-    // Restoring `before` brings the files back.
     e.call(
         "jj.op.restore",
         json!({"workspace_id": wid, "op_id": r["before"]["id"]}),
@@ -1127,7 +1070,6 @@ async fn workspace_restore_leaves_other_workspaces_alone_and_before_undoes_it() 
     .await?;
     assert_eq!(std::fs::read_to_string(e.repo.join("a.txt"))?, "three\n");
 
-    // The workspace-scope log has its own operations, not the side's.
     let log = e.call("jj.op.log", json!({"workspace_id": wid})).await?;
     let names: Vec<&str> = log
         .as_array()

@@ -1,6 +1,3 @@
-//! The TypeScript client from `packages/relay/dist` against [`accept`], over a
-//! real WebSocket. Skipped when Node or the built package is missing.
-
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -17,13 +14,9 @@ use tokio::process::Command;
 const FIVE_MIB: usize = 5 * 1024 * 1024;
 
 struct Outcome {
-    /// What the TypeScript client printed.
     client: Value,
-    /// Everything the daemon read from the pipe.
     received: Vec<u8>,
-    /// What the daemon wrote to it.
     sent: Vec<u8>,
-    /// How the daemon's reads ended.
     end: std::io::Result<()>,
 }
 
@@ -43,7 +36,6 @@ async fn skip_reason() -> Option<&'static str> {
     None
 }
 
-/// Runs one scenario with `bytes` random bytes each way, or `None` to skip.
 async fn run(scenario: &str, bytes: usize) -> Result<Option<Outcome>> {
     if let Some(reason) = skip_reason().await {
         eprintln!("skipping the TypeScript interop test: {reason}");
@@ -115,7 +107,6 @@ async fn sha256(bytes: &[u8]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-/// Both sides got exactly what the other sent.
 async fn assert_delivered(outcome: &Outcome, bytes: usize) -> Result<()> {
     assert_eq!(outcome.received.len(), bytes);
     assert_eq!(outcome.client["receivedBytes"], bytes);
@@ -168,7 +159,6 @@ async fn closes_on_a_bad_record_or_a_changed_hello() -> Result<()> {
         let Some(outcome) = run(scenario, 100_000).await? else {
             return Ok(());
         };
-        // Nothing beyond the good records reached the application.
         assert_delivered(&outcome, 100_000).await?;
         assert_eq!(outcome.client["close"]["code"], code, "{scenario}");
         assert!(outcome.end.is_err(), "{scenario}");

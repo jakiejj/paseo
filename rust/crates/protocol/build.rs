@@ -1,12 +1,3 @@
-// Embeds the short build revision (the commit the binary was built from) and the build stamp (that
-// commit's committer time, Pacific `YYMMDDHHMM`) so every surface that shows a version can show
-// `<stamp>-<revision>`. Deploy and packaging scripts pass them in PASEO_BUILD_REVISION and
-// PASEO_BUILD_STAMP (scripts/build-revision.mjs), so there is one answer per build, and one per
-// commit: rebuilding a commit on any host gives the same label.
-//
-// Without PASEO_BUILD_REVISION the build has no label and shows the plain version. Don't look the
-// commit up here or watch `.git` or `.jj`: Cargo treats a missing watched path as changed, and a
-// checkout lacks one or the other, so every command would rebuild this crate and all its dependents.
 use std::process::Command;
 
 fn run(program: &str, args: &[&str]) -> Option<String> {
@@ -23,7 +14,6 @@ fn short(id: &str) -> String {
 }
 
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    // Howard Hinnant's algorithm: days since 1970-01-01 to (year, month, day).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -44,17 +34,12 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
 }
 
-/// The `n`th Sunday (1-based) of a month, as days since the epoch.
 fn nth_sunday(year: i64, month: i64, n: i64) -> i64 {
     let first = days_from_civil(year, month, 1);
-    let weekday = (first + 4).rem_euclid(7); // 0 = Sunday; 1970-01-01 was a Thursday.
+    let weekday = (first + 4).rem_euclid(7);
     first + (7 - weekday) % 7 + 7 * (n - 1)
 }
 
-/// Pacific time (America/Los_Angeles) `YYMMDDHHMM` for a Unix time, matching `buildStamp` in
-/// scripts/build-revision.mjs. Computed here, not from the machine's zone: hosts differ. US
-/// daylight time runs from 2:00 PST on the second Sunday of March to 2:00 PDT on the first Sunday
-/// of November.
 fn pacific_stamp(utc_secs: i64) -> String {
     let (year, _, _) = civil_from_days(utc_secs.div_euclid(86_400));
     let dst_start = nth_sunday(year, 3, 2) * 86_400 + 10 * 3600;
@@ -77,8 +62,6 @@ fn pacific_stamp(utc_secs: i64) -> String {
     )
 }
 
-/// The committer time of `revision`, jj first, then git, as Pacific `YYMMDDHHMM`. Empty when
-/// neither knows the revision.
 fn commit_stamp(revision: &str) -> String {
     if revision.is_empty() {
         return String::new();
@@ -124,14 +107,9 @@ fn main() {
     println!("cargo:rustc-env=PASEO_BUILD_STAMP={stamp}");
 }
 
-// build.rs has no test harness of its own; these run when the stamp is computed, so a broken DST
-// rule fails the build instead of mislabelling it.
 fn check_stamps() {
-    // 2026-12-14 15:48 UTC is 07:48 PST.
     assert_eq!(pacific_stamp(1_797_263_280), "2612140748");
-    // 2026-07-01 12:00 UTC is 05:00 PDT.
     assert_eq!(pacific_stamp(1_782_907_200), "2607010500");
-    // DST 2026 begins 2026-03-08 10:00 UTC and ends 2026-11-01 09:00 UTC.
     assert_eq!(pacific_stamp(1_772_963_999), "2603080159");
     assert_eq!(pacific_stamp(1_772_964_000), "2603080300");
     assert_eq!(pacific_stamp(1_793_523_599), "2611010159");

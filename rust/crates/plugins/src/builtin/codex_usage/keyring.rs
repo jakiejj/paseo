@@ -1,10 +1,3 @@
-//! A Codex login kept outside `auth.json`, such as in the OS keyring. Only Codex can read it, so
-//! its account and limits come from a short-lived `codex app-server`. Port of
-//! `plugins/codex-usage-source/server/keyring-login.ts`.
-//!
-//! TypeScript hands the limits a discovery read to the fetch that follows it on the account. A
-//! Rust source has no field for that, so they wait here and the next fetch takes them.
-
 use std::collections::{BTreeMap, HashMap};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -23,11 +16,9 @@ use super::auth::hash_account_key;
 use crate::external::signal_group;
 
 const ACCOUNT_TTL: Duration = Duration::from_secs(5 * 60);
-/// Short, so signing in shows up on the next look.
 const SIGNED_OUT_TTL: Duration = Duration::from_secs(60);
 const TIMEOUT: Duration = Duration::from_secs(15);
 const KILL_AFTER: Duration = Duration::from_secs(2);
-/// How long discovered limits wait for their fetch, which starts once every scope is discovered.
 const DISCOVERED_FOR: Duration = TIMEOUT;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +27,6 @@ struct Account {
     label: Option<String>,
 }
 
-/// An account, and the launch that reported it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Login {
     pub key: String,
@@ -44,7 +34,6 @@ pub struct Login {
     pub launch: String,
 }
 
-/// The limits Codex reported, in the shape of its usage API, or why it could not read them.
 type Limits = Result<Value, String>;
 
 #[derive(Clone)]
@@ -53,7 +42,6 @@ struct Reading {
     limits: Limits,
 }
 
-/// What `codex app-server` said; it may not name the account when it cannot read its limits.
 struct Answer {
     account_id: Option<String>,
     label: Option<String>,
@@ -65,7 +53,6 @@ type Pending = Shared<BoxFuture<'static, Result<Option<Reading>, String>>>;
 struct KnownLaunch {
     codex_home: String,
     launch: Launch,
-    /// `Some(None)` is signed out; `None` has not been asked.
     account: Option<Option<Account>>,
     at: Instant,
     reading: Option<Pending>,
@@ -88,12 +75,10 @@ impl Default for KeyringLogins {
     }
 }
 
-/// The key of an account Codex has not named.
 fn unnamed_key(label: Option<&str>, codex_home: &str) -> String {
     hash_account_key(label.unwrap_or(codex_home))
 }
 
-/// What selects the Codex that answers. The rest of its environment differs from agent to agent.
 fn launch_id(codex_home: &str, launch: &Launch) -> String {
     hash_account_key(&json!([codex_home, launch.command, launch.args]).to_string())
 }
@@ -103,20 +88,17 @@ fn account_key(answer: &Answer, previous: Option<&Account>, codex_home: &str) ->
         return id.clone();
     }
     match previous {
-        // An unnamed account with the same email is the one already known, not another one.
         Some(previous) if previous.label == answer.label => previous.key.clone(),
         _ => unnamed_key(answer.label.as_deref(), codex_home),
     }
 }
 
 impl Inner {
-    /// Asks Codex, or joins the question already asked of the same launch.
     fn ask(self: &Arc<Self>, id: &str, known: &mut KnownLaunch) -> Pending {
         if let Some(pending) = &known.reading {
             return pending.clone();
         }
         let (me, id, launch) = (self.clone(), id.to_owned(), known.launch.clone());
-        // Its own task: a caller that gives up must not cut off the others.
         let task = tokio::spawn(async move {
             let answer = read_from_app_server(&launch, me.timeout).await;
             me.record(&id, answer)
@@ -167,8 +149,6 @@ impl KeyringLogins {
         }))
     }
 
-    /// The account `launch` is signed in to under `codex_home`. A recent answer is reused;
-    /// `offline` never starts Codex.
     pub async fn find(&self, codex_home: &str, mut launch: Launch, offline: bool) -> Option<Login> {
         launch.env.insert("CODEX_HOME".into(), codex_home.into());
         let id = launch_id(codex_home, &launch);
@@ -219,14 +199,11 @@ impl KeyringLogins {
             }
             Err(error) => {
                 tracing::warn!("could not ask Codex for its login: {error}");
-                // A failed read is not a sign-out: keep the account, and leave its limits to
-                // the fetch.
                 named(known.account.get_or_insert(None).clone())
             }
         }
     }
 
-    /// The limits of the account `find` reported, from the launch it named.
     pub async fn read(&self, id: &str, expected: &str) -> Limits {
         let (codex_home, reading) = {
             let now = (self.0.now)();
@@ -250,7 +227,6 @@ impl KeyringLogins {
                 .await?
                 .ok_or("Codex is no longer signed in with ChatGPT")?,
         };
-        // A login first seen unnamed was listed by its email; the next list names it properly.
         if account.key != expected && unnamed_key(account.label.as_deref(), &codex_home) != expected
         {
             return Err("Codex is signed in to another account".into());
@@ -322,7 +298,6 @@ struct RateLimits {
     account_id: Option<String>,
 }
 
-/// An object without the fields Codex did not report.
 fn reported<const N: usize>(fields: [(&str, Value); N]) -> Value {
     let fields = fields.into_iter().filter(|(_, value)| !value.is_null());
     Value::Object(
@@ -388,7 +363,6 @@ fn api_usage(limits: &RateLimits) -> Value {
     ])
 }
 
-/// One conversation with `codex app-server`, which is stopped however the conversation ends.
 async fn read_from_app_server(
     launch: &Launch,
     timeout: Duration,
@@ -421,7 +395,6 @@ async fn converse(server: &mut AppServer) -> Result<Option<Answer>, String> {
             .request("account/read", Some(json!({ "refreshToken": false })))
             .await?,
     )?;
-    // An API key or cloud provider has no subscription limits.
     let Some(account) = read.account.filter(|account| account.kind == "chatgpt") else {
         return Ok(None);
     };
@@ -483,7 +456,6 @@ impl AppServer {
         })
     }
 
-    /// A process that exits early closes its pipe; the exit reports why.
     async fn send(&mut self, message: &Value) {
         let _ = self
             .stdin
@@ -509,7 +481,6 @@ impl AppServer {
                 let status = self.child.wait().await.map_err(|e| e.to_string())?;
                 return Err(format!("Codex app-server exited with {status}"));
             };
-            // Notifications and anything that is not this answer are ignored.
             let Ok(Value::Object(mut answer)) = serde_json::from_str(&line) else {
                 continue;
             };

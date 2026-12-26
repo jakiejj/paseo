@@ -1,5 +1,3 @@
-//! Copy-on-write snapshots of a warm Cargo target.
-
 use crate::{Lease, Pool, builds, cache, cargo::Invocation, digest, pool};
 use anyhow::{Context, Result, ensure};
 use rustix::fs::{AtFlags, CWD, Timestamps, UTIME_OMIT, utimensat};
@@ -19,12 +17,9 @@ pub enum Adoption {
     Missing,
     NoCow,
     Failed,
-    /// A signal arrived while cloning. The caller exits with 130.
     Interrupted,
 }
 
-/// `workspace` is the Cargo workspace relative to the repository: two of them can hold packages with
-/// equal names, which Cargo cannot tell apart in a shared target.
 pub fn namespace(pool: &Pool, project: &str, rustc: &str, workspace: &Path) -> PathBuf {
     use std::env::consts::{ARCH, OS};
     pool.root.join("rust").join(digest([
@@ -36,7 +31,6 @@ pub fn namespace(pool: &Pool, project: &str, rustc: &str, workspace: &Path) -> P
     ]))
 }
 
-/// The nearest folder above a Cargo workspace that is a jj or Git checkout.
 pub fn repository(workspace: &Path) -> &Path {
     workspace
         .ancestors()
@@ -81,7 +75,6 @@ pub enum Input {
 }
 pub type Record = BTreeMap<PathBuf, Input>;
 
-/// Everything a build of the tree at `root` may read and an adopter will compare.
 pub fn record(root: &Path) -> Result<Record> {
     let mut record = Record::new();
     sources(root, |rel, ty| {
@@ -134,7 +127,6 @@ fn mentions(line: &str, roots: &[String]) -> bool {
     })
 }
 struct Publisher<'a> {
-    /// Canonical root of the source tree.
     source: PathBuf,
     target: PathBuf,
     registry: Vec<PathBuf>,
@@ -145,8 +137,6 @@ struct Publisher<'a> {
 }
 
 impl Publisher<'_> {
-    /// Whether an adopter can tell that this input changed: it is recorded, cannot change (registry
-    /// sources), or belongs to the target itself.
     fn covered(&self, path: &Path) -> bool {
         let Ok(path) = path.canonicalize() else {
             return false;
@@ -173,7 +163,6 @@ impl Publisher<'_> {
             && whole
     }
 
-    /// Whether a unit must be rebuilt by whoever adopts it. Adds the build scripts to rerun to `drops`.
     fn tied(&self, unit: &Path, drops: &mut BTreeSet<PathBuf>) -> Result<bool> {
         let package = unit
             .parent()
@@ -218,17 +207,14 @@ impl Publisher<'_> {
                     }
                 } else if let Some(input) = line.strip_suffix(':') {
                     let input = PathBuf::from(input.replace(r"\ ", " "));
-                    // The target may be inside the sources.
                     if input.is_absolute() && self.dst.iter().any(|d| input.starts_with(d)) {
                         let text = fs::read(&input).unwrap_or_default();
                         let text = String::from_utf8_lossy(&text);
                         if mentions(&text, &self.src) || mentions(&text, &self.dst) {
-                            // Rebuilding the reader alone would read the same file again.
                             drops
                                 .extend(input.ancestors().find(|p| is_unit(p)).map(Path::to_owned));
                             return Ok(true);
                         }
-                        // It expands to the generated file's own path.
                         if text.contains("file!") {
                             return Ok(true);
                         }
@@ -248,8 +234,6 @@ impl Publisher<'_> {
     }
 }
 
-/// `include!(concat!(env!("OUT_DIR"), …))` is done with the path once compiled. Any other use, or one
-/// inside another crate's macro, may leave the path in the program.
 fn only_includes_out_dir(inputs: &[PathBuf]) -> bool {
     let mut found = false;
     for input in inputs {
@@ -273,7 +257,6 @@ fn only_includes_out_dir(inputs: &[PathBuf]) -> bool {
     found
 }
 
-/// `…/build/<package>/<16 hex digits>`
 fn is_unit(path: &Path) -> bool {
     path.ancestors()
         .nth(2)
@@ -346,7 +329,6 @@ fn clean_pending(base: &Path) -> Result<bool> {
     Ok(removed)
 }
 
-// Never recursively delete a directory that a reader can discover after a crash.
 fn retire(base: &Path) -> Result<Option<tempfile::TempDir>> {
     let snapshot = base.join("snapshot");
     if !snapshot.try_exists()? {
@@ -359,8 +341,6 @@ fn retire(base: &Path) -> Result<Option<tempfile::TempDir>> {
     Ok(Some(old))
 }
 
-/// Move `target`, built from an empty folder by one job, into the namespace `base`. `before` is the
-/// record of the tree at `source` from before the build.
 pub async fn publish(
     pool: &Pool,
     base: &Path,
@@ -370,7 +350,6 @@ pub async fn publish(
     about: &About,
 ) -> Result<()> {
     let target = &cargo.target;
-    // New files are build output. An edited input was compiled in one of two versions.
     ensure!(
         before
             .files
@@ -413,18 +392,14 @@ pub async fn publish(
     Ok(())
 }
 
-/// What `paseo-build status` shows of a snapshot. Nothing reads it to decide on reuse.
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub struct About {
     pub project: String,
-    /// The Cargo workspace inside the repository.
     pub workspace: PathBuf,
     pub commit: String,
     pub rust: String,
 }
 
-/// The `snapshots` value of `paseo-build status`. A snapshot from before `about` existed shows its
-/// age only.
 pub fn list(pool: &Pool) -> serde_json::Value {
     let mut all = vec![];
     for entry in fs::read_dir(pool.root.join("rust"))
@@ -433,7 +408,6 @@ pub fn list(pool: &Pool) -> serde_json::Value {
         .flatten()
     {
         let snapshot = entry.path().join("snapshot");
-        // Written once, when the snapshot is made.
         let Ok(made) = snapshot
             .join("record")
             .metadata()
@@ -459,8 +433,6 @@ pub fn list(pool: &Pool) -> serde_json::Value {
     all.into_iter().map(|(_, row)| row).collect()
 }
 
-/// Remove the snapshots nobody is reading. `free_gib` is the free disk that triggered this, and
-/// goes into the event each removal records.
 pub fn reclaim(pool: &Pool, free_gib: u64) -> bool {
     let Ok(entries) = fs::read_dir(pool.root.join("rust")) else {
         return false;
@@ -486,7 +458,6 @@ pub fn reclaim(pool: &Pool, free_gib: u64) -> bool {
     removed
 }
 
-/// The `about` file of the snapshot in `base`, or null when there is none.
 fn snapshot_about(base: &Path) -> serde_json::Value {
     fs::read(base.join("snapshot").join("about"))
         .ok()
@@ -494,8 +465,6 @@ fn snapshot_about(base: &Path) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-/// Linux stamps files from a clock that ticks every few milliseconds. Wait until a later write is
-/// certain to get a later time.
 fn tick() {
     std::thread::sleep(Duration::from_millis(20));
 }
@@ -558,7 +527,6 @@ fn reconcile(workspace: &Path, mut record: Record, t: SystemTime) -> Result<()> 
             if local || old.is_some() {
                 let new = input(&path, ty)?;
                 if old.as_ref() != Some(&new) {
-                    // Cargo reads the time of what a link points to, which may be old.
                     ensure!(
                         old.is_none()
                             || !matches!(
@@ -581,7 +549,6 @@ fn reconcile(workspace: &Path, mut record: Record, t: SystemTime) -> Result<()> 
             .find(|p| dirs.contains(*p))
             .context("invalid record path")?;
         touch(&root.join(parent), t)?;
-        // A build script without rerun-if lines watches its package's files, not the folders.
         if let Some(manifest) = missing
             .ancestors()
             .skip(1)
@@ -615,7 +582,6 @@ fn seed_pid(path: &Path) -> Option<rustix::process::Pid> {
     if n <= 0 || suffix.is_empty() {
         return None;
     }
-    // A user's folder can have a name like ours.
     if fs::read_to_string(path.join(".gitignore")).ok()? != MARKER {
         return None;
     }
@@ -660,7 +626,6 @@ async fn install(
     let temp = tempfile::Builder::new()
         .prefix(&format!(".paseo-seed-{}-", std::process::id()))
         .tempdir_in(parent)?;
-    // jj would otherwise snapshot the clone.
     fs::write(temp.path().join(".gitignore"), MARKER)?;
     if check(&snapshot.join("probe"), &temp.path().join("probe")).is_err() {
         return Ok(Adoption::NoCow);
@@ -677,7 +642,6 @@ async fn install(
         Ok(true)
     })?;
     reconcile(&cargo.workspace, record, t)?;
-    // Never replace a target that appeared meanwhile, not even an empty one.
     use rustix::fs::{RenameFlags, renameat_with};
     match renameat_with(CWD, &clone, CWD, &cargo.target, RenameFlags::NOREPLACE) {
         Ok(()) => {}
@@ -703,14 +667,11 @@ pub async fn adopt(base: &Path, cargo: &Invocation, leases: &[Lease]) -> Adoptio
     }
 }
 
-/// One source file at one moment.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Seen {
     input: Input,
-    /// `None` once a job changed the file.
     time: Option<SystemTime>,
     inode: u64,
-    /// The status change time, which a job cannot set back.
     changed: (i64, i64),
 }
 
@@ -735,12 +696,10 @@ impl Seen {
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 pub struct Tree {
-    /// What the times are valid for. Another Cargo workspace may reuse the same unit names.
     key: String,
     files: BTreeMap<PathBuf, Seen>,
 }
 
-/// The tree at `root` before a job starts.
 pub fn tree(key: &str, root: &Path) -> Result<Tree> {
     let mut files = BTreeMap::new();
     for (rel, input) in record(root)? {
@@ -754,8 +713,6 @@ pub fn tree(key: &str, root: &Path) -> Result<Tree> {
     })
 }
 
-/// Give files of the tree unpacked at `source` that equal the last tree in this slot their previous
-/// times. `list` describes that tree and is consumed: [`remember`] writes the next one.
 pub fn restore_times(list: &Path, key: &str, source: &Path) -> Result<Tree> {
     let old: Tree = match fs::read(list) {
         Ok(data) => {
@@ -773,8 +730,6 @@ pub fn restore_times(list: &Path, key: &str, source: &Path) -> Result<Tree> {
             .map(|(p, s)| (p.clone(), s.input.clone()))
             .collect::<Vec<_>>()
     };
-    // Cargo reads the time of what a link points to, so a moved link can hide a change. A build
-    // script without rerun-if lines cannot see that a file is gone.
     if old.key != key
         || links(&old) != links(&new)
         || old.files.keys().any(|rel| !new.files.contains_key(rel))
@@ -795,7 +750,6 @@ pub fn restore_times(list: &Path, key: &str, source: &Path) -> Result<Tree> {
     Ok(new)
 }
 
-/// Record the tree for the slot's next job, without the times of files this job changed.
 pub fn remember(list: &Path, mut tree: Tree, source: &Path) -> Result<()> {
     for (rel, seen) in &mut tree.files {
         if !seen.untouched(&source.join(rel)) {
@@ -1117,7 +1071,6 @@ assert_eq!(std::path::Path::new(env!("ROOT")),root);
         Ok(())
     }
 
-    /// Publish from `a`, adopt into `b`, build it and return what it prints.
     async fn relocated(root: &Path, a: &Invocation, b: &Invocation) -> Result<(Adoption, String)> {
         let base = root.join("base");
         run(a, &["build"])?;
@@ -1239,14 +1192,12 @@ assert_eq!(std::path::Path::new(env!("ROOT")),root);
         let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
         fs::write(&file, "a")?;
         set_time(&file, old)?;
-        // The job edits the file, builds that, and fails.
         let tree = restore_times(&list, "one", &src)?;
         fs::write(&file, "b")?;
         remember(&list, tree, &src)?;
         fs::write(&file, "a")?;
         let tree = restore_times(&list, "one", &src)?;
         assert!(file.metadata()?.modified()? > old);
-        // It moves the file away, builds another one, and moves it back.
         remember(&list, tree, &src)?;
         set_time(&file, old)?;
         let tree = super::tree("one", &src)?;
@@ -1267,7 +1218,6 @@ assert_eq!(std::path::Path::new(env!("ROOT")),root);
     #[test]
     fn only_our_own_leftovers_are_removed() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        // Above any real pid.
         let user = tmp.path().join(".paseo-seed-99999999-backup");
         let ours = tmp.path().join(".paseo-seed-99999999-abc");
         for dir in [&user, &ours] {
@@ -1290,7 +1240,6 @@ assert_eq!(std::path::Path::new(env!("ROOT")),root);
     async fn generated_code_never_names_the_publisher() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = tmp.path().canonicalize()?;
-        // The path is printed beside an included file, then from inside one.
         for (i, (script, main)) in [
             (
                 r#"std::fs::write(format!("{out}/gen"), "1")"#,
@@ -1369,7 +1318,6 @@ assert_eq!(std::path::Path::new(env!("ROOT")),root);
             relocated(&root, &a, &b).await?,
             (Adoption::Hit, "false".into())
         );
-        // The same deletion in a slot restores nothing.
         let (list, src) = (root.join("list"), root.join("src"));
         fs::create_dir(&src)?;
         for name in ["kept", "gone"] {

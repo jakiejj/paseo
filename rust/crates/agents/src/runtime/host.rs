@@ -1,5 +1,3 @@
-//! Operations that need the workspace owner's registry. The runtime supplies
-//! the agent's own placement, never a method name or an arbitrary jj operation.
 use paseo_core::{ApiResult, Ctx, internal, project_config::ProjectConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -66,8 +64,6 @@ pub(super) async fn project_config(ctx: &Ctx, workspace_id: &str) -> ApiResult<P
     ctx.project_config(workspace_id).await
 }
 
-/// Requests that need the daemon's cluster or workspace registry. Only
-/// lineage and mode checks read as the daemon. Return only the checked fields.
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Route {
     ObserveSubscriptions {
@@ -143,8 +139,6 @@ impl Route {
                 let Caller::Agent { host, agent_id, .. } = &caller else {
                     return Err(paseo_core::ApiError::forbidden("expected an agent caller"));
                 };
-                // A peer cannot originate a call as another host's agent.
-                // Verify the authenticated caller on its own host.
                 let agent: paseo_protocol::types::Agent = serde_json::from_value(
                     ctx.call(
                         &Caller::Internal,

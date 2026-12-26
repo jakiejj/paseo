@@ -1,11 +1,3 @@
-//! Prompt images saved as uploaded files, so a `user_message` names its images
-//! instead of holding their bytes (TS `writeUploadedImage` in
-//! packages/server/src/server/file-upload/index.ts).
-//!
-//! Each image lands in `$PASEO_RS_HOME/uploads/upload_<id>/image.<subtype>`.
-//! These dirs are history and stay: the staged-upload sweep
-//! (workspaces `fileops::sweep_staged`) removes only `upl_*` dirs.
-
 use std::path::Path;
 
 use base64::Engine;
@@ -14,8 +6,6 @@ use serde_json::{Value, json};
 
 use crate::runtime::Image;
 
-/// Save `image` and return the record the `user_message` keeps:
-/// `{id, fileName, mimeType, size, path}`, as TS's `UploadedImage`.
 async fn save(home: &Path, image: &Image) -> anyhow::Result<Value> {
     let bytes = B64.decode(image.base64.trim())?;
     let id = format!("upload_{}", paseo_core::ids::secret(16));
@@ -44,7 +34,6 @@ async fn save(home: &Path, image: &Image) -> anyhow::Result<Value> {
     }))
 }
 
-// Keep the provider payload intact. Only the queue and timeline need the file references.
 pub(crate) async fn save_all(home: &Path, images: &[Image]) -> anyhow::Result<Vec<Value>> {
     let mut saved = Vec::with_capacity(images.len());
     for image in images {

@@ -1,16 +1,3 @@
-//! `paseo daemon upgrade` across real processes: the built `paseo` binary
-//! runs as the daemon on a temp home, upgrades to a copy of itself, and the
-//! canary is the scripted ACP agent (this test binary, launched with
-//! `PASEO_E2E_FAKE_ACP=1`; `$FAKE_ACP_LIE` makes it answer wrong).
-//!
-//! - pass: a turn running when the upgrade starts finishes on the old
-//!   daemon, a prompt sent while it drains queues and runs on the new one,
-//!   the binary is installed with `.previous` kept, the old process becomes
-//!   the anchor, and a stop ends both with status 0.
-//! - fail: preflight passes, the canary answers wrong, the standby serves
-//!   again under its own pid with the binary untouched and a terminal still
-//!   alive, and the same candidate is refused without `force`.
-
 #[path = "../../agents/tests/fixtures/fake_acp.rs"]
 mod fake_acp;
 #[cfg(all(unix, feature = "holder-fixture"))]
@@ -326,7 +313,6 @@ fn main() -> ExitCode {
 struct Host {
     _dir: tempfile::TempDir,
     home: PathBuf,
-    /// The stable path the "service" runs.
     bin: PathBuf,
     port: u16,
     daemon: tokio::process::Child,
@@ -335,8 +321,6 @@ struct Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        // Whatever is left: the daemon, a candidate, pty-holders.
-        // Every process here runs a binary under the temp dir.
         let _ = std::process::Command::new("pkill")
             .args(["-f", &self._dir.path().display().to_string()])
             .status();
@@ -353,7 +337,6 @@ async fn start(lie: bool) -> anyhow::Result<Host> {
     start_with(lie, 30).await
 }
 
-/// `drain_secs` is the drain cap (see `[upgrade] drain_secs`).
 async fn start_with(lie: bool, drain_secs: u64) -> anyhow::Result<Host> {
     start_at(lie, drain_secs, Path::new("bin/paseo")).await
 }
@@ -362,7 +345,6 @@ async fn start_at(lie: bool, drain_secs: u64, exe: &Path) -> anyhow::Result<Host
     start_env(lie, drain_secs, exe, &[]).await
 }
 
-/// [`start_at`], with `env` set on the daemon.
 async fn start_env(
     lie: bool,
     drain_secs: u64,
@@ -380,8 +362,6 @@ async fn start_env(
     .await
 }
 
-/// `providers`: more `[agents.providers.*]` sections; `canary`: the
-/// `[upgrade]` lines that pick the canary; `env`: set on the daemon.
 async fn start_cfg(
     lie: bool,
     drain_secs: u64,
@@ -500,8 +480,6 @@ impl Host {
         Ok(())
     }
 
-    /// `daemon stop`, then the process the test started must exit with
-    /// status 0 (the anchor mirrors a clean stop).
     async fn stop(mut self) -> anyhow::Result<()> {
         let out = tokio::process::Command::new(&self.bin)
             .args(["daemon", "stop", "--kill-terminals"])
@@ -520,8 +498,6 @@ impl Host {
         let log = std::fs::read_to_string(self.home.join("daemon.log")).unwrap_or_default();
         let bad: Vec<&str> = log
             .lines()
-            // An interrupted turn's adapter closes under its pending call; that warning
-            // is expected, not a fault.
             .filter(|l| {
                 paseo_daemon::upgrade::preflight::is_error_line(l)
                     && !l.contains("agent process exited")
@@ -604,7 +580,6 @@ async fn passes() -> anyhow::Result<()> {
     let attempt = r["attempt"].as_str().context("attempt")?.to_string();
     h.phase(&attempt, paseo_daemon::upgrade::UpgradeOutcome::Draining)
         .await?;
-    // No turn starts while draining: the prompt queues.
     let q = c
         .call(
             "agent.prompt",
@@ -623,7 +598,6 @@ async fn passes() -> anyhow::Result<()> {
     if owner == h.pid {
         bail!("the old process still owns the home");
     }
-    // The standby records the pass, then execs the anchor.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !command_of(h.pid).contains("daemon anchor") {
         if tokio::time::Instant::now() >= deadline {
@@ -647,8 +621,6 @@ async fn passes() -> anyhow::Result<()> {
     {
         bail!(".previous is not the replaced binary");
     }
-    // The new daemon ran from `.candidate`, which the pass renamed away: its
-    // agents' jj and git shims still have to reach a binary.
     for shim in ["jj", "git"] {
         let link = h.home.join(paseo_jj::agents::SHIM_DIR).join(shim);
         let target = std::fs::read_link(&link).with_context(|| link.display().to_string())?;
@@ -661,8 +633,6 @@ async fn passes() -> anyhow::Result<()> {
             );
         }
     }
-    // Same port, new daemon; the running turn finished before the handover
-    // and the queued prompt ran on the new daemon.
     let c = h.client().await?;
     let tcp = reqwest::get(format!("http://127.0.0.1:{}/health", h.port)).await?;
     if !tcp.status().is_success() {
@@ -685,7 +655,6 @@ async fn passes() -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    // The canary cleaned up after itself.
     let projects = c.call("project.list", json!({}), None).await?;
     if projects.to_string().contains("canary") {
         bail!("the canary's project is still listed: {projects}");
@@ -704,7 +673,6 @@ async fn passes() -> anyhow::Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    // `--rollback`: the build the pass replaced comes back through its own trial.
     let r = c
         .call(
             "daemon.upgrade.start",
@@ -795,9 +763,6 @@ async fn fails() -> anyhow::Result<()> {
     h.stop().await
 }
 
-/// Providers that cannot run turns, as their adapters say so: native Codex
-/// out of quota (`codexErrorInfo: usageLimitExceeded`), and an ACP agent
-/// rate limited as claude-agent-acp reports it (`errorKind: rate_limit`).
 #[cfg(unix)]
 fn unavailable_providers() -> anyhow::Result<String> {
     let exe = std::env::current_exe()?;
@@ -810,9 +775,6 @@ fn unavailable_providers() -> anyhow::Result<String> {
     ))
 }
 
-/// The canary's first two providers cannot run turns: it falls back to the
-/// third, which answers, and the upgrade passes. Their agents' errors do
-/// not fail the trial.
 #[cfg(unix)]
 async fn canary_falls_back() -> anyhow::Result<()> {
     let h = start_cfg(
@@ -841,7 +803,6 @@ async fn canary_falls_back() -> anyhow::Result<()> {
     let log = std::fs::read_to_string(h.home.join("daemon.log"))?;
     for why in ["codex\nusage_limit", "limited\nrate_limit"] {
         let (provider, kind) = why.split_once('\n').context("case")?;
-        // A provider's message can span lines, so match from the reason to the provider field.
         let fell_back = log
             .split(&format!("upgrade canary: {kind}"))
             .skip(1)
@@ -860,9 +821,6 @@ async fn canary_falls_back() -> anyhow::Result<()> {
     h.stop().await
 }
 
-/// No canary provider can run a turn: the trial fails as inconclusive. The
-/// standby serves again, the binary is untouched, the build is not skipped,
-/// and `daemon upgrades` says so.
 #[cfg(unix)]
 async fn canary_inconclusive() -> anyhow::Result<()> {
     let h = start_cfg(
@@ -906,7 +864,6 @@ async fn canary_inconclusive() -> anyhow::Result<()> {
     if !listed.contains("Fail (inconclusive)") {
         bail!("daemon upgrades does not say inconclusive: {listed}");
     }
-    // Not skipped: a later deploy of the same build starts without force.
     if let Some(why) = paseo_daemon::upgrade::skipped(&h.home, &rec.to.sha256) {
         bail!("the inconclusive build is skipped: {why}");
     }
@@ -915,8 +872,6 @@ async fn canary_inconclusive() -> anyhow::Result<()> {
     h.stop().await
 }
 
-/// SIGTERM while the drain waits for a turn: the daemon stops instead of
-/// handing over, and the attempt is aborted.
 async fn stop_while_draining() -> anyhow::Result<()> {
     let mut h = start(false).await?;
     let c = h.client().await?;
@@ -964,13 +919,10 @@ async fn stop_while_draining() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A turn still running when the drain cap passes is interrupted by the old daemon and resumed by
-/// the next one: its timeline shows the interruption, then the resumed turn's own end.
 async fn interrupted_turn_resumes_on_the_next_daemon() -> anyhow::Result<()> {
     let h = start_with(false, 2).await?;
     let c = h.client().await?;
     let ws = workspace(&c, &h.home.join("..").join("work")).await?;
-    // "hang" only ends when cancelled, so the drain cap must interrupt it.
     let id = agent(&c, &ws, Some("hang")).await?;
     let r = c
         .call(
@@ -1017,7 +969,6 @@ async fn rollback_finishes_after_the_cli_is_killed() -> anyhow::Result<()> {
     let previous = sibling(&install, ".previous").join(BUNDLE_BIN);
     std::fs::create_dir_all(previous.parent().context("previous binary parent")?)?;
     std::fs::copy(&h.bin, &previous)?;
-    // A distinct, executable target on ELF. Appending bytes invalidates a signed Mach-O.
     #[cfg(target_os = "linux")]
     {
         use std::io::Write as _;
@@ -1057,7 +1008,6 @@ async fn rollback_finishes_after_the_cli_is_killed() -> anyhow::Result<()> {
     anyhow::ensure!(sha256_file(&h.bin)? == expected, "wrong installed build");
     anyhow::ensure!(sha256_file(&previous)? == old, "wrong previous build");
 
-    // Start another rollback to exercise the in-progress guard on the new owner.
     let next = h
         .client()
         .await?
@@ -1073,15 +1023,10 @@ async fn rollback_finishes_after_the_cli_is_killed() -> anyhow::Result<()> {
     h.stop().await
 }
 
-/// The build a holder reports, which a holder refresh compares, is the
-/// holder's code id, not the label `--version` prints: every commit gets a
-/// new label, so with it every deploy would refresh the holder and wait for
-/// busy agents, also one that changed no holder code.
 #[cfg(unix)]
 async fn holder_build_is_the_holder_code() -> anyhow::Result<()> {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_paseo"))
         .args(["daemon", "holder-build"])
-        // No fault builds, and no agent identity: the CLI refuses an agent.
         .env_clear()
         .envs(std::env::vars().filter(|(k, _)| !k.starts_with("PASEO")))
         .output()?;
@@ -1099,10 +1044,6 @@ async fn holder_build_is_the_holder_code() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `paseo daemon upgrade --wait` whose `daemon.upgrade.start` reply is lost
-/// after the attempt started (the fixture answers `unavailable`, as a
-/// connection that a stalled host outlasted): the CLI follows the attempt it
-/// named in this host's history to its outcome instead of failing.
 #[cfg(all(unix, feature = "holder-fixture"))]
 async fn cli_follows_a_lost_reply() -> anyhow::Result<()> {
     let h = start_env(

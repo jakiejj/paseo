@@ -1,8 +1,3 @@
-//! Claude Code's background tasks.
-//!
-//! Modern adapters fold SDK task events into the AIR async task stream. Older
-//! adapters only expose the same data through Claude's session transcript.
-
 mod events;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -17,11 +12,8 @@ use serde_json::Value;
 
 pub struct Claude;
 
-/// Tool calls remembered for matching their results; the oldest are dropped beyond this.
 const MAX_CALLS: usize = 500;
 
-/// How often the watch checks that its tasks' output files are still held, and how long a
-/// task must have been seen before it is checked.
 const LIVENESS_EVERY: Duration = Duration::from_secs(5);
 
 fn supports_events(init: &Value) -> bool {
@@ -33,8 +25,6 @@ fn supports_events(init: &Value) -> bool {
 #[async_trait]
 impl BackgroundTasks for Claude {
     fn session_meta(&self, init: &Value) -> Option<Value> {
-        // claude-agent-acp 0.113 emits scheduled turn causes as display text.
-        // Request just the structured lifecycle frame, never prompts or results.
         supports_events(init).then(|| {
             serde_json::json!({
                 "claudeCode":{"emitRawSDKMessages":[{"type":"command_lifecycle"}]}
@@ -61,8 +51,6 @@ impl BackgroundTasks for Claude {
         let transcript = crate::sessions::Claude
             .state_dir(&env)
             .and_then(|dir| crate::sessions::Claude.path(&dir, &session.cwd, &session.session_id));
-        // Replay what the session already wrote: a watch that starts after a task did (a
-        // daemon restart, a reloaded or re-adopted session) still lists it.
         let (reducer, mut tail) = match transcript {
             Some(path) => tokio::task::spawn_blocking(move || replay(path))
                 .await
@@ -83,8 +71,6 @@ impl BackgroundTasks for Claude {
             loop {
                 ticker.tick().await;
                 let rows = tail.as_mut().map(Tail::read_new).unwrap_or_default();
-                // A Claude process that exits kills its tasks and writes no notification for
-                // them, while the adapter lives on: check the old tasks' output files.
                 let liveness = if last_liveness.elapsed() >= LIVENESS_EVERY {
                     last_liveness = Instant::now();
                     let checked = {
@@ -129,10 +115,6 @@ impl BackgroundTasks for Claude {
     }
 }
 
-/// Folds a transcript's existing rows into a reducer and returns it with a tail at the end of
-/// the rows read. Tasks started there are kept only while their output file is still held: a
-/// task that ended without a notification (its Claude process exited) leaves none, and a monitor
-/// (no output file) from an earlier process cannot be checked.
 fn replay(path: PathBuf) -> (Reducer, Tail) {
     use std::io::BufRead;
     let mut reducer = Reducer::default();
@@ -146,7 +128,7 @@ fn replay(path: PathBuf) -> (Reducer, Tail) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if line.last() != Some(&b'\n') {
-                        break; // a row still being written: the tail reads it whole
+                        break;
                     }
                     offset += n as u64;
                     if replay_relevant(&line)
@@ -172,7 +154,6 @@ fn replay(path: PathBuf) -> (Reducer, Tail) {
     )
 }
 
-/// Rows that can start or end a task; the rest of a long transcript is not parsed.
 fn replay_relevant(line: &[u8]) -> bool {
     const MARKS: [&[u8]; 6] = [
         b"\"tool_use\"",
@@ -185,7 +166,6 @@ fn replay_relevant(line: &[u8]) -> bool {
     MARKS.iter().any(|m| line.windows(m.len()).any(|w| w == *m))
 }
 
-/// The `tool_use` a result answers.
 #[derive(Debug, Clone, Default)]
 struct Call {
     name: String,
@@ -193,18 +173,15 @@ struct Call {
     description: Option<String>,
 }
 
-/// Folds transcript rows into the live task set.
 #[derive(Debug, Default)]
 pub(crate) struct Reducer {
     calls: HashMap<String, Call>,
     order: VecDeque<String>,
     tasks: Vec<Task>,
-    /// When each task was first seen.
     seen: HashMap<String, Instant>,
 }
 
 impl Reducer {
-    /// Applies one transcript row. `true` when the task set changed.
     pub(crate) fn apply(&mut self, row: &Value) -> bool {
         match row["type"].as_str() {
             Some("assistant") => {
@@ -219,8 +196,6 @@ impl Reducer {
         }
     }
 
-    /// Drops tasks seen at least `older_than` ago whose known output file no process holds
-    /// (`held`); `true` when any was dropped.
     pub(crate) fn drop_unheld(
         &mut self,
         older_than: Duration,
@@ -236,7 +211,6 @@ impl Reducer {
         self.tasks.len() != before
     }
 
-    /// The output files of the tasks seen at least `older_than` ago.
     pub(crate) fn outputs_seen_before(&self, older_than: Duration) -> HashSet<PathBuf> {
         self.tasks
             .iter()
@@ -254,7 +228,6 @@ impl Reducer {
         self.seen.retain(|id, _| live.contains(id.as_str()));
     }
 
-    /// Drops tasks whose known output file is gone; `true` when any was dropped.
     pub(crate) fn drop_missing_outputs(&mut self) -> bool {
         let before = self.tasks.len();
         self.tasks.retain(|t| {
@@ -317,7 +290,6 @@ impl Reducer {
         changed
     }
 
-    /// A tool result that starts a task: a background Bash call or a started Monitor.
     fn tool_result(&mut self, row: &Value, block: &Value) -> bool {
         let Some(call_id) = block["tool_use_id"].as_str() else {
             return false;
@@ -390,7 +362,6 @@ impl Reducer {
         false
     }
 
-    /// A `<task-notification>` ends the task it names.
     fn notification(&mut self, text: &str) -> bool {
         if !text.contains("<task-notification>") {
             return false;
@@ -409,7 +380,6 @@ impl Reducer {
     }
 }
 
-/// The text of a tool result: a string, or the text blocks of an array.
 fn result_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -422,8 +392,6 @@ fn result_text(content: &Value) -> String {
     }
 }
 
-/// An MCP call Claude moved to the background: `MCP tool "<server>/<tool>" was moved to the
-/// background as task <id> ...`. Returns the task id and the `<server>/<tool>` name.
 fn mcp_background(text: &str) -> Option<(String, String)> {
     let rest = text.strip_prefix("MCP tool \"")?;
     let (tool, rest) = rest.split_once('"')?;
@@ -435,7 +403,6 @@ fn mcp_background(text: &str) -> Option<(String, String)> {
     (!id.is_empty()).then(|| (id, tool.to_string()))
 }
 
-/// The output file named in a background start: `... Output is being written to: <path>.output. ...`.
 fn output_path(text: &str) -> Option<String> {
     const MARK: &str = "Output is being written to: ";
     let rest = &text[text.find(MARK)? + MARK.len()..];
@@ -443,7 +410,6 @@ fn output_path(text: &str) -> Option<String> {
     Some(rest[..end].trim().to_string())
 }
 
-/// Reads a transcript as it grows: complete lines only.
 #[derive(Debug)]
 pub(crate) struct Tail {
     path: PathBuf,
@@ -452,7 +418,6 @@ pub(crate) struct Tail {
 }
 
 impl Tail {
-    /// Tails `path` from its current end (0 when it does not exist yet).
     #[cfg(test)]
     pub(crate) fn at_end(path: PathBuf) -> Self {
         let offset = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
@@ -463,7 +428,6 @@ impl Tail {
         }
     }
 
-    /// The rows appended since the last call.
     fn read_new(&mut self) -> Vec<Value> {
         use std::io::{Read, Seek, SeekFrom};
         let Ok(meta) = std::fs::metadata(&self.path) else {
@@ -490,7 +454,6 @@ impl Tail {
         }
     }
 
-    /// Feeds bytes read from the file; returns the rows completed by them.
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<Value> {
         self.partial.extend_from_slice(bytes);
         let Some(last) = self.partial.iter().rposition(|b| *b == b'\n') else {
@@ -505,7 +468,6 @@ impl Tail {
     }
 }
 
-/// Parses `YYYY-MM-DDTHH:MM:SS[.fff]Z` to ms since the epoch.
 pub(crate) fn parse_utc_ms(s: &str) -> Option<i64> {
     let (date, time) = s.strip_suffix('Z')?.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
@@ -521,7 +483,6 @@ pub(crate) fn parse_utc_ms(s: &str) -> Option<i64> {
     }
     let frac: String = frac.chars().take(3).collect();
     let ms = format!("{frac:0<3}").parse::<i64>().ok()?;
-    // Days since the epoch (Howard Hinnant's civil-calendar algorithm).
     let yy = if m <= 2 { y - 1 } else { y };
     let era = yy.div_euclid(400);
     let yoe = yy - era * 400;
@@ -531,13 +492,11 @@ pub(crate) fn parse_utc_ms(s: &str) -> Option<i64> {
     Some((days * 86_400 + h * 3600 + mi * 60 + sec) * 1000 + ms)
 }
 
-/// State shared by the poll task and [`ClaudeWatch::stop`].
 struct Shared {
     reducer: Reducer,
     sink: TaskSink,
 }
 
-/// One session's watch: the poll task is aborted when this is dropped.
 pub(crate) struct ClaudeWatch {
     session: TaskSession,
     shared: Arc<Mutex<Shared>>,
@@ -586,8 +545,6 @@ impl TaskWatch for ClaudeWatch {
     }
 }
 
-/// Where a task's output file is when the transcript did not say: next to another task's
-/// output, else in Claude Code's per-session tasks directory.
 fn fallback_output(session: &TaskSession, id: &str, others: &[String]) -> PathBuf {
     if let Some(dir) = others.iter().find_map(|p| Path::new(p).parent()) {
         return dir.join(format!("{id}.output"));
@@ -623,15 +580,11 @@ fn current_uid() -> String {
         .unwrap_or_else(|| "0".into())
 }
 
-/// Some process holds `path` open. When the holders cannot be listed (no `lsof`), the task is
-/// taken as still running: dropping a live task hides it, keeping a finished one shows it until
-/// its notification arrives.
 pub(crate) fn is_held(path: &Path) -> bool {
     path.exists()
         && holders(&paseo_provider::transcript::canonical(path)).is_none_or(|pids| !pids.is_empty())
 }
 
-/// Sends SIGTERM to each process group holding `path` open, except the daemon's own group.
 fn signal_holders(path: &Path) {
     let path = paseo_provider::transcript::canonical(path);
     let own = pgid_of(std::process::id());
@@ -646,7 +599,6 @@ fn signal_holders(path: &Path) {
     }
 }
 
-/// Pids with `path` open; `None` when they cannot be listed.
 #[cfg(target_os = "linux")]
 fn holders(path: &Path) -> Option<Vec<u32>> {
     let mut pids = Vec::new();
@@ -672,8 +624,6 @@ fn holders(path: &Path) -> Option<Vec<u32>> {
     Some(pids)
 }
 
-/// Pids with `path` open; `None` when they cannot be listed. `lsof` lives in `/usr/sbin` on
-/// macOS, which a launchd service's PATH can lack.
 #[cfg(not(target_os = "linux"))]
 fn holders(path: &Path) -> Option<Vec<u32>> {
     let out = ["/usr/sbin/lsof", "lsof"].iter().find_map(|bin| {
@@ -683,7 +633,6 @@ fn holders(path: &Path) -> Option<Vec<u32>> {
             .output()
             .ok()
     })?;
-    // `lsof` exits 1 both when nothing holds the file and on errors; errors print to stderr.
     if !out.status.success() && !out.stderr.is_empty() {
         return None;
     }
@@ -695,16 +644,13 @@ fn holders(path: &Path) -> Option<Vec<u32>> {
     )
 }
 
-/// The process group of `pid`.
 #[cfg(target_os = "linux")]
 fn pgid_of(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // Fields after the parenthesised command name: state, ppid, pgrp.
     let after = &stat[stat.rfind(')')? + 1..];
     after.split_whitespace().nth(2)?.parse().ok()
 }
 
-/// The process group of `pid`.
 #[cfg(not(target_os = "linux"))]
 fn pgid_of(pid: u32) -> Option<u32> {
     let mut ps = std::process::Command::new("ps");
@@ -721,7 +667,6 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::broadcast;
 
-    /// Recorded by Claude's background-work.test.ts.
     #[test]
     fn claude_provider_parity_tasks() {
         let cases = include_str!("../../tests/fixtures/claude-background.jsonl");
@@ -814,7 +759,6 @@ mod tests {
         assert_eq!(t.output_path, None);
     }
 
-    /// Rows from a real Claude Code 2.1.331 transcript (M2, task khod4gads).
     #[test]
     fn an_mcp_call_moved_to_the_background_is_an_other_task_until_notified() {
         let mut r = Reducer::default();
@@ -896,10 +840,6 @@ mod tests {
         assert!(r.tasks.is_empty());
     }
 
-    /// A Claude process that exits kills its background shells without writing their
-    /// notifications, and `claude-agent-acp` outlives it (it replaces or closes the query). A
-    /// task whose output file no process holds any more has ended, as TS's list clears when
-    /// the Claude process exits. A task seen too recently, or without an output file, stays.
     #[test]
     fn a_task_whose_output_nobody_holds_has_ended() {
         let mut r = Reducer::default();
@@ -918,9 +858,6 @@ mod tests {
         assert!(!r.drop_unheld(Duration::ZERO, held));
     }
 
-    /// A command Claude moved to the background when it outran its Bash timeout (the `du` that
-    /// hit 180s) carries `backgroundTaskId` like a `run_in_background` call; its call has no
-    /// `run_in_background`.
     #[test]
     fn a_command_moved_to_the_background_on_timeout_is_a_shell_task() {
         let mut r = Reducer::default();
@@ -941,9 +878,6 @@ mod tests {
         assert_eq!(r.tasks[0].output_path.as_deref(), Some(out.as_str()));
     }
 
-    /// A watch that starts after a task did (daemon restart, reloaded session) finds it in the
-    /// transcript; tasks that ended, or whose output nobody holds any more, are not listed, and
-    /// the tail goes on from the end of the rows read.
     #[cfg(target_os = "linux")]
     #[test]
     fn replay_lists_the_tasks_still_running() {
@@ -975,7 +909,7 @@ mod tests {
         let transcript = dir.path().join("session.jsonl");
         let mut body: String = rows.iter().map(|r| format!("{r}\n")).collect();
         let complete = body.len() as u64;
-        body.push_str("{\"type\": \"user\""); // a row still being written
+        body.push_str("{\"type\": \"user\"");
         std::fs::write(&transcript, body).expect("test fixture");
 
         let (r, tail) = replay(transcript);

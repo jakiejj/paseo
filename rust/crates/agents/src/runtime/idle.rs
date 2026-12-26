@@ -1,5 +1,3 @@
-//! Idle collection follows server/agent/idle-runtime-cleanup. Force bypasses
-//! provider vetoes and queued delivery protection, never a working descendant.
 use super::*;
 use crate::idle_cleanup::{IdleCleanup, load};
 
@@ -44,8 +42,6 @@ impl AgentRt {
                 live.load_session
                     && live.worker().is_none_or(|worker| {
                         if force {
-                            // A child can start between the asynchronous probe
-                            // and close admission, even when vetoes are bypassed.
                             !worker
                                 .subagents()
                                 .iter()
@@ -59,20 +55,12 @@ impl AgentRt {
     }
 }
 
-/// Why a runtime cannot be released this sweep (TS `ProbeBlock`).
 #[derive(Clone, Debug, PartialEq)]
 enum Block {
-    /// The runtime is in use or its provider said no: the family's idle
-    /// period starts over.
     Veto,
-    /// Safety could not be established. Skip this sweep and keep the idle
-    /// clock, so a later successful sweep releases an already idle runtime.
     Failure(String),
 }
 
-/// One sweep's blocks by runtime. A runtime checked in one family keeps its
-/// veto or failure in the later families of the same sweep, as TS does, so
-/// a child that failed under its parent is not released as its own root.
 #[derive(Default)]
 struct SweepBlocks(HashMap<usize, Block>);
 
@@ -103,8 +91,6 @@ impl SweepBlocks {
     }
 }
 
-/// TS `checkProviders` over a family. A failure keeps checking, because a
-/// later descendant may still veto and restart the family idle hour.
 async fn check_family<T, C, F: Future<Output = Result<C, Block>>>(
     blocks: &mut SweepBlocks,
     family: Vec<T>,
@@ -132,8 +118,6 @@ struct Candidate {
 }
 
 impl Agents {
-    // After restart a working agent and its grandparent can resume without
-    // the intervening session. Resolve only missing local links once per sweep.
     async fn dormant_parents(
         &self,
         agents: &[Arc<AgentRt>],
@@ -181,7 +165,6 @@ impl Agents {
                 }
                 agent.parent.clone()
             };
-            // Dormant records connect the family but have no adapter to probe.
             let mut seen = HashSet::new();
             while let Some(parent) = next {
                 if parent == root_ref {
@@ -196,7 +179,6 @@ impl Agents {
                 }
                 next = match map.get(id) {
                     Some(rt) => rt.watch.borrow().parent.clone(),
-                    // A new unresolved link after the sweep began defers release.
                     None => dormant.get(id)?.clone(),
                 };
             }
@@ -213,7 +195,6 @@ impl Agents {
             let live = st.live.as_ref().ok_or(Block::Veto)?;
             (live.conn.clone(), live.native_codex, st.last_active)
         };
-        // Never hold the agent state lock across provider calls.
         if self.subagents_running(&rt).await {
             return Err(Block::Veto);
         }
@@ -260,8 +241,6 @@ impl Agents {
         if load(&self.ctx).await.ok().as_ref() != Some(settings) || self.ctx.cancel.is_cancelled() {
             return None;
         }
-        // Fence admission and verify every captured connection after the
-        // probes. A new prompt waits for kill_conn before resuming.
         let mut states = Vec::with_capacity(checked.len());
         for c in &checked {
             let st = c.rt.st.try_lock().ok()?;
@@ -342,7 +321,6 @@ impl Agents {
     }
 }
 
-/// Each second represents one minute in TS idle-runtime-cleanup.test.ts.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,8 +340,6 @@ mod tests {
             }
         }
 
-        /// One sweep at minute `at`: release when the check passes and the
-        /// idle period has run, as `release_idle` does.
         fn sweep(&mut self, at: u64, outcome: Result<(), Block>) -> bool {
             self.clock.after_probe(outcome).is_some()
                 && self

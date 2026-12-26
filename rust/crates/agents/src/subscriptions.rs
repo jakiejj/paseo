@@ -1,23 +1,3 @@
-//! Agent subscriptions (TS `agent-subscriptions`, #13335): an agent
-//! subscribes to another agent, and this host tells it, through its prompt
-//! queue, when that agent settles, errors, is cancelled, asks for a
-//! permission or is archived while it works.
-//!
-//! The target host owns delivery. The subscriber host mirrors remote targets
-//! in `agent_subscriptions` for waiting counts and listing. On the target host,
-//! the subscriber is an agent ref on any host. Its
-//! notices go to its own host through the internal `agent.notice`. A durable
-//! [`agent_api::follow`] listener reads the events, so an event recorded
-//! before a restart is still handled after it, and each notice is an
-//! op-keyed prompt, so a repeated event sends it once.
-//!
-//! A target settles when it is idle with nothing queued and nothing it
-//! subscribes to still works (TS `waitingOn === 0`, cycle-safe).
-//! A finished turn that does not settle it marks the subscription pending; it
-//! is delivered once the target settles. A turn made only of notices from the
-//! subscriber itself is not reported back to it, so two agents subscribed to
-//! each other do not wake each other forever.
-
 mod outbox;
 mod remote;
 
@@ -38,7 +18,6 @@ use serde_json::{Value, json};
 
 use crate::runtime::{Agents, Prompt, Source};
 
-/// The durable listener's name (`agent_api::settled` waits on it).
 pub const LISTENER: &str = "agent_subscriptions";
 const KINDS: &[&str] = &[
     "agent.finished",
@@ -47,17 +26,13 @@ const KINDS: &[&str] = &[
     "agent.turn_finished",
 ];
 
-/// TS `NOTIFICATION_MESSAGE_LIMIT` and `NOTIFICATION_ERROR_LIMIT`, in chars.
 const MESSAGE_LIMIT: usize = 4000;
 const ERROR_LIMIT: usize = 2000;
 
 tokio::task_local! {
-    /// The agent ref archiving an agent (`agent.archive` from an agent), so
-    /// its own subscriptions to what it archives stay silent.
     pub(crate) static ARCHIVED_BY: Option<String>;
 }
 
-/// The `agent_subscriptions` table (agents store migration).
 pub(crate) fn init_schema(c: &Connection) -> anyhow::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_subscriptions (
@@ -207,8 +182,6 @@ async fn remove(ctx: &Ctx, id: &str) {
     }
 }
 
-/// In the same transaction as creation, before the agent can receive work.
-/// A new target has no earlier events. An explicit add starts at the log head.
 pub(crate) fn insert(
     c: &Connection,
     subscriber: &str,
@@ -252,7 +225,6 @@ async fn unsubscribe(ctx: &Ctx, subscriber: &str, target: &str) -> ApiResult<boo
         .map_err(internal)
 }
 
-/// Drop every subscription of and to a deleted agent.
 pub(crate) async fn forget(ctx: &Ctx, id: &str) {
     let (me, id) = (agent_ref(&ctx.host_id, id), id.to_owned());
     if let Err(e) = ctx
@@ -269,9 +241,6 @@ pub(crate) async fn forget(ctx: &Ctx, id: &str) {
     }
 }
 
-// ---------------------------------------------------------------- notice text
-
-/// Why a subscriber hears about its target (TS `SubscriptionNotificationReason`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reason {
     Finished,
@@ -292,7 +261,6 @@ impl Reason {
         }
     }
 
-    /// TS `subscriptionNotificationEvents`: the envelope's `event`.
     fn event(self) -> &'static str {
         match self {
             Reason::Finished => "finished",
@@ -310,11 +278,9 @@ struct Notice {
     reason: Reason,
     reply: Option<String>,
     error: Option<String>,
-    /// The waiting permission request (`agent.permissions` row).
     permission: Option<Value>,
 }
 
-/// Cut `text` to `limit` chars and say how many were left out.
 fn clip(text: &str, limit: usize, note: &str) -> String {
     let total = text.chars().count();
     if total <= limit {
@@ -324,7 +290,6 @@ fn clip(text: &str, limit: usize, note: &str) -> String {
     format!("{kept}\n[truncated {} chars{note}]", total - limit)
 }
 
-/// TS `formatSubscriptionNotificationBody`, with the Rust MCP tool names.
 fn notice_body(n: &Notice) -> String {
     let mut sections = vec![
         format!("Agent {} ({}) {}.", n.target, n.title, n.reason.text()),
@@ -366,10 +331,6 @@ fn notice_body(n: &Notice) -> String {
     sections.join("\n\n")
 }
 
-// ---------------------------------------------------------------- settling
-
-/// TS `hasLocalRootWork`: the agent works on something other than notices
-/// from `excluded` (a turn, a queued prompt, a permission request).
 async fn root_work(
     agents: &Agents,
     id: &str,
@@ -399,8 +360,6 @@ async fn root_work(
     w.queued.iter().any(real)
 }
 
-/// TS `canWatchReachWork`: count each direct target once, regardless of
-/// how many paths from it reach active agents. Break cycles per path.
 fn reaches_work<'a>(
     agents: &'a Agents,
     ctx: &'a Ctx,
@@ -411,8 +370,6 @@ fn reaches_work<'a>(
 ) -> BoxFuture<'a, bool> {
     async move {
         if row.target.contains('/') {
-            // The other host already followed every local edge. Never
-            // propagate a second remote hop (A -> B -> A would latch).
             return !local_only
                 && !visited.contains(&row.target)
                 && row.observation.as_ref().is_none_or(|o| o.active);
@@ -496,8 +453,6 @@ async fn waiting_on(
             .len())
 }
 
-/// Human finish alerts wait for subscribed agents only. An agent's own
-/// background tasks still allow the human alert (#13128).
 pub(crate) async fn awaiting_children(ctx: &Ctx, id: &str) -> bool {
     let Some(agents) = ctx.services.get::<Agents>() else {
         return false;
@@ -516,7 +471,6 @@ pub(crate) async fn awaiting_children(ctx: &Ctx, id: &str) -> bool {
     .await
 }
 
-/// TS `isTargetSettledForWatch`.
 async fn settled(agents: &Agents, ctx: &Ctx, r: &Row) -> bool {
     let mut visited = BTreeSet::from([r.subscriber.clone()]);
     let Ok(watches) = agent_api::change_request_counts(ctx).await else {
@@ -529,9 +483,6 @@ async fn settled(agents: &Agents, ctx: &Ctx, r: &Row) -> bool {
     !awaits(agents, ctx, &r.target, visited, false, &watches).await
 }
 
-/// Use the persisted end item as both the turn identity and the upper
-/// bound for its preview. A provider turn can lack a user message, and
-/// another turn can have started by the time a listener reads the log.
 struct Completion {
     token: String,
     reply: Option<String>,
@@ -600,11 +551,7 @@ async fn completion(ctx: &Ctx, id: &str) -> ApiResult<Option<Completion>> {
         .map_err(internal)
 }
 
-// ---------------------------------------------------------------- delivery
-
-/// Why a delivery did not happen.
 enum Undelivered {
-    /// The subscriber is archived or gone: the subscription ends.
     Gone,
     Failed(ApiError),
 }
@@ -642,8 +589,6 @@ struct NoticeFrom {
     event: String,
 }
 
-/// Queue a notice for `id` on this host about `from.agent_id` on `host`;
-/// an archived agent stays archived.
 async fn notify(
     agents: &Agents,
     host: &str,
@@ -702,7 +647,6 @@ pub(crate) fn is_send_tool(data: &Value) -> bool {
         || name.ends_with(".agent_prompt")
 }
 
-/// Report `r`'s target if it settled since the last report.
 async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
     let Ok(w) = agents.work(&r.target).await else {
         return;
@@ -716,9 +660,6 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
         }
         return;
     }
-    // A running turn excluded above can only contain the subscriber's
-    // own notices. Its eventual outcome may still be an error or a real
-    // prompt may steer it, so do not consume its token early.
     if w.busy {
         return;
     }
@@ -738,7 +679,6 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
         }
         return;
     }
-    // A direct report or a turn of only the subscriber's own notices.
     if w.reported_to.contains(&r.subscriber)
         || turn
             .notices
@@ -765,7 +705,6 @@ async fn report_settled(agents: &Agents, ctx: &Ctx, r: &Row) {
     }
 }
 
-/// Deliver the subscriptions marked pending whose target has settled now.
 pub(crate) async fn recheck(agents: &Agents, ctx: &Ctx) {
     let Ok(rows) = pending_rows(ctx).await else {
         return;
@@ -776,9 +715,6 @@ pub(crate) async fn recheck(agents: &Agents, ctx: &Ctx) {
 }
 
 async fn on_event(agents: Arc<Agents>, ev: AgentEvent) {
-    // A normal turn boundary precedes queue admission and agent.finished.
-    // Rechecking here can wake a lead's parent before the child's report
-    // has even entered the lead's queue. Cancellation has no agent.finished.
     if ev.kind == "agent.turn_finished" && ev.data["reason"] != "cancelled" {
         return;
     }
@@ -825,7 +761,6 @@ async fn on_event(agents: Arc<Agents>, ev: AgentEvent) {
                     .await
                     .into_iter()
                     .find(|p| p.agent_id == target && p.request_id == request_id);
-                // Answered before this ran: nothing to ask for.
                 let Some(request) = request else { continue };
                 let notice = Notice {
                     target: target.clone(),
@@ -847,7 +782,6 @@ async fn on_event(agents: Arc<Agents>, ev: AgentEvent) {
                 let Ok(w) = agents.work(&target).await else {
                     continue;
                 };
-                // Cancelled to run a promoted prompt, or archived: not a stop.
                 if w.busy || w.agent.archived || w.agent.status != AgentStatus::Idle {
                     continue;
                 }
@@ -871,7 +805,6 @@ async fn on_event(agents: Arc<Agents>, ev: AgentEvent) {
     recheck(&agents, &ctx).await;
 }
 
-/// Follow this host's agent events and report them to subscribers.
 pub(crate) fn start(agents: Arc<Agents>) {
     let ctx = agents.ctx.clone();
     remote::start(agents.clone());
@@ -893,9 +826,6 @@ pub(crate) fn start(agents: Arc<Agents>) {
     );
 }
 
-/// `id` was archived: its own subscriptions end, and so do the ones to it.
-/// A subscriber hears of it when `id` was working and someone else
-/// archived it (TS `onAgentClosed`).
 pub(crate) async fn archived(
     agents: Arc<Agents>,
     agent: Agent,
@@ -977,8 +907,6 @@ pub(crate) async fn archived(
     }
     recheck(&agents, &ctx).await;
 }
-
-// ---------------------------------------------------------------- methods
 
 #[derive(Deserialize, JsonSchema)]
 struct TargetParams {
@@ -1143,7 +1071,6 @@ pub(crate) fn register(reg: &mut Registry, agents: Arc<Agents>) {
             let a = a.clone();
             async move {
                 let Caller::Peer { host } = &req.caller else {
-                    // Same-host notices go straight to the queue.
                     return Err(ApiError::forbidden("agent.notice is for cluster peers"));
                 };
                 if p.from.event != "closed" {
@@ -1179,8 +1106,6 @@ mod tests {
         }
     }
 
-    /// agent-subscriptions.test.ts: the finished notice names the agent and
-    /// its server and carries its reply.
     #[test]
     fn a_finished_notice_carries_the_reply() {
         let mut n = notice(Reason::Finished);
@@ -1200,7 +1125,6 @@ mod tests {
         );
     }
 
-    /// TS truncates the reply at 4000 and the error at 2000 characters.
     #[test]
     fn long_replies_and_errors_are_truncated() {
         let mut n = notice(Reason::Errored);

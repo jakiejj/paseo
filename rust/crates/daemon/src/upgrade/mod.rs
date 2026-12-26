@@ -1,24 +1,3 @@
-//! `paseo daemon upgrade` / `daemon.upgrade.start`: switch this host to a new
-//! daemon binary with a trial and an automatic way back. The design and its
-//! reasons are in `docs/rs-deploy.md`; in short:
-//!
-//! 1. **Preflight** ([`preflight`]): the candidate runs `--sandbox` on an
-//!    empty home and on a copy of this database; any failure ends here.
-//! 2. **Drain**: no turn starts ([`paseo_agents::Agents::begin_drain`]; prompts queue),
-//!    running turns finish (capped by `drain_secs`).
-//! 3. **Handover** ([`handover`]): this daemon shuts down as on SIGTERM but
-//!    keeps its process and listening sockets, snapshots the database and
-//!    starts the candidate, passing it the sockets. It is now the standby.
-//! 4. **Trial** ([`trial`]): the candidate serves for `trial_secs` and judges
-//!    itself; the standby kills it if no verdict comes in time.
-//! 5. **Pass**: the standby installs the candidate at the stable path (the
-//!    replaced binary stays as `<path>.previous`) and goes away. **Fail**: the
-//!    candidate drains and exits, the standby restores the database if the
-//!    candidate migrated it past what this binary reads, and serves again.
-//!
-//! Every step is a line in `$PASEO_RS_HOME/upgrade/history.jsonl`; the last
-//! line is the newest state, which `daemon.status` reports.
-
 #[cfg(unix)]
 pub mod handover;
 #[cfg(unix)]
@@ -43,47 +22,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-/// Under the home dir: history, database snapshots, preflight homes.
 pub const DIR: &str = "upgrade";
 const HISTORY: &str = "history.jsonl";
-/// Where a macOS app bundle keeps the daemon binary.
 pub const BUNDLE_BIN: &str = "Contents/Resources/bin/paseo";
 
-/// `[upgrade]` in config.toml.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UpgradeConfig {
-    /// How long the candidate serves before its verdict.
     pub trial_secs: u64,
-    /// How long the drain waits for running turns before it interrupts them
-    /// (they resume on the next daemon, as after a restart).
     pub drain_secs: u64,
-    /// Run the canary agent during the trial.
     pub canary: bool,
-    /// The canary's providers, in order: the next one runs when a provider
-    /// cannot run turns now (no quota, signed out, rate limited). Empty:
-    /// `canary_provider`.
     pub canary_providers: Vec<String>,
     // COMPAT(canary_provider): added in v0.1.0, remove after 2027-06-01, once
     // every host config uses canary_providers.
-    /// The canary's provider when `canary_providers` is empty.
     pub canary_provider: String,
-    /// The first canary provider's model. Default: `haiku` for `claude`, the
-    /// provider's default otherwise; later providers always use the default.
     pub canary_model: Option<String>,
-    /// How long the canary may take to answer, per provider.
     pub canary_timeout_secs: u64,
-    /// How often the trial checks health.
     pub health_every_secs: u64,
-    /// How long preflight waits for busy agents to go idle when the
-    /// candidate is another holder build, before it gives up on replacing
-    /// the holder and attaches as is. The old daemon serves meanwhile. An
-    /// agent blocked on a person's answer ends the wait at once.
     pub refresh_wait_secs: u64,
-    /// After an upgrade kept the holder: how long every agent must be idle
-    /// before the daemon replaces it.
     pub refresh_idle_secs: u64,
-    /// Alert once when the holder still runs an old build after this long.
     pub refresh_alert_secs: u64,
 }
 
@@ -112,7 +69,6 @@ impl UpgradeConfig {
             .map_err(|e| ApiError::bad_request(format!("{e:#}")))
     }
 
-    /// The canary's providers in order, each with its model.
     pub fn canaries(&self) -> Vec<(String, Option<String>)> {
         let providers = if self.canary_providers.is_empty() {
             vec![self.canary_provider.clone()]
@@ -292,9 +248,6 @@ pub fn append(home: &Path, rec: &UpgradeRecord) {
     }
 }
 
-/// Serving again after a failed trial did not work (a marked home whose
-/// holder died or stopped answering): add why to the failed attempt, so
-/// `paseo daemon upgrades` shows why no daemon runs.
 #[cfg(unix)]
 pub fn note_serve_again_failed(home: &Path, error: &anyhow::Error) {
     tracing::error!("serving again after the failed upgrade: {error:#}");
@@ -309,7 +262,6 @@ pub fn note_serve_again_failed(home: &Path, error: &anyhow::Error) {
     }
 }
 
-/// Every record, oldest first; unreadable lines are skipped.
 pub fn history(home: &Path) -> Vec<UpgradeRecord> {
     std::fs::read_to_string(dir(home).join(HISTORY))
         .unwrap_or_default()
@@ -318,7 +270,6 @@ pub fn history(home: &Path) -> Vec<UpgradeRecord> {
         .collect()
 }
 
-/// Why `sha256` must not be tried again, when an earlier attempt failed it.
 pub fn skipped(home: &Path, sha256: &str) -> Option<String> {
     history(home)
         .into_iter()
@@ -347,28 +298,16 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(hex::encode(h.finalize()))
 }
 
-/// How this process runs, from `daemon run`'s hidden flags.
 #[derive(Debug, Clone, Default)]
 pub struct Process {
-    /// `--holder-fixture` (test builds): attach a marked home to its holder
-    /// without the `[holder]` config.
     #[cfg(unix)]
     pub holder_fixture: bool,
-    /// Start the marked home's agent holder first when none owns the store:
-    /// the service's own start, never a handover candidate or a standby
-    /// serving again.
     #[cfg(unix)]
     pub holder_start: bool,
-    /// The command-line daemon can rebuild its front on the retained listeners.
     #[cfg(unix)]
     pub can_restart_holder: bool,
-    /// The stable path of this daemon's binary: where it stays after an
-    /// upgrade installs it. Default: the running executable.
     pub exe: Option<PathBuf>,
-    /// UpgradeStarted by an upgrade handover, not by the service: a pass makes the
-    /// standby exit instead of becoming the anchor.
     pub child: bool,
-    /// `--sandbox`: preflight mode (see `crate::build_with`).
     pub sandbox: bool,
 }
 
@@ -381,14 +320,9 @@ impl Process {
     }
 }
 
-/// Where a pass installs the candidate.
 #[derive(Debug, Clone)]
 pub enum Install {
-    /// A binary: the candidate is copied to `<dest>.candidate` and renamed
-    /// over `dest`; the old binary is retained as `<dest>.previous`.
     File { dest: PathBuf },
-    /// A macOS app bundle: exchange the installed and staged bundles, then
-    /// retain the displaced build as `<dest>.previous`.
     Bundle { staged: PathBuf, dest: PathBuf },
 }
 
@@ -399,7 +333,6 @@ impl Install {
         }
     }
 
-    /// The binary the trial runs.
     pub fn candidate_exe(&self) -> PathBuf {
         match self {
             Self::File { dest } => sibling(dest, ".candidate"),
@@ -407,7 +340,6 @@ impl Install {
         }
     }
 
-    /// The candidate's binary once installed.
     pub fn installed_exe(&self) -> PathBuf {
         match self {
             Self::File { dest } => dest.clone(),
@@ -415,7 +347,6 @@ impl Install {
         }
     }
 
-    /// Install and verify the candidate before replacing the previous build.
     pub fn apply(&self, expected_sha: &str) -> anyhow::Result<()> {
         let candidate = self.candidate_exe();
         verify_sha(&candidate, expected_sha)?;
@@ -423,7 +354,6 @@ impl Install {
         let previous = sibling(dest, ".previous");
         match self {
             Self::File { .. } => {
-                // Keep both the existing rollback copy and a way to undo the rename.
                 let backup = tempfile::tempdir_in(parent_dir(dest))?;
                 let old = backup.path().join("old");
                 if std::fs::hard_link(dest, &old).is_err() {
@@ -443,8 +373,6 @@ impl Install {
                 }
             }
             Self::Bundle { staged, .. } => {
-                // Rollback uses .previous itself as the staged bundle. Exchanging
-                // the directories keeps both builds and the stable path in place.
                 anyhow::ensure!(
                     staged.is_dir()
                         && dest.is_dir()
@@ -487,7 +415,6 @@ impl Install {
         Ok(())
     }
 
-    /// After a failed or abandoned attempt.
     pub fn discard(&self) {
         if let Self::File { dest } = self {
             let _ = std::fs::remove_file(sibling(dest, ".candidate"));
@@ -527,46 +454,30 @@ pub fn sibling(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// What the old daemon hands its process when it ends for a handover.
 #[derive(Debug, Clone)]
 pub struct Plan {
     pub record: UpgradeRecord,
     pub install: Install,
     pub trial_secs: u64,
     pub drain_secs: u64,
-    /// `[upgrade] refresh_wait_secs`.
     pub refresh_wait_secs: u64,
-    /// Cluster hosts reachable right before the handover; the candidate
-    /// must reach them again.
     pub peers: Vec<String>,
-    /// Hosts already unreachable before handover, recorded and ignored.
     pub skipped_peers: Vec<SkippedPeer>,
-    /// `[holder] enabled` on an unmarked home: the standby cuts the home over
-    /// to the agent session holder and starts it before the candidate starts
-    /// (`handover::standby`).
     pub cutover: bool,
-    /// This daemon's stable binary ([`Process::exe`]): the build that serves
-    /// again on a fail, so the one that runs a holder the standby starts.
     pub exe: PathBuf,
 }
 
-/// The upgrade state of one daemon process, a service on the [`Ctx`].
 pub struct Upgrader {
     pub process: Process,
     busy: AtomicBool,
     plan: Mutex<Option<Plan>>,
-    /// This binary, hashed once in the background.
     build: Arc<OnceLock<String>>,
     hashing: std::sync::Once,
-    /// SIGTERM or Ctrl-C ended this run: a plan made meanwhile is dropped,
-    /// so a stop during the preflight or drain stops the daemon.
     stop_requested: AtomicBool,
     #[cfg(unix)]
     restart_holder: AtomicBool,
-    /// Whether the agent holder runs this build. `None` until compared.
     #[cfg(unix)]
     holder_update: Mutex<Option<holder_stale::HolderUpdate>>,
-    /// The attempt this daemon is preparing (preflight, drain).
     active: Mutex<Option<Plan>>,
 }
 
@@ -585,12 +496,10 @@ impl Upgrader {
             holder_update: Mutex::new(None),
             active: Mutex::new(None),
         };
-        // Hash now: a candidate runs from its staging path, and a pass moves that away.
         up.sha256();
         up
     }
 
-    /// A stop signal arrived; see [`Upgrader::take_plan`].
     pub fn stop_requested(&self) {
         self.stop_requested.store(true, Ordering::SeqCst);
     }
@@ -601,8 +510,6 @@ impl Upgrader {
             && !self.stop_requested.load(Ordering::SeqCst)
     }
 
-    /// The handover plan, once an upgrade ended the run for one. After a
-    /// stop signal the attempt is recorded as aborted and there is none.
     pub fn take_plan(&self, home: &Path) -> Option<Plan> {
         let plan = lock(&self.plan).take();
         let active = lock(&self.active).take();
@@ -629,8 +536,6 @@ impl Upgrader {
         None
     }
 
-    /// This binary's sha256, hashed in the background from [`Upgrader::new`]
-    /// (`None` until that is done).
     pub fn sha256(&self) -> Option<String> {
         self.hashing.call_once(|| {
             let slot = self.build.clone();
@@ -645,8 +550,6 @@ impl Upgrader {
     }
 }
 
-/// `daemon.status`'s view: this binary, the one it replaced, and the newest
-/// attempt.
 pub fn status(
     ctx: &Ctx,
 ) -> (
@@ -704,7 +607,6 @@ pub struct UpgradeParams {
     pub attempt: Option<String>,
 }
 
-/// Whether `id` has the form of an attempt id: `upg_` and 16 hex digits.
 pub fn valid_attempt_id(id: &str) -> bool {
     id.strip_prefix("upg_")
         .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -746,7 +648,6 @@ fn install_for(p: &UpgradeParams, process: &Process) -> ApiResult<Install> {
     Ok(Install::File { dest })
 }
 
-/// The `.app` holding `exe`, when it sits at [`BUNDLE_BIN`] in one.
 fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let bundle = exe.ancestors().nth(4)?;
     (bundle.join(BUNDLE_BIN) == exe && bundle.extension().is_some_and(|e| e == "app"))
@@ -763,8 +664,6 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         return Err(ApiError::unavailable("upgrades need a Unix host"));
     }
     if p.rollback {
-        // The previous build of the install path (default: this daemon's
-        // binary, or the bundle holding it).
         let dest = match &p.install {
             Some(d) => PathBuf::from(d),
             None => bundle_of(&up.process.exe()).unwrap_or_else(|| up.process.exe()),
@@ -800,11 +699,8 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
         return Err(ApiError::conflict("a sandboxed daemon does not upgrade"));
     }
     let cfg = UpgradeConfig::load(ctx)?;
-    // A rollback goes back to the previous build as it ran; only a new
-    // build cuts the home over.
     let cutover = !p.rollback && cuts_over(ctx)?;
     if cfg.canary && (crate::holder_attached(ctx) || cutover) {
-        // The canary creates an agent; this daemon's agents live in the holder.
         return Err(ApiError::conflict(format!(
             "the upgrade canary cannot run while an agent session holder owns the agents{}; \
              set [upgrade] canary = false",
@@ -835,7 +731,6 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
     let from_sha = match up.sha256() {
         Some(s) => s,
         None => {
-            // The stable path: this process may run from a staging path a pass has moved.
             let exe = up.process.exe();
             tokio::task::spawn_blocking(move || sha256_file(&exe))
                 .await
@@ -848,16 +743,12 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
             "the candidate is the binary this daemon runs; pass force to upgrade anyway",
         ));
     }
-    // The history covers a candidate in its trial, which has no attempt of
-    // its own in this process.
     if history(&home).last().is_some_and(|r| !r.outcome.finished())
         || up.busy.swap(true, Ordering::SeqCst)
     {
         return Err(ApiError::conflict("an upgrade is already in progress"));
     }
     let from_label = status(ctx).0.and_then(|b| b.label);
-    // Stage a plain binary next to its destination (same filesystem, so
-    // the pass is a rename), out of reach of the build that wrote it.
     if let Install::File { dest } = &install {
         let staged = install.candidate_exe();
         let (src, dst) = (source.clone(), staged.clone());
@@ -938,9 +829,6 @@ async fn start(ctx: &Ctx, up: &Arc<Upgrader>, mut p: UpgradeParams) -> ApiResult
     Ok(UpgradeStarted { attempt, record })
 }
 
-/// The standby writes the verdict after the old runtime has shut down.
-/// Notify from the process that keeps serving, once for this transition.
-/// Never replay the last result on an ordinary restart.
 pub(crate) fn notify_verdict(ctx: &Ctx, attempt: &str) {
     #[cfg(not(feature = "extras"))]
     let _ = (ctx, attempt);
@@ -961,7 +849,6 @@ pub(crate) fn notify_verdict(ctx: &Ctx, attempt: &str) {
     }
 }
 
-/// Preflight, drain, then end the run with the plan for the handover.
 async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result<(), String> {
     let home = ctx.config.home.clone();
     *lock(&up.active) = Some(plan.clone());
@@ -980,10 +867,6 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
         );
         return Err(reason);
     }
-    // Even without the preflight: both the candidate and this daemon, which
-    // serves again on a fail, must attach to the running holder, unless the
-    // candidate runs holder mode with another protocol (a holder protocol
-    // bump: the standby replaces the holder).
     if crate::holder_attached(ctx)
         && let Err(e) = prepare_holder(ctx, &mut plan).await
     {
@@ -997,8 +880,6 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
         );
         return Err(reason);
     }
-    // Even without the preflight: a cutover needs a candidate that runs the
-    // marked home, and a home the holder can carry.
     if plan.cutover
         && let Err(e) = check_cutover(ctx, &plan.install.candidate_exe()).await
     {
@@ -1022,7 +903,6 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
         );
         return Err("the daemon stopped".into());
     }
-    // Turns stop starting before the history says so.
     if let Some(agents) = ctx.services.get::<paseo_agents::Agents>() {
         agents.begin_drain();
     }
@@ -1031,7 +911,6 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     *lock(&up.active) = Some(plan.clone());
     drain(ctx, Duration::from_secs(plan.drain_secs)).await;
     let peer_snapshot = if crate::holder_attached(ctx) {
-        // A holder-attached daemon runs no cluster links to compare.
         Ok((Vec::new(), Vec::new()))
     } else {
         match tokio::time::timeout(Duration::from_secs(30), peer_statuses(ctx)).await {
@@ -1079,8 +958,6 @@ async fn prepare(ctx: &Ctx, up: &Upgrader, mut plan: Plan, skip: bool) -> Result
     Ok(())
 }
 
-/// Whether this upgrade cuts the home over to the agent session holder:
-/// `[holder] enabled` (read from disk) on a home not cut over yet.
 #[cfg(unix)]
 fn cuts_over(ctx: &Ctx) -> ApiResult<bool> {
     let home = &ctx.config.home;
@@ -1096,8 +973,6 @@ fn cuts_over(_: &Ctx) -> ApiResult<bool> {
     Ok(false)
 }
 
-/// What `paseo daemon holder-capable` prints: this build's holder protocol
-/// and whether it reads `[holder] enabled = true`.
 #[cfg(unix)]
 pub fn holder_capable_line(enabled: bool) -> String {
     format!(
@@ -1106,10 +981,6 @@ pub fn holder_capable_line(enabled: bool) -> String {
     )
 }
 
-/// `daemon <cmd>` from the candidate binary on this home, with this
-/// daemon's `PASEO*` environment left out. No fixed deadline: a loaded host
-/// can take minutes to load a debug binary, so it runs while it makes
-/// progress ([`paseo_agents::holder::Patience::HOLDER`]).
 #[cfg(unix)]
 async fn run_candidate(
     home: &Path,
@@ -1125,9 +996,6 @@ async fn run_candidate(
     .await
 }
 
-/// [`run_candidate`] with arguments, for a command that may wait idle for up
-/// to `limit` (a holder stop's `--wait`): it may run that long with no sign
-/// of progress, and never less patiently than a holder probe.
 #[cfg(unix)]
 async fn run_candidate_with(
     home: &Path,
@@ -1160,12 +1028,6 @@ async fn run_candidate_with(
         .with_context(|| format!("run {}", candidate.display()))
 }
 
-/// The cutover check before a drain. The home must pass the cutover's
-/// fences now (live provider processes aside: this daemon's own run until
-/// the drain ends), and the candidate must speak this build's holder
-/// protocol and read `[holder] enabled = true`, or it could not serve the
-/// home the standby hands it. The cutover itself checks everything again
-/// once this daemon has stopped.
 #[cfg(unix)]
 async fn check_cutover(ctx: &Ctx, candidate: &Path) -> anyhow::Result<()> {
     let home = ctx.config.home.clone();
@@ -1189,8 +1051,6 @@ async fn check_cutover(_: &Ctx, _: &Path) -> anyhow::Result<()> {
     anyhow::bail!("the agent session holder needs a Unix host")
 }
 
-/// Probe the serving holder once. If this daemon cannot reach it, another
-/// full handshake timeout cannot tell us anything about the candidate.
 #[cfg(unix)]
 async fn prepare_holder(ctx: &Ctx, plan: &mut Plan) -> anyhow::Result<()> {
     use anyhow::Context as _;
@@ -1235,15 +1095,6 @@ async fn check_candidate(home: &Path, candidate: &Path, protocol: u32) -> anyhow
     Ok(())
 }
 
-/// After the candidate passed [`check_candidate`]: a holder refresh when the
-/// candidate's holder is another build than the running holder (`running`;
-/// `None` when it does not say) and no agent is busy. A build is the holder's
-/// code id ([`crate::HOLDER_CODE`]), so a candidate with the same holder code
-/// keeps the holder at once, busy agents or not. Otherwise it waits up to
-/// `wait` for busy agents to go idle. An agent blocked on a permission or
-/// question keeps the holder at once, without the wait. The standby replaces the holder
-/// only if it is still idle then; a holder that stays busy is kept until a
-/// later upgrade. A candidate that cannot say its build keeps the holder.
 #[cfg(unix)]
 async fn holder_refresh(
     ctx: &Ctx,
@@ -1264,8 +1115,6 @@ async fn holder_refresh(
         return None;
     }
     let from = running.unwrap_or("unknown");
-    // The old daemon serves while this waits: turns finish and new ones may
-    // start. Replace the holder only once none is busy.
     let deadline = tokio::time::Instant::now() + wait;
     let mut waiting = false;
     loop {
@@ -1282,8 +1131,6 @@ async fn holder_refresh(
         if busy.is_empty() {
             break;
         }
-        // Only a person can end a turn that waits on an answer. Waiting for it
-        // would delay the upgrade and still keep the holder.
         let blocked: Vec<&str> = busy
             .iter()
             .filter(|a| a.status == paseo_protocol::types::AgentStatus::Blocked)
@@ -1338,13 +1185,9 @@ async fn holder_refresh(
     })
 }
 
-/// How often [`holder_refresh`] checks for busy agents.
 #[cfg(unix)]
 const REFRESH_POLL: Duration = Duration::from_secs(1);
 
-/// Test builds: with `upgrade/refresh-gate` present, a refresh decided in
-/// preflight writes `upgrade/refresh-gate.reached` and waits until the gate
-/// is removed, so a test can start a turn between preflight and the standby.
 #[cfg(all(unix, feature = "holder-fixture"))]
 async fn refresh_gate(home: &Path) {
     let gate = home.join(DIR).join("refresh-gate");
@@ -1358,8 +1201,6 @@ async fn refresh_gate(home: &Path) {
     }
 }
 
-/// After the candidate failed [`check_candidate`] (`attach`): the bump when it
-/// is one ([`holder_bump::detect`]), else that failure.
 #[cfg(unix)]
 async fn holder_bump(
     ctx: &Ctx,
@@ -1381,14 +1222,9 @@ async fn holder_bump(
     }
 }
 
-/// What `paseo daemon holder-probe` prints, followed by the protocol.
 pub const HOLDER_PROBE_OK: &str = "holder-probe protocol ";
-/// What `paseo daemon holder-build` prints, followed by the build.
 pub const HOLDER_BUILD: &str = "holder-build ";
 
-/// Stop starting turns and wait (at most `cap`) for the running ones. A
-/// holder-attached daemon has no turns of its own: the holder keeps running
-/// its turns and queues, and the next daemon attaches to them.
 pub async fn drain(ctx: &Ctx, cap: Duration) {
     let Some(agents) = ctx.services.get::<paseo_agents::Agents>() else {
         if crate::holder_attached(ctx) {
@@ -1415,7 +1251,6 @@ pub async fn drain(ctx: &Ctx, cap: Duration) {
     }
 }
 
-/// Other cluster hosts reachable from here now.
 pub async fn reachable_peers(ctx: &Ctx) -> Vec<String> {
     peer_statuses(ctx)
         .await
@@ -1423,7 +1258,6 @@ pub async fn reachable_peers(ctx: &Ctx) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Snapshot every non-local peer's reachability for the upgrade baseline.
 async fn peer_statuses(ctx: &Ctx) -> Result<(Vec<String>, Vec<SkippedPeer>), String> {
     let Ok(list) = ctx
         .call_local(Caller::Internal, "host.list", json!({}), None, None)
@@ -1478,14 +1312,10 @@ pub fn init(ctx: &Ctx, reg: &mut Registry, process: Process) {
         .permission(Permission::DaemonManage),
         move |req, p: UpgradeParams| {
             let up = up.clone();
-            // The RPC observes the result. Disconnecting must not cancel staging
-            // after the daemon has claimed the upgrade slot.
             async move {
                 let started = tokio::spawn(async move { start(&req.ctx, &up, p).await })
                     .await
                     .map_err(internal)?;
-                // Fixture: the reply is lost once the attempt started, as when
-                // a stalled host outlasts the caller's connection.
                 #[cfg(feature = "holder-fixture")]
                 if started.is_ok() && std::env::var_os("PASEO_UPGRADE_FIXTURE_LOSE_REPLY").is_some()
                 {
@@ -1580,7 +1410,6 @@ mod tests {
         assert_eq!(h[1].peers_skipped[0].reason, "not_reachable_before_switch");
         assert_eq!(skipped(dir.path(), "bb").as_deref(), Some("upg_1: canary"));
         assert_eq!(skipped(dir.path(), "aa"), None);
-        // An inconclusive fail says nothing about the build.
         let mut unsure = rec.with(UpgradeOutcome::Fail, Some("canary inconclusive".into()));
         unsure.attempt = "upg_2".into();
         unsure.to.sha256 = "cc".into();
@@ -1676,7 +1505,6 @@ mod tests {
         std::fs::write(dest.join(BUNDLE_BIN), b"stable")?;
         std::fs::write(previous.join(BUNDLE_BIN), b"rollback")?;
         std::fs::write(dir.path().join("stage/binary"), b"candidate")?;
-        // This resolves at the staging path, but breaks at the stable path.
         std::os::unix::fs::symlink("../../../../binary", staged.join(BUNDLE_BIN))?;
         let install = Install::Bundle { staged, dest };
         let expected = sha256_file(&install.candidate_exe())?;

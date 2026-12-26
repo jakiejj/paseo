@@ -1,22 +1,3 @@
-//! Per-channel streaming compression (D1 "Encoding and compression").
-//!
-//! Two codecs: zstd, and raw deflate as the fallback for clients without a
-//! zstd decoder. Each channel keeps one compressor and flushes at every frame
-//! boundary (`ZSTD_e_flush`, deflate `Z_SYNC_FLUSH`), so small frames compress
-//! against everything sent before them. The zstd encoder
-//! window is 128 KiB (`windowLog = 17`, level 1): about 1 MB of compressor
-//! state per busy channel, against 2.6 MB at `windowLog = 20`, level 3, for
-//! the same ratio on terminal output. Decoders still accept windows up to
-//! 1 MiB, so a peer with a larger window is not refused.
-//!
-//! An encoder idle for a while is parked: [`ChannelCodecs::park_idle`] ends
-//! its zstd frame and frees it, keeping the few epilogue bytes. The channel's
-//! next payload is that epilogue followed by a new zstd frame. Concatenated
-//! frames are plain zstd, and the decoder starts the second one after the
-//! first ends. A parked deflate encoder is dropped with no epilogue: a sync
-//! flush leaves the stream byte-aligned between blocks, so a fresh raw
-//! deflate encoder's blocks continue the same stream for the decoder.
-
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::io;
@@ -33,12 +14,10 @@ use zstd::zstd_safe::{self, CCtx, CParameter, DCtx, DParameter, InBuffer, OutBuf
 pub const ZSTD: &str = "zstd";
 pub const DEFLATE: &str = "deflate";
 
-/// A frame compression codec, named in `hello.codecs` and `welcome.codec`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Codec {
     #[default]
     Zstd,
-    /// Raw deflate (RFC 1951, no zlib header), one stream per channel.
     Deflate,
 }
 
@@ -50,8 +29,6 @@ impl Codec {
         }
     }
 
-    /// The codec for a client's offer: zstd when offered, else deflate,
-    /// else none (uncompressed). The offer's order does not matter.
     pub fn negotiate<S: AsRef<str>>(offered: &[S]) -> Option<Codec> {
         let has = |name: &str| offered.iter().any(|c| c.as_ref() == name);
         if has(ZSTD) {
@@ -66,17 +43,9 @@ impl Codec {
 
 const LEVEL: i32 = 1;
 const WINDOW_LOG: u32 = 17;
-/// Largest window a decoder accepts (1 MiB). Wider than [`WINDOW_LOG`] so
-/// peers that send larger windows still decode.
 const WINDOW_LOG_MAX: u32 = 20;
-/// Most bytes one frame may decompress to (matches the 64 MiB WebSocket
-/// message cap). A frame that inflates past it is an error, so a small
-/// compressed bomb cannot exhaust memory.
 const MAX_DECOMPRESSED: usize = 64 << 20;
-/// How long a channel's encoder may sit unused before
-/// [`ChannelCodecs::park_idle`] frees it.
 pub const ENCODER_IDLE: Duration = Duration::from_secs(30);
-/// The shared scratch buffer is shrunk back to this after a large frame.
 const SCRATCH_KEEP: usize = 256 << 10;
 
 fn zerr(code: usize) -> io::Error {
@@ -97,21 +66,16 @@ impl StreamCompressor {
         Ok(Self { cctx })
     }
 
-    /// Compress `data` and flush, appending to `out`; the output decodes to
-    /// exactly `data`.
     fn compress_into(&mut self, data: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         self.run(data, ZSTD_EndDirective::ZSTD_e_flush, out)
     }
 
-    /// End the zstd frame and free the context. Returns the frame's last
-    /// bytes, which must reach the decoder before any later frame.
     fn finish(mut self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         self.run(&[], ZSTD_EndDirective::ZSTD_e_end, &mut out)?;
         Ok(out)
     }
 
-    /// Heap bytes held by the zstd context.
     fn heap_size(&self) -> usize {
         self.cctx.sizeof()
     }
@@ -148,8 +112,6 @@ impl StreamDecompressor {
         Ok(Self { dctx })
     }
 
-    /// Decompress one frame, appending to `out`. Fails once the output passes
-    /// `max` bytes.
     fn decompress_into(&mut self, data: &[u8], max: usize, out: &mut Vec<u8>) -> io::Result<()> {
         let start = out.len();
         let too_big = || {
@@ -162,8 +124,6 @@ impl StreamDecompressor {
         loop {
             let used = out.len() - start;
             if out.len() == out.capacity() {
-                // Grow by about the size so far, never past `max + 1`, so a
-                // bomb is caught without a large allocation.
                 let grow = used.max(data.len() * 4).max(4096);
                 out.reserve_exact(grow.min(max + 1 - used));
             }
@@ -182,7 +142,6 @@ impl StreamDecompressor {
         }
     }
 
-    /// Heap bytes held by the zstd context.
     fn heap_size(&self) -> usize {
         self.dctx.sizeof()
     }
@@ -192,12 +151,10 @@ fn deflate_err(e: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("deflate: {e}"))
 }
 
-/// Bytes consumed since `start` (a `total_in` reading).
 fn since(total: u64, start: u64) -> usize {
     usize::try_from(total - start).unwrap_or(usize::MAX)
 }
 
-/// Compress `data` and sync-flush, appending to `out`.
 fn deflate_into(c: &mut Compress, data: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
     out.reserve(data.len() + data.len() / 8 + 64);
     let start = c.total_in();
@@ -214,8 +171,6 @@ fn deflate_into(c: &mut Compress, data: &[u8], out: &mut Vec<u8>) -> io::Result<
     }
 }
 
-/// Inflate one frame, appending to `out`. Fails once the output passes `max`
-/// bytes, or on data after the end of the stream.
 fn inflate_into(d: &mut Decompress, data: &[u8], max: usize, out: &mut Vec<u8>) -> io::Result<()> {
     let start = out.len();
     let in0 = d.total_in();
@@ -276,8 +231,6 @@ impl Encoder {
         }
     }
 
-    /// Free the encoder; the bytes it returns must precede the channel's
-    /// next frame (none for deflate).
     fn finish(self) -> io::Result<Vec<u8>> {
         match self {
             Encoder::Zstd(z) => z.finish(),
@@ -285,7 +238,6 @@ impl Encoder {
         }
     }
 
-    /// Heap bytes held by a zstd context (deflate state is not counted).
     fn heap_size(&self) -> usize {
         match self {
             Encoder::Zstd(z) => z.heap_size(),
@@ -327,14 +279,10 @@ struct EncSlot {
     last_used: Instant,
 }
 
-/// One codec state per channel, created lazily. Output goes through one
-/// scratch buffer, and each result is copied out at its exact size.
-/// `default()` uses zstd.
 #[derive(Default)]
 pub struct ChannelCodecs {
     codec: Codec,
     enc: HashMap<u16, EncSlot>,
-    /// Epilogues of parked encoders, sent ahead of the channel's next frame.
     parked: HashMap<u16, Vec<u8>>,
     dec: HashMap<u16, Decoder>,
     scratch: Vec<u8>,
@@ -387,8 +335,6 @@ impl ChannelCodecs {
         out
     }
 
-    /// End and free every encoder unused for `idle`. Call it from a timer
-    /// (the writer's ping tick) with [`ENCODER_IDLE`].
     pub fn park_idle(&mut self, idle: Duration) -> io::Result<()> {
         let now = Instant::now();
         let stale: Vec<u16> = self
@@ -408,20 +354,15 @@ impl ChannelCodecs {
         Ok(())
     }
 
-    /// Live compression contexts.
     pub fn encoder_count(&self) -> usize {
         self.enc.len()
     }
 
-    /// Heap bytes held by all zstd contexts (deflate state is not counted).
     pub fn heap_size(&self) -> usize {
         self.enc.values().map(|s| s.enc.heap_size()).sum::<usize>()
             + self.dec.values().map(|d| d.heap_size()).sum::<usize>()
     }
 
-    /// Build one encoded binary frame for `channel`, compressing `data` with
-    /// the channel's stream when `compress` is set. `extra` is OR-ed into the
-    /// flags (`flags::END`).
     pub fn encode_frame(
         &mut self,
         channel: u16,
@@ -445,8 +386,6 @@ impl ChannelCodecs {
         .encode())
     }
 
-    /// A frame's payload, decompressed with its channel's stream when the
-    /// frame is compressed.
     pub fn decode_payload(&mut self, f: &Frame) -> io::Result<Bytes> {
         if f.is_compressed() {
             Ok(Bytes::from(self.decompress(f.channel, &f.payload)?))
@@ -455,7 +394,6 @@ impl ChannelCodecs {
         }
     }
 
-    /// Live decompression contexts (one per channel that received a compressed frame).
     pub fn decoder_count(&self) -> usize {
         self.dec.len()
     }
@@ -464,12 +402,10 @@ impl ChannelCodecs {
         self.dec.contains_key(&channel)
     }
 
-    /// Keep only the decoders whose channel passes `keep` (free ended uploads).
     pub fn retain_decoders(&mut self, mut keep: impl FnMut(u16) -> bool) {
         self.dec.retain(|ch, _| keep(*ch));
     }
 
-    /// Drop a channel's contexts when its subscription closes.
     pub fn close(&mut self, channel: u16) {
         self.enc.remove(&channel);
         self.parked.remove(&channel);
@@ -541,9 +477,6 @@ mod tests {
         )
     }
 
-    /// Per-channel encoder heap for 100 busy channels. Run with `--nocapture`
-    /// to see the numbers; the old setting (level 3, windowLog 20) is measured
-    /// alongside for comparison.
     #[test]
     fn encoder_heap_per_channel() -> io::Result<()> {
         let mut c = ChannelCodecs::default();
@@ -595,7 +528,6 @@ mod tests {
             let b = c.compress(4, b"after park")?;
             assert_eq!(d.decompress(4, &b)?, b"after park");
         }
-        // A channel closed while parked starts clean.
         c.park_idle(Duration::ZERO)?;
         c.close(4);
         d.close(4);
@@ -666,7 +598,6 @@ mod tests {
             second.len(),
             first.len()
         );
-        // A sync flush ends every frame with an empty stored block.
         assert!(first.ends_with(&[0, 0, 0xff, 0xff]));
         assert_eq!(d.decompress(1, &first)?, line);
         assert_eq!(d.decompress(1, &second)?, line);
