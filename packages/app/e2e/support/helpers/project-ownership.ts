@@ -1,5 +1,7 @@
+import { rememberProjectKeys } from "./project-view-key";
+
 interface OwnedResourceResult {
-  project?: { projectId: string } | null;
+  project?: { projectId: string; projectKey?: string } | null;
   workspace?: { projectId: string } | null;
 }
 
@@ -7,6 +9,7 @@ interface ProjectClient {
   addProject?: (...args: unknown[]) => Promise<OwnedResourceResult>;
   close(): Promise<void>;
   createPaseoWorktree?: (...args: unknown[]) => Promise<OwnedResourceResult>;
+  listProjects?: () => Promise<{ projects: { projectId: string; projectKey?: string }[] }>;
   createWorkspace?: (...args: unknown[]) => Promise<OwnedResourceResult>;
   removeProject(projectId: string): Promise<unknown>;
 }
@@ -23,6 +26,7 @@ export function withProjectOwnership<Client extends object>(client: Client): Cli
   async function trackProject(result: OwnedResourceResult) {
     const projectId = result.project?.projectId ?? result.workspace?.projectId;
     if (projectId) projectIds.add(projectId);
+    if (result.project) rememberProjectKeys([result.project]);
     return result;
   }
 
@@ -39,6 +43,14 @@ export function withProjectOwnership<Client extends object>(client: Client): Cli
       if (property === "createPaseoWorktree" && target.createPaseoWorktree) {
         const createPaseoWorktree = target.createPaseoWorktree.bind(target);
         return async (...args: unknown[]) => trackProject(await createPaseoWorktree(...args));
+      }
+      if (property === "listProjects" && target.listProjects) {
+        const listProjects = target.listProjects.bind(target);
+        return async () => {
+          const result = await listProjects();
+          rememberProjectKeys(result.projects);
+          return result;
+        };
       }
       if (property === "removeProject") {
         return async (projectId: string) => {

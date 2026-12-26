@@ -185,25 +185,29 @@ export async function expectWorkspaceContextMenuActions(
   await expect(menu.getByRole("menuitem", { name: "Archive" })).toBeVisible();
 }
 
-export async function openProjectContextMenu(page: Page, projectViewKey: string): Promise<void> {
-  const menuTestID = `sidebar-project-context-menu-${projectViewKey}`;
+export async function openProjectContextMenu(page: Page, projectKey: string): Promise<void> {
+  const menuTestID = `sidebar-project-context-menu-${projectEquivalenceViewKey(projectKey)}`;
   const anchor = await openContextMenuAtRowPoint(
     page,
-    `sidebar-project-row-${projectViewKey}`,
+    `sidebar-project-row-${projectEquivalenceViewKey(projectKey)}`,
     menuTestID,
   );
   await expectContextMenuAtPointer(page, menuTestID, anchor);
 }
 
-export async function closeProjectContextMenu(page: Page, projectViewKey: string): Promise<void> {
-  await page.getByTestId(`sidebar-project-context-menu-${projectViewKey}-backdrop`).click();
+export async function closeProjectContextMenu(page: Page, projectKey: string): Promise<void> {
+  await page
+    .getByTestId(`sidebar-project-context-menu-${projectEquivalenceViewKey(projectKey)}-backdrop`)
+    .click();
 }
 
 export async function expectProjectContextMenuActions(
   page: Page,
-  projectViewKey: string,
+  projectKey: string,
 ): Promise<void> {
-  const menu = page.getByTestId(`sidebar-project-context-menu-${projectViewKey}`);
+  const menu = page.getByTestId(
+    `sidebar-project-context-menu-${projectEquivalenceViewKey(projectKey)}`,
+  );
   await expect(menu.getByRole("menuitem", { name: "Open project settings" })).toBeVisible();
   await expect(menu.getByRole("menuitem", { name: "Remove project" })).toBeVisible();
 }
@@ -319,11 +323,9 @@ export async function openSidebarProjectFilter(page: Page): Promise<void> {
   await openSidebarDisplayPage(page, "sidebar-display-project-filter");
 }
 
-// The filter rows are keyed by the project's sidebar view key. A project seeded from its own temp
-// repo has a `projectKey` unique on the host, so the view key IS that key — see
-// `buildWorkspaceStructureProjects`.
-export async function toggleProjectFilter(page: Page, projectViewKey: string): Promise<void> {
-  await page.getByTestId(`sidebar-project-filter-${projectViewKey}`).click();
+// The filter rows are keyed by the project's sidebar view key.
+export async function toggleProjectFilter(page: Page, projectKey: string): Promise<void> {
+  await page.getByTestId(`sidebar-project-filter-${projectEquivalenceViewKey(projectKey)}`).click();
 }
 
 export async function selectAllProjectsFilter(page: Page): Promise<void> {
