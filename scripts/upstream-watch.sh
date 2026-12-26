@@ -79,7 +79,7 @@ RULES="Work in a fresh clone of $FORK_URL on branch $BRANCH, with $UPSTREAM_URL 
 
 if [ "$MODE" = daily ]; then
   stop_if_agent_works
-  start_agent "upstream-sync daily" "Do the daily upstream review. $RULES First merge fork main and upstream main into the branch if they are ahead. Then do the daily run in the runbook: parity review, RS ports with tests, the full checks, and the triage ledger. If the branch has nothing that main lacks, work on the ledger's open entries instead. When the checks pass, tell the user what the batch contains and ask for approval to land it on main, which deploys it."
+  start_agent "upstream-sync daily" "Do the daily upstream review. $RULES First merge fork main and upstream main into the branch if they are ahead. Then do the daily run in the runbook: parity review, RS ports with tests, the full checks, and the triage ledger. If the branch has nothing that main lacks, work on the ledger's open entries instead. When the checks pass, tell the user what the batch contains and ask for approval to land it on main, which deploys it. Once it is on main, finish with the runbook's last step: delete this clone's own rust/target."
   exit 0
 fi
 
