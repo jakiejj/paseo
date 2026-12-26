@@ -14,6 +14,7 @@ import {
   type ProjectPickerFixture,
 } from "./helpers/project-picker-fixture";
 import { connectSeedClient, type SeedDaemonClient } from "./helpers/seed-client";
+import { unfoldProjectsOnNavigation } from "./helpers/unfold-projects";
 import { createWithWorkspace, type WithWorkspace } from "./helpers/with-workspace";
 
 const EXTRA_HOSTS_KEY = "@paseo:e2e-extra-hosts";
@@ -118,6 +119,7 @@ async function installPaseoBrowserSetup(
     serverId: string | undefined;
     onboardingCompleted: boolean;
     seedDefaultHost: boolean;
+    client: SeedDaemonClient;
   },
   provide: () => Promise<void>,
 ): Promise<void> {
@@ -204,6 +206,10 @@ async function installPaseoBrowserSetup(
         onboardingCompleted: options.onboardingCompleted,
       },
     );
+    await unfoldProjectsOnNavigation(page, {
+      serverId: options.serverId,
+      client: options.client,
+    });
   }
 
   await provide();
@@ -231,7 +237,11 @@ const test = daemonTest.extend<{
   e2eOnboardingCompleted: [true, { option: true }],
   e2eSeedDefaultHost: [true, { option: true }],
   paseoE2ESetup: [
-    async ({ page, e2eOnboardingCompleted, e2eSeedDefaultHost }, provide, testInfo) => {
+    async (
+      { page, e2eOnboardingCompleted, e2eSeedDefaultHost, e2eWorkerClient },
+      provide,
+      testInfo,
+    ) => {
       await installPaseoBrowserSetup(
         page,
         testInfo,
@@ -240,6 +250,7 @@ const test = daemonTest.extend<{
           serverId: process.env.E2E_SERVER_ID,
           onboardingCompleted: e2eOnboardingCompleted,
           seedDefaultHost: e2eSeedDefaultHost,
+          client: e2eWorkerClient,
         },
         provide,
       );
@@ -395,17 +406,23 @@ const isolatedHostTest = metroTest.extend<{
       provide,
       testInfo,
     ) => {
-      await installPaseoBrowserSetup(
-        page,
-        testInfo,
-        {
-          daemonPort: String(isolatedHost.port),
-          serverId: isolatedHost.serverId,
-          onboardingCompleted: e2eOnboardingCompleted,
-          seedDefaultHost: e2eSeedDefaultHost,
-        },
-        provide,
-      );
+      const client = await connectSeedClient({ projectOwnership: "host" });
+      try {
+        await installPaseoBrowserSetup(
+          page,
+          testInfo,
+          {
+            daemonPort: String(isolatedHost.port),
+            serverId: isolatedHost.serverId,
+            onboardingCompleted: e2eOnboardingCompleted,
+            seedDefaultHost: e2eSeedDefaultHost,
+            client,
+          },
+          provide,
+        );
+      } finally {
+        await client.close().catch(() => undefined);
+      }
     },
     { auto: true },
   ],
