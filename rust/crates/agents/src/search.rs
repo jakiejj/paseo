@@ -26,47 +26,58 @@ pub fn init_schema(c: &Connection) -> anyhow::Result<()> {
         [],
         |r| r.get(0),
     )?;
-    let current: bool = c.query_row(
-        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE name='timeline_fts_update' AND sql LIKE '%done%'",
-        [],
-        |r| r.get(0),
-    )?;
-    if !current {
-        c.execute_batch(
-            "DROP TRIGGER IF EXISTS timeline_fts_insert;
-             DROP TRIGGER IF EXISTS timeline_fts_update;",
-        )?;
-    }
     c.execute_batch(&format!(
         "CREATE VIRTUAL TABLE IF NOT EXISTS timeline_fts USING fts5(
             text, tokenize = 'unicode61 remove_diacritics 2');
-         CREATE INDEX IF NOT EXISTS timeline_items_open ON timeline_items(kind) WHERE done=0;
          CREATE TRIGGER IF NOT EXISTS timeline_fts_insert AFTER INSERT ON timeline_items
-         WHEN {new_indexed} AND ({new}) IS NOT NULL AND ({new}) != '' BEGIN
+         WHEN ({new}) IS NOT NULL AND ({new}) != '' BEGIN
             INSERT INTO timeline_fts(rowid, text) VALUES (new.rowid, {new});
          END;
-         CREATE TRIGGER IF NOT EXISTS timeline_fts_update AFTER UPDATE OF data, kind, done ON timeline_items
-         WHEN {old_indexed} OR {new_indexed} BEGIN
+         CREATE TRIGGER IF NOT EXISTS timeline_fts_update AFTER UPDATE OF data, kind ON timeline_items BEGIN
             DELETE FROM timeline_fts WHERE rowid = old.rowid;
             INSERT INTO timeline_fts(rowid, text)
-                SELECT new.rowid, {new} WHERE {new_indexed} AND ({new}) IS NOT NULL AND ({new}) != '';
+                SELECT new.rowid, {new} WHERE ({new}) IS NOT NULL AND ({new}) != '';
          END;
          CREATE TRIGGER IF NOT EXISTS timeline_fts_delete AFTER DELETE ON timeline_items BEGIN
             DELETE FROM timeline_fts WHERE rowid = old.rowid;
          END;",
         new = item_text("new"),
+    ))?;
+    if !existed {
+        let t = item_text("timeline_items");
+        c.execute_batch(&format!(
+            "INSERT INTO timeline_fts(rowid, text)
+                SELECT rowid, {t} FROM timeline_items WHERE ({t}) IS NOT NULL AND ({t}) != ''"
+        ))?;
+    }
+    Ok(())
+}
+
+pub fn index_finished_replies(c: &Connection) -> anyhow::Result<()> {
+    let current: bool = c.query_row(
+        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE name='timeline_fts_update' AND sql LIKE '%done%'",
+        [],
+        |r| r.get(0),
+    )?;
+    if current {
+        return Ok(());
+    }
+    c.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS timeline_fts_insert;
+         DROP TRIGGER IF EXISTS timeline_fts_update;
+         CREATE TRIGGER timeline_fts_insert AFTER INSERT ON timeline_items
+         WHEN {new_indexed} AND ({new}) IS NOT NULL AND ({new}) != '' BEGIN
+            INSERT INTO timeline_fts(rowid, text) VALUES (new.rowid, {new});
+         END;
+         CREATE TRIGGER timeline_fts_update AFTER UPDATE OF data, kind, done ON timeline_items
+         WHEN {old_indexed} OR {new_indexed} BEGIN
+            DELETE FROM timeline_fts WHERE rowid = old.rowid;
+            INSERT INTO timeline_fts(rowid, text)
+                SELECT new.rowid, {new} WHERE {new_indexed} AND ({new}) IS NOT NULL AND ({new}) != '';
+         END;",
+        new = item_text("new"),
         new_indexed = indexed("new"),
         old_indexed = indexed("old"),
-    ))?;
-    let t = item_text("timeline_items");
-    let missing = if existed {
-        "done=0 AND kind='assistant_message' AND rowid NOT IN (SELECT id FROM timeline_fts_docsize) AND"
-    } else {
-        ""
-    };
-    c.execute_batch(&format!(
-        "INSERT INTO timeline_fts(rowid, text)
-            SELECT rowid, {t} FROM timeline_items WHERE {missing} ({t}) IS NOT NULL AND ({t}) != ''"
     ))?;
     Ok(())
 }
@@ -337,7 +348,7 @@ mod tests {
                     SELECT RAISE(ABORT, 'the old trigger is still there');
                  END;",
             )?;
-            init_schema(c)?;
+            index_finished_replies(c)?;
             store::save_agent(c, &agent("agt_a", "wks_1"), false)?;
             store::save_items(c, &[reply(0, "the flaky", false)])?;
             store::save_items(c, &[reply(0, "the flaky websocket", false)])?;
@@ -354,14 +365,11 @@ mod tests {
 
         ctx.db.with(|c| {
             store::save_items(c, &[reply(2, "cut off by a crash", false)])?;
-            init_schema(c)?;
-            init_schema(c)
+            index_finished_replies(c)
         })?;
-        assert_eq!(indexed()?, 3);
-        assert_eq!(search(&ctx, "crash", None, None, 10).await?.len(), 1);
+        assert_eq!(indexed()?, 2);
         ctx.db
             .with(|c| store::save_items(c, &[reply(2, "finished after all", true)]))?;
-        assert!(search(&ctx, "crash", None, None, 10).await?.is_empty());
         assert_eq!(search(&ctx, "finished", None, None, 10).await?.len(), 1);
         Ok(())
     }

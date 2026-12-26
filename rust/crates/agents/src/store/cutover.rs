@@ -71,6 +71,10 @@ fn copy_and_verify(c: &mut Connection) -> anyhow::Result<BTreeMap<String, i64>> 
             "INSERT INTO main.{table} SELECT * FROM legacy.{table};"
         ))?;
     }
+    if tx.table_exists(Some("legacy"), "timeline_text")? {
+        super::streamed::prepare(&tx)?;
+        tx.execute_batch("INSERT INTO main.timeline_text SELECT * FROM legacy.timeline_text;")?;
+    }
     tx.execute(
         "INSERT INTO main.kv SELECT * FROM legacy.kv WHERE k=?1",
         [crate::idle_cleanup::KEY],

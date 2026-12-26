@@ -8,9 +8,9 @@ mod items {
             let now = std::time::Instant::now();
             let mut rows: Vec<paseo_protocol::types::TimelineItem> = vec![];
             for e in updates.iter().flat_map(|u| tl.apply(u, now)) {
-                match rows.iter_mut().find(|i| i.id == e.item.id) {
-                    Some(i) => *i = e.item,
-                    None => rows.push(e.item),
+                match rows.iter_mut().find(|i| i.id == e.item().id) {
+                    Some(i) => *i = e.item().clone(),
+                    None => rows.push(e.item().clone()),
                 }
             }
             rows.iter()
@@ -226,7 +226,7 @@ mod items {
             for started in [true, false] {
                 let u = tool_call(&item, started).expect("tool call");
                 if let Some(e) = tl.apply(&u, std::time::Instant::now()).pop() {
-                    last = e.item.data;
+                    last = e.item().data.clone();
                 }
             }
             last["detail"].clone()

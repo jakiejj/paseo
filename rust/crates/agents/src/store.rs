@@ -1,6 +1,7 @@
 pub mod cutover;
 #[cfg(test)]
 mod cutover_fixture;
+pub mod streamed;
 
 use std::collections::BTreeMap;
 
@@ -32,7 +33,14 @@ pub static MIGRATIONS: Migrations = Migrations {
 };
 
 pub fn init_schema(ctx: &Ctx) -> anyhow::Result<()> {
-    ctx.db.migrate(&[&MIGRATIONS])
+    ctx.db.migrate(&[&MIGRATIONS])?;
+    ctx.db.with(|c| {
+        let tx = c.transaction()?;
+        streamed::prepare(&tx)?;
+        crate::search::index_finished_replies(&tx)?;
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 fn baseline(c: &Connection) -> anyhow::Result<()> {
@@ -588,6 +596,7 @@ pub async fn open_permission_agents(ctx: &Ctx) -> ApiResult<Vec<String>> {
 }
 
 pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
+    streamed::delete_agent(c, id)?;
     c.execute("DELETE FROM timeline_items WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM timeline_retirements WHERE agent_id=?1", [id])?;
     c.execute("DELETE FROM prompt_ops WHERE agent_id=?1", [id])?;
@@ -599,12 +608,22 @@ pub fn delete_agent(c: &Connection, id: &str) -> anyhow::Result<()> {
 }
 
 pub fn save_items(c: &Connection, rows: &[TimelineItem]) -> anyhow::Result<()> {
+    let mut save = c.prepare_cached(
+        "INSERT INTO timeline_items (id, agent_id, idx, kind, data, done, created_at, rev) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+         ON CONFLICT(id) DO UPDATE SET data=excluded.data, done=excluded.done, rev=excluded.rev",
+    )?;
     for i in rows {
-        c.execute(
-            "INSERT INTO timeline_items (id, agent_id, idx, kind, data, done, created_at, rev) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
-             ON CONFLICT(id) DO UPDATE SET data=excluded.data, done=excluded.done, rev=excluded.rev",
-            params![i.id, i.agent_id, i.index as i64, enum_str(i.kind), i.data.to_string(), i.done, i.created_at, i.rev.unwrap_or(0) as i64],
-        )?;
+        save.execute(params![
+            i.id,
+            i.agent_id,
+            i.index as i64,
+            enum_str(i.kind),
+            i.data.to_string(),
+            i.done,
+            i.created_at,
+            i.rev.unwrap_or(0) as i64
+        ])?;
+        streamed::forget(c, &i.id)?;
     }
     Ok(())
 }
@@ -654,6 +673,22 @@ fn row_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
     ))
 }
 
+fn join_open_text(c: &Connection, rows: &mut [RawRow]) -> anyhow::Result<()> {
+    for (id, _, _, _, data, done, _, _) in rows {
+        let rest = if *done {
+            String::new()
+        } else {
+            streamed::read(c, id)?
+        };
+        if !rest.is_empty() {
+            let mut full = serde_json::from_str(data)?;
+            streamed::join(&mut full, &rest);
+            *data = full.to_string();
+        }
+    }
+    Ok(())
+}
+
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub(crate) struct TimelinePage {
     /// Oldest first.
@@ -690,7 +725,7 @@ pub async fn read_page(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Timel
         .db
         .call(move |c| {
             let mut has_more = false;
-            let rows = match page {
+            let mut rows = match page {
                 Page::After(after, limit) => {
                     let after = after.map_or(-1, sql_int);
                     let limit = limit.map_or(-1, sql_int);
@@ -725,6 +760,7 @@ pub async fn read_page(ctx: &Ctx, agent_id: &str, page: Page) -> ApiResult<Timel
                     rows.collect::<Result<Vec<_>, _>>()?
                 }
             };
+            join_open_text(c, &mut rows)?;
             Ok((rows, has_more))
         })
         .await
@@ -785,8 +821,10 @@ pub async fn item(ctx: &Ctx, agent_id: &str, item_id: &str) -> ApiResult<Option<
             let mut s = c.prepare(&format!(
                 "{COLS} WHERE retired_by IS NULL AND agent_id=?1 AND id=?2"
             ))?;
-            let mut rows = s.query_map(params![agent_id, item_id], row_item)?;
-            Ok(rows.next().transpose()?)
+            let rows = s.query_map(params![agent_id, item_id], row_item)?;
+            let mut rows = rows.collect::<Result<Vec<_>, _>>()?;
+            join_open_text(c, &mut rows)?;
+            Ok(rows.pop())
         })
         .await
         .map_err(internal)?;

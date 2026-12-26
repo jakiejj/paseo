@@ -30,8 +30,6 @@ pub const LINGER: Duration = Duration::from_secs(10);
 
 const CHECK_EVERY: Duration = Duration::from_millis(500);
 
-const FLOOD_CHUNK: usize = 1024;
-
 pub async fn run(socket: &Path, linger: Duration) -> anyhow::Result<()> {
     if let Err(e) = nix::unistd::setsid() {
         tracing::debug!("setsid: {e}");
@@ -611,10 +609,10 @@ async fn stream(t: Arc<HTerm>, req: Value, from: u64, out: Out) {
     }
     let mut pos = start;
     let mut exit_sent = false;
-    let mut flooding_since: Option<tokio::time::Instant> = None;
+    let mut sent_at: Option<tokio::time::Instant> = None;
     loop {
         changed.borrow_and_update();
-        if let Some(due) = flooding_since.map(|t| t + WINDOW)
+        if let Some(due) = sent_at.map(|t| t + WINDOW)
             && !lock(&t.ring).send_now(pos)
         {
             let filled = changed.wait_for(|_| lock(&t.ring).send_now(pos));
@@ -627,7 +625,7 @@ async fn stream(t: Arc<HTerm>, req: Value, from: u64, out: Out) {
         };
         let ev = if !chunk.is_empty() && !forgotten {
             pos = at + chunk.len() as u64;
-            flooding_since = (chunk.len() >= FLOOD_CHUNK).then(tokio::time::Instant::now);
+            sent_at = Some(tokio::time::Instant::now());
             Some((Event::Data { offset: at }, Bytes::from(chunk)))
         } else if let Some((exit_code, signal)) = exit.filter(|_| !exit_sent && !forgotten) {
             exit_sent = true;

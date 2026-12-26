@@ -196,6 +196,95 @@ async fn long_stream_sends_appends_linear_in_the_text() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn apply_delta(rows: &mut HashMap<String, Value>, delta: &Value) {
+    let id = delta["id"]
+        .as_str()
+        .or(delta["item"]["id"].as_str())
+        .unwrap_or_default();
+    if delta["op"] == "upsert" {
+        rows.insert(id.into(), delta["item"].clone());
+        return;
+    }
+    let row = rows.get_mut(id).expect("append before upsert");
+    if delta["rev"].as_u64() < row["rev"].as_u64() {
+        return;
+    }
+    let held: Vec<u16> = row["data"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .encode_utf16()
+        .collect();
+    let offset = delta["offset"].as_u64().unwrap_or(u64::MAX) as usize;
+    assert!(offset <= held.len(), "gap: {offset} > {}", held.len());
+    let text = String::from_utf16_lossy(&held[..offset]);
+    row["data"]["text"] = json!(text + delta["text"].as_str().unwrap_or_default());
+    row["rev"] = delta["rev"].clone();
+}
+
+async fn follow_to_the_end(
+    sub: &mut paseo_core::Subscription,
+    rows: &mut HashMap<String, Value>,
+    appends: usize,
+) -> anyhow::Result<u64> {
+    let (mut seen, mut last) = (0, 0);
+    loop {
+        let ev = tokio::time::timeout(Duration::from_secs(20), sub.events.next()).await?;
+        let Some(SubEvent::Delta { seq, delta }) = ev else {
+            anyhow::bail!("stream ended before the turn end");
+        };
+        assert!(seq > last, "a live delta repeats seq {seq}");
+        last = seq;
+        apply_delta(rows, &delta);
+        seen += usize::from(delta["op"] == "append");
+        if delta["item"]["kind"] == "turn_end" || seen == appends {
+            return Ok(seq);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_reply_read_or_resumed_halfway_ends_up_whole() -> anyhow::Result<()> {
+    let e = env().await?;
+    let a = e.create(None).await?;
+    let subscribe = |params: Value, from: Option<u64>| {
+        e.ctx
+            .subscribe_local(phone(), "agent.timeline", params, from)
+    };
+    let mut sub = subscribe(json!({"id": a.id}), None).await?;
+    e.call("agent.prompt", json!({"id": a.id, "text": "long"}))
+        .await?;
+    let mut resumed = HashMap::new();
+    let seq = follow_to_the_end(&mut sub, &mut resumed, 3).await?;
+    drop(sub);
+
+    let mut late = subscribe(json!({"id": a.id}), None).await?;
+    let mut read: HashMap<String, Value> = HashMap::new();
+    for row in late
+        .snapshot
+        .take()
+        .unwrap_or_default()
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        read.insert(row["id"].as_str().unwrap_or_default().into(), row.clone());
+    }
+    let open = read.values().find(|r| r["done"] == false);
+    assert!(open.is_some(), "the reply is still streaming: {read:?}");
+
+    let mut again = subscribe(json!({"id": a.id}), Some(seq)).await?;
+    assert!(again.snapshot.is_none());
+    follow_to_the_end(&mut late, &mut read, usize::MAX).await?;
+    follow_to_the_end(&mut again, &mut resumed, usize::MAX).await?;
+    let items = e.items(&a.id).await?;
+    let msg = &of_kind(&items, TimelineKind::AssistantMessage)[0];
+    for rows in [&read, &resumed] {
+        assert_eq!(rows[&msg.id]["data"], msg.data);
+        assert_eq!(rows[&msg.id]["done"], true);
+    }
+    Ok(())
+}
+
 fn revs(rows: &Value) -> Vec<u64> {
     rows.as_array()
         .into_iter()

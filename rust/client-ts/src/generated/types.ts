@@ -4514,7 +4514,7 @@ export interface ThreadWaitParams {
 
 /**
  * One `agent.timeline` delta (API.md "Streaming text goes out as appends").
- * Built as JSON by `runtime::merge_live`; this type is its schema.
+ * Built as JSON by `runtime::AgentRt::apply`; this type is its schema.
  */
 export type TimelineDelta =
   /** Insert or replace the item with this `id`. */

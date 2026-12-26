@@ -1138,7 +1138,7 @@ struct SubagentTimelineParams {
 }
 
 /// One `agent.timeline` delta (API.md "Streaming text goes out as appends").
-/// Built as JSON by `runtime::merge_live`; this type is its schema.
+/// Built as JSON by `runtime::AgentRt::apply`; this type is its schema.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum TimelineDelta {

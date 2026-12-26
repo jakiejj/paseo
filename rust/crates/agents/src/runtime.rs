@@ -9,7 +9,6 @@ use async_trait::async_trait;
 use futures::FutureExt;
 use futures::StreamExt;
 use futures::future::{BoxFuture, Shared};
-use futures::stream::BoxStream;
 use paseo_core::ids::{new_id, now_ms};
 use paseo_core::project_config::ProjectConfig;
 use paseo_core::services::LlmService;
@@ -23,7 +22,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -787,7 +785,7 @@ struct State {
     forge_waits: usize,
     perm_items: HashMap<String, TimelineItem>,
     rev: u64,
-    logged: HashMap<String, u64>,
+    logged: HashMap<String, Vec<u64>>,
     model_cfg: Option<String>,
     mode_cfg: Option<String>,
     config_options: Value,
@@ -816,7 +814,6 @@ struct AgentRt {
     idle_clocks: Mutex<[idle::Clock; 2]>,
     adapter_notes: broadcast::Sender<(String, Value)>,
     perms: Mutex<HashMap<String, (oneshot::Sender<Value>, CancellationToken)>>,
-    live_tx: broadcast::Sender<TimelineItem>,
     send_gate: tokio::sync::Mutex<()>,
     start_lock: tokio::sync::Mutex<()>,
     proc: Mutex<Option<Arc<Conn>>>,
@@ -936,7 +933,6 @@ impl AgentRt {
                 reported_to: BTreeSet::new(),
             }),
             perms: Mutex::new(HashMap::new()),
-            live_tx: broadcast::channel(256).0,
             send_gate: tokio::sync::Mutex::new(()),
             start_lock: tokio::sync::Mutex::new(()),
             proc: Mutex::new(None),
@@ -977,10 +973,6 @@ impl AgentRt {
             }
         }
         conn.kill().await;
-    }
-
-    pub fn live_items(&self) -> broadcast::Receiver<TimelineItem> {
-        self.live_tx.subscribe()
     }
 
     pub fn agent(&self) -> Agent {
@@ -1106,72 +1098,93 @@ impl AgentRt {
         if st.deleted {
             return;
         }
-        let mut durable = vec![];
-        let mut live = vec![];
-        for mut e in effects {
-            e.item = bounded(e.item);
-            if !st.reported_to.is_empty()
-                && e.item.kind == TimelineKind::ToolCall
-                && !st.logged.contains_key(&e.item.id)
-                && !crate::subscriptions::is_send_tool(&e.item.data)
-            {
-                st.reported_to.clear();
-            }
-            if e.persist {
-                st.rev += 1;
-                durable.push(TimelineItem {
-                    rev: Some(st.rev),
-                    ..e.item
-                });
-            } else if e.emit {
-                live.push(TimelineItem {
-                    rev: Some(st.rev),
-                    ..e.item
-                });
+        if effects.is_empty() {
+            return;
+        }
+        let mut writes = effects;
+        for e in &mut writes {
+            st.rev += 1;
+            match e {
+                Effect::Item(item) => {
+                    *item = bounded(std::mem::replace(item, unreachable_item("")));
+                    item.rev = Some(st.rev);
+                    if !st.reported_to.is_empty()
+                        && item.kind == TimelineKind::ToolCall
+                        && !st.logged.contains_key(&item.id)
+                        && !crate::subscriptions::is_send_tool(&item.data)
+                    {
+                        st.reported_to.clear();
+                    }
+                }
+                Effect::Append(append) => append.rev = st.rev,
             }
         }
-        if !durable.is_empty() {
-            let id = st.agent.id.clone();
-            let mut logged: HashMap<String, u64> = durable
-                .iter()
-                .filter_map(|r| st.logged.get(&r.id).map(|&seq| (r.id.clone(), seq)))
-                .collect();
-            let rows = durable.clone();
-            let res = self
-                .ctx
-                .changes
-                .write(move |tx| {
-                    store::save_items(tx, &rows)?;
-                    for r in &rows {
-                        let seq = tx.emit(TIMELINE_TOPIC, &id, CollectionDelta::upsert(r)?)?;
-                        if let Some(prev) = logged.insert(r.id.clone(), seq) {
-                            tx.execute("DELETE FROM changes WHERE seq=?1", [prev as i64])?;
+        let id = st.agent.id.clone();
+        let mut replaced: HashMap<String, Vec<u64>> = writes
+            .iter()
+            .filter_map(|e| match e {
+                Effect::Item(item) => Some((item.id.clone(), st.logged.get(&item.id).cloned()?)),
+                Effect::Append(_) => None,
+            })
+            .collect();
+        let res = self
+            .ctx
+            .changes
+            .write(move |tx| {
+                let mut logged = vec![];
+                for e in writes {
+                    match e {
+                        Effect::Item(item) => {
+                            store::save_items(tx, std::slice::from_ref(&item))?;
+                            let seq =
+                                tx.emit(TIMELINE_TOPIC, &id, CollectionDelta::upsert(&item)?)?;
+                            for old in replaced
+                                .insert(item.id.clone(), vec![seq])
+                                .unwrap_or_default()
+                            {
+                                tx.prepare_cached("DELETE FROM changes WHERE seq=?1")?
+                                    .execute([old as i64])?;
+                            }
+                            logged.push((item.id, (!item.done).then_some(seq), true));
                         }
-                    }
-                    Ok(logged)
-                })
-                .await;
-            match res {
-                Ok(seqs) => {
-                    for r in &durable {
-                        if r.done {
-                            st.logged.remove(&r.id);
-                        } else if let Some(&seq) = seqs.get(&r.id) {
-                            st.logged.insert(r.id.clone(), seq);
+                        Effect::Append(append) => {
+                            store::streamed::append(tx, &append)?;
+                            let delta = json!({
+                                "op": "append",
+                                "id": append.id,
+                                "offset": append.offset,
+                                "text": append.text,
+                                "rev": append.rev,
+                            });
+                            let seq = tx.emit(TIMELINE_TOPIC, &id, delta)?;
+                            logged.push((append.id, Some(seq), false));
                         }
                     }
                 }
-                Err(e) => tracing::warn!("saving timeline of {}: {e}", st.agent.id),
+                Ok(logged)
+            })
+            .await;
+        match res {
+            Ok(logged) => {
+                for (id, seq, whole) in logged {
+                    if whole {
+                        st.logged.remove(&id);
+                    }
+                    if let Some(seq) = seq {
+                        st.logged.entry(id).or_default().push(seq);
+                    }
+                }
             }
-        }
-        for r in live {
-            let _ = self.live_tx.send(r);
+            Err(e) => tracing::warn!("saving timeline of {}: {e}", st.agent.id),
         }
     }
 
     async fn push(&self, st: &mut State, kind: TimelineKind, data: Value) -> TimelineItem {
         let effects = st.tl.push(kind, data, true);
-        let item = effects.last().map(|e| e.item.clone());
+        let item = effects.last().and_then(|e| match e {
+            Effect::Item(item) => Some(item.clone()),
+            Effect::Append(_) => None,
+        });
         self.apply(st, effects).await;
         item.unwrap_or_else(|| unreachable_item(&st.agent.id))
     }
@@ -1310,7 +1323,6 @@ impl AgentRt {
             tokio::time::sleep(EMIT_EVERY).await;
             let mut st = me.st.lock().await;
             st.flush_scheduled = false;
-            st.tl.set_watched(me.live_tx.receiver_count() > 0);
             let effects = st.tl.flush(Instant::now());
             me.apply(&mut st, effects).await;
         });
@@ -1960,7 +1972,7 @@ impl AgentRt {
         let mut restored = vec![];
         for id in &rw.items {
             if let Some(item) = store::item(&self.ctx, &agent.id, id).await? {
-                restored.push(Effect::both(item));
+                restored.push(Effect::Item(item));
             }
         }
         let mut st = self.st.lock().await;
@@ -2316,7 +2328,7 @@ impl AgentRt {
             }
             reactions.push(chip);
             item.data["reactions"] = Value::Array(reactions);
-            self.apply(&mut st, vec![Effect::both(item.clone())]).await;
+            self.apply(&mut st, vec![Effect::Item(item.clone())]).await;
             item.rev = Some(st.rev);
         }
         Ok(item)
@@ -3426,7 +3438,7 @@ impl AgentRt {
                 }
                 i.done = true;
                 let mut effects = Self::finish_plan(st, &i);
-                effects.push(Effect::both(i));
+                effects.push(Effect::Item(i));
                 effects
             })
             .collect();
@@ -3530,7 +3542,7 @@ impl AgentRt {
         item.data["answer"] = json!(option_id);
         item.data["answered_by"] = json!(by);
         item.done = true;
-        let mut effects = vec![Effect::both(item.clone())];
+        let mut effects = vec![Effect::Item(item.clone())];
         effects.extend(Self::finish_plan(&mut st, &item));
         if let (Some(answers), Some(call)) = (answers, item.data["tool_call_id"].as_str())
             && item.data["answers"].is_object()
@@ -3828,8 +3840,8 @@ impl AgentRt {
             let blocks = st.busy && data["async"] != true;
             paseo_core::lock(&self.perms).insert(request_id.clone(), (tx, withdrawn));
             let effects = st.tl.push(TimelineKind::Permission, data, false);
-            if let Some(e) = effects.last() {
-                st.perm_items.insert(request_id.clone(), e.item.clone());
+            if let Some(Effect::Item(item)) = effects.last() {
+                st.perm_items.insert(request_id.clone(), item.clone());
             }
             self.apply(&mut st, effects).await;
             self.update(&mut st, |a| {
@@ -3984,7 +3996,7 @@ impl AgentRt {
             item.data["answer"] = json!(elicitation::DISMISS);
             effects.extend(Self::finish_plan(st, &item));
             item.done = true;
-            effects.push(Effect::both(item));
+            effects.push(Effect::Item(item));
         }
         self.apply(st, effects).await;
         self.settle_permissions(st).await;
@@ -3998,7 +4010,7 @@ impl AgentRt {
         };
         item.data["answer"] = json!("cancelled");
         item.done = true;
-        self.apply(&mut st, vec![Effect::both(item)]).await;
+        self.apply(&mut st, vec![Effect::Item(item)]).await;
         self.settle_permissions(&mut st).await;
         true
     }
@@ -4550,47 +4562,8 @@ impl AgentRt {
     }
 
     pub async fn items(&self, page: Page) -> ApiResult<store::TimelinePage> {
-        let (id, open) = {
-            let st = self.st.lock().await;
-            let open = st.tl.open_item().map(|o| TimelineItem {
-                rev: Some(st.rev),
-                ..bounded(o.clone())
-            });
-            (st.agent.id.clone(), open)
-        };
-        let mut result = store::read_page(&self.ctx, &id, page).await?;
-        let rows = &mut result.items;
-        if let Some(row) = open {
-            let open = &row;
-            match rows.iter_mut().find(|r| r.id == open.id) {
-                Some(r) if r.rev > open.rev => {}
-                Some(r) => *r = row,
-                None => match page {
-                    Page::After(after, limit) => {
-                        let fits = after.is_none_or(|a| open.index > a)
-                            && limit.is_none_or(|l| (rows.len() as u64) < l);
-                        if fits {
-                            rows.push(row);
-                        }
-                    }
-                    Page::Before {
-                        before,
-                        limit,
-                        probe,
-                    } => {
-                        if before.is_none_or(|b| open.index < b) {
-                            rows.push(row);
-                            if rows.len() as u64 > limit {
-                                result.has_more = probe;
-                                rows.remove(0);
-                            }
-                        }
-                    }
-                    Page::SinceRev(_) => rows.push(row),
-                },
-            }
-        }
-        Ok(result)
+        let id = self.watch.borrow().id.clone();
+        store::read_page(&self.ctx, &id, page).await
     }
 
     pub async fn pending_permissions(&self) -> Vec<PendingPermission> {
@@ -4649,7 +4622,7 @@ impl AgentRt {
             let effects = closed
                 .into_iter()
                 .filter(|i| i.kind == TimelineKind::Permission)
-                .map(Effect::both)
+                .map(Effect::Item)
                 .collect();
             self.apply(&mut st, effects).await;
         }
@@ -4661,7 +4634,7 @@ impl AgentRt {
     async fn recover(&self, notify: bool) {
         let mut st = self.st.lock().await;
         if let Ok(closed) = store::open_items_closed(&self.ctx, &st.agent.id).await {
-            let effects = closed.into_iter().map(Effect::both).collect();
+            let effects = closed.into_iter().map(Effect::Item).collect();
             self.apply(&mut st, effects).await;
         }
         if st.queue.front().is_some_and(|q| q.admitted) {
@@ -5052,7 +5025,6 @@ impl Handler for AgentRt {
             self.config_changed(&mut st, opts).await;
             return;
         }
-        st.tl.set_watched(self.live_tx.receiver_count() > 0);
         let effects = st.tl.apply(update, Instant::now());
         if update["status"] == "completed"
             && let (Some(session), Some(id)) =
@@ -5062,7 +5034,7 @@ impl Handler for AgentRt {
         }
         self.apply(&mut st, effects).await;
         self.schedule_flush(&mut st);
-        if !st.in_turn && st.provider_turn.is_none() && st.tl.open_item().is_some() {
+        if !st.in_turn && st.provider_turn.is_none() && st.tl.is_streaming() {
             self.finish_stray(&mut st);
         }
     }
@@ -5808,6 +5780,14 @@ impl Agents {
                 let all = self.all();
                 let agents = futures::future::join_all(all.iter().map(|rt| rt.stop_process()));
                 futures::future::join(agents, self.probe_tasks.wait()).await;
+                let fold = |c: &mut rusqlite::Connection| {
+                    let tx = c.transaction()?;
+                    store::streamed::fold(&tx)?;
+                    Ok(tx.commit()?)
+                };
+                if let Err(e) = self.ctx.db.call(fold).await {
+                    tracing::warn!("joining unfinished replies: {e}");
+                }
             })
             .await;
     }
@@ -5964,165 +5944,6 @@ fn provider_caps(providers: &Providers, provider: &str) -> Vec<String> {
         caps.push("btw".to_string());
     }
     caps
-}
-
-pub fn merge_live(
-    events: BoxStream<'static, SubEvent>,
-    live: broadcast::Receiver<TimelineItem>,
-    seq: u64,
-) -> BoxStream<'static, SubEvent> {
-    struct S {
-        events: BoxStream<'static, SubEvent>,
-        live: Option<broadcast::Receiver<TimelineItem>>,
-        seq: u64,
-        sent: Sent,
-    }
-    enum Next {
-        Live(Result<TimelineItem, RecvError>),
-        Logged(Option<SubEvent>),
-    }
-    async fn recv(
-        rx: &mut Option<broadcast::Receiver<TimelineItem>>,
-    ) -> Result<TimelineItem, RecvError> {
-        match rx {
-            Some(rx) => rx.recv().await,
-            None => std::future::pending().await,
-        }
-    }
-    let s = S {
-        events,
-        live: Some(live),
-        seq,
-        sent: Sent::default(),
-    };
-    futures::stream::unfold(s, |mut s| async move {
-        loop {
-            let next = {
-                let S { events, live, .. } = &mut s;
-                tokio::select! {
-                    biased;
-                    r = recv(live) => Next::Live(r),
-                    e = events.next() => Next::Logged(e),
-                }
-            };
-            match next {
-                Next::Live(Ok(row)) => {
-                    let Ok(item) = serde_json::to_value(&row) else {
-                        continue;
-                    };
-                    let Some(delta) = s.sent.shape(item, false) else {
-                        continue;
-                    };
-                    let seq = s.seq;
-                    return Some((SubEvent::Delta { seq, delta }, s));
-                }
-                Next::Live(Err(RecvError::Lagged(_))) => {}
-                Next::Live(Err(RecvError::Closed)) => s.live = None,
-                Next::Logged(None) => return None,
-                Next::Logged(Some(SubEvent::Delta { seq, delta })) => {
-                    s.seq = seq;
-                    let delta = match delta {
-                        Value::Object(mut m) if m.get("op") == Some(&json!("upsert")) => {
-                            let item = m.remove("item").unwrap_or(Value::Null);
-                            match s.sent.shape(item, true) {
-                                Some(d) => d,
-                                None => continue,
-                            }
-                        }
-                        other => {
-                            if let Some(id) = other["id"].as_str() {
-                                s.sent.open.remove(id);
-                            }
-                            other
-                        }
-                    };
-                    return Some((SubEvent::Delta { seq, delta }, s));
-                }
-                Next::Logged(Some(ev)) => return Some((ev, s)),
-            }
-        }
-    })
-    .boxed()
-}
-
-#[derive(Default)]
-struct Sent {
-    open: HashMap<String, OpenText>,
-}
-
-struct OpenText {
-    rest: Value,
-    text: String,
-    units: usize,
-}
-
-impl Sent {
-    fn shape(&mut self, mut item: Value, logged: bool) -> Option<Value> {
-        let Some(id) = item["id"].as_str().map(str::to_string) else {
-            return Some(json!({"op": "upsert", "item": item}));
-        };
-        if item["done"] == true {
-            self.open.remove(&id);
-            return Some(json!({"op": "upsert", "item": item}));
-        }
-        let rev = item.as_object_mut().and_then(|m| m.remove("rev"));
-        let text = match item.get_mut("data").and_then(Value::as_object_mut) {
-            Some(d) => match d.remove("text") {
-                Some(Value::String(t)) => Some(t),
-                Some(other) => {
-                    d.insert("text".into(), other);
-                    None
-                }
-                None => None,
-            },
-            None => None,
-        };
-        let full = |item: &Value, text: Option<&str>| {
-            let mut item = item.clone();
-            if let (Some(t), Some(d)) = (text, item["data"].as_object_mut()) {
-                d.insert("text".into(), json!(t));
-            }
-            if let (Some(r), Some(m)) = (&rev, item.as_object_mut()) {
-                m.insert("rev".into(), r.clone());
-            }
-            json!({"op": "upsert", "item": item})
-        };
-        let Some(text) = text else {
-            self.open.remove(&id);
-            return Some(full(&item, None));
-        };
-        if let Some(o) = self.open.get_mut(&id)
-            && o.rest == item
-        {
-            if let Some(suffix) = text.strip_prefix(o.text.as_str()) {
-                if suffix.is_empty() && !logged {
-                    return None;
-                }
-                let offset = o.units;
-                o.units += suffix.encode_utf16().count();
-                let mut d = json!({"op": "append", "id": id, "offset": offset, "text": suffix});
-                if let Some(r) = rev {
-                    d["rev"] = r;
-                }
-                o.text = text;
-                return Some(d);
-            }
-            if o.text.starts_with(text.as_str()) {
-                return None;
-            }
-        }
-        let d = full(&item, Some(&text));
-        let units = text.encode_utf16().count();
-        self.open.insert(
-            id,
-            OpenText {
-                rest: item,
-                text,
-                units,
-            },
-        );
-        Some(d)
-    }
 }
 
 struct ProbeHandler;
@@ -6904,57 +6725,6 @@ mod tests {
         };
         let got = answer_or_withdrawn(rx, &token, withdraw).await;
         assert_eq!(got, Ok(None));
-    }
-
-    fn version(text: &str, done: bool, rev: u64) -> Value {
-        json!({"id": "i1", "agent_id": "a", "index": 0, "kind": "assistant_message",
-               "data": {"text": text}, "done": done, "created_at": 1, "rev": rev})
-    }
-
-    #[test]
-    fn open_text_items_stream_as_appends() {
-        let mut s = Sent::default();
-        let d = s.shape(version("hé", false, 1), false).expect("delta");
-        assert_eq!(d["op"], "upsert");
-        assert_eq!(d["item"]["data"]["text"], "hé");
-        assert_eq!(d["item"]["rev"], 1);
-        let d = s.shape(version("hé😀", false, 1), false).expect("delta");
-        assert_eq!(
-            d,
-            json!({"op": "append", "id": "i1", "offset": 2, "text": "😀", "rev": 1})
-        );
-        let d = s.shape(version("hé😀!", false, 2), true).expect("delta");
-        assert_eq!(d["offset"], 4);
-        assert!(s.shape(version("hé😀!", false, 2), false).is_none());
-        assert!(s.shape(version("hé", false, 1), true).is_none());
-        let d = s.shape(version("hé😀!", false, 3), true).expect("delta");
-        assert_eq!(
-            d,
-            json!({"op": "append", "id": "i1", "offset": 5, "text": "", "rev": 3})
-        );
-        let d = s.shape(version("other", false, 3), false).expect("delta");
-        assert_eq!(d["op"], "upsert");
-        let mut v = version("other!", false, 3);
-        v["data"]["sender"] = json!("x");
-        assert_eq!(s.shape(v, false).expect("delta")["op"], "upsert");
-        let d = s.shape(version("other!!", true, 4), true).expect("delta");
-        assert_eq!(d["op"], "upsert");
-        assert!(s.open.is_empty());
-    }
-
-    #[test]
-    fn timeline_deltas_match_their_declared_type() {
-        let mut s = Sent::default();
-        let deltas = [
-            s.shape(version("hé", false, 1), false),
-            s.shape(version("hé😀", false, 2), false),
-            s.shape(version("hé😀", true, 3), false),
-        ];
-        for d in deltas.into_iter().map(|d| d.expect("delta")) {
-            let typed: crate::api::TimelineDelta =
-                serde_json::from_value(d.clone()).expect("typed");
-            assert_eq!(serde_json::to_value(typed).expect("json"), d);
-        }
     }
 
     #[test]

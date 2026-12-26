@@ -54,10 +54,11 @@ impl Deref for ChangeTx<'_> {
 impl ChangeTx<'_> {
     pub fn emit(&mut self, topic: &str, key: &str, delta: Value) -> anyhow::Result<u64> {
         let seq = self.log.next.fetch_add(1, Ordering::SeqCst) + 1;
-        self.tx.execute(
-            "INSERT INTO changes (seq, topic, key, delta, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![seq as i64, topic, key, delta.to_string(), now_ms()],
-        )?;
+        self.tx
+            .prepare_cached(
+                "INSERT INTO changes (seq, topic, key, delta, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?
+            .execute(params![seq as i64, topic, key, delta.to_string(), now_ms()])?;
         self.pending.push(Change {
             seq,
             topic: topic.into(),

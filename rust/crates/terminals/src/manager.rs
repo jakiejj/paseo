@@ -251,6 +251,7 @@ pub struct Term {
     held: Mutex<Option<Held>>,
     attention: tokio::sync::Mutex<()>,
     upsert: tokio::sync::Mutex<()>,
+    passed: Mutex<Vec<Terminal>>,
     exited: watch::Sender<bool>,
     removed: CancellationToken,
     started: Instant,
@@ -330,7 +331,10 @@ impl Term {
                     i.last_exit_code = code.or(i.last_exit_code);
                 }
             }
-            changed |= before != (i.activity, i.last_exit_code);
+            if before != (i.activity, i.last_exit_code) {
+                changed = true;
+                lock(&self.passed).push(i.clone());
+            }
         }
         if effects.printed {
             lock(&self.activity).on_printed(now);
@@ -695,6 +699,7 @@ impl Manager {
             held: Mutex::new(None),
             attention: tokio::sync::Mutex::new(()),
             upsert: tokio::sync::Mutex::new(()),
+            passed: Mutex::default(),
             exited: exit_tx,
             removed: CancellationToken::new(),
             started: Instant::now(),
@@ -926,6 +931,7 @@ impl Manager {
             held: Mutex::new(spec.integrated.then(Held::default)),
             attention: tokio::sync::Mutex::new(()),
             upsert: tokio::sync::Mutex::new(()),
+            passed: Mutex::default(),
             exited: exit_tx,
             removed: CancellationToken::new(),
             started: Instant::now(),
@@ -1485,9 +1491,20 @@ pub struct OutputSnapshot {
 
 async fn upsert(ctx: &Ctx, term: &Term) -> ApiResult<Terminal> {
     let _order = term.upsert.lock().await;
+    let mut passed = std::mem::take(&mut *lock(&term.passed));
     let info = term.info();
     if term.removed.is_cancelled() {
         return Ok(info);
+    }
+    let state = |t: &Terminal| (t.activity, t.last_exit_code);
+    if passed
+        .last()
+        .is_some_and(|last| state(last) == state(&info))
+    {
+        passed.pop();
+    }
+    for state in &passed {
+        ctx.changes.upsert(TOPIC, state).await.map_err(internal)?;
     }
     let base = lock(&term.auto_title).as_ref().map(|a| a.base.clone());
     let saved = store::save(

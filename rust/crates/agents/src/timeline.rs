@@ -11,21 +11,28 @@ use paseo_provider::limit;
 use serde_json::{Map, Value, json};
 
 pub const EMIT_EVERY: Duration = Duration::from_millis(60);
-pub const PERSIST_EVERY: Duration = Duration::from_secs(1);
+const TEXT_BUDGET: usize = limit::ITEM_BUDGET - 1024;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Effect {
-    pub item: TimelineItem,
-    pub emit: bool,
-    pub persist: bool,
+pub struct Append {
+    pub id: String,
+    pub offset: usize,
+    pub text: String,
+    pub rev: u64,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum Effect {
+    Item(TimelineItem),
+    Append(Append),
+}
+
+#[cfg(test)]
 impl Effect {
-    pub fn both(item: TimelineItem) -> Self {
-        Self {
-            item,
-            emit: true,
-            persist: true,
+    pub fn item(&self) -> &TimelineItem {
+        match self {
+            Effect::Item(item) => item,
+            Effect::Append(append) => panic!("not a whole item: {append:?}"),
         }
     }
 }
@@ -64,9 +71,8 @@ pub fn bounded(mut item: TimelineItem) -> TimelineItem {
         item.kind,
         TimelineKind::AssistantMessage | TimelineKind::Thought
     ) {
-        let budget = limit::ITEM_BUDGET - 1024;
         let text = item.data["text"].as_str();
-        if let Some(cut) = text.and_then(|text| limit::limit_streamed(text, budget)) {
+        if let Some(cut) = text.and_then(|text| limit::limit_streamed(text, TEXT_BUDGET)) {
             item.data["text"] = json!(cut);
         }
     } else if let Some(data) = limit::limit_to(&item.data, limit::ITEM_BUDGET) {
@@ -78,9 +84,47 @@ pub fn bounded(mut item: TimelineItem) -> TimelineItem {
 #[derive(Debug)]
 struct Open {
     item: TimelineItem,
-    last_emit: Instant,
-    last_persist: Instant,
-    dirty: bool,
+    text: String,
+    sent: usize,
+    sent_units: usize,
+    used: usize,
+    cut: bool,
+    last_flush: Instant,
+}
+
+impl Open {
+    fn extend(&mut self, chunk: &str) {
+        if self.cut {
+            return;
+        }
+        let (kept, used, cut) = limit::take_streamed(chunk, self.used, TEXT_BUDGET);
+        self.text.push_str(kept);
+        (self.used, self.cut) = (used, cut);
+        if cut {
+            self.text.push_str(limit::MARKER);
+        }
+    }
+
+    fn mark_sent(&mut self, now: Instant) -> Option<Append> {
+        let text = self.text.get(self.sent..).filter(|t| !t.is_empty())?;
+        let append = Append {
+            id: self.item.id.clone(),
+            offset: self.sent_units,
+            text: text.into(),
+            rev: 0,
+        };
+        self.sent = self.text.len();
+        self.sent_units += append.text.encode_utf16().count();
+        self.last_flush = now;
+        Some(append)
+    }
+
+    fn version(&self, done: bool) -> TimelineItem {
+        let mut item = self.item.clone();
+        item.data["text"] = json!(self.text);
+        item.done = done;
+        item
+    }
 }
 
 #[derive(Debug)]
@@ -88,7 +132,6 @@ pub struct Timeline {
     agent_id: String,
     next_index: u64,
     open: Option<Open>,
-    watched: bool,
     tools: HashMap<String, TimelineItem>,
     plan: Option<TimelineItem>,
     names: HashMap<String, String>,
@@ -115,7 +158,6 @@ impl Timeline {
             agent_id: agent_id.into(),
             next_index,
             open: None,
-            watched: true,
             tools: HashMap::new(),
             plan: None,
             names: HashMap::new(),
@@ -150,13 +192,11 @@ impl Timeline {
     }
 
     pub fn turn_error(&self) -> Option<String> {
-        let last = &self.open.as_ref()?.item;
-        if last.kind != TimelineKind::AssistantMessage {
+        let last = self.open.as_ref()?;
+        if last.item.kind != TimelineKind::AssistantMessage {
             return None;
         }
-        self.plugin
-            .as_ref()?
-            .turn_error(last.data["text"].as_str()?)
+        self.plugin.as_ref()?.turn_error(&last.text)
     }
 
     fn new_item(&mut self, kind: TimelineKind, data: Value, done: bool) -> TimelineItem {
@@ -177,43 +217,21 @@ impl Timeline {
     pub fn push(&mut self, kind: TimelineKind, data: Value, done: bool) -> Vec<Effect> {
         let mut out = self.close_open();
         let item = self.new_item(kind, data, done);
-        out.push(Effect::both(item));
+        out.push(Effect::Item(item));
         out
     }
 
-    pub fn open_item(&self) -> Option<&TimelineItem> {
-        self.open.as_ref().map(|o| &o.item)
-    }
-
-    pub fn set_watched(&mut self, watched: bool) {
-        self.watched = watched;
+    pub fn is_streaming(&self) -> bool {
+        self.open.is_some()
     }
 
     pub fn has_dirty(&self) -> bool {
-        self.open.as_ref().is_some_and(|o| o.dirty)
+        self.open.as_ref().is_some_and(|o| o.sent < o.text.len())
     }
 
     pub fn flush(&mut self, now: Instant) -> Vec<Effect> {
-        let Some(o) = self.open.as_mut() else {
-            return vec![];
-        };
-        if !o.dirty {
-            return vec![];
-        }
-        let persist = now.duration_since(o.last_persist) >= PERSIST_EVERY;
-        if !persist && !self.watched {
-            return vec![];
-        }
-        o.dirty = false;
-        o.last_emit = now;
-        if persist {
-            o.last_persist = now;
-        }
-        vec![Effect {
-            item: o.item.clone(),
-            emit: self.watched,
-            persist,
-        }]
+        let append = self.open.as_mut().and_then(|o| o.mark_sent(now));
+        append.map(Effect::Append).into_iter().collect()
     }
 
     pub fn finish_open(&mut self) -> Vec<Effect> {
@@ -221,13 +239,10 @@ impl Timeline {
     }
 
     fn close_open(&mut self) -> Vec<Effect> {
-        match self.open.take() {
-            Some(mut o) => {
-                o.item.done = true;
-                vec![Effect::both(o.item)]
-            }
-            None => vec![],
-        }
+        let open = self.open.take();
+        open.map(|o| Effect::Item(o.version(true)))
+            .into_iter()
+            .collect()
     }
 
     pub fn end_turn(&mut self) -> Vec<Effect> {
@@ -249,13 +264,13 @@ impl Timeline {
             if t.kind == TimelineKind::System {
                 t.data = text("Context compaction did not finish");
             }
-            out.push(Effect::both(t));
+            out.push(Effect::Item(t));
         }
         if let Some(mut p) = self.plan.take()
             && !p.done
         {
             p.done = true;
-            out.push(Effect::both(p));
+            out.push(Effect::Item(p));
         }
         out
     }
@@ -347,46 +362,30 @@ impl Timeline {
         if answers.is_some() || self.open.as_ref().is_some_and(|o| o.item.kind != kind) {
             out.extend(self.close_open());
         }
-        match self.open.as_mut() {
-            Some(o) => {
-                match o.item.data.get_mut("text") {
-                    Some(Value::String(cur)) => cur.push_str(&text),
-                    _ => o.item.data["text"] = Value::String(text),
-                }
-                let emit = self.watched && now.duration_since(o.last_emit) >= EMIT_EVERY;
-                let persist = now.duration_since(o.last_persist) >= PERSIST_EVERY;
-                if emit {
-                    o.last_emit = now;
-                    o.dirty = false;
-                } else {
-                    o.dirty = true;
-                }
-                if persist {
-                    o.last_persist = now;
-                }
-                if emit || persist {
-                    out.push(Effect {
-                        item: o.item.clone(),
-                        emit,
-                        persist,
-                    });
-                }
+        if let Some(o) = self.open.as_mut() {
+            o.extend(&text);
+            if now.duration_since(o.last_flush) >= EMIT_EVERY {
+                out.extend(o.mark_sent(now).map(Effect::Append));
             }
-            None => {
-                let mut data = json!({ "text": text });
-                if let Some(ids) = answers {
-                    data["answer_to_steers"] = json!(ids);
-                }
-                let item = self.new_item(kind, data, false);
-                out.push(Effect::both(item.clone()));
-                self.open = Some(Open {
-                    item,
-                    last_emit: now,
-                    last_persist: now,
-                    dirty: false,
-                });
-            }
+            return out;
         }
+        let mut data = json!({});
+        if let Some(ids) = answers {
+            data["answer_to_steers"] = json!(ids);
+        }
+        let mut open = Open {
+            item: self.new_item(kind, data, false),
+            text: String::new(),
+            sent: 0,
+            sent_units: 0,
+            used: 0,
+            cut: false,
+            last_flush: now,
+        };
+        open.extend(&text);
+        open.mark_sent(now);
+        out.push(Effect::Item(open.version(false)));
+        self.open = Some(open);
         out
     }
 
@@ -431,7 +430,7 @@ impl Timeline {
             self.names.insert(id.clone(), name.to_string());
         }
         self.set_detail(&id, &mut item);
-        out.push(Effect::both(item.clone()));
+        out.push(Effect::Item(item.clone()));
         self.tools.insert(id, item);
         out
     }
@@ -533,7 +532,7 @@ impl Timeline {
         item.data["answers"] = json!(answers);
         self.set_detail(id, &mut item);
         self.tools.insert(id.to_string(), item.clone());
-        Some(Effect::both(item))
+        Some(Effect::Item(item))
     }
 
     fn compaction(&mut self, id: String, u: &Value) -> Vec<Effect> {
@@ -558,9 +557,9 @@ impl Timeline {
             Some(data) if !item.done => {
                 item.data = data;
                 item.done = true;
-                out.push(Effect::both(item.clone()));
+                out.push(Effect::Item(item.clone()));
             }
-            None if fresh => out.push(Effect::both(item.clone())),
+            None if fresh => out.push(Effect::Item(item.clone())),
             _ => {}
         }
         self.tools.insert(id, item);
@@ -580,7 +579,7 @@ impl Timeline {
                 self.new_item(TimelineKind::Plan, json!({ "entries": entries }), false)
             }
         };
-        out.push(Effect::both(item.clone()));
+        out.push(Effect::Item(item.clone()));
         self.plan = Some(item);
         out
     }
@@ -1126,7 +1125,12 @@ mod tests {
             "rawOutput": [{"type": "image", "source": {"type": "base64",
                 "media_type": "image/png", "data": "A".repeat(200_000)}}],
             "content": [{"type": "content", "content": {"type": "text", "text": output}}]});
-        let whole = tl.apply(&update, Instant::now()).pop().unwrap().item;
+        let whole = tl
+            .apply(&update, Instant::now())
+            .pop()
+            .unwrap()
+            .item()
+            .clone();
         assert_eq!(whole.data["detail"]["output"], output);
         let item = bounded(whole.clone());
         let size = |v: &Value| v.to_string().len();
@@ -1140,23 +1144,36 @@ mod tests {
         assert_eq!(bounded(item.clone()), item);
 
         let small = tl.push(TimelineKind::Thought, text("hm"), true).pop();
-        let small = small.unwrap().item;
+        let small = small.unwrap().item().clone();
         assert_eq!(bounded(small.clone()), small);
     }
 
     #[test]
     fn a_long_reply_stops_growing_at_its_limit() {
         let mut tl = Timeline::new("a", 0);
-        let mut seen = vec![];
-        for _ in 0..4 {
-            let chunk = json!({"sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "é".repeat(50_000)}});
-            tl.apply(&chunk, Instant::now());
-            seen.push(bounded(tl.open_item().unwrap().clone()).data["text"].clone());
+        let now = Instant::now();
+        let part = "é\"".repeat(20_000);
+        let (mut sent, mut after_cut) = (String::new(), 0);
+        for i in 0..5 {
+            for e in tl.apply(&chunk("agent_message_chunk", &part), now + EMIT_EVERY * i) {
+                match e {
+                    Effect::Item(item) => sent.push_str(item.data["text"].as_str().unwrap()),
+                    Effect::Append(a) if sent.ends_with("…[truncated]") => {
+                        after_cut += a.text.len()
+                    }
+                    Effect::Append(a) => {
+                        assert_eq!(a.offset, sent.encode_utf16().count());
+                        sent.push_str(&a.text);
+                    }
+                }
+            }
         }
-        let last = seen[3].as_str().unwrap();
-        assert!(last.ends_with("…[truncated]") && last.len() <= 256 * 1024);
-        assert!(last.starts_with(seen[1].as_str().unwrap()) && seen[2] == seen[3]);
+        assert_eq!(after_cut, 0);
+        let last = tl.finish_open()[0].item().clone();
+        assert_eq!(last.data["text"], sent);
+        assert_eq!(bounded(last.clone()), last, "already within its limit");
+        let whole = limit::limit_streamed(&part.repeat(5), TEXT_BUDGET);
+        assert_eq!(Some(sent), whole, "the same cut as for the whole text");
     }
 
     #[test]
@@ -1164,19 +1181,21 @@ mod tests {
         let mut tl = Timeline::with_plugin("agt", 0, Some(Arc::new(ExcludesRelayed)));
         let now = Instant::now();
         let first = tl.apply(&chunk("agent_message_chunk", "Compare "), now);
-        let message = first[0].item.id.clone();
+        let message = first[0].item().id.clone();
         let call = json!({"sessionUpdate": "tool_call", "toolCallId": "relayed:1",
                           "title": "Run ls", "kind": "execute", "status": "pending",
                           "rawInput": {"CommandLine": "ls"}});
         assert!(tl.apply(&call, now).is_empty());
-        assert_eq!(tl.open_item().map(|i| i.id.clone()), Some(message.clone()));
+        assert_eq!(
+            tl.open.as_ref().map(|o| o.item.id.clone()),
+            Some(message.clone())
+        );
         let data = tl.tool_data("relayed:1").cloned().unwrap_or_default();
         assert_eq!(data["title"], "Run ls");
         assert_eq!(data["input"]["CommandLine"], "ls");
         let later = now + EMIT_EVERY;
         let out = tl.apply(&chunk("agent_message_chunk", "notes"), later);
-        assert_eq!(out[0].item.id, message);
-        assert_eq!(out[0].item.data["text"], "Compare notes");
+        assert_eq!(appended(&out), [(8, "notes")]);
         let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "relayed:1",
                           "status": "completed"});
         assert!(tl.apply(&done, later).is_empty());
@@ -1184,7 +1203,7 @@ mod tests {
         assert!(
             tl.end_turn()
                 .iter()
-                .all(|e| e.item.kind != TimelineKind::ToolCall)
+                .all(|e| e.item().kind != TimelineKind::ToolCall)
         );
         assert!(tl.apply(&done, later).is_empty());
         let own =
@@ -1203,7 +1222,7 @@ mod tests {
         };
         let out = tl.apply(&call("a", "mcp__test_mcp__echo_ping"), now);
         assert_eq!(
-            out[0].item.data["mcp"],
+            out[0].item().data["mcp"],
             json!({"server": "test_mcp", "tool": "echo_ping"})
         );
         let mut legacy = call("legacy", "");
@@ -1213,20 +1232,23 @@ mod tests {
             Some(json!({"server":"test_mcp","tool":"echo_ping"}))
         );
         assert_eq!(
-            tl.apply(&legacy, now)[0].item.data["mcp"]["server"],
+            tl.apply(&legacy, now)[0].item().data["mcp"]["server"],
             "test_mcp"
         );
         let done = json!({"sessionUpdate": "tool_call_update", "toolCallId": "a",
                           "status": "completed"});
         let out = tl.apply(&done, now);
-        assert_eq!(out[0].item.data["mcp"]["tool"], "echo_ping");
+        assert_eq!(out[0].item().data["mcp"]["tool"], "echo_ping");
         let out = tl.apply(&call("b", "mcp__other__echo_ping"), now);
-        assert!(out[0].item.data.get("mcp").is_none());
+        assert!(out[0].item().data.get("mcp").is_none());
         let named = json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "x.y",
                            "kind": "other", "status": "pending",
                            "mcp": {"server": "x", "tool": "y"}});
         let out = tl.apply(&named, now);
-        assert_eq!(out[0].item.data["mcp"], json!({"server": "x", "tool": "y"}));
+        assert_eq!(
+            out[0].item().data["mcp"],
+            json!({"server": "x", "tool": "y"})
+        );
     }
 
     #[test]
@@ -1253,9 +1275,9 @@ mod tests {
         effects.extend(tl.end_turn());
         let mut items: Vec<TimelineItem> = vec![];
         for e in effects {
-            match items.iter_mut().find(|i| i.id == e.item.id) {
-                Some(i) => *i = e.item,
-                None => items.push(e.item),
+            match items.iter_mut().find(|i| i.id == e.item().id) {
+                Some(i) => *i = e.item().clone(),
+                None => items.push(e.item().clone()),
             }
         }
         items
@@ -1366,74 +1388,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn streams_text_into_one_item_and_coalesces() {
-        let mut tl = Timeline::new("agt_1", 0);
-        let t0 = Instant::now();
-        let e = tl.apply(&chunk("agent_message_chunk", "Hel"), t0);
-        assert_eq!(e.len(), 1);
-        assert_eq!(e[0].item.data["text"], "Hel");
-        let e = tl.apply(
-            &chunk("agent_message_chunk", "l"),
-            t0 + Duration::from_millis(10),
-        );
-        assert!(e.is_empty());
-        assert!(tl.has_dirty());
-        let e = tl.apply(
-            &chunk("agent_message_chunk", "o"),
-            t0 + Duration::from_millis(55),
-        );
-        assert!(e.is_empty());
-        let e = tl.flush(t0 + Duration::from_millis(60));
-        assert_eq!(e.len(), 1);
-        assert_eq!(e[0].item.data["text"], "Hello");
-        assert!(e[0].emit && !e[0].persist);
-        let e = tl.apply(
-            &chunk("agent_message_chunk", "!"),
-            t0 + Duration::from_millis(1100),
-        );
-        assert!(e[0].persist && !e[0].item.done);
-        let e = tl.apply(
-            &chunk("agent_thought_chunk", "hmm"),
-            t0 + Duration::from_millis(1200),
-        );
-        assert_eq!(e.len(), 2);
-        assert!(e[0].item.done && e[0].item.kind == TimelineKind::AssistantMessage);
-        assert_eq!(e[0].item.data["text"], "Hello!");
-        assert_eq!(e[1].item.kind, TimelineKind::Thought);
-        assert_eq!(e[1].item.index, 1);
+    fn appended(effects: &[Effect]) -> Vec<(usize, &str)> {
+        effects
+            .iter()
+            .map(|e| match e {
+                Effect::Append(a) => (a.offset, a.text.as_str()),
+                Effect::Item(item) => panic!("a whole item went out: {item:?}"),
+            })
+            .collect()
     }
 
     #[test]
-    fn unwatched_text_is_only_copied_to_be_saved() {
+    fn streams_text_into_one_item_as_appends() {
         let mut tl = Timeline::new("agt_1", 0);
-        let start = Instant::now();
-        tl.apply(&chunk("agent_message_chunk", "a"), start);
-        tl.set_watched(false);
-        let later = start + EMIT_EVERY;
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let e = tl.apply(&chunk("agent_message_chunk", "Hé😀"), t0);
+        assert_eq!(e.len(), 1);
+        assert_eq!(e[0].item().data["text"], "Hé😀");
+        assert!(!e[0].item().done && !tl.has_dirty());
+        let l = tl.apply(&chunk("agent_message_chunk", "l"), at(10));
+        assert!(l.is_empty() && tl.has_dirty());
         assert!(
-            tl.apply(&chunk("agent_message_chunk", "b"), later)
+            tl.apply(&chunk("agent_message_chunk", "o"), at(55))
                 .is_empty()
         );
-        assert!(tl.flush(later + EMIT_EVERY).is_empty());
-        assert!(tl.has_dirty(), "still to be saved");
-        let e = tl.flush(start + PERSIST_EVERY);
-        assert_eq!(e.len(), 1);
-        assert!(e[0].persist && !e[0].emit);
-        assert_eq!(e[0].item.data["text"], "ab");
-
-        tl.apply(&chunk("agent_message_chunk", "c"), start + PERSIST_EVERY);
-        assert_eq!(
-            tl.open_item().map(|i| i.data["text"].clone()),
-            Some(json!("abc"))
-        );
-        tl.set_watched(true);
-        let e = tl.apply(
-            &chunk("agent_message_chunk", "d"),
-            start + PERSIST_EVERY + EMIT_EVERY,
-        );
-        assert!(e[0].emit && !e[0].persist);
-        assert_eq!(e[0].item.data["text"], "abcd");
+        assert_eq!(appended(&tl.flush(at(60))), [(4, "lo")]);
+        assert!(!tl.has_dirty() && tl.flush(at(120)).is_empty());
+        let e = tl.apply(&chunk("agent_message_chunk", "!"), at(121));
+        assert_eq!(appended(&e), [(6, "!")], "sent at once after a pause");
+        tl.apply(&chunk("agent_message_chunk", "?"), at(122));
+        let e = tl.apply(&chunk("agent_thought_chunk", "hmm"), at(123));
+        assert_eq!(e.len(), 2);
+        assert!(e[0].item().done && e[0].item().kind == TimelineKind::AssistantMessage);
+        assert_eq!(e[0].item().data["text"], "Hé😀lo!?");
+        assert_eq!(e[1].item().kind, TimelineKind::Thought);
+        assert_eq!(e[1].item().index, 1);
     }
 
     #[test]
@@ -1444,7 +1434,7 @@ mod tests {
             &json!({"sessionUpdate": "tool_call", "toolCallId": "sh1", "title": "sleep 30", "kind": "execute", "status": "in_progress", "outlivesTurn": true, "rawInput": {"command": "sleep 30"}}),
             now,
         );
-        let row = e[0].item.id.clone();
+        let row = e[0].item().id.clone();
         assert!(
             tl.end_turn().is_empty(),
             "the running shell is not closed at turn end"
@@ -1453,8 +1443,8 @@ mod tests {
             &json!({"sessionUpdate": "tool_call_update", "toolCallId": "sh1", "status": "completed", "rawOutput": {"exitCode": 0}}),
             now,
         );
-        assert_eq!(e[0].item.id, row, "the completion updates the same row");
-        assert!(e[0].item.done);
+        assert_eq!(e[0].item().id, row, "the completion updates the same row");
+        assert!(e[0].item().done);
         assert!(
             tl.end_turn().is_empty(),
             "a finished shell is not reopened or closed again"
@@ -1471,7 +1461,7 @@ mod tests {
         );
         let e = tl.end_turn();
         assert_eq!(e.len(), 1);
-        assert!(e[0].item.done);
+        assert!(e[0].item().done);
     }
 
     #[test]
@@ -1484,24 +1474,24 @@ mod tests {
             now,
         );
         assert_eq!(e.len(), 2, "closes the text, opens the tool");
-        let tool_id = e[1].item.id.clone();
-        assert_eq!(e[1].item.data["input"]["path"], "a.rs");
+        let tool_id = e[1].item().id.clone();
+        assert_eq!(e[1].item().data["input"]["path"], "a.rs");
         let e = tl.apply(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"}), now);
-        assert_eq!(e[0].item.id, tool_id);
-        assert!(!e[0].item.done);
-        assert_eq!(e[0].item.data["title"], "Read a.rs");
+        assert_eq!(e[0].item().id, tool_id);
+        assert!(!e[0].item().done);
+        assert_eq!(e[0].item().data["title"], "Read a.rs");
         let e = tl.apply(&json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Edit", "status": "pending"}), now);
-        assert_eq!(e[0].item.index, 7);
+        assert_eq!(e[0].item().index, 7);
         let e = tl.apply(
             &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "rawOutput": "ok"}),
             now,
         );
-        assert!(e[0].item.done);
-        assert_eq!(e[0].item.data["output"], "ok");
+        assert!(e[0].item().done);
+        assert_eq!(e[0].item().data["output"], "ok");
         let e = tl.end_turn();
         assert_eq!(e.len(), 1, "only the unfinished t2");
-        assert_eq!(e[0].item.data["tool_call_id"], "t2");
-        assert!(e[0].item.done);
+        assert_eq!(e[0].item().data["tool_call_id"], "t2");
+        assert!(e[0].item().done);
     }
 
     #[test]
@@ -1516,10 +1506,10 @@ mod tests {
             now,
         );
         assert_eq!(e.len(), 2, "closes the text, opens the note");
-        assert_eq!(e[1].item.kind, TimelineKind::System);
-        assert_eq!(e[1].item.data, json!({"text": "Compacting context..."}));
-        assert!(!e[1].item.done);
-        let id = e[1].item.id.clone();
+        assert_eq!(e[1].item().kind, TimelineKind::System);
+        assert_eq!(e[1].item().data, json!({"text": "Compacting context..."}));
+        assert!(!e[1].item().done);
+        let id = e[1].item().id.clone();
         let e = tl.apply(
             &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress", "_meta": meta}),
             now,
@@ -1529,9 +1519,9 @@ mod tests {
                           "rawOutput": {"trigger": "automatic", "preTokens": 150_000}, "_meta": meta});
         let e = tl.apply(&done, now);
         assert_eq!(e.len(), 1);
-        assert_eq!(e[0].item.id, id);
-        assert_eq!(e[0].item.data, json!({"text": "Context compacted"}));
-        assert!(e[0].item.done);
+        assert_eq!(e[0].item().id, id);
+        assert_eq!(e[0].item().data, json!({"text": "Context compacted"}));
+        assert!(e[0].item().done);
         assert!(tl.apply(&done, now).is_empty());
         assert!(tl.end_turn().is_empty());
     }
@@ -1546,9 +1536,9 @@ mod tests {
             now,
         );
         assert_eq!(e.len(), 1);
-        assert_eq!(e[0].item.kind, TimelineKind::System);
-        assert_eq!(e[0].item.data, json!({"text": "Context compacted"}));
-        assert!(e[0].item.done);
+        assert_eq!(e[0].item().kind, TimelineKind::System);
+        assert_eq!(e[0].item().data, json!({"text": "Context compacted"}));
+        assert!(e[0].item().done);
         tl.apply(
             &json!({"sessionUpdate": "tool_call", "toolCallId": "x2", "title": "Compact conversation",
                     "kind": "think", "status": "in_progress"}),
@@ -1560,10 +1550,10 @@ mod tests {
             now,
         );
         assert_eq!(
-            e[0].item.data,
+            e[0].item().data,
             json!({"text": "Compaction failed: too short"})
         );
-        assert!(e[0].item.done);
+        assert!(e[0].item().done);
         tl.apply(
             &json!({"sessionUpdate": "tool_call", "toolCallId": "x3", "title": "Compact conversation",
                     "kind": "think", "status": "in_progress"}),
@@ -1572,15 +1562,15 @@ mod tests {
         let e = tl.end_turn();
         assert_eq!(e.len(), 1);
         assert_eq!(
-            e[0].item.data,
+            e[0].item().data,
             json!({"text": "Context compaction did not finish"})
         );
-        assert!(e[0].item.done);
+        assert!(e[0].item().done);
         let e = tl.apply(
             &json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read a.rs", "kind": "read", "status": "pending"}),
             now,
         );
-        assert_eq!(e[0].item.kind, TimelineKind::ToolCall);
+        assert_eq!(e[0].item().kind, TimelineKind::ToolCall);
     }
 
     fn tool_after(updates: &[Value]) -> Value {
@@ -1592,7 +1582,7 @@ mod tests {
                 u["sessionUpdate"] = json!("tool_call_update");
             }
             if let Some(e) = tl.apply(&u, Instant::now()).pop() {
-                last = e.item.data;
+                last = e.item().data.clone();
             }
         }
         last
@@ -1644,13 +1634,18 @@ mod tests {
         let e = tl
             .record_answers("toolu_q", vec![Some("Wide".into()), None])
             .expect("the question's tool call");
-        let d = &e.item.data["detail"];
+        let d = &e.item().data["detail"];
         assert_eq!(d["text"], "Which path?\n→ Wide\n\nTests?\n- Yes");
         assert_eq!(d["questions"][0]["answer"], "Wide");
         assert!(d["questions"][1].get("answer").is_none());
         let done = json!({"toolCallId": "toolu_q", "sessionUpdate": "tool_call_update",
             "status": "completed", "rawOutput": "Your questions have been answered"});
-        let item = tl.apply(&done, Instant::now()).pop().expect("update").item;
+        let item = tl
+            .apply(&done, Instant::now())
+            .pop()
+            .expect("update")
+            .item()
+            .clone();
         assert_eq!(item.data["detail"]["questions"][0]["answer"], "Wide");
     }
 
@@ -1980,14 +1975,14 @@ mod tests {
             &json!({"sessionUpdate": "plan", "entries": [{"content": "x", "status": "completed"}]}),
             Instant::now(),
         );
-        assert_eq!(e1[0].item.id, e2[0].item.id);
-        assert_eq!(e2[0].item.data["entries"][0]["status"], "completed");
+        assert_eq!(e1[0].item().id, e2[0].item().id);
+        assert_eq!(e2[0].item().data["entries"][0]["status"], "completed");
         assert_eq!(tl.end_turn().len(), 1);
         let e3 = tl.apply(
             &json!({"sessionUpdate": "plan", "entries": []}),
             Instant::now(),
         );
-        assert_ne!(e3[0].item.id, e1[0].item.id);
+        assert_ne!(e3[0].item().id, e1[0].item().id);
     }
 
     #[test]

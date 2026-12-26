@@ -806,7 +806,6 @@ impl Agents {
         since_rev: Option<u64>,
     ) -> ApiResult<paseo_core::Subscription> {
         let rt = self.runtime(id).await?;
-        let live = rt.live_items();
         let page = match since_rev {
             Some(rev) => Page::SinceRev(rev),
             None => Page::After(None, None),
@@ -815,13 +814,10 @@ impl Agents {
             Box::pin(
                 async move { serde_json::to_value(rt.items(page).await?.items).map_err(internal) },
             );
-        let mut sub = self
-            .ctx
+        self.ctx
             .changes
             .subscribe(TIMELINE_TOPIC, Some(id), from, snapshot)
-            .await?;
-        sub.events = merge_live(sub.events, live, sub.seq);
-        Ok(sub)
+            .await
     }
 
     pub(crate) async fn subscribe_queue(&self, id: &str) -> ApiResult<paseo_core::Subscription> {

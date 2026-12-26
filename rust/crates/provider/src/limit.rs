@@ -4,7 +4,7 @@ pub const TOOL_CALL_BUDGET: usize = 64 * 1024;
 pub const ITEM_BUDGET: usize = 256 * 1024;
 const SHORT_STRING: usize = 1024;
 const MAX_DEPTH: usize = 64;
-const MARKER: &str = "…[truncated]";
+pub const MARKER: &str = "…[truncated]";
 
 const FIELDS: [&str; 22] = [
     "type",
@@ -306,12 +306,19 @@ pub fn limit(item: &Value) -> Option<Value> {
 }
 
 pub fn limit_streamed(text: &str, budget: usize) -> Option<String> {
-    let max = budget.saturating_sub(content_bytes(MARKER));
-    if text.len() * 6 <= max {
+    if text.len() * 6 <= budget.saturating_sub(content_bytes(MARKER))
+        || (text.ends_with(MARKER) && content_bytes(text) <= budget)
+    {
         return None;
     }
-    let (kept, _) = prefix(text, max);
-    (kept.len() < text.len()).then(|| format!("{kept}{MARKER}"))
+    let (kept, _, cut) = take_streamed(text, 0, budget);
+    cut.then(|| format!("{kept}{MARKER}"))
+}
+
+pub fn take_streamed(chunk: &str, used: usize, budget: usize) -> (&str, usize, bool) {
+    let max = budget.saturating_sub(content_bytes(MARKER));
+    let (kept, bytes) = prefix(chunk, max.saturating_sub(used));
+    (kept, used + bytes, kept.len() < chunk.len())
 }
 
 #[cfg(test)]
