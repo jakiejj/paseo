@@ -8,6 +8,7 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
   AgentProfile,
   AgentSkillsStatus,
@@ -37,6 +38,7 @@ import {
   createHostConnection,
 } from "@/test/connected-host";
 import { HostDaemonPage, HostTerminalsPage, HostToolsPage, HostWorkspacesPage } from "./host-page";
+import { ConnectedHostsSection } from "./connected-hosts-section";
 import { HostVoicePage } from "./voice/voice-page";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -170,6 +172,7 @@ function makeDaemonStatus(
 async function mountWithHost(input: {
   serverId: string;
   features?: ServerInfoStatusPayload["features"];
+  permissions?: ServerInfoStatusPayload["permissions"];
   answers?: Partial<DaemonClient>;
   initialConfig?: MutableDaemonConfig;
   element: ReactNode;
@@ -198,6 +201,7 @@ async function mountWithHost(input: {
     serverId: input.serverId,
     hostname: "host",
     version: "0.23.0",
+    permissions: input.permissions,
     features,
   });
   if (input.initialConfig) {
@@ -746,6 +750,61 @@ describe("Settings reconnect view gates and draft retention", () => {
     });
     await expect.poll(() => isDisabled(findTailscaleSwitch()!)).toBe(false);
     expect(findTailscaleSwitch()?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps the connected hosts listed with disabled actions across disconnect and reads them again on return", async () => {
+    const serverId = "srv-connected-hosts";
+    const directory: HostDirectory = {
+      hosts: [
+        {
+          registrationId: "reg-1",
+          serverId: "srv-peer",
+          label: "Bakery",
+          targetDescription: "127.0.0.1:1",
+          status: "online",
+          capabilities: {},
+        },
+      ],
+    } as unknown as HostDirectory;
+    const observeHosts = vi.fn(() => ({
+      ready: Promise.resolve(directory),
+      subscribe: () => noop,
+      release: async () => undefined,
+    }));
+    const serverInfo: ServerInfoStatusPayload = {
+      status: "server_info",
+      serverId,
+      hostname: "host",
+      version: "0.23.0",
+      permissions: ["tunnel.manage"],
+      features: { connectedHosts: true },
+    };
+    const { connection } = await mountWithHost({
+      serverId,
+      features: { connectedHosts: true },
+      permissions: serverInfo.permissions,
+      answers: {
+        observeHosts,
+        getLastServerInfoMessage: () => serverInfo,
+      } as unknown as Partial<DaemonClient>,
+      element: <ConnectedHostsSection serverId={serverId} label="Local" />,
+    });
+    await expect.poll(() => queryTestId("daemon-connected-host-reg-1")).not.toBeNull();
+    await expect.poll(() => queryTestId("daemon-connected-host-add")).not.toBeNull();
+    expect(isDisabled(byTestId("daemon-connected-host-add"))).toBe(false);
+    const reads = observeHosts.mock.calls.length;
+
+    await act(async () => {
+      connection.disconnect();
+    });
+    await expect.poll(() => isDisabled(byTestId("daemon-connected-host-add"))).toBe(true);
+    expect(byTestId("daemon-connected-host-reg-1").textContent).toContain("Bakery");
+
+    await act(async () => {
+      connection.reconnect();
+    });
+    await expect.poll(() => isDisabled(byTestId("daemon-connected-host-add"))).toBe(false);
+    expect(observeHosts.mock.calls.length).toBeGreaterThan(reads);
   });
 
   it("keeps AgentProfilesListAndItem roster visible across disconnect with offline banner and disabled actions", async () => {

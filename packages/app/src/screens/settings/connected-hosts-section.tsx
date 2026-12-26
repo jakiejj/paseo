@@ -19,6 +19,7 @@ import {
 } from "@/hosts/connected-host-actions";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
 
 type HostClient = NonNullable<ReturnType<typeof useHostRuntimeClient>>;
 type Dialog = { kind: "add" } | { kind: "approve" | "revoke" | "remove"; host: HostSummary };
@@ -35,10 +36,12 @@ function errorMessage(error: unknown): string | undefined {
   return undefined;
 }
 
-function useConnectedHostDirectory(client: HostClient) {
+function useConnectedHostDirectory(client: HostClient | null, connected: boolean) {
   const [directory, setDirectory] = useState<HostDirectory>();
   const [error, setError] = useState<unknown>();
   useEffect(() => {
+    // The last list stays on screen while the host is away, and is read again on the way back.
+    if (!connected || !client) return;
     const observation = client.observeHosts();
     let active = true;
     const apply = (next: HostDirectory) => {
@@ -61,7 +64,7 @@ function useConnectedHostDirectory(client: HostClient) {
       unsubscribe();
       void observation.release().catch(() => undefined);
     };
-  }, [client]);
+  }, [client, connected]);
   return { directory, error };
 }
 
@@ -70,11 +73,13 @@ export function ConnectedHostsSection({ serverId, label }: { serverId: string; l
   const supportsReverse = useHostFeature(serverId, "hostBidirectionalLinks");
   const connected = useHostRuntimeIsConnected(serverId);
   const client = useHostRuntimeClient(serverId);
-  if (!supportsConnectedHosts || !client || !connected) return null;
+  if (!supportsConnectedHosts) return null;
   return (
     <ConnectedHostsCard
       key={serverId}
       client={client}
+      serverId={serverId}
+      connected={connected}
       label={label}
       supportsReverse={supportsReverse}
     />
@@ -83,21 +88,27 @@ export function ConnectedHostsSection({ serverId, label }: { serverId: string; l
 
 function ConnectedHostsCard({
   client,
+  serverId,
+  connected,
   label,
   supportsReverse,
 }: {
-  client: HostClient;
+  client: HostClient | null;
+  serverId: string;
+  connected: boolean;
   label: string;
   supportsReverse: boolean;
 }) {
   const { t } = useTranslation();
-  const { directory, error } = useConnectedHostDirectory(client);
+  const { directory, error } = useConnectedHostDirectory(client, connected);
   const [dialog, setDialog] = useState<Dialog>();
-  const permissions = client.getLastServerInfoMessage()?.permissions ?? [];
-  const canManage = permissions.includes("tunnel.manage");
-  const canManageReverse = supportsReverse && canManage && permissions.includes("access.manage");
+  const permissions = useSessionStore((state) => state.sessions[serverId]?.serverInfo?.permissions);
+  const canManage = permissions?.includes("tunnel.manage") === true;
+  const canManageReverse =
+    supportsReverse && canManage && permissions?.includes("access.manage") === true;
   const addHost = useCallback(() => setDialog({ kind: "add" }), []);
   const closeDialog = useCallback(() => setDialog(undefined), []);
+  if (!connected && !directory) return null;
 
   return (
     <SettingsSection
@@ -115,6 +126,7 @@ function ConnectedHostsCard({
             <ConnectedHostRow
               key={host.registrationId}
               host={host}
+              disabled={!connected}
               canManage={canManage}
               canManageReverse={canManageReverse}
               onAction={setDialog}
@@ -124,6 +136,7 @@ function ConnectedHostsCard({
           <SettingsAddRow
             label={t("settings.connectedHosts.add")}
             onPress={addHost}
+            disabled={!connected}
             testID="daemon-connected-host-add"
           />
         ) : null}
@@ -140,11 +153,13 @@ function ConnectedHostsCard({
 
 function ConnectedHostRow({
   host,
+  disabled,
   canManage,
   canManageReverse,
   onAction,
 }: {
   host: HostSummary;
+  disabled: boolean;
   canManage: boolean;
   canManageReverse: boolean;
   onAction: (dialog: Dialog) => void;
@@ -198,17 +213,22 @@ function ConnectedHostRow({
       testID={`daemon-connected-host-${host.registrationId}`}
     >
       {canRevoke ? (
-        <Button variant="ghost" onPress={revoke}>
+        <Button variant="ghost" onPress={revoke} disabled={disabled}>
           {t("settings.connectedHosts.disableReverse")}
         </Button>
       ) : null}
       {canApprove ? (
-        <Button variant="ghost" onPress={approve} testID="daemon-connected-host-enable-reverse">
+        <Button
+          variant="ghost"
+          onPress={approve}
+          disabled={disabled}
+          testID="daemon-connected-host-enable-reverse"
+        >
           {t("settings.connectedHosts.enableReverse")}
         </Button>
       ) : null}
       {canManage ? (
-        <Button variant="ghost" onPress={remove}>
+        <Button variant="ghost" onPress={remove} disabled={disabled}>
           {t("settings.connectedHosts.remove")}
         </Button>
       ) : null}
@@ -222,7 +242,7 @@ function ConnectedHostSheet({
   dialog,
   onClose,
 }: {
-  client: HostClient;
+  client: HostClient | null;
   label: string;
   dialog: Dialog;
   onClose: () => void;
@@ -236,6 +256,7 @@ function ConnectedHostSheet({
   const title = t(`settings.connectedHosts.action.${dialog.kind}`);
   const mutation = useMutation({
     mutationFn: async () => {
+      if (!client) throw new Error(t("common.errors.daemonClientUnavailable"));
       if (dialog.kind === "add") {
         await client.addHost({
           connection: parseDaemonConnection(address, password),

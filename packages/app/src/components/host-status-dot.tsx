@@ -55,6 +55,7 @@ export function HostConnectionDot({
 export function HostStatusDot({ serverId, hostName }: { serverId: string; hostName?: string }) {
   const status = useHostRuntimeConnectionStatus(serverId);
   const name = hostName ?? serverId;
+  // oxlint-disable-next-line paseo/no-connection-gated-render -- The mark is the connection state.
   if (status === "online") {
     return (
       <View

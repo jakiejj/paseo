@@ -41,7 +41,7 @@ export function AgentHolderUpdateCard({ serverId }: { serverId: string }) {
     dataShape: "value",
     staleTimeMs: 0,
   });
-  const hint = connected && status.data ? updateHint(t, status.data) : null;
+  const hint = status.data ? updateHint(t, status.data) : null;
   if (!hint) return null;
   return (
     <SettingsCard testID="host-page-holder-update-card">
